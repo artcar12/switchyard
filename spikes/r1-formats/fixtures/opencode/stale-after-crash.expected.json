@@ -1,0 +1,36 @@
+{
+  "opencode_version": "1.18.32",
+  "session": "ses_ee7fff2b7ffec3KUxgT7CMk3D0",
+  "now_ms": 1791404370703,
+  "captured": "TUI kill -9ed while 'sleep 120' ran; then reopened with opencode -s (snapshot 55 s after reopen: rows unchanged, TUI draws the old tool with a spinner)",
+  "cases": [
+    {
+      "name": "reopened process started after the last message was created (stale guard)",
+      "process": {
+        "start_ms": 1791404315753
+      },
+      "expect": {
+        "status": "idle",
+        "outcome": "interrupted"
+      }
+    },
+    {
+      "name": "the original process still alive (before the kill)",
+      "process": {
+        "start_ms": 1791403973498
+      },
+      "now_ms": 1791404295846,
+      "expect": {
+        "status": "busy"
+      }
+    },
+    {
+      "name": "no owning process",
+      "process": null,
+      "expect": {
+        "status": "idle"
+      }
+    }
+  ],
+  "note": "now_ms / process.start_ms are epoch ms. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
+}

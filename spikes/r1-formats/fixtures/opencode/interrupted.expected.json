@@ -1,0 +1,26 @@
+{
+  "opencode_version": "1.18.32",
+  "session": "ses_ee8332ecbffeu076APcF1p0Qhk",
+  "now_ms": 1791400800000,
+  "captured": "after Esc Esc during an approved bash",
+  "cases": [
+    {
+      "name": "live",
+      "process": {
+        "start_ms": 1791400620000
+      },
+      "expect": {
+        "status": "idle",
+        "outcome": "interrupted"
+      }
+    },
+    {
+      "name": "no owning process",
+      "process": null,
+      "expect": {
+        "status": "idle"
+      }
+    }
+  ],
+  "note": "now_ms / process.start_ms are epoch ms. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
+}

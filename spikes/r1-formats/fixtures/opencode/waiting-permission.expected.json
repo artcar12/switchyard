@@ -1,0 +1,36 @@
+{
+  "opencode_version": "1.18.32",
+  "session": "ses_ee8332ecbffeu076APcF1p0Qhk",
+  "now_ms": 1791400676300,
+  "captured": "live: permission prompt on screen 10 s after the tool part started",
+  "cases": [
+    {
+      "name": "live, bash running without state.metadata for >= 1 s",
+      "process": {
+        "start_ms": 1791400620000
+      },
+      "expect": {
+        "status": "waiting",
+        "waiting_for": "permission"
+      }
+    },
+    {
+      "name": "live, same rows 0.5 s after the part started",
+      "process": {
+        "start_ms": 1791400620000
+      },
+      "now_ms": 1791400666700,
+      "expect": {
+        "status": "busy"
+      }
+    },
+    {
+      "name": "no owning process",
+      "process": null,
+      "expect": {
+        "status": "idle"
+      }
+    }
+  ],
+  "note": "now_ms / process.start_ms are epoch ms. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
+}

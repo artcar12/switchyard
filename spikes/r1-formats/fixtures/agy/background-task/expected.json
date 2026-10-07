@@ -1,8 +1,34 @@
 {
   "agy_version": "1.3.1",
-  "captured": "live, monitor log 15:27:13 local; final DB rows truncated to this state",
-  "presence_lock": "held (flock) by the agy process",
-  "status": "busy",
-  "detail": "shell: turn ended but a background command (task-6) still runs",
-  "rule": "summary.status=CASCADE_RUN_STATUS_IDLE but not_fully_idle=1; step 6 status 2 (RUNNING). Equivalent of Claude live status `shell`."
+  "captured": "live, monitor 15:27:13 local: turn ended, approved command (sleep 30) moved to a background task about 11 s after approval; final DB rows cut back to this state",
+  "note": "lock_holder = the process holding presence/<uuid>.lock (start time, ISO UTC), null = lock free and no agy process has --conversation=<uuid>. step_created is decoded from steps.metadata field 1 (blobs are NULL in the fixture). Rules: agy.md section 4; reference: tools/check_status.py.",
+  "cases": [
+    {
+      "name": "lock held",
+      "lock_holder": {
+        "start": "2026-10-07T19:24:20Z"
+      },
+      "expect": {
+        "status": "busy",
+        "detail": "shell"
+      }
+    },
+    {
+      "name": "lock free",
+      "lock_holder": null,
+      "expect": {
+        "status": "idle"
+      }
+    }
+  ],
+  "step_created": {
+    "0": "2026-10-07T19:24:53.046Z",
+    "1": "2026-10-07T19:24:53.153Z",
+    "2": "2026-10-07T19:24:54.182Z",
+    "3": "2026-10-07T19:25:43.339Z",
+    "4": "2026-10-07T19:26:46.321Z",
+    "5": "2026-10-07T19:26:46.409Z",
+    "6": "2026-10-07T19:26:50.731Z",
+    "7": "2026-10-07T19:27:11.823Z"
+  }
 }

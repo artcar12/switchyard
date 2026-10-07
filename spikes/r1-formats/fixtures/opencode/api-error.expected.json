@@ -1,0 +1,31 @@
+{
+  "opencode_version": "1.18.32",
+  "session": "ses_ee7f9e2b9ffeTEPYOrXLbqcLcA",
+  "now_ms": 1791404425000,
+  "captured": "SYNTHESIZED error shape (see header)",
+  "cases": [
+    {
+      "name": "live",
+      "process": {
+        "start_ms": 1791404410000
+      },
+      "expect": {
+        "status": "error",
+        "detail": {
+          "name": "APIError",
+          "statusCode": 404,
+          "message": "Not Found"
+        }
+      }
+    },
+    {
+      "name": "no owning process",
+      "process": null,
+      "expect": {
+        "status": "idle",
+        "outcome": "error"
+      }
+    }
+  ],
+  "note": "now_ms / process.start_ms are epoch ms. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
+}

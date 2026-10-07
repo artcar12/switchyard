@@ -1,0 +1,37 @@
+{
+  "opencode_version": "1.18.32",
+  "session": "ses_ee7fff2b7ffec3KUxgT7CMk3D0",
+  "now_ms": 1791404683970,
+  "captured": "final state; last turn's bash permission rejected (Reject in the TUI), process still open",
+  "cases": [
+    {
+      "name": "live, 1 s after the rejected turn completed",
+      "process": {
+        "start_ms": 1791404630000
+      },
+      "expect": {
+        "status": "idle",
+        "outcome": "rejected"
+      }
+    },
+    {
+      "name": "live, 20 s later",
+      "process": {
+        "start_ms": 1791404630000
+      },
+      "now_ms": 1791404702970,
+      "expect": {
+        "status": "idle",
+        "outcome": "rejected"
+      }
+    },
+    {
+      "name": "no owning process",
+      "process": null,
+      "expect": {
+        "status": "idle"
+      }
+    }
+  ],
+  "note": "now_ms / process.start_ms are epoch ms. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
+}
