@@ -1,0 +1,26 @@
+---
+id: SY-6
+title: 'R2: Claude desktop beta on Linux'
+status: To Do
+assignee: []
+created_date: '2026-10-07 18:58'
+labels:
+  - phase-0
+  - research
+  - linux
+dependencies: []
+ordinal: 6000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Research (spec §6 R2). On the Latitude: the record layout under ~/.config/Claude, the live-file entrypoint, whether claude:// deep links route to the running app, and what the process tree looks like (for owner resolution). Compare with the Mac format ccsession reads. If opening does not work, Linux desktop sessions fall back to a terminal resume (R3). Deferred until the Latitude is available.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 REPORT.md documents the Linux layout and lists every difference from the Mac format (or states there are none)
+- [ ] #2 REPORT.md states whether claude:// deep links route to the running app, with the exact command tried
+- [ ] #3 A process-tree snapshot (ps -ef --forest) of a running session is saved under spikes/r2-linux-desktop/
+<!-- AC:END -->
