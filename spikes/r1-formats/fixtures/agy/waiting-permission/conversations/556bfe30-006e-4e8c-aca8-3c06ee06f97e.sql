@@ -1,0 +1,6 @@
+CREATE TABLE `trajectory_meta` (`trajectory_id` text,`cascade_id` text,`trajectory_type` integer,`source` integer,PRIMARY KEY (`trajectory_id`));
+INSERT INTO trajectory_meta (trajectory_id, cascade_id, trajectory_type, source) VALUES ('d5450b2e-ce41-40fa-94dd-64e886bdad3b', '556bfe30-006e-4e8c-aca8-3c06ee06f97e', 4, 17);
+CREATE TABLE `steps` (`idx` integer,`step_type` integer NOT NULL DEFAULT 0,`status` integer NOT NULL DEFAULT 0,`has_subtrajectory` numeric NOT NULL DEFAULT false,`metadata` blob,`error_details` blob,`permissions` blob,`task_details` blob,`render_info` blob,`step_payload` blob,`step_format` integer NOT NULL DEFAULT 0,PRIMARY KEY (`idx`));
+INSERT INTO steps (idx, step_type, status, has_subtrajectory, metadata, error_details, permissions, task_details, render_info, step_payload, step_format) VALUES (0, 14, 3, 0, NULL, NULL, NULL, NULL, NULL, NULL, 0);
+INSERT INTO steps (idx, step_type, status, has_subtrajectory, metadata, error_details, permissions, task_details, render_info, step_payload, step_format) VALUES (1, 15, 3, 0, NULL, NULL, NULL, NULL, NULL, NULL, 0);
+INSERT INTO steps (idx, step_type, status, has_subtrajectory, metadata, error_details, permissions, task_details, render_info, step_payload, step_format) VALUES (2, 132, 9, 0, NULL, NULL, NULL, NULL, NULL, NULL, 0);

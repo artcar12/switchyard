@@ -1,0 +1,8 @@
+{
+  "agy_version": "1.3.1",
+  "captured": "live, monitor log 15:27:13 local; final DB rows truncated to this state",
+  "presence_lock": "held (flock) by the agy process",
+  "status": "busy",
+  "detail": "shell: turn ended but a background command (task-6) still runs",
+  "rule": "summary.status=CASCADE_RUN_STATUS_IDLE but not_fully_idle=1; step 6 status 2 (RUNNING). Equivalent of Claude live status `shell`."
+}

@@ -1,0 +1,7 @@
+{
+  "agy_version": "1.3.1",
+  "captured": "final state after /exit (resumed twice: once in its cwd, once from another dir)",
+  "presence_lock": "free (no process)",
+  "status": "idle (not live; history row only). With the lock held it would be idle.",
+  "rule": "summary.status=CASCADE_RUN_STATUS_IDLE, not_fully_idle=0, all steps status 3. Note transcript line for step 6 still says RUNNING: transcript.jsonl is append-only and never rewritten; use the steps table for status."
+}
