@@ -1,0 +1,109 @@
+# R3 macOS evidence, 2026-10-07: macOS 26.7.1 (Intel), Terminal 2.15, iTerm2 3.7.2.
+# Paths scrubbed: <ROOT> = temp dir, ~ = home. Produced by an earlier revision of mac-test.sh
+# (same builder; the fake agent then also ran 'claude --version'; args numbered from 1 = marker path).
+# Opener: run1 `open FILE.command` (default handler); run2 `open -a iTerm FILE.command`, iTerm cold;
+# run3 same, iTerm already running.
+
+## r3run1/marker-default.txt
+pwd_logical=<ROOT>/cwd it's "q" $HOME `id` ü-日本 (x)
+pwd_physical=<ROOT>/cwd it's "q" $HOME `id` ü-日本 (x)
+argc=11
+arg[1]=[<ROOT>/marker-default.txt]
+arg[2]=[--resume]
+arg[3]=[0f3c2a8e-1b2d-4c5e-9f00-123456789abc]
+arg[4]=[arg with spaces]
+arg[5]=[it's]
+arg[6]=[$HOME]
+arg[7]=[*]
+arg[8]=[ü 日本]
+arg[9]=["dq"]
+arg[10]=[]
+arg[11]=[-p]
+SHELL=/bin/zsh
+TERM_PROGRAM=Apple_Terminal
+TERM=xterm-256color
+COLORTERM=truecolor
+LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
+XDG_CURRENT_DESKTOP=<unset> WAYLAND_DISPLAY=<unset>
+PATH=(full value omitted; contains ~/.local/bin and /usr/local/bin)
+tty=/dev/ttys016
+which_claude=~/.local/bin/claude
+which_opencode=/usr/local/bin/opencode
+which_agy=/usr/local/bin/agy
+claude_version=2.1.289 (Claude Code)
+parents:
+  50211 49991 /bin/sh
+  49991 49990 -zsh
+  49990   780 login
+    780     1 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal
+parent_args=-zsh
+
+## r3run2/marker-iTerm.txt
+pwd_logical=<ROOT>/cwd it's "q" $HOME `id` ü-日本 (x)
+pwd_physical=<ROOT>/cwd it's "q" $HOME `id` ü-日本 (x)
+argc=11
+arg[1]=[<ROOT>/marker-iTerm.txt]
+arg[2]=[--resume]
+arg[3]=[0f3c2a8e-1b2d-4c5e-9f00-123456789abc]
+arg[4]=[arg with spaces]
+arg[5]=[it's]
+arg[6]=[$HOME]
+arg[7]=[*]
+arg[8]=[ü 日本]
+arg[9]=["dq"]
+arg[10]=[]
+arg[11]=[-p]
+SHELL=/bin/zsh
+TERM_PROGRAM=iTerm.app
+TERM=xterm-256color
+COLORTERM=truecolor
+LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
+XDG_CURRENT_DESKTOP=<unset> WAYLAND_DISPLAY=<unset>
+PATH=(full value omitted; contains ~/.local/bin and /usr/local/bin)
+tty=/dev/ttys016
+which_claude=~/.local/bin/claude
+which_opencode=/usr/local/bin/opencode
+which_agy=/usr/local/bin/agy
+claude_version=2.1.289 (Claude Code)
+parents:
+  56050 55628 /bin/sh
+  55628 55619 -zsh
+  55619 55607 /usr/bin/login
+  55607 51229 ~/Library/Application Support/iTerm2/iTermServer-3.7.2
+  51229     1 /Applications/iTerm.app/Contents/MacOS/iTerm2
+parent_args=-zsh
+
+## r3run3/marker-iTerm.txt
+pwd_logical=<ROOT>/cwd it's "q" $HOME `id` ü-日本 (x)
+pwd_physical=<ROOT>/cwd it's "q" $HOME `id` ü-日本 (x)
+argc=11
+arg[1]=[<ROOT>/marker-iTerm.txt]
+arg[2]=[--resume]
+arg[3]=[0f3c2a8e-1b2d-4c5e-9f00-123456789abc]
+arg[4]=[arg with spaces]
+arg[5]=[it's]
+arg[6]=[$HOME]
+arg[7]=[*]
+arg[8]=[ü 日本]
+arg[9]=["dq"]
+arg[10]=[]
+arg[11]=[-p]
+SHELL=/bin/zsh
+TERM_PROGRAM=iTerm.app
+TERM=xterm-256color
+COLORTERM=truecolor
+LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
+XDG_CURRENT_DESKTOP=<unset> WAYLAND_DISPLAY=<unset>
+PATH=(full value omitted; contains ~/.local/bin and /usr/local/bin)
+tty=/dev/ttys016
+which_claude=~/.local/bin/claude
+which_opencode=/usr/local/bin/opencode
+which_agy=/usr/local/bin/agy
+claude_version=2.1.289 (Claude Code)
+parents:
+  59601 59050 /bin/sh
+  59050 59049 -zsh
+  59049 55607 /usr/bin/login
+  55607 51229 ~/Library/Application Support/iTerm2/iTermServer-3.7.2
+  51229     1 /Applications/iTerm.app/Contents/MacOS/iTerm2
+parent_args=-zsh
