@@ -1,0 +1,139 @@
+/* Spike S1: CSS ports of session-tiles' DJ Deck and Starship skins
+   (Sources/SessionTiles/Skins/{DJDeckSkin,StarshipSkin,LayerEffects}.swift).
+   Rule kept from LayerEffects.swift: every looping effect animates only opacity or transform, so the
+   browser can hand it to the compositor (Core Animation) instead of repainting. Glows, gradients and
+   grids are static layers. Same periods, lows and easing as the Swift originals. */
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; background: #0b0b0d; }
+body { -webkit-user-select: none; user-select: none; cursor: default; -webkit-font-smoothing: antialiased; }
+#root { height: 100%; display: flex; flex-direction: column; }
+
+.panel { position: relative; flex: 1 1 0; min-height: 0; padding: 12px 10px 10px; display: flex; flex-direction: column; overflow: hidden; }
+.hdr { flex: none; height: 24px; }
+.grid { display: grid; align-content: start; }
+.sp { flex: 1 1 auto; min-width: 2px; }
+
+/* ---------- shared looping effects (LayerEffects.swift) ---------- */
+/* blink(low, period): opacity 1 -> low over `period`, autoreverse, easeInEaseOut, forever. */
+.blink { animation-duration: var(--p); animation-timing-function: ease-in-out;
+         animation-iteration-count: infinite; animation-direction: alternate; }
+.b15 { animation-name: b15; } @keyframes b15 { from { opacity: 1 } to { opacity: .15 } }
+.b20 { animation-name: b20; } @keyframes b20 { from { opacity: 1 } to { opacity: .2 } }
+.b25 { animation-name: b25; } @keyframes b25 { from { opacity: 1 } to { opacity: .25 } }
+.b30 { animation-name: b30; } @keyframes b30 { from { opacity: 1 } to { opacity: .3 } }
+.b55 { animation-name: b55; } @keyframes b55 { from { opacity: 1 } to { opacity: .55 } }
+
+/* LEDChase: 10 segments 5x4, spacing 2, step 0.1 s, discrete; lit segment then a 0.55 / 0.3 tail, rest 0.12.
+   One keyframe track, each segment delayed by i * step. */
+.chase { display: inline-flex; gap: 2px; height: 4px; }
+/* Default: hold each value for one step, with 1 ms linear ramps between (looks discrete; linear keyframes
+   are run by the compositor). `.steps` is the literal step-end version, which WebKit runs on the main thread. */
+.chase i { width: 5px; height: 4px; background: rgb(var(--c)); opacity: .12;
+           animation: chase 1s linear infinite; }
+@keyframes chase { 0%, 9.9% { opacity: 1 } 10%, 19.9% { opacity: .55 } 20%, 29.9% { opacity: .3 } 30%, 99.9% { opacity: .12 } 100% { opacity: 1 } }
+.chase.steps i { animation: chase-steps 1s step-end infinite; }
+@keyframes chase-steps { 0% { opacity: 1 } 10% { opacity: .55 } 20% { opacity: .3 } 30%, 100% { opacity: .12 } }
+
+/* LevelMeter: 4 bars 2 wide, 1.5 apart, 9 high, scaleY 0.25 <-> 1, periods .23/.31/.19/.27, autoreverse. */
+.lm { display: inline-flex; align-items: flex-end; gap: 1.5px; height: 9px; }
+.lm i { width: 2px; height: 9px; border-radius: .5px; background: rgb(255 255 255 / .9);
+        transform-origin: 50% 100%; transform: scaleY(var(--rest));
+        animation: lvl var(--p) ease-in-out infinite alternate; }
+@keyframes lvl { from { transform: scaleY(.25) } to { transform: scaleY(1) } }
+
+.still *, .still *::before, .still *::after { animation: none !important; }
+
+/* ---------- DJ Deck ---------- */
+.dj { gap: 8px; color: #fff; font-family: ui-rounded, system-ui, sans-serif;
+      background:
+        repeating-linear-gradient(to bottom, rgb(255 255 255 / .025) 0 .5px, transparent .5px 2px),
+        linear-gradient(#1c1c21, #0b0b0d); }
+.dj .hdr { display: flex; align-items: center; gap: 10px; }
+.dj .title { font-weight: 900; font-size: 11px; letter-spacing: 2.5px; color: rgb(255 255 255 / .85); }
+.dj .ctr { display: flex; align-items: center; gap: 4px; font: 700 9.5px ui-monospace, monospace; color: rgb(255 255 255 / .6); }
+.dj .ctr .led { width: 6px; height: 6px; border-radius: 3px; background: rgb(var(--c) / .2); }
+.dj .ctr.on .led { background: rgb(var(--c)); box-shadow: 0 0 3px rgb(var(--c)); }
+.dj .grid { grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
+
+.pad { position: relative; min-height: 84px; padding: 7px; display: flex; flex-direction: column; gap: 3px;
+       color: #fff; transition: transform .12s ease-out; }
+.pad:active { transform: scale(.95); }
+.pad > .l { position: absolute; inset: 0; border-radius: 7px; pointer-events: none; }
+.pad > .glow { background: #232328; box-shadow: 0 0 12px rgb(var(--c) / calc(.55 * var(--lv))); transition: box-shadow .15s ease-out; }
+.pad:hover > .glow { box-shadow: 0 0 20px rgb(var(--c) / calc(.55 * min(1, var(--lv) + .15))); }
+.pad > .back { background: rgb(var(--c) / calc(.85 * var(--lv))); }
+.pad > .hot { background: radial-gradient(circle 90px at 50% 50%, rgb(255 255 255 / calc(.28 * var(--lv))), transparent); }
+.pad > .rim { padding: 1px; background: linear-gradient(rgb(255 255 255 / .35), rgb(255 255 255 / .05));
+              -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+              -webkit-mask-composite: xor; mask-composite: exclude; }
+.pad > .t { position: relative; }
+.pad .name { font-weight: 700; font-size: 11.5px; line-height: 1.2; text-shadow: 0 1px 1px rgb(0 0 0 / .45);
+             display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.pad .fill { flex: 1 1 auto; min-height: 2px; }
+.pad .why { align-self: flex-start; font-weight: 800; font-size: 8.5px; letter-spacing: .5px; padding: 1px 4px;
+            border-radius: 99px; background: rgb(0 0 0 / .35); white-space: nowrap; }
+.pad .foot { display: flex; align-items: flex-end; gap: 4px; }
+.pad .proj { font-weight: 600; font-size: 8.5px; letter-spacing: .4px; opacity: .85; white-space: nowrap;
+             overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pad .tag { font-weight: 800; font-size: 8px; color: rgb(var(--tc)); padding: 1px 3.5px; border-radius: 99px;
+            background: rgb(0 0 0 / .55); text-shadow: 0 0 2px rgb(var(--tc) / .6); }
+.pad .clock { font: 700 9.5px ui-monospace, monospace; }
+
+/* ---------- Starship ---------- */
+.ss { gap: 7px; color: #bfefff; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      --cy: 57 197 255;
+      background:
+        repeating-linear-gradient(to bottom, rgb(0 0 0 / .18) 0 1px, transparent 1px 3px),
+        repeating-linear-gradient(to right, rgb(var(--cy) / .05) 0 .5px, transparent .5px 24px),
+        repeating-linear-gradient(to bottom, rgb(var(--cy) / .05) 0 .5px, transparent .5px 24px),
+        linear-gradient(to bottom right, #0f1a24, #060b10); }
+.ss::before, .ss::after { content: ""; position: absolute; bottom: 4px; width: 14px; height: 14px;
+                          border-bottom: 1.5px solid rgb(var(--cy) / .45); pointer-events: none; }
+.ss::before { left: 4px; border-left: 1.5px solid rgb(var(--cy) / .45); }
+.ss::after { right: 4px; border-right: 1.5px solid rgb(var(--cy) / .45); }
+.ss .hdr { display: flex; flex-direction: column; gap: 3px; }
+.ss .hrow { display: flex; gap: 6px; font-weight: 700; font-size: 9.5px; white-space: nowrap; overflow: hidden; height: 16px; align-items: center; }
+.ss .hrow .a { color: rgb(var(--cy)); }
+.ss .hrow .b { color: rgb(var(--cy) / .5); }
+.ss .hrow .alert { color: #ff3b30; }
+.ss .hrow .ok { color: #34e07a; }
+.ss .ruler { height: 5px;
+  background:
+    linear-gradient(rgb(var(--cy) / .4), rgb(var(--cy) / .4)) left bottom / 100% 1px no-repeat,
+    repeating-linear-gradient(to right, rgb(var(--cy) / .4) 0 1px, transparent 1px 30px) left bottom 1px / 100% 4px no-repeat,
+    repeating-linear-gradient(to right, rgb(var(--cy) / .4) 0 1px, transparent 1px 6px) left bottom 1px / 100% 2px no-repeat; }
+.ss .grid { grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 7px; }
+
+.st { position: relative; min-height: 62px; padding: 7px 9px; display: flex; flex-direction: column; gap: 4px;
+      --cut: polygon(9px 0, 100% 0, 100% calc(100% - 9px), calc(100% - 9px) 100%, 0 100%, 0 9px);
+      --cut-in: polygon(9.4px 1px, calc(100% - 1px) 1px, calc(100% - 1px) calc(100% - 9.4px), calc(100% - 9.4px) calc(100% - 1px), 1px calc(100% - 1px), 1px 9.4px);
+      transition: transform .12s ease-out; }
+.st:active { transform: scale(.97); }
+.st > .l { position: absolute; inset: 0; pointer-events: none; }
+/* Glow sits on the static base only, never on a blinking layer (a filter over an animating child repaints every frame). */
+.st > .glow { filter: drop-shadow(0 0 4px rgb(var(--c) / .3)); }
+.st:hover > .glow { filter: drop-shadow(0 0 8px rgb(var(--c) / .6)); }
+.st > .glow > .base { position: absolute; inset: 0; background: #0a121a; clip-path: var(--cut); }
+.st > .edge { background: rgb(var(--c) / .75); clip-path: var(--cut); }
+.st:hover > .edge { background: rgb(var(--c)); }
+.st > .inner { clip-path: var(--cut-in);
+               background: linear-gradient(rgb(255 255 255 / .06), transparent 50%), linear-gradient(rgb(var(--c) / .12), rgb(var(--c) / .12)), #0a121a; }
+.st:hover > .inner { background: linear-gradient(rgb(255 255 255 / .06), transparent 50%), linear-gradient(rgb(var(--c) / .22), rgb(var(--c) / .22)), #0a121a; }
+.st > .t { position: relative; display: flex; gap: 4px; align-items: center; }
+.st .r1 { gap: 6px; align-items: flex-start; }
+.st .led { flex: none; width: 7px; height: 7px; margin-top: 3px; border-radius: 3.5px; background: rgb(var(--c));
+           box-shadow: 0 0 4px rgb(var(--c)); }
+.st .name { font-weight: 700; font-size: 10.5px; line-height: 1.25; color: #e6f8ff; text-transform: uppercase;
+            display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.st .r2 { font-weight: 500; font-size: 9px; }
+.st .sector { color: rgb(var(--cy) / .7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.st .tplus { color: rgb(var(--c)); white-space: nowrap; }
+.st .status { font-weight: 800; font-size: 9px; color: rgb(var(--c)); white-space: nowrap; }
+.st .status.dim { opacity: .85; }
+.st .eng { display: inline-flex; gap: 6px; align-items: center; }
+.st .tag { font-weight: 700; font-size: 8.5px; color: rgb(var(--tc)); padding: .5px 3px;
+           background: rgb(var(--tc) / .12); box-shadow: inset 0 0 0 1px rgb(var(--tc) / .7); }
+
+/* blank mode: an empty dark page, to measure what WKWebView costs with nothing to draw. */
+.blank { background: #0b0b0d; }

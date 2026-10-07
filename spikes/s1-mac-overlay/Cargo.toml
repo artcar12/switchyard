@@ -1,0 +1,25 @@
+# Spike S1 (SY-2): Tauri 2 panel as a non-activating NSPanel + CSS skins in WKWebView.
+# Throwaway. Standalone crate (own [workspace]) so it never joins a future repo workspace.
+[package]
+name = "s1-overlay"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "=2.7.1", features = [] }
+
+[dependencies]
+# custom-protocol: serve ui/ from the binary (what `tauri build` turns on), so plain `cargo build` works
+# without tauri-cli or a dev server. macos-private-api: required by tauri-nspanel.
+tauri = { version = "=2.12.1", features = ["macos-private-api", "custom-protocol"] }
+tauri-nspanel = "=2.1.0"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+block2 = "0.6"
+
+[profile.release]
+strip = false
