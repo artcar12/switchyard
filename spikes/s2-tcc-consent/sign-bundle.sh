@@ -10,10 +10,10 @@
 # rcodesign's unscoped --code-signature-flags / --entitlements-xml-file reach only the main executable, not
 # the nested Mach-O, so every sidecar setting is scoped to its bundle-relative path.
 #
-# The sidecar gets its own identifier, com.artcar12.switchyard.s2spike.claude-open, so its TCC record can
-# never be the one belonging to Session Tiles' installed claude-open (com.arthurcarroll.SessionTiles.claude-open,
-# the identifier in claude-open's embedded __info_plist, which codesign would otherwise pick). The embedded
-# plist still says CFBundleName "claude-open", so a fallback prompt may still read "claude-open".
+# The sidecar's signing identifier, com.artcar12.switchyard.s2spike.claude-open, matches the CFBundleIdentifier
+# that build-claude-open.sh patches into its embedded __info_plist (CFBundleName "Switchyard S2 Open"). Neither
+# is Session Tiles' com.arthurcarroll.SessionTiles.claude-open (the installed SessionTiles.app's claude-open),
+# so whichever of the two TCC keys a non-bundled client by, the spike can't land on Session Tiles' record.
 #
 # DR = rcodesign's default, the form codesign uses for a single self-signed cert:
 #   identifier "<id>" and certificate root = H"<sha1 of the cert>"   -> same cert => same DR.

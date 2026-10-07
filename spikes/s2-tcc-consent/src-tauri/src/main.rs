@@ -265,10 +265,12 @@ async fn run_ops(app: &AppHandle, tokens: Vec<String>, log: Option<String>, step
             }
         }
         let line = json!({"t": now_ms() as u64, "build": BUILD_TAG, "step": step, "op": op, "result": body});
-        println!("{line}");
+        // One write of the whole line (O_APPEND) so lines appended by the run script can't interleave with it.
+        let text = format!("{line}\n");
+        print!("{text}");
         if let Some(path) = &log {
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-                let _ = writeln!(f, "{line}");
+                let _ = f.write_all(text.as_bytes());
             }
         }
         results.push(line);

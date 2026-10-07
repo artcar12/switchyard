@@ -5,7 +5,7 @@
 ### Setup
 
 - macOS 26.7.1 (25G241), x86_64. Rust 1.98.0 (Homebrew). tauri-cli 2.12.1 (npm), tauri 2.12.1, tauri-build 2.7.1, tauri-plugin-shell 2.4.0. Swift 6.3.3. OpenSSL 3.6.5. apple-codesign (`rcodesign`) 0.29.0.
-- claude-open from session-tiles tag `v0.1.0` (51ca7d3, includes c557058): `git archive v0.1.0 | tar -x`, `swift build -c release --product ClaudeOpen`; session-tiles tree untouched. Unsigned output sha256 `5d101f22…0538`.
+- claude-open from session-tiles tag `v0.1.0` (51ca7d3, includes c557058): `git archive v0.1.0 | tar -x`, `swift build -c release --product ClaudeOpen`; session-tiles tree untouched. **The exported copy's `Sources/ClaudeOpen/Info.plist` is patched first**: at the tag it carries Session Tiles' identity (`com.arthurcarroll.SessionTiles.claude-open`, `claude-open`, a Session Tiles usage string), identical to the installed SessionTiles.app's claude-open that ccsessiond uses daily, and it is linked into `__TEXT,__info_plist` and bound into the signature. Patched: `com.artcar12.switchyard.s2spike.claude-open`, "Switchyard S2 Open", a spike usage string.
 - Spike app: Tauri 2, productName **Switchyard S2**, identifier **`com.artcar12.switchyard.s2spike`** (deliberately not the real identifier, so the spike's Automation record never attaches to the real app).
 - `externalBin: ["binaries/claude-open"]`; `NSAppleEventsUsageDescription` "Switchyard S2 opens each Claude session in the Claude account that owns it."; entitlement `com.apple.security.automation.apple-events`; `hardenedRuntime: true`.
 - Sidecar spawned with `ShellExt::sidecar("claude-open")` + `.env("CLAUDE_OPEN_DISCLAIMED","1")`, except in the fallback ops.
@@ -31,17 +31,18 @@ DEC9D6F40F3D1EF309887045103EAD5E846BBE2A: no identity found
 
 Fixing that needs a trust or search-list change (off limits); which of the two codesign needs wasn't isolated.
 
-**Used instead: rcodesign with the PEM key, no keychain** (`sign-bundle.sh`): hardened runtime and the apple-events entitlement applied to the main executable and, **scoped explicitly**, to `Contents/MacOS/claude-open`. Unscoped settings alone did not reach the nested Mach-O (first signing left the sidecar at `flags=0x0(none)`, no entitlements; caught in review). The sidecar is signed as **`com.artcar12.switchyard.s2spike.claude-open`**, so it can't share a TCC record with the installed Session Tiles claude-open (`com.arthurcarroll.SessionTiles.claude-open`, ad-hoc, DR `cdhash H"499b6a81…"`, used daily by ccsessiond).
+**Used instead: rcodesign with the PEM key, no keychain** (`sign-bundle.sh`): hardened runtime and the apple-events entitlement applied to the main executable and, **scoped explicitly**, to `Contents/MacOS/claude-open`. Unscoped settings alone did not reach the nested Mach-O (first signing left the sidecar at `flags=0x0(none)`, no entitlements; caught in review). The sidecar's signing identifier matches its patched plist id, `com.artcar12.switchyard.s2spike.claude-open`; the installed Session Tiles claude-open is `com.arthurcarroll.SessionTiles.claude-open` (ad-hoc, DR `cdhash H"499b6a81…"`). They differ in bundle id, signing identifier, name and signature (measured); how TCC keys a non-bundled client isn't (see below).
 
 Verified on both builds, app and sidecar: `flags=0x10000(runtime)`, `com.apple.security.automation.apple-events`; `codesign --verify --deep --strict` valid.
 
 | | build A | build B (same source, different `S2_BUILD_TAG`) |
 |---|---|---|
 | app DR | `identifier "com.artcar12.switchyard.s2spike" and certificate root = H"dec9d6f40f3d1ef309887045103ead5e846bbe2a"` | identical |
-| app CDHash | `66b4c848…b964` | `45a51ff3…da54` |
+| app CDHash | `a09209bf…613c` | `e8427f0c…d0d3` |
 | sidecar DR | `identifier "com.artcar12.switchyard.s2spike.claude-open" and certificate root = H"dec9d6…be2a"` | identical |
+| sidecar CDHash | `e58b3343…0f5e` | **identical** |
 
-Same DR, new cdhash; B satisfied A's DR when checked explicitly (`codesign --verify -R`, earlier signing round). TCC stores the DR, so B should not re-prompt; ARTHUR-RUN confirms or refutes.
+On the current builds B satisfies A's DR explicitly, for app and sidecar (`codesign --verify -R '=<A's DR>'`). TCC stores the DR, so B should not re-prompt; ARTHUR-RUN confirms or refutes. B tests an app rebuild only: the sidecar's CDHash is unchanged.
 
 ### Measured without any Apple Event (A and B, each via `open -n -W …app --args --s2 …`)
 
@@ -64,8 +65,8 @@ Unsigned binary; embedded `__info_plist` has `CFBundleName` and the usage string
 ### What isn't proven yet
 
 - Whether an open prompts, the wording, which app it names, and whether Allow leads to delivery (ARTHUR-RUN).
-- That a fallback prompt's TCC record keys on the sidecar's signing identifier rather than the `CFBundleIdentifier` in claude-open's embedded plist (still Session Tiles'). The prompt may say "claude-open" either way.
-- The re-spawn detector proves a self-responsible child existed, not which process TCC consulted.
+- How TCC keys a non-bundled client (signing identifier, embedded `CFBundleIdentifier`, or path). Neither of the spike sidecar's identities matches Session Tiles', so it can't land on that record by id.
+- Which process TCC consulted: the re-spawn detector proves a self-responsible child existed, nothing more. The fallback client's consent state can't be probed on its behalf.
 
 ### Results of Arthur's run (ARTHUR-RUN)
 
@@ -74,7 +75,7 @@ Unsigned binary; embedded `__info_plist` has `CFBundleName` and the usage string
 | A-work: probe before open; dialog? | ARTHUR-RUN |
 | A-work dialog wording, verbatim (bold line, body, buttons) | ARTHUR-RUN |
 | App named | ARTHUR-RUN (pass = "Switchyard S2") |
-| A-work routing (claude-open JSON) / window to front | ARTHUR-RUN |
+| A-work routing (instance and pid vs probe, `launched` false) / throwaway visible (after switching away first) | ARTHUR-RUN |
 | A-personal: dialog? routing / front | ARTHUR-RUN |
 | B-work / B-personal: probe (expect 0), dialog? routing / front | ARTHUR-RUN |
 | dev-pre: responsible exe, probe; dev: dialog?, wording, app named, button | ARTHUR-RUN |
@@ -83,5 +84,5 @@ Unsigned binary; embedded `__info_plist` has `CFBundleName` and the usage string
 ### Findings so far
 
 1. **Spec §7 `setup-signing.sh` + Tauri signing conflicts with "never change security settings".** Options: (a) `tauri build` unsigned, then a post-build `rcodesign` step with a PEM key, scoping flags and entitlements to the sidecar explicitly (this spike; works, no keychain); (b) a one-time keychain search-list and/or trust change on Arthur's machine. Decision for Arthur.
-2. **Sidecar identity.** Signing claude-open with defaults would give it Session Tiles' identifier and collide with the installed Session Tiles claude-open's TCC record. Switchyard must set its own sidecar identifier. A fallback prompt would still carry session-tiles text (`CFBundleName claude-open`, usage string about Session Tiles).
+2. **Sidecar identity.** Built as-is from `v0.1.0` with codesign's default identifier, Switchyard's sidecar would carry Session Tiles' identity in every field (bundle id, name, usage string), and a fallback Allow could rewrite Session Tiles' Automation record. Switchyard needs its own sidecar plist and identifier: a build-time patch (as here) or a session-tiles change (Arthur's call).
 3. **`tauri dev` can't measure the release consent flow**: it inherits the launching terminal's responsibility.

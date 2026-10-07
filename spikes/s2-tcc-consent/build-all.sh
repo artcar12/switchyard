@@ -10,9 +10,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "$HERE"
 export PATH="$HOME/.nvm/versions/node/v24.15.0/bin:$PATH"
-TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
 
-[ -f "src-tauri/binaries/claude-open-$TRIPLE" ] || ./build-claude-open.sh
+./build-claude-open.sh >/dev/null   # always: cheap, and guarantees the patched Info.plist
 ./setup-signing.sh >/dev/null
 [ -x .tools/bin/rcodesign ] || cargo install apple-codesign --locked --root "$HERE/.tools" --bin rcodesign
 [ -d node_modules/@tauri-apps/cli ] || npm install --no-fund --no-audit
