@@ -1,0 +1,9 @@
+measuring pid 7948 and its descendants for 20 s; keep the windows visible and don't touch anything
+# S3 CPU, label=docker-xvfb-panel-deck-nodmabuf, 2026-10-07 20:25:00, window 20.0 s, root pid 7948
+# session=? GDK_BACKEND=<unset> cores=16 loadavg=2.38 3.03 3.63
+   cpu%      pid  process
+  97.50     7965  WebKitWebProces (WebKitWebProcess)
+   9.65     7948  s3-linux (s3-linux)
+   0.00     7961  WebKitNetworkPr (WebKitNetworkProcess)
+TOTAL 107.15% of one core (6.70% of the machine, 16 cores)
+saved /work/results/cpu-docker-xvfb-panel-deck-nodmabuf-20261007-202500.txt

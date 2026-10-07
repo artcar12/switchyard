@@ -1,0 +1,18 @@
+[package]
+name = "s3-linux"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Switchyard phase-0 spike S3 (throwaway): WebKitGTK rendering, CPU, tray and window behaviour on GNOME Wayland"
+license = "MIT"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2.12", features = ["tray-icon", "image-png"] }
+
+[features]
+# Production mode (assets embedded, no dev server) even for a plain `cargo build`.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

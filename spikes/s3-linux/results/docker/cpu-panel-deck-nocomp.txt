@@ -1,0 +1,9 @@
+measuring pid 8029 and its descendants for 20 s; keep the windows visible and don't touch anything
+# S3 CPU, label=docker-xvfb-panel-deck-nocomp, 2026-10-07 20:25:31, window 20.0 s, root pid 8029
+# session=? GDK_BACKEND=<unset> cores=16 loadavg=1.78 2.82 3.54
+   cpu%      pid  process
+  97.20     8046  WebKitWebProces (WebKitWebProcess)
+  10.10     8029  s3-linux (s3-linux)
+   0.00     8042  WebKitNetworkPr (WebKitNetworkProcess)
+TOTAL 107.30% of one core (6.71% of the machine, 16 cores)
+saved /work/results/cpu-docker-xvfb-panel-deck-nocomp-20261007-202531.txt

@@ -1,0 +1,1025 @@
+# JSON key paths: path, value kinds, documents containing it. Values are never saved,
+# except str='...' for short enum-like fields (status, kind, entrypoint, ...).
+
+[Claude/ant-device-registry.json]
+  (1 documents)
+  .                                                object                                   1/1
+  <key>                                            str:text                                 1/1
+
+[Claude/buddy-tokens.json]
+  (1 documents)
+  .                                                object                                   1/1
+  tokens-today                                     object                                   1/1
+  tokens-today.date                                str:text                                 1/1
+  tokens-today.tokens                              int                                      1/1
+
+[Claude/ccd-ids.json]
+  (1 documents)
+  .                                                object                                   1/1
+  salt                                             str:uuid                                 1/1
+
+[Claude/claude_desktop_config.json]
+  (1 documents)
+  .                                                object                                   1/1
+  coworkUserFilesPath                              str:abs-path                             1/1
+  preferences                                      object                                   1/1
+  preferences.bypassPermissionsGateByAccount       object                                   1/1
+  preferences.bypassPermissionsGateByAccount.<key> bool                                     1/1
+  preferences.ccdScheduledTasksEnabled             bool                                     1/1
+  preferences.chromeExtension                      object                                   1/1
+  preferences.chromeExtension.pairedDeviceId       str:uuid                                 1/1
+  preferences.chromeExtension.pairedDeviceName     str:text                                 1/1
+  preferences.chromeExtension.pairedFromDeviceIds  array                                    1/1
+  preferences.chromeExtension.pairedFromDeviceIds[] str:uuid                                 1/1
+  preferences.coworkBrowserToolsEnabled            bool                                     1/1
+  preferences.coworkHipaaRestricted                bool                                     1/1
+  preferences.coworkLegacyRootGrantsPruned         bool                                     1/1
+  preferences.coworkModelAutoFallbackByAccount     object                                   1/1
+  preferences.coworkModelAutoFallbackByAccount.<key> bool                                     1/1
+  preferences.coworkPreferredBrowser               str:text                                 1/1
+  preferences.coworkScheduledTasksEnabled          bool                                     1/1
+  preferences.coworkWebSearchEnabled               bool                                     1/1
+  preferences.dockBounceEnabled                    bool                                     1/1
+  preferences.epitaxyPrefs                         object                                   1/1
+  preferences.epitaxyPrefs.<key>                   array | bool | int | int:epoch-ms | object 1/1
+  preferences.epitaxyPrefs.<key>.<key>             object | str:text                        1/1
+  preferences.epitaxyPrefs.<key>.<key>.attempt     int                                      1/1
+  preferences.epitaxyPrefs.<key>.<key>.optedIn     bool                                     1/1
+  preferences.epitaxyPrefs.<key>.<key>.resetsAt    int:epoch-s                              1/1
+  preferences.epitaxyPrefs.<key>.state             object                                   1/1
+  preferences.epitaxyPrefs.<key>.state.colWeightsByMode object (deeper keys not read)            1/1
+  preferences.epitaxyPrefs.<key>.state.draftNonce  int                                      1/1
+  preferences.epitaxyPrefs.<key>.state.extraPanesByMode object (deeper keys not read)            1/1
+  preferences.epitaxyPrefs.<key>.state.lastPrimaryCodeSession object (deeper keys not read)            1/1
+  preferences.epitaxyPrefs.<key>.state.rowSplit    float                                    1/1
+  preferences.epitaxyPrefs.<key>.version           int                                      1/1
+  preferences.epitaxyPrefs.<key>[]                 str:abs-path | str:text                  1/1
+  preferences.epitaxyPrefs.cc-landing-worktree-enabled bool                                     1/1
+  preferences.epitaxyPrefs.ccd-sessions-filter     object                                   1/1
+  preferences.epitaxyPrefs.ccd-sessions-filter.state object                                   1/1
+  preferences.epitaxyPrefs.ccd-sessions-filter.state.selectedProjects array                                    1/1
+  preferences.epitaxyPrefs.ccd-sessions-filter.version int                                      1/1
+  preferences.epitaxyPrefs.dframe-code-sections    object                                   1/1
+  preferences.epitaxyPrefs.dframe-code-sections.<key> object                                   1/1
+  preferences.epitaxyPrefs.dframe-code-sections.<key>.migratedFrom int                                      1/1
+  preferences.epitaxyPrefs.dframe-code-sections.<key>.prefsSeeded bool                                     1/1
+  preferences.epitaxyPrefs.dframe-code-sections.<key>.sections array                                    1/1
+  preferences.epitaxyPrefs.dframe-code-sections.<key>.sections[] object (deeper keys not read)            1/1
+  preferences.epitaxyPrefs.dframe-group-scopes     object                                   1/1
+  preferences.epitaxyPrefs.dframe-local-slice      object                                   1/1
+  preferences.epitaxyPrefs.dframe-local-slice.homeProjectsPinnedOrder array                                    1/1
+  preferences.epitaxyPrefs.dframe-local-slice.pinnedOrder array                                    1/1
+  preferences.epitaxyPrefs.epitaxy-default-transcript-view-nudge object                                   1/1
+  preferences.epitaxyPrefs.epitaxy-default-transcript-view-nudge.normal str:text                                 1/1
+  preferences.epitaxyPrefs.epitaxy-files-tree-width int                                      1/1
+  preferences.epitaxyPrefs.epitaxy-serene-whistle-decided object                                   1/1
+  preferences.epitaxyPrefs.epitaxy-serene-whistle-decided.<key> object                                   1/1
+  preferences.epitaxyPrefs.epitaxy-serene-whistle-decided.<key>.base str:text                                 1/1
+  preferences.epitaxyPrefs.epitaxy-serene-whistle-decided.<key>.kept bool                                     1/1
+  preferences.epitaxyPrefs.epitaxy-split-suggestion object                                   1/1
+  preferences.epitaxyPrefs.epitaxy-split-suggestion.state object                                   1/1
+  preferences.epitaxyPrefs.epitaxy-split-suggestion.state.accepted bool                                     1/1
+  preferences.epitaxyPrefs.epitaxy-split-suggestion.state.dismissCount int                                      1/1
+  preferences.epitaxyPrefs.epitaxy-split-suggestion.state.lastDismissedAt int                                      1/1
+  preferences.epitaxyPrefs.epitaxy-split-suggestion.state.shownCount int                                      1/1
+  preferences.epitaxyPrefs.epitaxy-split-suggestion.version int                                      1/1
+  preferences.epitaxyPrefs.epitaxy-transcript-links-chooser-seen bool                                     1/1
+  preferences.epitaxyPrefs.epitaxy-transcript-links-in-preview bool                                     1/1
+  preferences.epitaxyPrefs.fastMode                bool                                     1/1
+  preferences.epitaxyPrefs.preferredPreviewServers object                                   1/1
+  preferences.epitaxyPrefs.preferredPreviewServers.<key> str:text                                 1/1
+  preferences.epitaxyPrefs.simulator-last-attached-device object                                   1/1
+  preferences.epitaxyPrefs.simulator-last-attached-device.ios object                                   1/1
+  preferences.epitaxyPrefs.simulator-last-attached-device.ios.name str:text                                 1/1
+  preferences.epitaxyPrefs.simulator-last-attached-device.ios.osVersion str:text                                 1/1
+  preferences.epitaxyPrefs.simulator-last-attached-device.ios.udid str:uuid                                 1/1
+  preferences.epitaxyPrefs.simulator-stream-settings object                                   1/1
+  preferences.epitaxyPrefs.simulator-stream-settings.encoding str:text                                 1/1
+  preferences.epitaxyPrefs.simulator-stream-settings.fps int                                      1/1
+  preferences.epitaxyPrefs.simulator-stream-settings.scale int                                      1/1
+  preferences.epitaxyPrefs.simulator-stream-settings.showFps bool                                     1/1
+  preferences.epitaxyPrefs.starred-cowork-spaces   array                                    1/1
+  preferences.epitaxyPrefs.starred-local-code-sessions array                                    1/1
+  preferences.epitaxyPrefs.starred-local-code-sessions[] str:local_<uuid>                         1/1
+  preferences.epitaxyPrefs.starred-local-routines  array                                    1/1
+  preferences.epitaxyPrefs.starred-session-groups  array                                    1/1
+  preferences.launchChromeImportPrompt             str:text                                 1/1
+  preferences.launchPreviewAllowedOrigins          array                                    1/1
+  preferences.launchPreviewAllowedOrigins[]        str:url                                  1/1
+  preferences.launchPreviewPersistedWorkspaces     array                                    1/1
+  preferences.launchPreviewPrivateNetworkReadOrigins array                                    1/1
+  preferences.launchPreviewPrivateNetworkReadOrigins[] str:url                                  1/1
+  preferences.launchPreviewPrivateNetworkReadPins  object                                   1/1
+  preferences.launchPreviewPrivateNetworkReadPins.<key> array                                    1/1
+  preferences.launchPreviewPrivateNetworkReadPins.<key>[] str:text                                 1/1
+  preferences.launchPreviewSessionScopedSessions   array                                    1/1
+  preferences.orgWorkAcrossAppsDisabled            bool                                     1/1
+  preferences.remoteToolsDeviceName                str:text                                 1/1
+  preferences.sidebarMode                          str:text                                 1/1
+  preferences.simulatorDeviceConsent               object                                   1/1
+  preferences.simulatorDeviceConsent.<key>         object                                   1/1
+  preferences.simulatorDeviceConsent.<key>.grantedAt int:epoch-ms                             1/1
+  preferences.simulatorDeviceConsent.<key>.label   str:text                                 1/1
+  preferences.storeReadCacheLatched                bool                                     1/1
+
+[Claude/config.json]
+  (1 documents)
+  .                                                object                                   1/1
+  <key>                                            bool | str:iso-date(9999-99-99A99:99:99.999A) | str:text 1/1
+  bootFrameLayout                                  object                                   1/1
+  bootFrameLayout.collapsed                        bool                                     1/1
+  bootFrameLayout.narrowViewportMaxWidth           int                                      1/1
+  bootFrameLayout.sidebarWidth                     int                                      1/1
+  bootSidebarPlaceholder                           array                                    1/1
+  bootSidebarPlaceholder[]                         object                                   1/1
+  bootSidebarPlaceholder[].height                  int                                      1/1
+  bootSidebarPlaceholder[].left                    float | int                              1/1
+  bootSidebarPlaceholder[].radius                  int                                      1/1
+  bootSidebarPlaceholder[].top                     float | int                              1/1
+  bootSidebarPlaceholder[].width                   float | int                              1/1
+  first_launch_at                                  int:epoch-ms                             1/1
+  hasTrackedInitialActivation                      bool                                     1/1
+  hostGitConfinedInstall                           object                                   1/1
+  hostGitConfinedInstall.foldersReadAt             str:iso-date(9999-99-99A99:99:99.999A)   1/1
+  hostGitConfinedInstall.lastOffReadAt             str:iso-date(9999-99-99A99:99:99.999A)   1/1
+  hostGitConfinedInstall.reasons                   array                                    1/1
+  lastKnownAccountUuid                             str:uuid                                 1/1
+  lastSeenRequireCoworkFullVmSandbox               null                                     1/1
+  locale                                           str:text                                 1/1
+  oauth:tokenCache                                 str:text                                 1/1
+  oauth:tokenCacheV2                               str:text                                 1/1
+  planUsageLastTrayOpenAt                          int:epoch-ms                             1/1
+  <token>                                          bool                                     1/1
+  updaterBannerStagedAt                            object                                   1/1
+  updaterBannerStagedAt.stagedAt                   int:epoch-ms                             1/1
+  updaterBannerStagedAt.version                    str:text                                 1/1
+  updaterLastSeenVersion                           str:text                                 1/1
+  updaterRunningInstance                           object                                   1/1
+  updaterRunningInstance.appVersion                str:text                                 1/1
+  updaterRunningInstance.bootEpochMs               int:epoch-ms                             1/1
+  updaterRunningInstance.launchedEpochMs           int:epoch-ms                             1/1
+  updaterRunningInstance.pid                       int                                      1/1
+  updaterStagedPayloadKind                         object                                   1/1
+  updaterStagedPayloadKind.arch                    str:text                                 1/1
+  updaterStagedPayloadKind.kind                    null                                     1/1
+  updaterStagedPayloadKind.version                 str:text                                 1/1
+  userThemeMode                                    str:text                                 1/1
+  version_first_launch                             object                                   1/1
+  version_first_launch.at                          int:epoch-ms                             1/1
+  version_first_launch.version                     str:text                                 1/1
+  windowControlsZoomFactor                         float                                    1/1
+  windowSizeWasSignedIn                            bool                                     1/1
+
+[Claude/cowork-enabled-cli-ops.json]
+  (1 documents)
+  .                                                object                                   1/1
+  ownerAccountId                                   str:uuid                                 1/1
+
+[Claude/extensions-blocklist.json]
+  (1 documents)
+                                                   array                                    1/1
+  []                                               object                                   1/1
+  [].entries                                       array                                    1/1
+  [].entries[]                                     object                                   1/1
+  [].entries[].certificateFingerprint              null                                     1/1
+  [].entries[].hash                                null                                     1/1
+  [].entries[].id                                  str:text                                 1/1
+  [].entries[].is_internal_dxt                     bool                                     1/1
+  [].entries[].reason                              str:empty                                1/1
+  [].lastUpdated                                   str:iso-date(9999-99-99A99:99:99.999A)   1/1
+  [].url                                           str:url                                  1/1
+
+[Claude/git-worktrees.json]
+  (1 documents)
+  .                                                object                                   1/1
+  originPins                                       object                                   1/1
+  originPins.<key>                                 object                                   1/1
+  originPins.<key>.folder                          str:abs-path                             1/1
+  originPins.<key>.from                            str:text                                 1/1
+  originPins.<key>.host                            str:text                                 1/1
+  originPins.<key>.ident                           str:text                                 1/1
+  originPins.<key>.mintedAt                        int:epoch-ms                             1/1
+  originPins.<key>.none                            bool                                     1/1
+  originPins.<key>.repo                            str:text                                 1/1
+  originUrls                                       object                                   1/1
+  originUrls.<key>                                 object                                   1/1
+  originUrls.<key>.commonDir                       str:abs-path                             1/1
+  originUrls.<key>.digest                          str:text                                 1/1
+  originUrls.<key>.recordedAt                      int:epoch-ms                             1/1
+  originUrls.<key>.url                             str:empty | str:text | str:url           1/1
+  schemaVersion                                    int                                      1/1
+  untrackedDirGc                                   object                                   1/1
+  untrackedDirGc.cwds                              object                                   1/1
+  untrackedDirGc.cwds.<key>                        int:epoch-ms                             1/1
+  untrackedDirGc.roots                             object                                   1/1
+  untrackedDirGc.roots.<key>                       int:epoch-ms                             1/1
+  untrackedDirGc.sightings                         object                                   1/1
+  untrackedDirGc.sightings.<key>                   int:epoch-ms                             1/1
+  worktrees                                        object                                   1/1
+  worktrees.<key>                                  object                                   1/1
+  worktrees.<key>.anchors                          array                                    1/1
+  worktrees.<key>.anchors[]                        object                                   1/1
+  worktrees.<key>.anchors[].commonDir              str:abs-path                             1/1
+  worktrees.<key>.anchors[].gitDir                 str:abs-path                             1/1
+  worktrees.<key>.anchors[].gitRoot                str:abs-path                             1/1
+  worktrees.<key>.anchors[].trustedAt              int:epoch-ms                             1/1
+  worktrees.<key>.autoTrusted                      bool                                     1/1
+  worktrees.<key>.baseRepo                         str:abs-path                             1/1
+  worktrees.<key>.branch                           str:text                                 1/1
+  worktrees.<key>.createdAt                        int:epoch-ms                             1/1
+  worktrees.<key>.leasedBy                         str:local_<uuid>                         1/1
+  worktrees.<key>.name                             str:text                                 1/1
+  worktrees.<key>.originRemote                     object                                   1/1
+  worktrees.<key>.originRemote.host                str:text                                 1/1
+  worktrees.<key>.originRemote.ident               str:text                                 1/1
+  worktrees.<key>.originRemote.repo                str:text                                 1/1
+  worktrees.<key>.originTopLevel                   str:abs-path                             1/1
+  worktrees.<key>.path                             str:abs-path                             1/1
+  worktrees.<key>.sourceBranch                     str:text                                 1/1
+
+[Claude/plan-usage-history.json]
+  (1 documents)
+  .                                                object                                   1/1
+  samples                                          array                                    1/1
+  samples[]                                        object                                   1/1
+  samples[].org                                    str:uuid                                 1/1
+  samples[].t                                      int:epoch-ms                             1/1
+  samples[].u                                      object                                   1/1
+  samples[].u.fh                                   int                                      1/1
+  samples[].u.sd                                   int                                      1/1
+  version                                          int                                      1/1
+
+[Claude/vm-support-probe.json]
+  (1 documents)
+  .                                                object                                   1/1
+  hardwareKey                                      str:text                                 1/1
+  key                                              str:text                                 1/1
+  virtSupport                                      str:text                                 1/1
+
+[Claude/window-state.json]
+  (1 documents)
+  .                                                object                                   1/1
+  displayBounds                                    object                                   1/1
+  displayBounds.height                             int                                      1/1
+  displayBounds.width                              int                                      1/1
+  displayBounds.x                                  int                                      1/1
+  displayBounds.y                                  int                                      1/1
+  height                                           int                                      1/1
+  isFullScreen                                     bool                                     1/1
+  isMaximized                                      bool                                     1/1
+  width                                            int                                      1/1
+  x                                                int                                      1/1
+  y                                                int                                      1/1
+
+[Claude-personal/ant-device-registry.json]
+  (1 documents)
+  .                                                object                                   1/1
+  <key>                                            str:text                                 1/1
+
+[Claude-personal/buddy-tokens.json]
+  (1 documents)
+  .                                                object                                   1/1
+  tokens-today                                     object                                   1/1
+  tokens-today.date                                str:text                                 1/1
+  tokens-today.tokens                              int                                      1/1
+
+[Claude-personal/ccd-ids.json]
+  (1 documents)
+  .                                                object                                   1/1
+  salt                                             str:uuid                                 1/1
+
+[Claude-personal/chrome-import-sites.json]
+  (1 documents)
+                                                   array                                    1/1
+  []                                               object                                   1/1
+  [].importedAt                                    str:iso-date(9999-99-99A99:99:99.999A)   1/1
+  [].jar                                           str:text                                 1/1
+  [].root                                          str:text                                 1/1
+  [].seeded                                        array                                    1/1
+  [].seeded[]                                      object                                   1/1
+  [].seeded[].origin                               str:url                                  1/1
+  [].seeded[].seededAt                             str:iso-date(9999-99-99A99:99:99.999A)   1/1
+
+[Claude-personal/claude_desktop_config.json]
+  (1 documents)
+  .                                                object                                   1/1
+  coworkUserFilesPath                              str:abs-path                             1/1
+  preferences                                      object                                   1/1
+  preferences.bypassPermissionsGateByAccount       object                                   1/1
+  preferences.bypassPermissionsGateByAccount.<key> bool                                     1/1
+  preferences.ccdScheduledTasksEnabled             bool                                     1/1
+  preferences.chicagoEnabled                       bool                                     1/1
+  preferences.coworkBrowserToolsEnabled            bool                                     1/1
+  preferences.coworkHipaaRestricted                bool                                     1/1
+  preferences.coworkLegacyRootGrantsPruned         bool                                     1/1
+  preferences.coworkModelAutoFallbackByAccount     object                                   1/1
+  preferences.coworkModelAutoFallbackByAccount.<key> bool                                     1/1
+  preferences.coworkPreferredBrowser               str:text                                 1/1
+  preferences.coworkScheduledTasksEnabled          bool                                     1/1
+  preferences.coworkWebSearchEnabled               bool                                     1/1
+  preferences.epitaxyPrefs                         object                                   1/1
+  preferences.epitaxyPrefs.<key>                   bool | int | int:epoch-ms | object       1/1
+  preferences.epitaxyPrefs.<key>.<key>             str:text                                 1/1
+  preferences.epitaxyPrefs.<key>.state             object                                   1/1
+  preferences.epitaxyPrefs.<key>.state.colWeightsByMode object (deeper keys not read)            1/1
+  preferences.epitaxyPrefs.<key>.state.draftNonce  int                                      1/1
+  preferences.epitaxyPrefs.<key>.state.extraPanesByMode object (deeper keys not read)            1/1
+  preferences.epitaxyPrefs.<key>.state.lastPrimaryCodeSession object (deeper keys not read)            1/1
+  preferences.epitaxyPrefs.<key>.state.rowSplit    float                                    1/1
+  preferences.epitaxyPrefs.<key>.version           int                                      1/1
+  preferences.epitaxyPrefs.ccd-sessions-filter     object                                   1/1
+  preferences.epitaxyPrefs.ccd-sessions-filter.state object                                   1/1
+  preferences.epitaxyPrefs.ccd-sessions-filter.state.selectedProjects array                                    1/1
+  preferences.epitaxyPrefs.ccd-sessions-filter.version int                                      1/1
+  preferences.epitaxyPrefs.dframe-code-sections    object                                   1/1
+  preferences.epitaxyPrefs.dframe-code-sections.<key> object                                   1/1
+  preferences.epitaxyPrefs.dframe-code-sections.<key>.migratedFrom int                                      1/1
+  preferences.epitaxyPrefs.dframe-code-sections.<key>.prefsSeeded bool                                     1/1
+  preferences.epitaxyPrefs.dframe-code-sections.<key>.sections array                                    1/1
+  preferences.epitaxyPrefs.dframe-code-sections.<key>.sections[] object (deeper keys not read)            1/1
+  preferences.epitaxyPrefs.dframe-group-scopes     object                                   1/1
+  preferences.epitaxyPrefs.dframe-local-slice      object                                   1/1
+  preferences.epitaxyPrefs.dframe-local-slice.homeProjectsPinnedOrder array                                    1/1
+  preferences.epitaxyPrefs.dframe-local-slice.pinnedOrder array                                    1/1
+  preferences.epitaxyPrefs.epitaxy-serene-whistle-decided object                                   1/1
+  preferences.epitaxyPrefs.epitaxy-serene-whistle-decided.<key> object                                   1/1
+  preferences.epitaxyPrefs.epitaxy-serene-whistle-decided.<key>.base str:text                                 1/1
+  preferences.epitaxyPrefs.epitaxy-split-suggestion object                                   1/1
+  preferences.epitaxyPrefs.epitaxy-split-suggestion.state object                                   1/1
+  preferences.epitaxyPrefs.epitaxy-split-suggestion.state.accepted bool                                     1/1
+  preferences.epitaxyPrefs.epitaxy-split-suggestion.state.dismissCount int                                      1/1
+  preferences.epitaxyPrefs.epitaxy-split-suggestion.state.lastDismissedAt int:epoch-ms                             1/1
+  preferences.epitaxyPrefs.epitaxy-split-suggestion.state.shownCount int                                      1/1
+  preferences.epitaxyPrefs.epitaxy-split-suggestion.version int                                      1/1
+  preferences.epitaxyPrefs.starred-cowork-spaces   array                                    1/1
+  preferences.epitaxyPrefs.starred-local-code-sessions array                                    1/1
+  preferences.epitaxyPrefs.starred-local-code-sessions[] str:local_<uuid>                         1/1
+  preferences.epitaxyPrefs.starred-local-routines  array                                    1/1
+  preferences.epitaxyPrefs.starred-session-groups  array                                    1/1
+  preferences.launchChromeImportPrompt             str:text                                 1/1
+  preferences.launchPreviewPersistedWorkspaces     array                                    1/1
+  preferences.launchPreviewPersistedWorkspaces[]   str:text                                 1/1
+  preferences.launchPreviewSessionScopedSessions   array                                    1/1
+  preferences.launchPreviewStorage                 str:text                                 1/1
+  preferences.orgWorkAcrossAppsDisabled            bool                                     1/1
+  preferences.remoteToolsDeviceName                str:text                                 1/1
+  preferences.sidebarMode                          str:text                                 1/1
+  preferences.storeReadCacheLatched                bool                                     1/1
+
+[Claude-personal/config.json]
+  (1 documents)
+  .                                                object                                   1/1
+  <key>                                            bool | str:iso-date(9999-99-99A99:99:99.999A) | str:text 1/1
+  bootFrameLayout                                  object                                   1/1
+  bootFrameLayout.collapsed                        bool                                     1/1
+  bootFrameLayout.narrowViewportMaxWidth           int                                      1/1
+  bootFrameLayout.sidebarWidth                     int                                      1/1
+  bootSidebarPlaceholder                           array                                    1/1
+  bootSidebarPlaceholder[]                         object                                   1/1
+  bootSidebarPlaceholder[].height                  int                                      1/1
+  bootSidebarPlaceholder[].left                    float | int                              1/1
+  bootSidebarPlaceholder[].radius                  int                                      1/1
+  bootSidebarPlaceholder[].top                     float | int                              1/1
+  bootSidebarPlaceholder[].width                   float | int                              1/1
+  first_launch_at                                  int:epoch-ms                             1/1
+  hasTrackedInitialActivation                      bool                                     1/1
+  hostGitConfinedInstall                           object                                   1/1
+  hostGitConfinedInstall.confinedSince             str:iso-date(9999-99-99A99:99:99.999A)   1/1
+  hostGitConfinedInstall.reasons                   array                                    1/1
+  hostGitConfinedInstall.reasons[]                 str:text                                 1/1
+  lastKnownAccountUuid                             str:uuid                                 1/1
+  lastQuitCleanup                                  object                                   1/1
+  lastQuitCleanup.cleanup_ms                       int                                      1/1
+  lastQuitCleanup.completed                        bool                                     1/1
+  lastQuitCleanup.for_update                       bool                                     1/1
+  lastQuitCleanup.handler_count                    int                                      1/1
+  lastQuitCleanup.pending_handlers                 array                                    1/1
+  lastQuitCleanup.quit_app_version                 str:text                                 1/1
+  lastQuitCleanup.quit_epoch_ms                    int:epoch-ms                             1/1
+  lastQuitCleanup.slowest_handler                  str:text                                 1/1
+  lastQuitCleanup.slowest_ms                       int                                      1/1
+  lastQuitCleanup.timed_out                        bool                                     1/1
+  lastQuitCleanup.watchdog_fired                   bool                                     1/1
+  lastSeenRequireCoworkFullVmSandbox               null                                     1/1
+  locale                                           str:text                                 1/1
+  oauth:tokenCache                                 str:text                                 1/1
+  oauth:tokenCacheV2                               str:text                                 1/1
+  planUsageLastTrayOpenAt                          int:epoch-ms                             1/1
+  <token>                                          bool                                     1/1
+  updaterBannerStagedAt                            object                                   1/1
+  updaterBannerStagedAt.stagedAt                   int:epoch-ms                             1/1
+  updaterBannerStagedAt.version                    str:text                                 1/1
+  updaterLastSeenVersion                           str:text                                 1/1
+  updaterStagedPayloadKind                         object                                   1/1
+  updaterStagedPayloadKind.arch                    str:text                                 1/1
+  updaterStagedPayloadKind.kind                    null                                     1/1
+  updaterStagedPayloadKind.version                 str:text                                 1/1
+  userThemeMode                                    str:text                                 1/1
+  version_first_launch                             object                                   1/1
+  version_first_launch.at                          int:epoch-ms                             1/1
+  version_first_launch.version                     str:text                                 1/1
+  windowControlsZoomFactor                         float                                    1/1
+  windowSizeWasSignedIn                            bool                                     1/1
+
+[Claude-personal/cowork-enabled-cli-ops.json]
+  (1 documents)
+  .                                                object                                   1/1
+  ownerAccountId                                   str:uuid                                 1/1
+
+[Claude-personal/extensions-blocklist.json]
+  (1 documents)
+                                                   array                                    1/1
+  []                                               object                                   1/1
+  [].entries                                       array                                    1/1
+  [].entries[]                                     object                                   1/1
+  [].entries[].certificateFingerprint              null                                     1/1
+  [].entries[].hash                                null                                     1/1
+  [].entries[].id                                  str:text                                 1/1
+  [].entries[].is_internal_dxt                     bool                                     1/1
+  [].entries[].reason                              str:empty                                1/1
+  [].lastUpdated                                   str:iso-date(9999-99-99A99:99:99.999A)   1/1
+  [].url                                           str:url                                  1/1
+
+[Claude-personal/git-worktrees.json]
+  (1 documents)
+  .                                                object                                   1/1
+  originPins                                       object                                   1/1
+  originPins.<key>                                 object                                   1/1
+  originPins.<key>.folder                          str:abs-path                             1/1
+  originPins.<key>.from                            str:text                                 1/1
+  originPins.<key>.host                            str:text                                 1/1
+  originPins.<key>.ident                           str:text                                 1/1
+  originPins.<key>.mintedAt                        int:epoch-ms                             1/1
+  originPins.<key>.repo                            str:text                                 1/1
+  originUrls                                       object                                   1/1
+  originUrls.<key>                                 object                                   1/1
+  originUrls.<key>.commonDir                       str:abs-path                             1/1
+  originUrls.<key>.digest                          str:text                                 1/1
+  originUrls.<key>.recordedAt                      int:epoch-ms                             1/1
+  originUrls.<key>.url                             str:text | str:url                       1/1
+  pendingTombstones                                array                                    1/1
+  schemaVersion                                    int                                      1/1
+  untrackedDirGc                                   object                                   1/1
+  untrackedDirGc.cwds                              object                                   1/1
+  untrackedDirGc.cwds.<key>                        int:epoch-ms                             1/1
+  untrackedDirGc.roots                             object                                   1/1
+  untrackedDirGc.roots.<key>                       int:epoch-ms                             1/1
+  untrackedDirGc.sightings                         object                                   1/1
+  untrackedDirGc.sightings.<key>                   int:epoch-ms                             1/1
+  worktrees                                        object                                   1/1
+  worktrees.<key>                                  object                                   1/1
+  worktrees.<key>.anchors                          array                                    1/1
+  worktrees.<key>.anchors[]                        object                                   1/1
+  worktrees.<key>.anchors[].commonDir              str:abs-path                             1/1
+  worktrees.<key>.anchors[].gitDir                 str:abs-path                             1/1
+  worktrees.<key>.anchors[].gitRoot                str:abs-path                             1/1
+  worktrees.<key>.anchors[].trustedAt              int:epoch-ms                             1/1
+  worktrees.<key>.autoTrusted                      bool                                     1/1
+  worktrees.<key>.baseRepo                         str:abs-path                             1/1
+  worktrees.<key>.branch                           str:text                                 1/1
+  worktrees.<key>.createdAt                        int:epoch-ms                             1/1
+  worktrees.<key>.leasedBy                         null | str:local_<uuid>                  1/1
+  worktrees.<key>.name                             str:text                                 1/1
+  worktrees.<key>.originRemote                     object                                   1/1
+  worktrees.<key>.originRemote.host                str:text                                 1/1
+  worktrees.<key>.originRemote.ident               str:text                                 1/1
+  worktrees.<key>.originRemote.repo                str:text                                 1/1
+  worktrees.<key>.originTopLevel                   str:abs-path                             1/1
+  worktrees.<key>.parkedStateKey                   str:text                                 1/1
+  worktrees.<key>.path                             str:abs-path                             1/1
+  worktrees.<key>.placementRoot                    str:abs-path                             1/1
+  worktrees.<key>.pooledAt                         int:epoch-ms                             1/1
+  worktrees.<key>.sourceBranch                     str:text                                 1/1
+
+[Claude-personal/plan-usage-history.json]
+  (1 documents)
+  .                                                object                                   1/1
+  samples                                          array                                    1/1
+  samples[]                                        object                                   1/1
+  samples[].org                                    str:uuid                                 1/1
+  samples[].t                                      int:epoch-ms                             1/1
+  samples[].u                                      object                                   1/1
+  samples[].u.fh                                   int                                      1/1
+  samples[].u.sd                                   int                                      1/1
+  version                                          int                                      1/1
+
+[Claude-personal/vm-support-probe.json]
+  (1 documents)
+  .                                                object                                   1/1
+  hardwareKey                                      str:text                                 1/1
+  key                                              str:text                                 1/1
+  virtSupport                                      str:text                                 1/1
+
+[Claude-personal/window-state.json]
+  (1 documents)
+  .                                                object                                   1/1
+  displayBounds                                    object                                   1/1
+  displayBounds.height                             int                                      1/1
+  displayBounds.width                              int                                      1/1
+  displayBounds.x                                  int                                      1/1
+  displayBounds.y                                  int                                      1/1
+  height                                           int                                      1/1
+  isFullScreen                                     bool                                     1/1
+  isMaximized                                      bool                                     1/1
+  width                                            int                                      1/1
+  x                                                int                                      1/1
+  y                                                int                                      1/1
+
+[record keys: Claude/claude-code-sessions]
+  (193 documents)
+  .                                                object                                   193/193
+  alwaysAllowedReasons                             array                                    193/193
+  alwaysAllowedReasons[]                           str:text                                 4/193
+  autoChosenInApp                                  bool                                     128/193
+  autoFixNoticeSent                                bool                                     2/193
+  autoModeServerFallbackPrompt                     bool                                     100/193
+  backgroundTaskSuggestions                        array                                    4/193
+  backgroundTaskSuggestions[]                      object                                   4/193
+  backgroundTaskSuggestions[].createdAt            int:epoch-ms                             4/193
+  backgroundTaskSuggestions[].id                   str:text                                 4/193
+  backgroundTaskSuggestions[].prompt               str:text                                 4/193
+  backgroundTaskSuggestions[].title                str:text                                 4/193
+  backgroundTaskSuggestions[].tldr                 str:text                                 4/193
+  branch                                           str:text                                 44/193
+  bridgeSessionIds                                 array                                    26/193
+  bridgeSessionIds[]                               str:session_<id>                         26/193
+  chromeAllowedDomains                             array                                    3/193
+  chromeAllowedDomains[]                           str:text                                 3/193
+  chromePermissionMode                             str:text                                 190/193
+  chromeTabGroupId                                 int | int:epoch-s                        19/193
+  classifierSummaryEnabled                         bool                                     193/193
+  cliBinaryPin                                     object                                   2/193
+  cliBinaryPin.currentAsOfMs                       int:epoch-ms                             2/193
+  cliBinaryPin.version                             str:text                                 2/193
+  cliBinaryPin.wrapper                             str:text                                 2/193
+  cliSessionId                                     str:uuid                                 192/193
+  completedTurns                                   int                                      182/193
+  createdAt                                        int:epoch-ms                             193/193
+  cwd                                              str:abs-path                             193/193
+  devIntentTriggers                                object                                   22/193
+  devIntentTriggers.android_app                    str:text                                 17/193
+  devIntentTriggers.ios_app                        str:text                                 9/193
+  devIntents                                       array                                    22/193
+  devIntents[]                                     str:text                                 22/193
+  effort                                           str='high' | str='low' | str='medium' | str='xhigh' 193/193
+  effortInherited                                  bool                                     33/193
+  forkedFromSessionId                              str:local_<uuid>                         1/193
+  gitAnchors                                       array                                    76/193
+  gitAnchorsFolderRealpath                         str:abs-path                             14/193
+  gitAnchors[]                                     object                                   76/193
+  gitAnchors[].commonDir                           str:abs-path                             76/193
+  gitAnchors[].gitDir                              str:abs-path                             41/193
+  gitAnchors[].gitRoot                             str:abs-path                             76/193
+  gitAnchors[].trustedAt                           int:epoch-ms                             76/193
+  indexedAt                                        int:epoch-ms                             1/193
+  isArchived                                       bool                                     193/193
+  isStarred                                        bool                                     3/193
+  lastActivityAt                                   int:epoch-ms                             193/193
+  lastAssistantUuid                                str:uuid                                 113/193
+  lastFocusedAt                                    int:epoch-ms                             193/193
+  lastSpawnRootDetected                            bool                                     177/193
+  latestUserFrameAt                                int:epoch-ms                             137/193
+  model                                            str='claude-fable-5-1' | str='claude-opus-4-8' | str='claude-opus-5' | str='claude-opus-5-5' | str='claude-sonnet-5' | str='claude-sonnet-5-5' 193/193
+  originCwd                                        str:abs-path                             193/193
+  peerMessaged                                     bool                                     1/193
+  peerReceipts                                     array                                    2/193
+  peerReceipts[]                                   object                                   2/193
+  peerReceipts[].deliveredAt                       int:epoch-ms                             2/193
+  peerReceipts[].delivery                          str:text                                 2/193
+  peerReceipts[].messageId                         str:uuid                                 2/193
+  peerReceipts[].readAt                            int:epoch-ms                             2/193
+  peerReceipts[].sentAt                            int:epoch-ms                             2/193
+  peerReceipts[].targetSessionId                   str:local_<uuid>                         2/193
+  peerReceipts[].toolUseId                         str:toolu_<id>                           2/193
+  pendingSystemReminder                            str:text                                 26/193
+  permissionMode                                   str='auto' | str='default'               193/193
+  postTurnSummary                                  object                                   104/193
+  postTurnSummary.needs_action                     str:empty | str:text                     104/193
+  postTurnSummary.status_category                  str:text                                 104/193
+  postTurnSummary.status_detail                    str:text                                 104/193
+  postTurnSummary.summarizes_uuid                  str:uuid                                 104/193
+  postTurnSummaryFor                               str:uuid                                 104/193
+  previousTitles                                   array                                    1/193
+  previousTitles[]                                 str:text                                 1/193
+  priorCliSessionIds                               array                                    1/193
+  priorCliSessionIds[]                             str:uuid                                 1/193
+  priorErrorMark                                   object                                   1/193
+  priorErrorMark.at                                int:epoch-ms                             1/193
+  priorErrorMark.category                          str:text                                 1/193
+  priorErrorMark.hadPendingTurn                    bool                                     1/193
+  priorErrorMark.source                            str='warm_failed'                        1/193
+  promptAppendSnapshot                             object                                   156/193
+  promptAppendSnapshot.append                      str:text                                 156/193
+  promptAppendSnapshot.cliVersion                  str:text                                 156/193
+  promptAppendSnapshot.settingsKey                 str:text                                 156/193
+  prs                                              array                                    40/193
+  prs[]                                            object                                   40/193
+  prs[].autoFix                                    bool                                     2/193
+  prs[].baseRef                                    str:text                                 40/193
+  prs[].branch                                     str:text                                 40/193
+  prs[].dismissed                                  bool                                     1/193
+  prs[].host                                       str:text                                 40/193
+  prs[].own                                        bool                                     16/193
+  prs[].prNumber                                   int                                      40/193
+  prs[].provider                                   str:text                                 33/193
+  prs[].repo                                       str:text                                 40/193
+  prs[].state                                      str='CLOSED' | str='MERGED' | str='OPEN' 40/193
+  prs[].url                                        str:url                                  40/193
+  publishedArtifacts                               array                                    3/193
+  publishedArtifacts[]                             object                                   3/193
+  publishedArtifacts[].sourcePath                  str:abs-path                             3/193
+  publishedArtifacts[].title                       str:text                                 3/193
+  publishedArtifacts[].updatedAt                   int:epoch-ms                             3/193
+  publishedArtifacts[].url                         str:url                                  3/193
+  remoteControlAutoEligible                        bool                                     174/193
+  remoteControlUserEnabled                         bool                                     1/193
+  remoteMcpServersConfig                           array                                    193/193
+  remoteMcpServersConfig[]                         object                                   182/193
+  remoteMcpServersConfig[].name                    str:text                                 182/193
+  remoteMcpServersConfig[].tools                   array                                    182/193
+  remoteMcpServersConfig[].tools[]                 object                                   182/193
+  remoteMcpServersConfig[].tools[].<key>           object (deeper keys not read) | str:text 182/193
+  remoteMcpServersConfig[].url                     str:url                                  152/193
+  remoteMcpServersConfig[].uuid                    str:uuid                                 182/193
+  reportFindingsCard                               bool                                     193/193
+  resolvedBackgroundTaskSuggestions                object                                   32/193
+  resolvedBackgroundTaskSuggestions.<key>          str:text                                 32/193
+  sessionId                                        str:local_<uuid>                         193/193
+  sessionPermissionUpdates                         array                                    193/193
+  sessionPermissionUpdates[]                       object                                   4/193
+  sessionPermissionUpdates[].behavior              str:text                                 1/193
+  sessionPermissionUpdates[].destination           str:text                                 4/193
+  sessionPermissionUpdates[].directories           array                                    3/193
+  sessionPermissionUpdates[].directories[]         str:abs-path                             3/193
+  sessionPermissionUpdates[].rules                 array                                    1/193
+  sessionPermissionUpdates[].rules[]               object                                   1/193
+  sessionPermissionUpdates[].rules[].ruleContent   str:abs-path                             1/193
+  sessionPermissionUpdates[].rules[].toolName      str:text                                 1/193
+  sessionPermissionUpdates[].type                  str='addDirectories' | str='addRules'    4/193
+  sessionSettings                                  object                                   10/193
+  sessionSettings.outputStyle                      str:text                                 3/193
+  sessionSettings.ultracode                        bool                                     7/193
+  sourceBranch                                     str:text                                 43/193
+  spawnSeed                                        object                                   193/193
+  spawnSeed.worktreeHookBased                      bool                                     44/193
+  spawnedFrom                                      object                                   47/193
+  spawnedFrom.sessionId                            str:local_<uuid>                         47/193
+  spawnedFrom.taskId                               str:text                                 47/193
+  spawnedFrom.title                                str:text                                 47/193
+  spawnedFromEndNotified                           bool                                     37/193
+  steeredByRemoteClient                            bool | null                              192/193
+  title                                            str:text                                 192/193
+  titleSource                                      str:text                                 144/193
+  titleTurn                                        int                                      102/193
+  toolSurfaceSnapshot                              object                                   149/193
+  toolSurfaceSnapshot.appRunId                     str:uuid                                 149/193
+  toolSurfaceSnapshot.appVersion                   str:text                                 149/193
+  toolSurfaceSnapshot.cliVersion                   str:text                                 149/193
+  toolSurfaceSnapshot.deferredHash                 str:text                                 149/193
+  toolSurfaceSnapshot.disallowedToolsKey           str:text                                 149/193
+  toolSurfaceSnapshot.familyHashes                 object                                   149/193
+  toolSurfaceSnapshot.familyHashes.builtin         str:text                                 149/193
+  toolSurfaceSnapshot.familyHashes.connector       str:text                                 149/193
+  toolSurfaceSnapshot.familyHashes.extension       str:text                                 149/193
+  toolSurfaceSnapshot.familyHashes.internal_deferred str:text                                 149/193
+  toolSurfaceSnapshot.familyHashes.internal_inline str:text                                 149/193
+  toolSurfaceSnapshot.familyHashes.plugin_or_user  str:text                                 149/193
+  toolSurfaceSnapshot.recordedAt                   int:epoch-ms                             149/193
+  worktreeName                                     str:text                                 11/193
+  worktreePath                                     str:abs-path                             11/193
+  writtenBranches                                  array                                    80/193
+  writtenBranches[]                                str:abs-path | str:text                  80/193
+
+[record keys: Claude-personal/claude-code-sessions]
+  (93 documents)
+  .                                                object                                   93/93
+  alwaysAllowedReasons                             array                                    93/93
+  alwaysAllowedReasons[]                           str:text                                 1/93
+  autoArchiveExempt                                bool                                     1/93
+  autoChosenInApp                                  bool                                     57/93
+  autoFixNoticeSent                                bool                                     1/93
+  autoModeServerFallbackPrompt                     bool                                     33/93
+  backgroundTaskSuggestions                        array                                    1/93
+  backgroundTaskSuggestions[]                      object                                   1/93
+  backgroundTaskSuggestions[].createdAt            int:epoch-ms                             1/93
+  backgroundTaskSuggestions[].id                   str:text                                 1/93
+  backgroundTaskSuggestions[].prompt               str:text                                 1/93
+  backgroundTaskSuggestions[].title                str:text                                 1/93
+  backgroundTaskSuggestions[].tldr                 str:text                                 1/93
+  branch                                           str:text                                 29/93
+  bridgeSessionIds                                 array                                    23/93
+  bridgeSessionIds[]                               str:session_<id>                         23/93
+  chromePermissionMode                             str:text                                 91/93
+  chromeTabGroupId                                 int | int:epoch-s                        5/93
+  classifierSummaryEnabled                         bool                                     93/93
+  cliSessionId                                     str:uuid                                 93/93
+  completedTurns                                   int                                      92/93
+  createdAt                                        int:epoch-ms                             93/93
+  cwd                                              str:abs-path                             93/93
+  devIntentTriggers                                object                                   4/93
+  devIntentTriggers.android_app                    str:text                                 4/93
+  devIntentTriggers.ios_app                        str:text                                 3/93
+  devIntents                                       array                                    11/93
+  devIntents[]                                     str:text                                 11/93
+  effort                                           str='high' | str='medium' | str='xhigh'  92/93
+  effortInherited                                  bool                                     7/93
+  error                                            str:text                                 1/93
+  errorAt                                          int:epoch-ms                             1/93
+  gitAnchors                                       array                                    31/93
+  gitAnchorsFolderRealpath                         str:abs-path                             6/93
+  gitAnchors[]                                     object                                   31/93
+  gitAnchors[].commonDir                           str:abs-path                             31/93
+  gitAnchors[].gitDir                              str:abs-path                             22/93
+  gitAnchors[].gitRoot                             str:abs-path                             31/93
+  gitAnchors[].trustedAt                           int:epoch-ms                             31/93
+  isArchived                                       bool                                     93/93
+  isStarred                                        bool                                     2/93
+  lastActivityAt                                   int:epoch-ms                             93/93
+  lastAssistantUuid                                str:uuid                                 34/93
+  lastFocusedAt                                    int:epoch-ms                             92/93
+  lastSpawnRootDetected                            bool                                     90/93
+  latestUserFrameAt                                int:epoch-ms                             61/93
+  model                                            str='claude-fable-5-1' | str='claude-haiku-4-5-20251001' | str='claude-opus-4-8' | str='claude-opus-5' | str='claude-opus-5-5' | str='claude-sonnet-5' | str='claude-sonnet-5-5' 93/93
+  originCwd                                        str:abs-path                             93/93
+  pendingSystemReminder                            str:text                                 10/93
+  permissionMode                                   str='acceptEdits' | str='auto' | str='default' 93/93
+  postTurnSummary                                  object                                   23/93
+  postTurnSummary.needs_action                     str:empty | str:text                     23/93
+  postTurnSummary.status_category                  str:text                                 23/93
+  postTurnSummary.status_detail                    str:text                                 23/93
+  postTurnSummary.summarizes_uuid                  str:uuid                                 23/93
+  postTurnSummaryFor                               str:uuid                                 23/93
+  priorCliSessionIds                               array                                    1/93
+  priorCliSessionIds[]                             str:uuid                                 1/93
+  priorErrorMark                                   object                                   1/93
+  priorErrorMark.at                                int:epoch-ms                             1/93
+  priorErrorMark.hadPendingTurn                    bool                                     1/93
+  priorErrorMark.source                            str='result'                             1/93
+  priorErrorMark.userMessageUuid                   str:uuid                                 1/93
+  promptAppendSnapshot                             object                                   75/93
+  promptAppendSnapshot.append                      str:text                                 75/93
+  promptAppendSnapshot.cliVersion                  str:text                                 75/93
+  promptAppendSnapshot.cwd                         str:abs-path                             2/93
+  promptAppendSnapshot.settingsKey                 str:text                                 75/93
+  prs                                              array                                    16/93
+  prs[]                                            object                                   16/93
+  prs[].autoFix                                    bool                                     1/93
+  prs[].baseRef                                    str:text                                 16/93
+  prs[].branch                                     str:text                                 16/93
+  prs[].dismissed                                  bool                                     1/93
+  prs[].host                                       str:text                                 16/93
+  prs[].own                                        bool                                     4/93
+  prs[].prNumber                                   int                                      16/93
+  prs[].provider                                   str:text                                 13/93
+  prs[].repo                                       str:text                                 16/93
+  prs[].state                                      str='MERGED' | str='OPEN'                16/93
+  prs[].url                                        str:url                                  16/93
+  publishedArtifacts                               array                                    1/93
+  publishedArtifacts[]                             object                                   1/93
+  publishedArtifacts[].sourcePath                  str:abs-path                             1/93
+  publishedArtifacts[].title                       str:text                                 1/93
+  publishedArtifacts[].updatedAt                   int:epoch-ms                             1/93
+  publishedArtifacts[].url                         str:url                                  1/93
+  remoteControlAutoEligible                        bool                                     87/93
+  remoteMcpServersConfig                           array                                    93/93
+  remoteMcpServersConfig[]                         object                                   92/93
+  remoteMcpServersConfig[].instructions            str:empty | str:text                     1/93
+  remoteMcpServersConfig[].name                    str:text                                 92/93
+  remoteMcpServersConfig[].tools                   array                                    92/93
+  remoteMcpServersConfig[].tools[]                 object                                   92/93
+  remoteMcpServersConfig[].tools[].<key>           object (deeper keys not read) | str:text 92/93
+  remoteMcpServersConfig[].url                     str:url                                  70/93
+  remoteMcpServersConfig[].uuid                    str:uuid                                 92/93
+  reportFindingsCard                               bool                                     93/93
+  resolvedBackgroundTaskSuggestions                object                                   16/93
+  resolvedBackgroundTaskSuggestions.<key>          str:text                                 16/93
+  rewindEdges                                      array                                    1/93
+  rewindEdges[]                                    object                                   1/93
+  rewindEdges[].at                                 int:epoch-ms                             1/93
+  rewindEdges[].child                              str:uuid                                 1/93
+  rewindEdges[].cwd                                str:abs-path                             1/93
+  rewindEdges[].forkPoint                          str:uuid                                 1/93
+  rewindEdges[].id                                 str:uuid                                 1/93
+  rewindEdges[].parent                             str:uuid                                 1/93
+  sessionId                                        str:local_<uuid>                         93/93
+  sessionPermissionUpdates                         array                                    93/93
+  sessionPermissionUpdates[]                       object                                   3/93
+  sessionPermissionUpdates[].destination           str:text                                 3/93
+  sessionPermissionUpdates[].directories           array                                    3/93
+  sessionPermissionUpdates[].directories[]         str:abs-path                             3/93
+  sessionPermissionUpdates[].type                  str='addDirectories'                     3/93
+  sessionSettings                                  object                                   2/93
+  sessionSettings.ultracode                        bool                                     2/93
+  sourceBranch                                     str:text                                 28/93
+  spawnSeed                                        object                                   93/93
+  spawnSeed.worktreeHookBased                      bool                                     29/93
+  spawnedFrom                                      object                                   29/93
+  spawnedFrom.sessionId                            str:local_<uuid>                         29/93
+  spawnedFrom.taskId                               str:text                                 29/93
+  spawnedFrom.title                                str:text                                 29/93
+  spawnedFromEndNotified                           bool                                     27/93
+  steeredByRemoteClient                            bool | null                              81/93
+  title                                            str:text                                 93/93
+  titleSource                                      str:text                                 64/93
+  titleTurn                                        int                                      37/93
+  toolSurfaceSnapshot                              object                                   66/93
+  toolSurfaceSnapshot.appRunId                     str:uuid                                 66/93
+  toolSurfaceSnapshot.appVersion                   str:text                                 66/93
+  toolSurfaceSnapshot.cliVersion                   str:text                                 66/93
+  toolSurfaceSnapshot.deferredHash                 str:text                                 66/93
+  toolSurfaceSnapshot.disallowedToolsKey           str:text                                 66/93
+  toolSurfaceSnapshot.familyHashes                 object                                   66/93
+  toolSurfaceSnapshot.familyHashes.builtin         str:text                                 66/93
+  toolSurfaceSnapshot.familyHashes.connector       str:text                                 66/93
+  toolSurfaceSnapshot.familyHashes.extension       str:text                                 66/93
+  toolSurfaceSnapshot.familyHashes.internal_deferred str:text                                 66/93
+  toolSurfaceSnapshot.familyHashes.internal_inline str:text                                 66/93
+  toolSurfaceSnapshot.familyHashes.plugin_or_user  str:text                                 66/93
+  toolSurfaceSnapshot.recordedAt                   int:epoch-ms                             66/93
+  transcriptModelStates                            object                                   1/93
+  transcriptModelStates.<key>                      object                                   1/93
+  transcriptModelStates.<key>.model                str='claude-opus-5-5'                    1/93
+  worktreeName                                     str:text                                 9/93
+  worktreePath                                     str:abs-path                             9/93
+  writtenBranches                                  array                                    48/93
+  writtenBranches[]                                str:abs-path | str:text                  48/93
+
+[record keys: Claude-personal/local-agent-mode-sessions]
+  (2 documents)
+  .                                                object                                   2/2
+  accountName                                      str:text                                 2/2
+  cliSessionId                                     str:uuid                                 2/2
+  coworkSyspromptMap                               object                                   2/2
+  coworkSyspromptMap.keys                          object                                   2/2
+  coworkSyspromptMap.keys.<key>                    object                                   2/2
+  coworkSyspromptMap.keys.<key>.mode               str='replace'                            2/2
+  coworkSyspromptMap.keys.<key>.text               str:text                                 2/2
+  coworkSyspromptMap.models                        object                                   2/2
+  coworkSyspromptMap.models.claude-sonnet-5        object                                   2/2
+  coworkSyspromptMap.models.claude-sonnet-5.source str='model_default'                      2/2
+  coworkSyspromptMap.models.claude-sonnet-5.variant_key str:text                                 2/2
+  createdAt                                        int:epoch-ms                             2/2
+  cwd                                              str:abs-path                             2/2
+  documentFunnelEnabled                            bool                                     2/2
+  effortOverride                                   str:text                                 2/2
+  egressAllowedDomains                             array                                    2/2
+  egressAllowedDomains[]                           str:text                                 2/2
+  emailAddress                                     str:email                                2/2
+  fsDetectedFiles                                  array                                    1/2
+  fsDetectedFiles[]                                object                                   1/2
+  fsDetectedFiles[].fileName                       str:text                                 1/2
+  fsDetectedFiles[].hostPath                       str:abs-path                             1/2
+  fsDetectedFiles[].timestamp                      int:epoch-ms                             1/2
+  globalMemoryBaselineHash                         null                                     2/2
+  hostLoopMode                                     bool                                     2/2
+  initialMessage                                   str:text                                 2/2
+  isArchived                                       bool                                     2/2
+  lastActivityAt                                   int:epoch-ms                             2/2
+  memoryEnabled                                    bool                                     2/2
+  memoryGuidelinesTemplate                         str:text                                 2/2
+  model                                            str='claude-sonnet-5'                    2/2
+  orgCliExecPolicies                               object                                   2/2
+  orgCliExecPolicies.policies                      object                                   2/2
+  orgCliExecPolicies.status                        str='ok'                                 2/2
+  pluginInstallPaths                               array                                    2/2
+  pluginInstallPaths[]                             str:abs-path                             2/2
+  pluginsEnabled                                   bool                                     2/2
+  processName                                      str:text                                 2/2
+  remoteMcpServersConfig                           array                                    2/2
+  resolvedFolderKinds                              array                                    2/2
+  resolvedFolderKinds[]                            object                                   1/2
+  resolvedFolderKinds[].display                    str:abs-path                             1/2
+  resolvedFolderKinds[].kind                       str='local'                              1/2
+  sessionId                                        str:local_<uuid>                         2/2
+  skillsEnabled                                    bool                                     2/2
+  slashCommands                                    array                                    2/2
+  slashCommands[]                                  str:text                                 2/2
+  systemPrompt                                     str:text                                 2/2
+  systemPromptRendererAppends                      array                                    2/2
+  title                                            str:text                                 2/2
+  userSelectedFolders                              array                                    2/2
+  userSelectedFolders[]                            str:abs-path                             1/2
+  vmProcessName                                    str:text                                 2/2
+  webFetchAllowedUrls                              array                                    1/2
+  webFetchAllowedUrls[]                            str:url                                  1/2
+
+[live file keys: ~/.claude/sessions/<pid>.json]
+  (15 documents)
+  .                                                object                                   15/15
+  bridgeSessionId                                  str:session_<id>                         1/15
+  cwd                                              str:abs-path                             15/15
+  entrypoint                                       str='claude-desktop' | str='sdk-cli'     15/15
+  hostSessionId                                    str:local_<uuid>                         14/15
+  kind                                             str='interactive'                        15/15
+  messagingSocketPath                              str:abs-path                             14/15
+  name                                             str:text                                 15/15
+  nameSince                                        int:epoch-ms                             15/15
+  nameSource                                       str:text                                 14/15
+  peerFeatures                                     array                                    15/15
+  peerFeatures[]                                   str:text                                 15/15
+  peerProtocol                                     int                                      15/15
+  pid                                              int                                      15/15
+  pidDomain                                        str:text                                 15/15
+  procStart                                        str:asctime(Aaa Aaa  9 99:99:99 9999)    15/15
+  sessionId                                        str:uuid                                 15/15
+  startedAt                                        int:epoch-ms                             15/15
+  status                                           str='busy' | str='idle' | str='waiting'  15/15
+  statusUpdatedAt                                  int:epoch-ms                             15/15
+  updatedAt                                        int:epoch-ms                             15/15
+  version                                          str:text                                 15/15
+  waitingFor                                       str='input needed'                       1/15
+
+[transcript entry keys (top level + message.*)]
+  (1334 documents)
+  .                                                object                                   1334/1334
+  advisorModel                                     str:text                                 176/1334
+  agentName                                        str:text                                 81/1334
+  apiBlockIndex                                    int                                      291/1334
+  atis                                             str:empty                                81/1334
+  attachment                                       object                                   315/1334
+  attributionMcpServer                             str:text                                 13/1334
+  attributionMcpTool                               str:text                                 13/1334
+  attributionSkill                                 str:text                                 3/1334
+  backup                                           object                                   9/1334
+  commandUuid                                      str:uuid                                 34/1334
+  compactMetadata                                  object                                   1/1334
+  content                                          str:text                                 101/1334
+  customTitle                                      str:text                                 86/1334
+  cwd                                              str:abs-path                             840/1334
+  deliveryId                                       str:uuid                                 34/1334
+  effort                                           str='high' | str='medium'                291/1334
+  entrypoint                                       str='claude-desktop'                     840/1334
+  gitBranch                                        str:text                                 840/1334
+  hasOutput                                        bool                                     31/1334
+  hookAdditionalContext                            object                                   31/1334
+  hookCount                                        int                                      31/1334
+  hookErrors                                       object                                   31/1334
+  hookInfos                                        object                                   31/1334
+  isCompactSummary                                 bool                                     1/1334
+  isMeta                                           bool                                     10/1334
+  isSidechain                                      bool                                     840/1334
+  isSnapshotUpdate                                 bool                                     21/1334
+  isVisibleInTranscriptOnly                        bool                                     1/1334
+  lastPrompt                                       str:text                                 81/1334
+  leafUuid                                         str:uuid                                 81/1334
+  level                                            str='info' | str='suggestion'            32/1334
+  logicalParentUuid                                str:uuid                                 1/1334
+  mcpMeta                                          object                                   10/1334
+  message                                          object                                   493/1334
+  message.container                                null                                     291/1334
+  message.content                                  null                                     493/1334
+  message.context_management                       null                                     291/1334
+  message.diagnostics                              null                                     291/1334
+  message.id                                       null                                     291/1334
+  message.input_transformations                    null                                     291/1334
+  message.model                                    null                                     291/1334
+  message.role                                     null                                     493/1334
+  message.stop_details                             null                                     291/1334
+  message.stop_reason                              null                                     291/1334
+  message.stop_sequence                            null                                     291/1334
+  message.type                                     null                                     291/1334
+  message.usage                                    null                                     291/1334
+  messageId                                        str:uuid                                 30/1334
+  operation                                        str='dequeue' | str='enqueue' | str='remove' 134/1334
+  origin                                           object                                   33/1334
+  parentUuid                                       null | str:uuid                          840/1334
+  perTurnEffort                                    str:text                                 291/1334
+  permissionMode                                   str='auto'                               33/1334
+  prNumber                                         int                                      1/1334
+  prRepository                                     str:text                                 1/1334
+  prUrl                                            str:url                                  1/1334
+  preventedContinuation                            bool                                     31/1334
+  promptId                                         str:uuid                                 202/1334
+  promptSource                                     str:text                                 33/1334
+  queueSkipAttachments                             bool                                     12/1334
+  reason                                           str:text                                 34/1334
+  rendered                                         object                                   237/1334
+  renderedBesideToolResult                         bool                                     7/1334
+  renderedInHumanTurn                              object                                   10/1334
+  renderedRole                                     str:text                                 237/1334
+  requestId                                        str:req_<id>                             291/1334
+  serverClassifierContext                          object                                   126/1334
+  serverClassifierRequest                          str:uuid                                 291/1334
+  sessionId                                        str:uuid                                 1304/1334
+  slug                                             str:text                                 166/1334
+  snapshot                                         object                                   21/1334
+  snapshotMessageId                                str:uuid                                 9/1334
+  sourceToolAssistantUUID                          str:uuid                                 162/1334
+  sourceToolUseID                                  str:toolu_<id>                           1/1334
+  stopReason                                       str:empty                                31/1334
+  subtype                                          str='compact_boundary' | str='stop_hook_summary' 32/1334
+  thinkingDurationMs                               int                                      84/1334
+  timestamp                                        str:iso-date(9999-99-99A99:99:99.999A)   984/1334
+  toolDenialKind                                   str:text                                 2/1334
+  toolUseID                                        str:uuid                                 31/1334
+  toolUseResult                                    object | str:text                        162/1334
+  trackingPath                                     str:abs-path | str:text                  9/1334
+  turnCompanion                                    bool                                     1/1334
+  turnOrigin                                       str:text                                 34/1334
+  turnPosition                                     object                                   34/1334
+  type                                             str='agent-name' | str='assistant' | str='atis-latch' | str='attachment' | str='custom-title' | str='file-history-delta' | str='file-history-snapshot' | str='last-prompt' | str='pr-link' | str='queue-operation' | str='system' | str='user' 1334/1334
+  userType                                         str:text                                 840/1334
+  uuid                                             str:uuid                                 840/1334
+  version                                          str:text                                 840/1334
+  wireIngestContext                                object                                   2/1334
+  wireToolInputs                                   object                                   162/1334
