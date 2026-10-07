@@ -24,4 +24,8 @@ for T in "${TAGS[@]}"; do
     rm -rf "out/$T" && mkdir -p "out/$T"
     cp -R "src-tauri/target/release/bundle/macos/Switchyard S2.app" "out/$T/"
     ./sign-bundle.sh "$HERE/out/$T/Switchyard S2.app" | tee "out/$T/signing.txt"
+    # Launch check, no Apple Events: info, consent probe (never asks), sidecar usage.
+    rm -f "out/$T/launch.jsonl"
+    open -n -W "$HERE/out/$T/Switchyard S2.app" --args --s2 --log "$HERE/out/$T/launch.jsonl" --step "launch-$T" info probe usage
+    grep -q '"op":"usage"' "out/$T/launch.jsonl" || { echo "build $T did not launch" >&2; exit 1; }
 done

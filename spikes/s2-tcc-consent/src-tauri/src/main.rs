@@ -1,6 +1,9 @@
 // Spike S2: spawn session-tiles' claude-open as a Tauri externalBin and log what happens.
 //
-// Batch mode (no window): `switchyard-s2 --s2 [--log FILE] OP...`, or S2_ARGS="OP..." (for `tauri dev`).
+// Batch mode (no window): `switchyard-s2 --s2 [--log FILE] [--step TAG] OP...`, or S2_ARGS="OP..." with
+// S2_LOG / S2_STEP (for `tauri dev`). Each row carries the compiled-in build tag (S2_BUILD_TAG) and the step.
+// Every sidecar row also has `processes`: the sidecar's responsible process and any child it spawned (the
+// disclaim re-spawn shows as a child that is its own responsible process). Watching needs no Apple Events.
 // Ops, run in order, one JSON line each (stdout + appended to --log / S2_LOG):
 //   info                    own pid, exe, parent, responsible process (private libsystem call)
 //   probe                   AEDeterminePermissionToAutomateTarget(askUserIfNeeded = false) per Claude main pid
@@ -139,7 +142,67 @@ fn probe() -> Value {
     json!({ "targets": rows })
 }
 
+fn child_pids(ppid: i32) -> Vec<i32> {
+    let mut buf = vec![0i32; 64];
+    let n = unsafe {
+        libc::proc_listchildpids(ppid, buf.as_mut_ptr() as *mut c_void, (buf.len() * 4) as i32)
+    };
+    buf.truncate(n.max(0) as usize);
+    buf.retain(|&p| p > 0);
+    buf
+}
+
+fn proc_row(pid: i32) -> Value {
+    let resp = responsible_pid(pid);
+    json!({"pid": pid, "exe": pid_path(pid), "responsiblePid": resp,
+           "selfResponsible": resp == Some(pid), "responsibleExe": resp.and_then(pid_path)})
+}
+
+/// Watches the sidecar while it runs (no Apple Events involved): its own responsible process, and any child it
+/// spawns. claude-open's disclaim path re-spawns itself; that child is its own responsible process.
+/// Polls every 1 ms for the first 300 ms (the re-spawn happens at once), then every 50 ms. A child can be
+/// listed before its exec finishes, while it still has the parent's responsibility, so each child is
+/// re-sampled on every poll and its last sample (and whether it was ever self-responsible) is kept.
+fn watch_sidecar(pid: i32, stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> std::thread::JoinHandle<Value> {
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let me = proc_row(pid);
+        let mut children: Vec<Value> = Vec::new();
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let at = started.elapsed().as_millis() as u64;
+            for c in child_pids(pid) {
+                let mut row = proc_row(c);
+                if row["responsiblePid"].is_null() || row["exe"].is_null() {
+                    continue; // already gone
+                }
+                match children.iter_mut().find(|r| r["pid"] == json!(c)) {
+                    Some(old) => {
+                        let ever = old["everSelfResponsible"] == json!(true) || row["selfResponsible"] == json!(true);
+                        row["firstSeenMs"] = old["firstSeenMs"].clone();
+                        row["firstSample"] = old["firstSample"].clone();
+                        row["everSelfResponsible"] = json!(ever);
+                        row["lastSeenMs"] = json!(at);
+                        *old = row;
+                    }
+                    None => {
+                        row["firstSeenMs"] = json!(at);
+                        row["lastSeenMs"] = json!(at);
+                        row["firstSample"] = json!({"responsiblePid": row["responsiblePid"].clone()});
+                        row["everSelfResponsible"] = row["selfResponsible"].clone();
+                        children.push(row);
+                    }
+                }
+            }
+            let ms = if started.elapsed().as_millis() < 300 { 1 } else { 50 };
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        let respawned = children.iter().any(|c| c["everSelfResponsible"] == json!(true));
+        json!({"sidecar": me, "children": children, "disclaimRespawnSeen": respawned})
+    })
+}
+
 async fn sidecar(app: &AppHandle, args: &[&str], disclaimed_env: bool) -> Value {
+    use tauri_plugin_shell::process::CommandEvent;
     let cmd = match app.shell().sidecar("claude-open") {
         Ok(c) => c,
         Err(e) => return json!({"spawnError": e.to_string()}),
@@ -149,22 +212,37 @@ async fn sidecar(app: &AppHandle, args: &[&str], disclaimed_env: bool) -> Value 
         cmd = cmd.env(DISCLAIM_ENV, "1");
     }
     let started = Instant::now();
-    match cmd.output().await {
-        Ok(out) => {
-            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            json!({
-                "argv": args, "envDisclaimed": disclaimed_env,
-                "exit": out.status.code(), "elapsedMs": started.elapsed().as_millis() as u64,
-                "json": serde_json::from_str::<Value>(&stdout).unwrap_or(Value::Null),
-                "stdout": stdout, "stderr": String::from_utf8_lossy(&out.stderr).trim(),
-            })
+    let (mut rx, child) = match cmd.spawn() {
+        Ok(x) => x,
+        Err(e) => return json!({"argv": args, "envDisclaimed": disclaimed_env, "spawnError": e.to_string()}),
+    };
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher = watch_sidecar(child.pid() as i32, stop.clone());
+    let (mut code, mut stdout, mut stderr) = (None, String::new(), String::new());
+    while let Some(event) = rx.recv().await {
+        match event {
+            CommandEvent::Stdout(l) => stdout.push_str(&String::from_utf8_lossy(&l)),
+            CommandEvent::Stderr(l) => {
+                stderr.push_str(&String::from_utf8_lossy(&l));
+                stderr.push('\n');
+            }
+            CommandEvent::Terminated(p) => code = p.code,
+            _ => {}
         }
-        Err(e) => json!({"argv": args, "envDisclaimed": disclaimed_env, "spawnError": e.to_string()}),
     }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let processes = watcher.join().unwrap_or(Value::Null);
+    let stdout = stdout.trim().to_string();
+    json!({
+        "argv": args, "envDisclaimed": disclaimed_env,
+        "exit": code, "elapsedMs": started.elapsed().as_millis() as u64,
+        "json": serde_json::from_str::<Value>(&stdout).unwrap_or(Value::Null),
+        "stdout": stdout, "stderr": stderr.trim(), "processes": processes,
+    })
 }
 
 /// Runs ops in order; returns one JSON value per op (and any parse error).
-async fn run_ops(app: &AppHandle, tokens: Vec<String>, log: Option<String>) -> (Vec<Value>, i32) {
+async fn run_ops(app: &AppHandle, tokens: Vec<String>, log: Option<String>, step: Option<String>) -> (Vec<Value>, i32) {
     let mut results = Vec::new();
     let mut worst = 0;
     let mut it = tokens.into_iter();
@@ -186,7 +264,7 @@ async fn run_ops(app: &AppHandle, tokens: Vec<String>, log: Option<String>) -> (
                 worst = code as i32;
             }
         }
-        let line = json!({"t": now_ms() as u64, "build": BUILD_TAG, "op": op, "result": body});
+        let line = json!({"t": now_ms() as u64, "build": BUILD_TAG, "step": step, "op": op, "result": body});
         println!("{line}");
         if let Some(path) = &log {
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
@@ -201,22 +279,27 @@ async fn run_ops(app: &AppHandle, tokens: Vec<String>, log: Option<String>) -> (
 #[tauri::command]
 async fn s2(app: AppHandle, ops: String) -> Vec<Value> {
     let log = std::env::var("S2_LOG").ok();
-    run_ops(&app, ops.split_whitespace().map(String::from).collect(), log).await.0
+    run_ops(&app, ops.split_whitespace().map(String::from).collect(), log, Some("gui".into())).await.0
 }
 
-/// (ops, log path) when run in batch mode.
-fn batch() -> Option<(Vec<String>, Option<String>)> {
+/// Removes `--flag VALUE` from `ops`, returning VALUE.
+fn take_flag(ops: &mut Vec<String>, flag: &str) -> Option<String> {
+    let i = ops.iter().position(|a| a == flag)?;
+    let v = ops.get(i + 1).cloned();
+    ops.drain(i..(i + 2).min(ops.len()));
+    v
+}
+
+/// (ops, log path, step tag) when run in batch mode. `--log` / `--step` or S2_LOG / S2_STEP.
+fn batch() -> Option<(Vec<String>, Option<String>, Option<String>)> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut ops: Vec<String> = match args.iter().position(|a| a == "--s2") {
         Some(i) => args[i + 1..].to_vec(),
         None => std::env::var("S2_ARGS").ok()?.split_whitespace().map(String::from).collect(),
     };
-    let mut log = std::env::var("S2_LOG").ok();
-    if let Some(i) = ops.iter().position(|a| a == "--log") {
-        log = ops.get(i + 1).cloned();
-        ops.drain(i..(i + 2).min(ops.len()));
-    }
-    Some((ops, log))
+    let log = take_flag(&mut ops, "--log").or_else(|| std::env::var("S2_LOG").ok());
+    let step = take_flag(&mut ops, "--step").or_else(|| std::env::var("S2_STEP").ok());
+    Some((ops, log, step))
 }
 
 fn main() {
@@ -230,12 +313,12 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             match batch.clone() {
-                Some((ops, log)) => {
+                Some((ops, log, step)) => {
                     if let Some(v) = &inherited {
                         eprintln!("note: launched with {DISCLAIM_ENV}={v}; removed");
                     }
                     tauri::async_runtime::spawn(async move {
-                        let (_, code) = run_ops(&handle, ops, log).await;
+                        let (_, code) = run_ops(&handle, ops, log, step).await;
                         handle.exit(code);
                     });
                 }

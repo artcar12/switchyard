@@ -1,12 +1,21 @@
 #!/bin/bash
 # Signs a built "Switchyard S2.app" with the self-signed identity in signing/ (setup-signing.sh). Mirrors what
-# the Tauri bundler does when given an identity: the sidecar gets the same entitlements and hardened runtime
-# as the main binary (tauri-bundler marks externalBin targets is_an_executable).
+# the Tauri bundler does when given an identity (read from tauri-bundler source, not measured): the sidecar
+# gets the same entitlements and hardened runtime as the main binary.
 #
 # Signer: rcodesign (apple-codesign, built into .tools/ by build-all.sh) reading signing/key.pem + cert.pem
 # directly. Apple's codesign answers "no identity found" for the same identity in a dedicated keychain file
 # that is neither on the search list nor trusted, and changing either is off limits for this spike.
-# The designated requirement is rcodesign's default, the same form codesign uses for a non-Apple chain:
+#
+# rcodesign's unscoped --code-signature-flags / --entitlements-xml-file reach only the main executable, not
+# the nested Mach-O, so every sidecar setting is scoped to its bundle-relative path.
+#
+# The sidecar gets its own identifier, com.artcar12.switchyard.s2spike.claude-open, so its TCC record can
+# never be the one belonging to Session Tiles' installed claude-open (com.arthurcarroll.SessionTiles.claude-open,
+# the identifier in claude-open's embedded __info_plist, which codesign would otherwise pick). The embedded
+# plist still says CFBundleName "claude-open", so a fallback prompt may still read "claude-open".
+#
+# DR = rcodesign's default, the form codesign uses for a single self-signed cert:
 #   identifier "<id>" and certificate root = H"<sha1 of the cert>"   -> same cert => same DR.
 #
 # Usage: ./sign-bundle.sh "<path>/Switchyard S2.app"
@@ -14,21 +23,27 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 APP="$1"
 RC="$HERE/.tools/bin/rcodesign"
+ENT="$HERE/src-tauri/entitlements.plist"
 SIDECAR_REL="Contents/MacOS/claude-open"
-# The identifier codesign picks for the sidecar by default: CFBundleIdentifier of its embedded __info_plist.
-SIDECAR_ID="$(otool -X -s __TEXT __info_plist "$APP/$SIDECAR_REL" | cut -f2 | xxd -r -p 2>/dev/null \
-    | plutil -extract CFBundleIdentifier raw - 2>/dev/null || echo claude-open)"
+SIDECAR_ID="com.artcar12.switchyard.s2spike.claude-open"
 
 "$RC" sign --pem-file "$HERE/signing/key.pem" --pem-file "$HERE/signing/cert.pem" --timestamp-url none \
-    --code-signature-flags runtime --entitlements-xml-file "$HERE/src-tauri/entitlements.plist" \
+    --code-signature-flags "runtime" --entitlements-xml-file "$ENT" \
+    --code-signature-flags "$SIDECAR_REL:runtime" --entitlements-xml-file "$SIDECAR_REL:$ENT" \
     --binary-identifier "$SIDECAR_REL:$SIDECAR_ID" "$APP" >/dev/null 2>&1
 
 echo "signed: $APP"
 echo "cert SHA-1: $(/usr/local/bin/openssl x509 -in "$HERE/signing/cert.pem" -outform der | shasum -a 1 | cut -d' ' -f1)"
+fail=0
 for p in "$APP" "$APP/$SIDECAR_REL"; do
     echo "--- ${p#"$APP"}"
-    codesign -dvvv -r- "$p" 2>&1 | grep -E '^(Identifier|CodeDirectory|CDHash|Authority|designated)' || true
-    codesign -d --entitlements - --xml "$p" 2>/dev/null | grep -o 'com.apple.security[a-z.-]*' || echo "(no entitlements)"
+    info="$(codesign -dvvv -r- "$p" 2>&1)"
+    echo "$info" | grep -E '^(Identifier|CodeDirectory|CDHash|Authority|designated)' || true
+    ent="$(codesign -d --entitlements - --xml "$p" 2>/dev/null | grep -o 'com.apple.security[a-z.-]*' || true)"
+    echo "entitlements: ${ent:-(none)}"
+    echo "$info" | grep -q 'flags=0x10000(runtime)' || { echo "ERROR: not hardened" >&2; fail=1; }
+    [ "$ent" = com.apple.security.automation.apple-events ] || { echo "ERROR: apple-events entitlement missing" >&2; fail=1; }
 done
 echo "--- codesign --verify --deep --strict"
-codesign --verify --deep --strict -v "$APP" 2>&1 || true
+codesign --verify --deep --strict -v "$APP" 2>&1 || fail=1
+exit $fail
