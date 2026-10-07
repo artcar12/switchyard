@@ -3,6 +3,10 @@
   "session": "ses_ee7fff2b7ffec3KUxgT7CMk3D0",
   "now_ms": 1791404076892,
   "captured": "live: 3 s after approval; process tree had '/bin/zsh -c sleep 40 && echo done' started after the ask",
+  "timing": {
+    "now_ms": "measured",
+    "process.start_ms": "measured: proc_pidinfo start time of the TUI process"
+  },
   "cases": [
     {
       "name": "live, bash running with state.metadata.output",
@@ -21,5 +25,5 @@
       }
     }
   ],
-  "note": "now_ms / process.start_ms are epoch ms. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
+  "note": "now_ms / process.start_ms are epoch ms; `timing` says which are measured and which approximate or chosen. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
 }

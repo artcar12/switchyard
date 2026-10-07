@@ -3,6 +3,10 @@
   "session": "ses_ee7fff2b7ffec3KUxgT7CMk3D0",
   "now_ms": 1791404172482,
   "captured": "live: write tool permission prompt on screen 10 s after the part started",
+  "timing": {
+    "now_ms": "measured",
+    "process.start_ms": "measured: proc_pidinfo start time of the TUI process"
+  },
   "cases": [
     {
       "name": "live + log shows `asking id=per_\u2026` for this run after the part started",
@@ -37,5 +41,5 @@
       }
     }
   ],
-  "note": "now_ms / process.start_ms are epoch ms. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
+  "note": "now_ms / process.start_ms are epoch ms; `timing` says which are measured and which approximate or chosen. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
 }

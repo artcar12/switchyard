@@ -1,0 +1,40 @@
+{
+  "opencode_version": "1.18.32",
+  "session": "ses_ee7d7af86ffe2iusIr0V2fxU6s",
+  "now_ms": 1791406700000,
+  "captured": "live, turn 2: the model issued two bash calls in one step. 'echo one' (first part) waits for permission (no metadata); 'sleep 40' (last part) was auto-allowed by the project's 'sleep *: allow' rule and is executing (metadata.output set). Permission prompt for 'echo one' on screen.",
+  "timing": {
+    "now_ms": "chosen inside the observed window (prompt on screen from 20:58:10.9Z until approval at 20:58:44.4Z)",
+    "process.start_ms": "measured: proc_pidinfo start time of the TUI process"
+  },
+  "cases": [
+    {
+      "name": "live: one of two running parts waits for permission (a last-part-only rule would say busy)",
+      "process": {
+        "start_ms": 1791406624263
+      },
+      "expect": {
+        "status": "waiting",
+        "waiting_for": "permission"
+      }
+    },
+    {
+      "name": "live, 0.5 s after the first part started",
+      "process": {
+        "start_ms": 1791406624263
+      },
+      "now_ms": 1791406691418,
+      "expect": {
+        "status": "busy"
+      }
+    },
+    {
+      "name": "no owning process",
+      "process": null,
+      "expect": {
+        "status": "idle"
+      }
+    }
+  ],
+  "note": "now_ms / process.start_ms are epoch ms; `timing` says which are measured and which approximate or chosen. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
+}

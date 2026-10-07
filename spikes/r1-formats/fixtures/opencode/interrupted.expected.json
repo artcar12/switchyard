@@ -3,11 +3,15 @@
   "session": "ses_ee8332ecbffeu076APcF1p0Qhk",
   "now_ms": 1791400800000,
   "captured": "after Esc Esc during an approved bash",
+  "timing": {
+    "now_ms": "chosen: any time after the abort",
+    "process.start_ms": "approximate: first opencode.log line of the process's run (process start is at most ~1 s earlier)"
+  },
   "cases": [
     {
       "name": "live",
       "process": {
-        "start_ms": 1791400620000
+        "start_ms": 1791400627865
       },
       "expect": {
         "status": "idle",
@@ -22,5 +26,5 @@
       }
     }
   ],
-  "note": "now_ms / process.start_ms are epoch ms. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
+  "note": "now_ms / process.start_ms are epoch ms; `timing` says which are measured and which approximate or chosen. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
 }

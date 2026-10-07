@@ -16,10 +16,14 @@ FIX = os.path.join(HERE, "..", "fixtures")
 
 # ---------------------------------------------------------------- opencode
 
-REJECTED = "The user rejected permission"
+REJECTED = "The user rejected permission to use this specific tool call."   # exact: the "... with the following feedback: X" variant (PermissionCorrectedError) lets the loop go on
 TOOL_GRACE_MS = 1000       # a tool part younger than this is just starting
 OTHER_TOOL_MS = 2000       # non-bash tools: below this, assume executing
 LOOP_GAP_MS = 5000         # finish=tool-calls: the next assistant message normally follows within ms
+SAME_START_TOLERANCE_MS = 2000   # spec same_start_tolerance_s: a record older than process start minus this is stale
+ASK_SKEW_MS = 50           # the `asking` log line follows the part's time.start by 3-6 ms; 50 ms absorbs clock/ordering skew
+USER_SHELL_MARKER = "The following tool was executed by the user"
+QUESTION_TOOLS = {"question", "plan_exit"}   # both ask through the question service (que_ ids), not permissions
 
 
 def oc_load(sql_path):
@@ -51,9 +55,37 @@ def oc_log_waiting(log, sid, since_ms):
             run = kv.get("run")
             if ts >= since_ms and kv.get("message") == "loop":
                 asking = False
-        elif run and kv.get("run") == run and kv.get("message") == "asking" and kv.get("id", "").startswith("per_") and ts >= since_ms - 50:
+        elif run and kv.get("run") == run and kv.get("message") == "asking" and kv.get("id", "").startswith("per_") and ts >= since_ms - ASK_SKEW_MS:
             asking = True
     return asking
+
+
+def oc_user_shell(db, m):
+    """True if this assistant message carries a user-typed `!cmd` run: its parent user message holds the
+    synthetic marker text. Those bash parts never ask and get metadata only on their first output chunk."""
+    pid = m.get("parentID")
+    if not pid:
+        return False
+    for (d,) in db.execute("select data from part where message_id=?", (pid,)):
+        d = json.loads(d)
+        if d.get("type") == "text" and d.get("synthetic") and d.get("text") == USER_SHELL_MARKER:
+            return True
+    return False
+
+
+def oc_part_verdict(p, now, sid, log):
+    """Verdict for one pending/running tool part: "question" | "permission" | "permission?" (log-inferred) | "busy"."""
+    tool, st = p["tool"], p["state"]
+    age = now - (st.get("time") or {}).get("start", now)     # pending parts carry no time.start: age 0, busy
+    if tool in QUESTION_TOOLS:
+        return "question"
+    if tool == "bash" or (tool == "task" and st.get("metadata") is not None):
+        return "permission" if st.get("metadata") is None and age >= TOOL_GRACE_MS else "busy"
+    if tool == "task" and age >= TOOL_GRACE_MS:
+        return "permission"
+    if age < OTHER_TOOL_MS:
+        return "busy"
+    return "permission?" if oc_log_waiting(log, sid, st["time"]["start"]) else "busy"
 
 
 def oc_status(db, sid, proc, now, log=None):
@@ -79,7 +111,7 @@ def oc_status(db, sid, proc, now, log=None):
                 res["outcome"] = "error"
             return res
         if m.get("finish") == "tool-calls":
-            if any(p.get("type") == "tool" and p["state"].get("status") == "error" and str(p["state"].get("error", "")).startswith(REJECTED) for p in parts):
+            if any(p.get("type") == "tool" and p["state"].get("status") == "error" and p["state"].get("error") == REJECTED for p in parts):
                 return {"status": "idle", "outcome": "rejected"}
             if proc and now - m["time"]["completed"] < LOOP_GAP_MS:
                 return {"status": "busy"}
@@ -89,7 +121,7 @@ def oc_status(db, sid, proc, now, log=None):
     # Incomplete turn: last message is a user message, or an assistant message without time.completed.
     if not proc:
         return {"status": "idle", "outcome": "interrupted"}
-    if proc["start_ms"] > m["time"]["created"]:
+    if m["time"]["created"] < proc["start_ms"] - SAME_START_TOLERANCE_MS:
         return {"status": "idle", "outcome": "interrupted"}       # stale: written by a previous, dead process
     if s["time_compacting"] or m["role"] == "user":
         return {"status": "busy"}
@@ -100,21 +132,15 @@ def oc_status(db, sid, proc, now, log=None):
     running = [p for p in parts if p.get("type") == "tool" and p["state"].get("status") in ("pending", "running")]
     if not running:
         return {"status": "busy"}
-    p = running[-1]
-    tool, st = p["tool"], p["state"]
-    age = now - (st.get("time") or {}).get("start", now)
-    if tool == "question":
+    if oc_user_shell(db, m):
+        return {"status": "busy", "detail": "user-shell"}
+    # Tools run in parallel: every pending/running part counts, not just the last one.
+    v = [oc_part_verdict(p, now, sid, log) for p in running]
+    if "question" in v:
         return {"status": "waiting", "waiting_for": "question"}
-    if tool == "bash" or (tool == "task" and st.get("metadata") is not None):
-        if st.get("metadata") is None and age >= TOOL_GRACE_MS:
-            return {"status": "waiting", "waiting_for": "permission"}
-        return {"status": "busy"}
-    if tool == "task" and age >= TOOL_GRACE_MS:
+    if "permission" in v:
         return {"status": "waiting", "waiting_for": "permission"}
-    if age < OTHER_TOOL_MS:
-        return {"status": "busy"}
-    w = oc_log_waiting(log, sid, st["time"]["start"])
-    if w:
+    if "permission?" in v:
         return {"status": "waiting", "waiting_for": "permission", "inferred": True}
     return {"status": "busy"}
 
@@ -150,17 +176,54 @@ def iso_ms(s):
     return int(datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp() * 1000)
 
 
-def agy_status(summary, steps, created, live):
-    """summary: dict row; steps: [(idx, type, status)]; created: {idx: iso}; live: None or {"start": iso} of the owning process."""
+def pb_fields(b):
+    """Minimal protobuf wire reader: yields (field, value) for varint, fixed and length-delimited fields."""
+    def varint(i):
+        v = sh = 0
+        while True:
+            x = b[i]; i += 1; v |= (x & 0x7f) << sh; sh += 7
+            if not x & 0x80:
+                return v, i
+    i = 0
+    while i < len(b):
+        key, i = varint(i); f, wt = key >> 3, key & 7
+        if wt == 0:
+            v, i = varint(i)
+        elif wt == 2:
+            n, i = varint(i); v = b[i:i + n]; i += n
+        elif wt == 1:
+            v = b[i:i + 8]; i += 8
+        elif wt == 5:
+            v = b[i:i + 4]; i += 4
+        else:
+            return
+        yield f, v
+
+
+def step_created_ms(meta):
+    """steps.metadata field 1 = creation Timestamp {1: seconds, 2: nanos}. None if absent."""
+    for f, v in pb_fields(meta or b""):
+        if f == 1 and isinstance(v, bytes):
+            d = dict(pb_fields(v))
+            return d.get(1, 0) * 1000 + d.get(2, 0) // 1_000_000
+    return None
+
+
+def agy_status(summary, steps, live):
+    """summary: dict row; steps: [(idx, type, status, metadata blob)]; live: None or {"start": iso} of the owning process."""
     if not live:
         return {"status": "idle"}
     start = iso_ms(live["start"])
-    fresh = [(i, t, s) for i, t, s in steps if not (s in ACTIVE | {WAITING} and created.get(str(i)) and iso_ms(created[str(i)]) < start)]
+
+    def stale_step(s, meta):
+        c = step_created_ms(meta)
+        return s in ACTIVE | {WAITING} and c is not None and c < start - SAME_START_TOLERANCE_MS
+    fresh = [(i, t, s) for i, t, s, meta in steps if not stale_step(s, meta)]
     stale = len(fresh) < len(steps)
     w = [x for x in fresh if x[2] == WAITING]
     if w:
         return {"status": "waiting", "waiting_for": "question" if w[-1][1] == ASK_QUESTION else "permission"}
-    st = summary["status"] or "CASCADE_RUN_STATUS_IDLE"     # '' in 2 old rows
+    st = summary["status"] or "CASCADE_RUN_STATUS_IDLE"     # '' only in desktop-app rows (agy.md §2)
     if st == "CASCADE_RUN_STATUS_IDLE" and summary["not_fully_idle"] and not stale:
         return {"status": "busy", "detail": "shell"}         # turn over, background task still running
     if any(s in ACTIVE for _, _, s in fresh) or (st in ("CASCADE_RUN_STATUS_RUNNING", "CASCADE_RUN_STATUS_BUSY", "CASCADE_RUN_STATUS_CANCELING") and not stale):
@@ -180,9 +243,9 @@ def run_agy():
         summary = dict(sdb.execute("select * from conversation_summaries").fetchone())
         conv = summary["conversation_id"]
         cdb = sqlite3.connect(":memory:"); cdb.executescript(open(os.path.join(d, "conversations", conv + ".sql")).read())
-        steps = cdb.execute("select idx, step_type, status from steps order by idx").fetchall()
+        steps = cdb.execute("select idx, step_type, status, metadata from steps order by idx").fetchall()
         for case in exp["cases"]:
-            got = agy_status(summary, steps, exp.get("step_created", {}), case["lock_holder"])
+            got = agy_status(summary, steps, case["lock_holder"])
             want = case["expect"]
             good = all(got.get(k) == v for k, v in want.items())
             ok += good; bad += not good

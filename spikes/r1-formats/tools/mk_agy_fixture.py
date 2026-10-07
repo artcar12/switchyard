@@ -8,9 +8,11 @@ usage:
 
 Writes DIR/conversation_summaries.sql, DIR/conversations/ID.sql, DIR/brain/ID/.system_generated/logs/transcript.jsonl,
 DIR/expected.json. --steps / --summary / --transcript-lines rebuild an earlier state observed live (the final
-DB only holds the last state). Protobuf blob columns are written as NULL (they carry paths and server ids); the
-one value status derivation needs from them, the step creation time (steps.metadata field 1 {seconds, nanos}),
-is decoded and written to expected.json as "step_created" (ISO UTC, per idx).
+DB only holds the last state). Protobuf blob columns are written as NULL (they carry paths, prompt text and
+server ids), except steps.metadata, which is kept with only its time/enum/id fields (1 created, 3 source, 6/7/8
+timestamps, 11 token count, 20 trajectory id/idx/conversation id, 26 status transitions, 32 timestamp); fields 9
+(model usage: bot id, server session id, response id) and 12 (execution uuid) are dropped. The status rules decode
+field 1 (created) for the stale guard.
 --root must be a copy (conversation_summaries.db, conversations/ID.db[-wal,-shm], brain/ID/...); the live store is refused.
 DBs are opened with immutable=1 when no -wal file exists, so no -wal/-shm files are created next to them.
 """
@@ -41,7 +43,12 @@ def scrub(v):
     return v
 
 
+KEEP_META = {1, 3, 6, 7, 8, 11, 20, 26, 32}
+
+
 def q(v):
+    if isinstance(v, Meta):
+        return "X'" + v.hex() + "'" if v else "NULL"
     if v is None or isinstance(v, bytes):
         return "NULL"
     if isinstance(v, (int, float)):
@@ -80,13 +87,36 @@ def pb_fields(b):
         yield f, v
 
 
-def step_created(meta):
-    for f, v in pb_fields(meta or b""):
-        if f == 1 and isinstance(v, bytes):
-            d = dict(pb_fields(v))
-            t = d.get(1, 0) + d.get(2, 0) / 1e9
-            return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    return None
+class Meta(bytes):
+    """steps.metadata reduced to KEEP_META top-level fields (raw wire bytes copied, nothing re-encoded)."""
+
+
+def filter_meta(b):
+    if not b:
+        return Meta(b"")
+    out, i = bytearray(), 0
+    def varint(i):
+        v = sh = 0
+        while True:
+            x = b[i]; i += 1; v |= (x & 0x7f) << sh; sh += 7
+            if not x & 0x80:
+                return v, i
+    while i < len(b):
+        start = i
+        key, i = varint(i); f, wt = key >> 3, key & 7
+        if wt == 0:
+            _, i = varint(i)
+        elif wt == 2:
+            n, i = varint(i); i += n
+        elif wt == 1:
+            i += 8
+        elif wt == 5:
+            i += 4
+        else:
+            raise ValueError(f"wire type {wt}")
+        if f in KEEP_META:
+            out += b[start:i]
+    return Meta(bytes(out))
 
 
 def dump(c, table, rows, f):
@@ -108,7 +138,8 @@ with open(f"{a.out}/conversation_summaries.sql", "w") as f:
 
 c = open_ro(f"{a.root}/conversations/{a.conv}.db")
 steps = [dict(r) for r in c.execute("select * from steps order by idx")]
-created = {r["idx"]: step_created(r["metadata"]) for r in steps}
+for st in steps:
+    st["metadata"] = filter_meta(st["metadata"])
 if a.steps:
     want = {int(i): tuple(map(int, ts.split("/"))) for i, ts in (x.split(":") for x in a.steps.split())}
     steps = [dict(r, step_type=want[r["idx"]][0], status=want[r["idx"]][1]) for r in steps if r["idx"] in want]
@@ -125,7 +156,6 @@ with open(f"{tdir}/transcript.jsonl", "w") as f:
 
 with open(f"{a.out}/expected.json", "w") as f:
     exp = json.loads(a.expected)
-    exp["step_created"] = {str(st["idx"]): created[st["idx"]] for st in steps}
     json.dump(exp, f, indent=2)
     f.write("\n")
 print(f"wrote {a.out}: {len(steps)} steps, {len(lines)} transcript lines")

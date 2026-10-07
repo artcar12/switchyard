@@ -2,7 +2,11 @@
   "opencode_version": "1.18.32",
   "session": "ses_ee7fff2b7ffec3KUxgT7CMk3D0",
   "now_ms": 1791404370703,
-  "captured": "TUI kill -9ed while 'sleep 120' ran; then reopened with opencode -s (snapshot 55 s after reopen: rows unchanged, TUI draws the old tool with a spinner)",
+  "captured": "TUI kill -9ed while 'sleep 120' ran; then reopened with opencode -s (snapshot 55 s after reopen: rows unchanged, TUI draws the old tool with a spinner). The rows are byte-identical before and after the kill, so the same rows also stand for the pre-kill state.",
+  "timing": {
+    "now_ms": "measured",
+    "process.start_ms": "measured: proc_pidinfo start time of the TUI process"
+  },
   "cases": [
     {
       "name": "reopened process started after the last message was created (stale guard)",
@@ -15,7 +19,7 @@
       }
     },
     {
-      "name": "the original process still alive (before the kill)",
+      "name": "the original process still alive (before the kill; same rows)",
       "process": {
         "start_ms": 1791403973498
       },
@@ -32,5 +36,5 @@
       }
     }
   ],
-  "note": "now_ms / process.start_ms are epoch ms. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
+  "note": "now_ms / process.start_ms are epoch ms; `timing` says which are measured and which approximate or chosen. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
 }

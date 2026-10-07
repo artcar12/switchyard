@@ -1,0 +1,30 @@
+{
+  "opencode_version": "1.18.32",
+  "session": "ses_ee7db46d0ffegweXRGIoJo7jTc",
+  "now_ms": 1791406446000,
+  "captured": "live, right after the user shell finished: assistant message completed, finish null, no error (the 'completed, no finish, no error' shape).",
+  "timing": {
+    "now_ms": "chosen: 0.7 s after completion",
+    "process.start_ms": "measured: proc_pidinfo start time of the TUI process"
+  },
+  "cases": [
+    {
+      "name": "live",
+      "process": {
+        "start_ms": 1791406390179
+      },
+      "expect": {
+        "status": "idle",
+        "outcome": "ended"
+      }
+    },
+    {
+      "name": "no owning process",
+      "process": null,
+      "expect": {
+        "status": "idle"
+      }
+    }
+  ],
+  "note": "now_ms / process.start_ms are epoch ms; `timing` says which are measured and which approximate or chosen. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
+}
