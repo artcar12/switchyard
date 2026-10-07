@@ -1,0 +1,11 @@
+launched pid 94743, skin blank; log: <repo>/spikes/s1-mac-overlay/target/s1.log
+stopped pid 94743
+
+== S1 panel skin=blank: 60.1 s window, loadavg start [{ 106.15 200.74 142.69 }] end [{ 43.11 165.49 133.46 }] | occlusionVisible=true | skin=blank still=false animations=0 visibility=visible hasFocus=false dpr=2 size=380x420 | animations {}, 0/0 advanced >0.9 s in 1 s
+    94743  s1-overlay (app)                         cpu    0.02 s    0.03 %
+    94760  com.apple.WebKit.GPU                     cpu    0.00 s    0.00 %
+    94761  com.apple.WebKit.Networking              cpu    0.00 s    0.00 %
+    94763  com.apple.WebKit.WebContent              cpu    0.02 s    0.03 %
+      215  WindowServer (context)                   cpu   20.72 s   34.50 %
+   TOTAL (excl. WindowServer): 0.07 %
+   after quit, still running: none (all attributed helpers exited with the app)

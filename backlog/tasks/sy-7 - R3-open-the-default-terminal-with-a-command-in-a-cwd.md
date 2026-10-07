@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-10-07 18:58'
-updated_date: '2026-10-07 19:40'
+updated_date: '2026-10-07 21:37'
 labels:
   - phase-0
   - research
@@ -21,7 +21,7 @@ Research (spec §6 R3). How to open the system default terminal running a given 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A documented, hand-tested command opens a terminal in a given cwd running a given command on the Mac
+- [x] #1 A documented, hand-tested command opens a terminal in a given cwd running a given command on the Mac
 - [ ] #2 Same on the Latitude, with the mechanism named (xdg-terminal-exec, x-terminal-emulator, or a specific emulator)
 - [ ] #3 REPORT.md states whether a configurable terminal command is needed in config.json
 <!-- AC:END -->
@@ -38,4 +38,6 @@ Research (spec §6 R3). How to open the system default terminal running a given 
 
 <!-- SECTION:NOTES:BEGIN -->
 Mac mechanism tested in Terminal and iTerm (open F.command; self-deleting sh script). Fresh-context review found a // cwd-compare bug and a crash in mac-test.sh, the 10 s start timeout contradicting measured delays, and rm-before-cd; all fixed or reflected in REPORT. Linux pending: Arthur runs spikes/r3-terminal/linux-test.sh on the Latitude.
+
+Mac AC1 met: open <dir>/resume-<id>.command with a self-deleting /bin/sh script; exact cwd and argv (11 hostile args) in Terminal and iTerm (evidence-mac.txt). Review fixes: ROOT normalisation, NO-RUN crash, rm only after cd. Linux AC2/AC3 wait on Arthur's linux-test.sh run on the Latitude.
 <!-- SECTION:NOTES:END -->

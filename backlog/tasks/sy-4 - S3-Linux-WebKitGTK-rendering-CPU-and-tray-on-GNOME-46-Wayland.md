@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-10-07 18:58'
-updated_date: '2026-10-07 19:11'
+updated_date: '2026-10-07 21:37'
 labels:
   - phase-0
   - spike
@@ -32,4 +32,6 @@ Spike (spec §6 S3). On the Latitude (Ubuntu 24.04, GNOME 46, Wayland): does Web
 
 <!-- SECTION:NOTES:BEGIN -->
 Mac-side prep only until the Latitude is available: spike code and scripts ready to run there.
+
+Kit reviewed and fixed (8519da5): page probe + drop-in contract, renderer carried into CPU runs, cropped tray shot, Wayland/XWayland window test. Real S1 skins page dropped in (ui/skins.html; placeholder kept as skins-placeholder.html). Waiting on the Latitude run (LATITUDE.md).
 <!-- SECTION:NOTES:END -->

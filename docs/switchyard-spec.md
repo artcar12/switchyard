@@ -219,3 +219,15 @@ Each phase has **automated gates**, which an agent runs and must pass, and **Art
   - Repo private until someone asks (§3, §9).
   - Kept as is: the transport seam, the FTS5 store, TS types from Rust, one process for panel and dashboard, the provider trait as written.
 - 2026-10-07 (evening): **approved.** Repo `artcar12/switchyard` created (private); phase 0 tickets SY-1.. filed in its Backlog.
+- 2026-10-07 (night), **phase 0 findings** (`spikes/REPORT.md`). These are plan changes the findings imply. They are proposed only: the sections above are unchanged until Arthur approves. S3, R2 and the Linux half of R3 wait on the Latitude run; S1 CPU and S2 prompts wait on Arthur's Mac checks.
+  - §7 signing (needs a decision): with the identity off the keychain search list and untrusted, `codesign` refuses it ("no identity found"), and fixing that is a security-setting change. Proposed: `tauri build` unsigned, then a post-build `rcodesign` step with a PEM key. That step applies hardened runtime and the apple-events entitlement to the app and, scoped explicitly, to `Contents/MacOS/claude-open`. Unscoped settings don't reach the nested binary.
+  - §7/§8 sidecar identity (needs a decision): `claude-open` at the session-tiles tag embeds Session Tiles' bundle id, name and usage string in `__TEXT,__info_plist`, which is bound into the signature. Switchyard's copy needs its own, either through a build-time plist patch in `build-claude-open.sh` or through a session-tiles change.
+  - §3 `trait Platform`: add `open_files(pid)` (or a flock probe) and process start times, which the opencode and agy `live()` need. Add process-matching exclusions for non-session subcommands.
+  - §3 terminal resume: write a self-deleting `/bin/sh` script that runs `cd` and then `exec` with an absolute argv[0], with every word single-quoted. Pass the script as the terminal's only argument: Mac `open <script>.command`, Linux per R3. While the script exists, show "opening…"; never auto-retry; only after ~2 min say the terminal hasn't started. No config.json terminal override on the Mac. Linux is provisional.
+  - §3 providers: read agy's SQLite through a private copy (stat, copy, stat again, retry), and read opencode's `mode=ro` in place. Filter summary runs by their private cwd. opencode non-bash "waiting" needs a decision (R1: storage + log recommended).
+  - §5 phase 3 (Mac panel):
+    - Set `Builder::activate_ignoring_other_apps(false)` and the Accessory policy before `run()`. tao activates a Regular app before `setup`.
+    - Use `PanelLevel::Custom(3)`, not `Floating`, which is 4.
+    - Skin CPU is open: if S1's pending rows still miss 3%, simplify Starship's effects, pause animations when occluded or idle, or render the tiles natively. The S1 runs decide which.
+  - §7 Linux: `setup.sh` also needs `pkg-config`, `curl` and `ca-certificates`. The WebKitGTK renderer fallback (`WEBKIT_DISABLE_DMABUF_RENDERER` / `WEBKIT_DISABLE_COMPOSITING_MODE`) may be needed. R3/S3 decide.
+  - §5 phase 2 port: the desktop records' `postTurnSummary` now uses `needs_action`; ccsession still reads `needs_user`. Live files have new fields, listed in R2.

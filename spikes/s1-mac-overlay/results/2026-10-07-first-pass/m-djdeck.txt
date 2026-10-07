@@ -1,0 +1,11 @@
+launched pid 710, skin djdeck; log: <repo>/spikes/s1-mac-overlay/target/s1.log
+stopped pid 710
+
+== S1 panel skin=djdeck: 60.1 s window, loadavg start [{ 18.74 130.78 122.97 }] end [{ 13.69 109.02 115.37 }] | occlusionVisible=true | skin=djdeck still=false animations=11 visibility=visible hasFocus=false dpr=2 size=380x420 | animations {"running":11}, 11/11 advanced >0.9 s in 1 s
+      710  s1-overlay (app)                         cpu    0.01 s    0.02 %
+      972  com.apple.WebKit.GPU                     cpu    0.02 s    0.03 %
+      973  com.apple.WebKit.Networking              cpu    0.00 s    0.00 %
+      975  com.apple.WebKit.WebContent              cpu    0.02 s    0.03 %
+      215  WindowServer (context)                   cpu   26.27 s   43.74 %
+   TOTAL (excl. WindowServer): 0.08 %
+   after quit, still running: none (all attributed helpers exited with the app)

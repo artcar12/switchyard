@@ -1,21 +1,506 @@
 # Phase 0 report: spikes and research
 
-Spec: `docs/switchyard-spec.md` §5–§6. Tickets SY-1..SY-7. Spike code under `spikes/<id>/` is throwaway.
+Spec: `docs/switchyard-spec.md` §5–§6. Tickets SY-1..SY-7. Spike code under `spikes/<id>/` is throwaway. Every item had at least one fresh-context review; S1 and S2 (load-bearing) had two independent reviews each, R1 two rounds. Findings were verified before fixing.
 
-Machine for the Mac items: Intel Mac (x86_64), macOS 26.7.1, Rust 1.98 (Homebrew), Node 24.15.
+Machine for the Mac items: Intel Mac (i9-9980HK, x86_64), macOS 26.7.1, Rust 1.98 (Homebrew), Node 24.15. Date: 2026-10-07.
 
 ## Summary
 
 | Item | Result | Waiting on |
 |---|---|---|
-| S1 Mac overlay | | |
-| S2 TCC consent | | |
-| S3 Linux WebKitGTK | | |
-| R1 opencode / agy formats | | |
-| R2 Claude desktop on Linux | | |
-| R3 terminal resume | | |
+| S1 Mac overlay | tauri-nspanel 2.1.0 works; properties match FloatingPanel. **CPU target missed on first-pass numbers**: both skins 7.99%, Starship 6.52%, DJ Deck 0.08% (target ≤ 3%). Cause unproven; candidate fix in place, unmeasured. A Tauri launch-activation trap was found and fixed. | Arthur: `run.sh check` (3 min) and `measure-all.sh` (40 min unattended, screen unlocked) |
+| S2 TCC consent | Signed build spawns the sidecar as its own responsible process; probe says an open will prompt (-1744). The A/B rebuild keeps the same DR. **codesign can't use a self-signed identity without a security-setting change; rcodesign works.** The sidecar needs its own plist identity, or it carries Session Tiles'. | Arthur: `run-arthur.sh` (10 min, both Claude instances open): prompt wording, rebuild re-prompt, `tauri dev` |
+| S3 Linux WebKitGTK | Builds on 24.04 (Docker); both skins and the dashboard render under Xvfb; the real S1 page is in place, with a probe that rejects mislabelled CPU rows. | Latitude run (`spikes/s3-linux/LATITUDE.md`) |
+| R1 opencode / agy formats | Done. Both have meaningful `live()`, `index()`, `prose()`, `resume_cmd()`; `owner()` folds into `live()`. 16 fixtures, 42/42 checker cases pass. opencode non-bash waiting needs a decision. | Decision (opencode waiting) |
+| R2 Claude desktop on Linux | Collector + deep-link test ready, smoke-tested. Mac drift found (`needs_action` vs `needs_user`, new live-file fields). | Latitude run (`spikes/r2-linux-desktop/LATITUDE.md`) |
+| R3 terminal resume | Mac done: `open <script>.command` with a self-deleting `/bin/sh` script; correct cwd and argv in Terminal and iTerm. No config.json override needed on Mac. | Latitude run (`sh spikes/r3-terminal/linux-test.sh`) |
 
 ## Setup notes
 
-- The session-tiles disclaim fix (S2 prerequisite) was already committed and merged upstream (`c557058`, merge `51ca7d3`, PR 10). Tagged locally as `v0.1.0` at `51ca7d3`; not pushed.
-- The ticket for S1 says the DJ Deck and Starship CSS lives in claude-dash `web/`. It doesn't: the skins exist only as Swift/Core Animation in session-tiles. S1 ported them to CSS for the measurement.
+- The session-tiles disclaim fix (S2 prerequisite) was already committed and merged upstream (`c557058`, merge `51ca7d3`). Tagged locally as `v0.1.0` at `51ca7d3`; not pushed.
+- The S1 ticket says the DJ Deck and Starship CSS lives in claude-dash `web/`. It doesn't: the skins exist only as Swift/Core Animation in session-tiles. S1 ported them to CSS.
+- Tests that open Terminal/iTerm windows or raise consent prompts were not run unattended; they are one-command scripts for Arthur (each item's `ARTHUR.md` / `LATITUDE.md`).
+
+## S1: Mac overlay panel in Tauri (SY-2)
+
+**Status: criterion 2 MISSED on the only valid measurements; criterion 1 partly shown, needs Arthur's check; the fixes are unmeasured.** With both skins animating and 5 tiles the panel cost **7.99%** CPU (target ≤ 3%); Starship alone **6.52%**; only DJ Deck alone was under target (0.08%). All three are single 60 s samples from an older build. The chase change and the reworked harness have not been measured: the screen locked mid-session and stayed locked, and every later run was invalid.
+
+**Premise correction.** claude-dash `web/` has no DJ Deck or Starship CSS; the skins exist only in Swift (session-tiles `Skins/DJDeckSkin.swift`, `StarshipSkin.swift`, `LayerEffects.swift`). Both were ported to CSS (`ui/skins.css`) with the same colours, periods, lows, easing and wall-clock phase alignment. Fidelity changes after review (unmeasured):
+- one blur mapping (CSS blur = 2 × shadowRadius) for pad, LED and station glows;
+- DJ pads brighten on hover (+0.15) and press (+0.35);
+- still-mode chase segments at 0.3;
+- Starship outline as a stroke-only chamfered SVG path.
+
+### Approach and versions
+
+- **tauri-nspanel 2.1.0** (crates.io) on tauri 2.12.1 (`macos-private-api`, `custom-protocol`), tauri-build 2.7.1, tauri-runtime-wry 2.12.1, wry 0.57.0, tao 0.37.1. objc2 0.6.5 / objc2-app-kit 0.3.2 / objc2-foundation 0.3.2 / block2 0.6.2, used only for instrumentation and placement, not for panel behaviour. Rust 1.98, `cargo build --release`.
+- Panel built with `PanelBuilder` + `tauri_panel!`:
+  - `style_mask(titled | resizable | nonactivatingPanel | fullSizeContentView)`;
+  - level `Custom(NSFloatingWindowLevel = 3)`;
+  - `canJoinAllSpaces | fullScreenAuxiliary | stationary`;
+  - `no_activate(true)`, `movable_by_window_background(true)`;
+  - frame autosave; default position 20 pt in from the top-right of `visibleFrame`, as in Swift.
+
+**What didn't work or needed care:**
+- `PanelLevel::Floating` in tauri-nspanel 2.1.0 is 4, not `NSFloatingWindowLevel` (3): use `Custom(3)`.
+- `add_style_mask` keeps Tauri's Closable|Miniaturizable bits; `style_mask(...)` replaces the mask exactly.
+- The `tauri_panel!` macro emits `use` lines that clash with the caller's imports: put it in its own module.
+- **Tauri activation trap:** tao's `launched()` applies the Regular policy and calls `activateIgnoringOtherApps(true)` (Tauri's default) *before* `setup` runs, so setting Accessory in `setup` is too late.
+  - Fix: `Builder::activate_ignoring_other_apps(false)`, `.build(ctx)`, `app.set_activation_policy(Accessory)`, then `app.run(...)`.
+  - The fix is unmeasured: the first-pass rows ran with the old order.
+- A non-activating panel usually isn't key, so key presses don't reach the page. Skins are cycled by clicking the title instead.
+
+### Criterion 1: non-activating, on top, every Space
+
+- **Shown by readback** (first pass, old build; live output not kept): the properties checked match session-tiles' FloatingPanel: styleMask 0x8089, collectionBehavior 0x111, level 3, isFloatingPanel, becomesKeyOnlyIfNeeded, hidesOnDeactivate=false, canBecomeMain=false, policy Accessory. The window server put it at layer 3, as for Session Tiles, and frontmost was unchanged at launch.
+- **Not compared:** worksWhenModal, hasShadow, the vibrancy material, autosave across relaunches, drag feel.
+- **The styleMask readback alone doesn't prove non-activation**; only the click test does. The tao launch activation is exactly what a readback misses.
+- **Now automated for Arthur:** `run.sh check`. The app logs activation, resign, key, occlusion and Space changes. After each Space change `wininfo` reads the on-screen window list (no titles, no Screen Recording), checking that the panel is on screen and at least at the front window's layer, and listing overlapping windows.
+- `verdict.py` gives **FAIL** for any of:
+  - the app active after show or after 3 s;
+  - any app-activated event;
+  - the app active at a tile click;
+  - the panel occluded, off screen, covered or below the front window on a Space check.
+- It gives **INCOMPLETE** for any of:
+  - no click made while the app was inactive;
+  - fewer than 2 Space checks;
+  - no full-screen check (required).
+
+### Criterion 2: idle CPU (first pass, single 60 s samples, older build)
+
+| Row (5 tiles: 2 waiting, 2 busy, 1 idle) | Animations | Panel total (app + WebKit helpers) | WindowServer (separate) | Load avg |
+|---|---|---|---|---|
+| blank page | 0 | 0.07% | 34.5% | 106 |
+| DJ Deck | 11 | 0.08% | 43.7% | 18.7 |
+| Starship, `step-end` chase | 27 | **6.52%** (app 1.60, GPU 2.05, WebContent 2.88) | 37.4% | 10.9 |
+| **Both skins, `step-end` chase** | 38 | **7.99%** (app 1.88, GPU 2.10, WebContent 4.01) | 40.3% | 22.3 |
+| Starship ramp chase / no chase / steps | | INVALID (screen locked) | | |
+
+Method: CPU% = Δ(user+sys) over 60 s ÷ wall × 100 (100% = one core), app pid plus the WebKit XPC helpers it is responsible for.
+- **WindowServer is excluded from the totals.** Core Animation's render work for the panel lands there, so the totals understate the full cost. The blank and DJ Deck WindowServer numbers aren't comparable (load average 106 vs 18.7; background load was an endpoint security extension at ~180% plus parallel rustc builds from other agents).
+- **Cause: a hypothesis, not established.** The leading guess is that Starship's LED chase uses `step-end` keyframes, which WebKit may run on the main thread. But Starship also differs from DJ Deck in other ways:
+  - 27 vs 11 animations;
+  - clip-path chamfered edges;
+  - blinking text;
+  - a `filter: drop-shadow` on `.glow`;
+  - more composited layers.
+
+  The runs that would separate these (ramp, no chase, explicit steps) were all invalid. No conclusion about simplifying the skins or rethinking the panel follows from the data yet.
+- **No proven rule about box-shadow.** The DJ Deck CUE LED blinks with a box-shadow and measured 0.08%.
+- **Options if the pending rows also miss:**
+  - simplify Starship (fewer simultaneous loops, opacity/transform only, no filter on animated nodes, no step timing);
+  - pause animations while the panel is occluded or nothing is waiting/busy;
+  - render tiles natively (CALayer via objc2).
+
+  Pick after the discriminating rows.
+
+**Provenance.**
+- The valid rows came from an older measure.py and build:
+  - terminal-launched, so attribution went through the terminal's responsible pid;
+  - validity checked only at t = 3 and 9 s, before the 15–75 s window;
+  - the step-end chase in use; the old style mask; tao still activating at launch.
+- The 6.52% row can't be reproduced exactly from the committed code (`--opts steps` is the nearest).
+- Raw outputs: `spikes/s1-mac-overlay/results/2026-10-07-first-pass/`.
+- Screen lock from 15:41:48. It was still locked at the end of the unattended run.
+
+**Machine.** i9-9980HK, 16 logical CPUs, 32 GB; macOS 26.7.1 (25G241), WebKit 21624.5.1.11.3. Display 1792 pt wide (scaled, 3584×2240 backing), **60 Hz**. On a 120 Hz ProMotion Mac, per-frame main-thread cost of any non-composited animation could double.
+
+### Pending rows and their gate
+
+`spikes/s1-mac-overlay/measure-all.sh`: ~40 min, unattended, screen unlocked.
+
+**Rows:**
+- blank, DJ Deck, Starship;
+- Starship `steps`, Starship `nochase`;
+- **both skins with the new chase** (decides criterion 2);
+- both `steps`;
+- DJ Deck still, Starship still;
+- then the Session Tiles baseline on its own, WindowServer sampled. Session Tiles must be running; the script exits 4 if not.
+
+**Method:**
+- 3 reps per row, median and min–max, load average per rep;
+- each rep is a 15 s warm-up then a 60 s sample;
+- the app is launched with `open -n -g` (its own responsible process).
+
+**Gate:** probes at the start, middle and end of each sample. Any failure marks the row INVALID and stops the suite (exit 3). Each probe requires:
+- screen not locked;
+- panel visible and occlusionVisible;
+- on screen with no window over it;
+- page visible;
+- every animation running and advancing > 0.9 s/s (still/blank rows: zero animations).
+
+Run from a clean checkout, `run.sh build` builds the app and the helper tools (verified). measure-all.sh stops on the first failure, always quits the panel (EXIT trap), and holds a `caffeinate -d -i` assertion.
+
+Files: `spikes/s1-mac-overlay/` `src/main.rs`, `ui/{index.html,skins.css,app.js}`, `run.sh` (build, launch, `check`, `stop`), `verdict.py`, `measure.py`, `measure-all.sh`, `tools/{respkids.c,wininfo.swift,snap.swift}`, `ARTHUR.md`, `results/`.
+
+## S2: TCC consent with the claude-open sidecar (SY-3)
+
+**Status.** Everything that can't raise a prompt is built and measured. The consent prompt, the rebuild re-prompt check, the `tauri dev` prompt and the fallback are **waiting on Arthur's run** (`spikes/s2-tcc-consent/ARTHUR.md`); results go where `ARTHUR-RUN` is marked. The signed builds and the identity exist only in the agent worktree (`.claude/worktrees/agent-ab5c302efcacf1d3b/spikes/s2-tcc-consent/`, gitignored parts); from a fresh checkout `build-all.sh` rebuilds them (~20 min, new identity).
+
+### Setup
+
+- macOS 26.7.1 (25G241), x86_64. Rust 1.98.0 (Homebrew). tauri-cli 2.12.1 (npm), tauri 2.12.1, tauri-build 2.7.1, tauri-plugin-shell 2.4.0. Swift 6.3.3. OpenSSL 3.6.5. apple-codesign (`rcodesign`) 0.29.0.
+- claude-open from session-tiles tag `v0.1.0` (51ca7d3, includes c557058): `git archive v0.1.0 | tar -x`, `swift build -c release --product ClaudeOpen`; session-tiles tree untouched. **The exported copy's `Sources/ClaudeOpen/Info.plist` is patched first**: at the tag it carries Session Tiles' identity (`com.arthurcarroll.SessionTiles.claude-open`, `claude-open`, a Session Tiles usage string), identical to the installed SessionTiles.app's claude-open that ccsessiond uses daily, and it is linked into `__TEXT,__info_plist` and bound into the signature. Patched: `com.artcar12.switchyard.s2spike.claude-open`, "Switchyard S2 Open", a spike usage string.
+- Spike app: Tauri 2, productName **Switchyard S2**, identifier **`com.artcar12.switchyard.s2spike`** (deliberately not the real identifier, so the spike's Automation record never attaches to the real app).
+- `externalBin: ["binaries/claude-open"]`; `NSAppleEventsUsageDescription` "Switchyard S2 opens each Claude session in the Claude account that owns it."; entitlement `com.apple.security.automation.apple-events`; `hardenedRuntime: true`.
+- Sidecar spawned with `ShellExt::sidecar("claude-open")` + `.env("CLAUDE_OPEN_DISCLAIMED","1")`, except in the fallback ops.
+- Batch mode `switchyard-s2 --s2 [--log F] [--step S] ops…`: one JSON row per op, tagged by build (A/B/dev) and step, with argv, env flag, exit code, elapsed, claude-open's output and `processes`.
+- Non-prompting probes: `info` (responsible pid via the private `responsibility_get_pid_responsible_for_pid`); `probe` (`AEDeterminePermissionToAutomateTarget(pid,'GURL','GURL', askUserIfNeeded=false)` per Claude main pid); `processes` on every sidecar row (the sidecar's responsible process and each child it spawns, re-sampled every 1 ms for 300 ms, then every 50 ms).
+
+### Tauri bundling
+
+Measured: `tauri build --bundles app` copies the sidecar to `Contents/MacOS/claude-open` byte-identical; with `signingIdentity: null` nothing is signed.
+
+Read from source, not measured (`bundle/macos/app.rs`, `sign.rs`, `tauri-macos-sign/keychain.rs`): externalBin targets are signed as executables with the same entitlements and `--options runtime` as the main binary; an identity is passed as `codesign -s <identity>`; the `APPLE_CERTIFICATE` path creates a temp keychain and runs `security list-keychain -d user -s …` (changes the user search list).
+
+### Signing: stable self-signed identity
+
+**codesign: stopped.** Identity created in a dedicated keychain file (`setup-signing.sh`: `openssl req -x509`, CN "Switchyard S2 Local Signing", EKU codeSigning; `security create-keychain`/`import`/`set-key-partition-list` on that file only). Search list and default keychain snapshotted before and after: unchanged.
+
+```
+$ security find-identity -p codesigning signing/s2-signing.keychain-db
+  DEC9D6F4… "Switchyard S2 Local Signing" (CSSMERR_TP_NOT_TRUSTED)   0 valid
+$ codesign --force --keychain signing/s2-signing.keychain-db --sign DEC9D6F40F3D1EF309887045103EAD5E846BBE2A --options runtime --timestamp=none claude-open
+DEC9D6F40F3D1EF309887045103EAD5E846BBE2A: no identity found
+```
+
+Fixing that needs a trust or search-list change (off limits); which of the two codesign needs wasn't isolated.
+
+**Used instead: rcodesign with the PEM key, no keychain** (`sign-bundle.sh`): hardened runtime and the apple-events entitlement applied to the main executable and, **scoped explicitly**, to `Contents/MacOS/claude-open`. Unscoped settings alone did not reach the nested Mach-O (first signing left the sidecar at `flags=0x0(none)`, no entitlements; caught in review). The sidecar's signing identifier matches its patched plist id, `com.artcar12.switchyard.s2spike.claude-open`; the installed Session Tiles claude-open is `com.arthurcarroll.SessionTiles.claude-open` (ad-hoc, DR `cdhash H"499b6a81…"`). They differ in bundle id, signing identifier, name and signature (measured); how TCC keys a non-bundled client isn't (see below).
+
+Verified on both builds, app and sidecar: `flags=0x10000(runtime)`, `com.apple.security.automation.apple-events`; `codesign --verify --deep --strict` valid.
+
+| | build A | build B (same source, different `S2_BUILD_TAG`) |
+|---|---|---|
+| app DR | `identifier "com.artcar12.switchyard.s2spike" and certificate root = H"dec9d6f40f3d1ef309887045103ead5e846bbe2a"` | identical |
+| app CDHash | `a09209bf…613c` | `e8427f0c…d0d3` |
+| sidecar DR | `identifier "com.artcar12.switchyard.s2spike.claude-open" and certificate root = H"dec9d6…be2a"` | identical |
+| sidecar CDHash | `e58b3343…0f5e` | **identical** |
+
+On the current builds B satisfies A's DR explicitly, for app and sidecar (`codesign --verify -R '=<A's DR>'`). TCC stores the DR, so B should not re-prompt; ARTHUR-RUN confirms or refutes. B tests an app rebuild only: the sidecar's CDHash is unchanged.
+
+### Measured without any Apple Event (A and B, each via `open -n -W …app --args --s2 …`)
+
+| op | A | B |
+|---|---|---|
+| `info` | parent launchd; **responsible = own `switchyard-s2`** | same |
+| `probe` (Claude Work main pid) | **-1744** `errAEEventWouldRequireUserConsent` (not determined: an open will prompt) | -1744 |
+| `usage` (env set) | exit 2; sidecar's responsible process = `switchyard-s2`; no child | same |
+| `resolve` live work session | exit 0 → `Claude`, main pid, sessionPid (ppid walk) | same |
+| `resolve` personal record | exit 0 → `Claude-personal`, pid null (Personal not running) | same |
+| `resolve-dir` both data dirs | exit 0 | same |
+| `resolve-fallback` ×5 (no env) | 5/5 exit 0, same routing; **a self-responsible claude-open child seen 5/5** | 5/5 |
+
+With the env var the disclaim is skipped and the sidecar's responsible process is Switchyard S2; without it claude-open re-spawns and the child is its own responsible process. Only Claude Work was running; routing to a running Personal instance is in ARTHUR-RUN.
+
+### `tauri dev` (unsigned), measured from the agent shell
+
+Unsigned binary; embedded `__info_plist` has `CFBundleName` and the usage string but no `CFBundleIdentifier`. The responsible process is whatever launched `tauri dev` (here the Claude Code CLI, where the probe returns allowed, which proves nothing). The disclaim re-spawn works under dev too. Expected from Terminal.app: a prompt naming the terminal, or none if the terminal already has Automation for Claude.
+
+### What isn't proven yet
+
+- Whether an open prompts, the wording, which app it names, and whether Allow leads to delivery (ARTHUR-RUN).
+- How TCC keys a non-bundled client (signing identifier, embedded `CFBundleIdentifier`, or path). Neither of the spike sidecar's identities matches Session Tiles', so it can't land on that record by id.
+- Which process TCC consulted: the re-spawn detector proves a self-responsible child existed, nothing more. The fallback client's consent state can't be probed on its behalf.
+
+### Results of Arthur's run (ARTHUR-RUN)
+
+| check | result |
+|---|---|
+| A-work: probe before open; dialog? | ARTHUR-RUN |
+| A-work dialog wording, verbatim (bold line, body, buttons) | ARTHUR-RUN |
+| App named | ARTHUR-RUN (pass = "Switchyard S2") |
+| A-work routing (instance and pid vs probe, `launched` false) / throwaway visible (after switching away first) | ARTHUR-RUN |
+| A-personal: dialog? routing / front | ARTHUR-RUN |
+| B-work / B-personal: probe (expect 0), dialog? routing / front | ARTHUR-RUN |
+| dev-pre: responsible exe, probe; dev: dialog?, wording, app named, button | ARTHUR-RUN |
+| Fallback (only if needed): per open, dialog?, wording, `disclaimRespawnSeen`, routing | ARTHUR-RUN / not needed |
+
+### Findings so far
+
+1. **Spec §7 `setup-signing.sh` + Tauri signing conflicts with "never change security settings".** Options: (a) `tauri build` unsigned, then a post-build `rcodesign` step with a PEM key, scoping flags and entitlements to the sidecar explicitly (this spike; works, no keychain); (b) a one-time keychain search-list and/or trust change on Arthur's machine. Decision for Arthur.
+2. **Sidecar identity.** Built as-is from `v0.1.0` with codesign's default identifier, Switchyard's sidecar would carry Session Tiles' identity in every field (bundle id, name, usage string), and a fallback Allow could rewrite Session Tiles' Automation record. Switchyard needs its own sidecar plist and identifier: a build-time patch (as here) or a session-tiles change (Arthur's call).
+3. **`tauri dev` can't measure the release consent flow**: it inherits the launching terminal's responsibility.
+
+## S3: Tauri on Ubuntu 24.04 GNOME Wayland (SY-4). Status: results pending (Latitude run)
+
+**Built:** a Tauri 2.12.1 app (`spikes/s3-linux/app`) with:
+- a skins panel (`ui/skins.html`): **the real S1 CSS port** (`s1-skins.css`, `s1-app.js` copied unchanged) behind a small contract shim (`?skin=deck|starship|both`, `&anim=off` = S1 still mode). The earlier placeholder is `ui/skins-placeholder.html`, whose header holds the drop-in contract;
+- a dashboard window (the claude-dash `web/` build on mock data);
+- a tray with a menu and a waiting count;
+- window probes: `--on-top`, `--pos`, `--window-test`, and tray items.
+
+A page probe logs what the panel actually rendered: `data-skin`, `data-anim`, running CSS animations, and rAF calls per second. `cpu-all.sh` records the probe on every panel row and exits 3 on a mismatch, so a CPU row can't be mislabelled once the real S1 page is swapped in. The renderer choice (`scripts/renderer.sh`) applies to every run and is recorded in each result.
+
+**Pre-flight (done, on Mac and Docker):**
+- Mac `cargo build` is clean.
+- ubuntu:24.04 Docker: release build passes (rustc 1.99.0, WebKitGTK 2.52.6). Only WebKitGTK and GTK3 are linked; appindicator is dlopened at runtime.
+- Under Xvfb, with the real S1 page: both skins and the dashboard render (`results/docker/panel-deck.png`, `panel-starship.png`, `dashboard.png`); the probe reports OK for deck (11 running animations), starship (27) and static (0), matching the S1 counts.
+- The probe flags a page that ignores the contract (`cpu-all-mismatch.txt`) and a stray rAF loop (`rafPerSec 61` with `--anim off` → MISMATCH).
+- Software-rendered CPU, which doesn't count toward AC 2 because there is no GPU: the real deck skin is 250% of one core with the default renderer, static 0.73% (`cpu-summary.txt`). The placeholder measured 271–338% default vs about 107% with either fallback (`WEBKIT_DISABLE_DMABUF_RENDERER=1` or `WEBKIT_DISABLE_COMPOSITING_MODE=1`). The renderer choice matters.
+- `setup.sh apt` installs more than spec §7 lists (pkg-config, curl, ca-certificates); a bare 24.04 failed without them. libxdo-dev isn't needed.
+- With no window manager, `is_always_on_top` reads false right after `set_always_on_top(true)`, so the flag the window reports isn't evidence. AC 4 rests on Arthur's observation.
+
+| AC | Result |
+|---|---|
+| 1. Both skins + dashboard render, screenshots | PENDING: `handback/screenshots/panel-deck.png`, `panel-starship.png`, `dashboard-home.png`, `dashboard-project.png`; which renderer was needed |
+| 2. Idle CPU over 60 s | PENDING: `handback/results/cpu-summary.txt` (deck, starship, static, dashboard, both+tray; app + WebKit helpers; every panel row's probe must read OK) |
+| 3. Tray appears, or the package/extension needed | PENDING: yes/no with the AppIndicator extension enabled; `handback/screenshots/tray-menu.png` (cropped to the top-right) |
+| 4. Window behaviour on Wayland | PENDING: Arthur's observation per run (moved / resized / stayed on top / centred) for native Wayland (`wintest-*.log`) and XWayland (`wintest-x11-*.log`) |
+
+Expected, unverified: on native Wayland GNOME ignores set_position and always-on-top; XWayland honours them.
+
+Files: `spikes/s3-linux/` `app/`, `ui/skins.html`, `scripts/{setup,run,renderer,shots,cpu-all,docker-verify}.sh`, `scripts/{cpu60,crop_png}.py`, `LATITUDE.md`, `results/docker/`.
+
+## R1: opencode and agy session storage (SY-5)
+
+Versions: opencode 1.18.32, agy 1.3.1; macOS 26.7.1 Intel, 2026-10-07. Linux not inspected.
+- Details: `spikes/r1-formats/opencode.md` and `agy.md`, each ending in "Known gaps (phase 5 must handle)".
+- Fixtures: `fixtures/opencode/` (12) and `fixtures/agy/` (4), each with expected results.
+- `tools/check_status.py` is a reference implementation of the status rules: **42/42 cases pass**.
+
+Revised twice after fresh-context reviews. Round 1 found the first opencode waiting heuristic unusable; round 2 found the user-shell and parallel-tool cases and misread runtime evidence.
+
+### Result
+
+**opencode**: one SQLite DB, `~/.local/share/opencode/opencode.db`. No live file, but status is readable from storage.
+- **Bash permission wait (exact for model-issued bash):** a `running` bash part with no `state.metadata` is waiting. opencode writes `metadata.output` the moment the command starts executing.
+- **User shell is the exception.** A user-typed `!cmd` has this shape:
+  - a synthetic marker parent message;
+  - no `step-start`, zero tokens;
+  - `metadata` appears only with the first output chunk.
+
+  That shape is **busy, never waiting**. Of 12 real running→metadata gaps over 1 s, 11 were permission waits and 1 was a user shell.
+- **Parallel tools:** several parts can run at once (99 real messages overlap). Waiting is "any running part qualifies" (question > permission > busy), not "the last part".
+- **Question (exact):** a `running` `question` part, or `plan_exit`. `plan_exit` is unobserved.
+- **Other tools (read, write, grep, MCP…):** storage can't tell a permission wait from execution. Only the shared log can: `message=asking id=per_…`, 3–6 ms after `time.start`.
+- **Crashes:** a crashed turn stays incomplete forever, even after `opencode -s`. Stale guard: the turn is dead if `message.time.created < proc_start − 2 s`.
+
+**agy** (`~/.gemini/antigravity-cli/`):
+- **Live:** the first process to open a conversation holds a flock on `presence/<uuid>.lock`. A second instance never takes it, so `live()` also matches argv `--conversation=<uuid>`.
+- **Waiting:** a step with `status = 9`.
+- **Busy / background shell:** `conversation_summaries.db` `status` and `not_fully_idle`.
+- **After `kill -9`:** RUNNING/WAITING are left behind; reopening turns the waiting step CANCELED within 10 s.
+- **Stale guard:** same 2 s rule on step creation time (`steps.metadata` field 1).
+
+**Resume**, tested by hand in the session's cwd under a pty and after a `kill -9`:
+- opencode: `opencode -s <ses_id>` in `session.directory`.
+- agy: `agy --conversation=<uuid>` in `workspace_uris[0]`.
+
+Compare all paths after `realpath`.
+
+### SessionProvider methods per tool
+
+| method | Claude Code (reference) | opencode | agy |
+|---|---|---|---|
+| `live()` | `~/.claude/sessions/<pid>.json` | **Meaningful, synthesized**: process table (argv, cwd, start time) + last message and all its running parts. Bash and question waiting exact; user shell = busy; other tools need the optional log tail. Process→session mapping by cwd (realpath) + recency; stale guard. Exact for all tools only with `--port` (localhost HTTP). | **Meaningful**: lock holder or a process with `--conversation=<uuid>`. waiting = step status 9; busy = summary RUNNING or an active step; shell = IDLE with `not_fully_idle=1`; stale guard. |
+| `index(since)` | transcripts + desktop records | **Meaningful**: diff `event_sequence(aggregate_id, seq)`. Deletion = `session` row absent (no FK, no delete event; tested with `opencode session delete`). Not `event.rowid`, not `evt_` ids. | **Meaningful**: `last_modified_time >= cursor` as text, deduped. `0001-01-01` sentinel rows only on a full read. |
+| `prose(id)` | transcript JSONL | **Meaningful**: `message` + `part` rows (skip `synthetic` text). | **Meaningful**: `transcript.jsonl` (ignore its stale `status`). |
+| `owner(of)` | routing to a desktop instance | Not meaningful for routing; the pid folds into `live()`. | Same; the lock holder's pid folds into `live()`. |
+| `resume_cmd(s)` | `claude --resume <id>` | `opencode -s <id>` in `session.directory` (resumed model unproven). | `agy --conversation=<uuid>` in `workspace_uris[0]` (settings default model unless `--model`). |
+| statuses | waiting, busy, idle, error, unknown, dormant, archived | waiting, busy, idle (completed, ended, interrupted, rejected, stopped), error (`APIError`/`UnknownError` with statusCode and message; no reset time), archived, unknown (ambiguous mapping). | waiting, busy (incl. shell), idle. **error: no evidence.** No dormant/archived. |
+
+**Trait verdict:** the trait stays as written.
+- `owner()` folds into `live()` for both TUI providers.
+- `live()` needs the engine's process snapshot with start times.
+- agy also needs an open-files lookup or a flock probe.
+- opencode can optionally use the log tail.
+
+### Decision for Arthur: opencode "waiting" for non-bash tools
+
+Execution times, with permission waits removed (log covers every tool part since 2026-06-16: 24 permission asks, 3 question asks):
+
+| tool | p90 | max |
+|---|---|---|
+| read | 0.1 s | 21.3 s (upper bound) |
+| grep | 0.2 s | 2.0 s |
+| glob | 0.5 s | 16.5 s |
+| write | 0.2 s | 4.3 s |
+| webfetch | 9.0 s | 9.7 s |
+| MCP `gemini_ask` | — | 68 s |
+| task | — | 1739 s |
+| bash | — | 485 s |
+
+A "running ≥ 2 s → waiting" heuristic would have produced about 30 false waits among roughly 1,000 un-asked non-bash calls.
+
+- **(a) Recommended: storage + log.** Bash and question are exact from storage; task is assumed exact (never seen asking). Other tools show waiting only when the log has an `asking` line.
+  - Residual error: after approval a non-bash tool still shows waiting until it finishes (≤ 2 s grep, ≤ 4.3 s write, ≤ 21 s read).
+  - With the log unreadable, non-bash prompts show busy (13 of 27 asks were non-bash).
+- **(b) `--port N`:** exact for all tools, but only if opencode is always started with that flag, and it's a localhost HTTP call (conflicts with §3 "no network calls of its own").
+- **(c) busy only:** never show waiting for opencode.
+
+### Spec gaps (not filed)
+
+1. `trait Platform` needs `open_files(pid)` (or a flock probe) and process start times.
+2. **Reading another tool's SQLite:**
+   - opencode always keeps its `-wal`, so `mode=ro` in place is safe.
+   - agy deletes `-wal` on exit, so read a **private copy** (agy.md §6):
+     1. Use a fresh temp dir.
+     2. Stat `X.db` and `X.db-wal`.
+     3. Copy `X.db` then `X.db-wal`, never `-shm`.
+     4. Stat again; retry up to 3 times on any change or on `SQLITE_CORRUPT`/`NOTADB`, else keep the previous state.
+
+     The torn-copy case is reasoned, not reproduced.
+3. Summary runs (`opencode run`, `agy -p`) land in the same stores: filter by the private cwd (realpath).
+4. Process matching must exclude non-session subcommands (opencode `serve`, `web`, `attach`, `acp`, `mcp`, `models`…; agy `models`, `mcp`, `remote-control`, `mic-serve`, `agentapi`, `update`…) and the delegation wrapper's `opencode-mcp-server` processes.
+5. opencode writes `<repo>/.git/opencode` (the project id) into user repos.
+
+### Throwaway data left in Arthur's stores
+
+**opencode** (`opencode session delete <id>`):
+- `ses_ee8332ecbffeu076APcF1p0Qhk`
+- `ses_ee8304b82ffe39Sb6vC6Dx6VYD`
+- `ses_ee817ff91ffeDr81j8xSEQWcs4`
+- `ses_ee82371d3ffec3lvOngDfAeHEq` (+ child `ses_ee82335e5ffeRnKNOXpYdS0yPZ`)
+- `ses_ee7fff2b7ffec3KUxgT7CMk3D0`
+- `ses_ee7db46d0ffegweXRGIoJo7jTc`
+- `ses_ee7d7af86ffe2iusIr0V2fxU6s`
+
+Also left, with no CLI to remove them: two project rows and prompt-history entries.
+
+**agy** (no delete command):
+- conversations `556bfe30-006e-4e8c-aca8-3c06ee06f97e` and `cef676d6-88d7-4adc-a5c0-3535ebfcadc8`, each with:
+  - `conversations/<id>.db*`
+  - `brain/<id>/`
+  - `presence/<id>.lock`
+  - `annotations/<id>.pbtxt`
+  - a summaries row
+- entries in `cache/last_conversations.json` and `history.jsonl`
+- **3 `trustedWorkspaces` entries in `settings.json`** (temp dirs)
+
+## R2: Claude desktop on Linux (SY-6). Status: results pending (Latitude run)
+
+**Built:** `collect.py` (stdlib only, uploads nothing, scrubs its output). It collects:
+- the `~/.config/Claude` layout and JSON key sets (no values or prompts);
+- records at any depth, with the depth reported;
+- the `~/.claude/sessions` live-file fields;
+- `ps -ef --forest` limited to Claude lines, with args scrubbed;
+- the `claude://` handler (xdg-mime, gio, `.desktop` `Exec=`).
+
+`collect.py deeplink` sends `claude://claude.ai/epitaxy/<hostSessionId>` with `xdg-open`, detached (stdio to /dev/null, own session), and records:
+- the opener's exit code;
+- running / cold / unclear, decided at send time and waiting out a shutdown;
+- main-process counts;
+- the `lastFocusedAt` change and how long it took;
+- Arthur's answer.
+
+Each run gets a timestamped file. Reviewed output goes into the tracked `linux-snapshot/`. The comparison checklist is `COMPARE.md`, with the Mac column filled in from ccsession and checked against `mac-baseline/` (193/93/2 records, all at depth 2). A Docker smoke test against a fake install passes. It includes a gio-style opener that leaves a child holding its stdio: the deep-link step finishes in about 2 s, against a 20 s hang before the fix.
+
+**Mac findings made along the way** (input to the phase 2 port, not Linux differences):
+- `postTurnSummary` has `needs_action`; ccsession reads `needs_user`, which no current record has (drift in ccsession).
+- New `<pid>.<64hex>.key` files sit beside desktop live files (0600, 108 B; contents not read).
+- Live files have new fields: `name`, `nameSource`, `nameSince`, `messagingSocketPath`, `peerFeatures`, `peerProtocol`, `pidDomain`, `version`, `updatedAt`, `bridgeSessionId`.
+- An `archived-sessions.idx` file sits beside the records.
+- 15 live files (entrypoint `claude-desktop` ×14, `sdk-cli` ×1); `procStart` matches `ps` 15/15. The owner chain is bundled `claude` → `Helpers/disclaimer` → `MacOS/Claude`.
+
+| AC | Result |
+|---|---|
+| 1. Linux layout, every difference from the Mac format | PENDING: `linux-snapshot/summary.md` (data dirs, records incl. depth, live files) and the `keys.txt` diff against `mac-baseline/keys.txt` (COMPARE A–C) |
+| 2. claude:// deep links route to the running app, exact command | PENDING: `linux-snapshot/deeplink-running-xdg-*.md`, `deeplink-cold-xdg-*.md`. Command: `xdg-open "claude://claude.ai/epitaxy/<HOST-SESSION-ID>"`. If routing fails, the fallback is terminal resume (R3) |
+| 3. `ps -ef --forest` snapshot saved | PENDING: `linux-snapshot/ps-ef-forest.txt` |
+
+Files: `spikes/r2-linux-desktop/` `collect.py`, `COMPARE.md`, `LATITUDE.md`, `mac-baseline/`, `test/`.
+
+## R3: open the default terminal with a command in a cwd (SY-7)
+
+**Verdict.** macOS: tested, passes in Terminal and iTerm. Linux: **pending** Arthur's run of `linux-test.sh` on the Latitude. v1 doesn't need a configurable terminal command in config.json (Linux provisional until the run).
+
+### Approach (both OSes)
+
+Switchyard never builds a shell string for the terminal. It writes a small self-deleting `/bin/sh` script that `cd`s to the session's cwd and `exec`s the resume argv, then hands the terminal one argument: the script path. This sidesteps each emulator's rules for `-e`/`-x`/`--` and cwd flags. The only escaping is POSIX single-quoting inside the script.
+
+Generated script as tested (paths scrubbed). After review the builder was changed to delete the script only after a successful `cd`, and to wait for Return on a failed `cd` so the window doesn't vanish (see "Command builder"):
+
+```sh
+#!/bin/sh
+# Switchyard resume script (generated; deletes itself when run)
+rm -f -- "$0"
+cd -- '<ROOT>/cwd it'\''s "q" $HOME `id` ü-日本 (x)' || { printf 'switchyard: cannot cd to %s\n' '<ROOT>/cwd it'\''s "q" $HOME `id` ü-日本 (x)'; exit 1; }
+exec '<ROOT>/fake bin/fake agent' '<ROOT>/marker-default.txt' '--resume' '0f3c2a8e-1b2d-4c5e-9f00-123456789abc' 'arg with spaces' 'it'\''s' '$HOME' '*' 'ü 日本' '"dq"' '' '-p'
+```
+
+### macOS (tested 2026-10-07; macOS 26.7.1 Intel, Terminal 2.15, iTerm2 3.7.2; Ghostty not installed)
+
+Default handlers (read-only NSWorkspace query, `handler.swift`):
+
+| What | Handler |
+|---|---|
+| `.command` (UTI `com.apple.terminal.shell-script`) | **Terminal.app** |
+| `public.unix-executable` | Terminal.app |
+| `.sh` (`public.shell-script`) | iTerm.app |
+
+No user overrides for these UTIs. A user changes the `.command` handler with Finder → Get Info → Open with → Change All, and `open` honours it.
+
+Command Switchyard runs: `["/usr/bin/open", "<dir>/resume-<id>.command"]`.
+
+Evidence caveat: the three runs below were made with an earlier revision of `mac-test.sh` (markers in `evidence-mac.txt`; the timings, window behaviour and self-delete observations are from the agent's run log and are not saved as artefacts). The handler table and versions were re-confirmed independently by the reviewer. The current `mac-test.sh` passes its windowless `direct` case (cwd ok, argv ok, y/y/y); its window cases haven't run since the fixes below.
+
+Test inputs: cwd `cwd it's "q" $HOME \`id\` ü-日本 (x)`; the .command file in a directory with a space; args `--resume <uuid>`, `arg with spaces`, `it's`, `$HOME`, `*`, `ü 日本`, `"dq"`, an empty arg, `-p`. Full markers in `evidence-mac.txt`.
+
+| Opener | Ran in | Agent started after | cwd | argv (11) | claude/opencode/agy on PATH | Window after exit | Script self-deleted |
+|---|---|---|---|---|---|---|---|
+| `open F.command` (default) | Terminal | 5 s | exact | exact | y/y/y (`claude --version` ran: 2.1.289) | stays (`[Process completed]`) | yes |
+| `open -a iTerm F.command`, iTerm cold | iTerm | **~111 s** (a modal alert blocked it until dismissed; text unreadable without Screen Recording) | exact | exact | y/y/y | closes | yes |
+| same, iTerm running | iTerm | 15 s | exact | exact | y/y/y | closes | yes |
+
+- Both terminals run the file from the user's interactive login shell (`sh < -zsh < login < Terminal`; `… < iTermServer-3.7.2 < iTerm2`), so the user's PATH applies. Latency is mostly zsh startup: `zsh -l -i -c exit` takes 5.0–8.4 s on this Mac.
+- The files carry `com.apple.provenance` but no `com.apple.quarantine`: no Gatekeeper prompt. Re-check on the signed build in phase 4.
+- `open` returns 0 before anything runs. The self-delete gives a cheap "it started" signal.
+- Optional, in `mac-test.sh`: explicit `-a Terminal`, `noexec` (mode 644, should fail), the iTerm cold-start dialog text, and `minenv` (probably identical to `default`, since `open` doesn't pass the caller's environment to the terminal). Not needed for the AC.
+- Not tested: a cwd under `~/Documents` or `~/Desktop` (the terminal may need its own TCC folder permission there); terminals other than Terminal and iTerm registering for `.command`.
+
+### Linux (pending; Ubuntu 24.04, GNOME 46, Wayland)
+
+`linux-test.sh` uses the same builder and a fake agent, and prints a table (case, launcher state, seconds, cwd, argv, PATH, host process):
+
+| Case | Command |
+|---|---|
+| `xte` | `xdg-terminal-exec SCRIPT` |
+| `xte-dir` | `xdg-terminal-exec --dir=CWD AGENT ARGS…` |
+| `x-te` / `x-te-argv` | `x-terminal-emulator -e SCRIPT` / `-e AGENT ARGS…` |
+| `gt` | `gnome-terminal -- SCRIPT` |
+| `gt-argv` | `gnome-terminal --working-directory=CWD -- AGENT ARGS…` |
+| `gt-sessenv` | `systemd-run --user --collect -- gnome-terminal -- SCRIPT` (PATH as a GNOME-launched app sees it) |
+| `gio` | `gio launch X.desktop` with `Terminal=true` |
+| `ptyxis` | `ptyxis --new-window -- SCRIPT` (or the Flatpak) |
+| `kgx` | `kgx -- SCRIPT` |
+
+Caveat: every case except `gt-sessenv` is launched from Arthur's interactive terminal and inherits its environment, so `y/y/y` on PATH there doesn't prove what a GNOME-launched Switchyard sees; `gt-sessenv` is the meaningful row, and there's no equivalent for `xdg-terminal-exec`. This is why the builder uses absolute agent paths. Unverified: Debian's `x-terminal-emulator` wrapper may shell-split a lone `-e` argument, so a script path with spaces could break there (`$XDG_RUNTIME_DIR` has none).
+
+It also records `/etc/os-release`, the GLib version, the `x-terminal-emulator` alternative and the GNOME terminal gsettings. (The agent's stand-in `gnome-terminal` plumbing check predates the `//` fix and left no artefact; treat it as unverified.)
+
+### Command builder (spec-ready)
+
+```
+q(s)   = "'" + s.replace("'", "'\\''") + "'"         # POSIX single-quote; works on raw bytes
+script = "#!/bin/sh\n"
+       + "# Switchyard resume script (generated; deletes itself when run)\n"
+       + "cd -- " + q(cwd) + " || { rm -f -- \"$0\"; printf 'switchyard: cannot cd to %s (press Return)\\n' " + q(cwd) + "; read _; exit 1; }\n"
+       + "rm -f -- \"$0\"\n"
+       + "exec " + join(" ", map(q, [abs_agent_path] + resume_args)) + "\n"
+```
+
+- Location: Mac `$TMPDIR/switchyard/resume-<session-id>.command`; Linux `$XDG_RUNTIME_DIR/switchyard/resume-<session-id>.sh`. Dir 0700, file 0700, O_EXCL with a counter on clash. Raw bytes (`OsStr`).
+- Quote every word; reject NUL. Never `sh -c "<string>"`, never AppleScript `do script`.
+- argv[0] is the absolute provider path (spec §3 "Finding claude").
+- Spawn: macOS `["/usr/bin/open", script]`. Linux (pending), first on PATH: `xdg-terminal-exec script`, `x-terminal-emulator -e script`, `gnome-terminal -- script`. Measured start delays are 5 s (Terminal) to 15 s (iTerm warm) and ~111 s (iTerm cold, behind a dialog), so the script's existence is a progress signal, not a timeout: show "opening…" while it exists, never auto-retry (a retry could resume the same session twice), and only after ~2 min say "terminal hasn't started". Known blind spot: the script is gone once `exec` runs, so an agent that exits at once (bad id) looks like success.
+- After the agent exits the window follows the terminal's preference (Terminal keeps it, iTerm closes it).
+
+### config.json
+
+- Mac: not needed; `open` honours the user's `.command` association.
+- Linux: provisionally not needed; confirm from the run.
+- Optional (not built; spec is locked): a one-placeholder argv override, e.g. `"terminal": ["open","-a","iTerm","{script}"]`.
+
+### Spec gaps found (listed, not changed)
+
+- §3 doesn't say the script self-deletes, that argv[0] is absolute, or how to detect a terminal that never started.
+- §6 R3's fallback says "Settings"; the ticket says config.json, which fits §2.
+- First-run dialogs (the iTerm cold start) can delay a resume by minutes; phase 4's prompt-recording check should cover the terminal's own dialogs too.
+
+Review fixes (fresh-context review): `mac-test.sh`/`linux-test.sh` compared against a cwd containing `//` (macOS `$TMPDIR` ends in `/`), which would have shown every row as cwd WRONG; fixed by normalising ROOT. The NO-RUN row crashed the table when the window-count helper was unavailable; fixed. Builder ordering changed as above.
+
+Files: `spikes/r3-terminal/` `lib.sh` (builder, fake agent, checks), `mac-test.sh`, `linux-test.sh`, `handler.swift`, `wins.swift`, `evidence-mac.txt`, `ARTHUR.md`.
+
+Left behind by the test: 1 Terminal window (`[Process completed]`); iTerm2 was started by the test and is still running.
+

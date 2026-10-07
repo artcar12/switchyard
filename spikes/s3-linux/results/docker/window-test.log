@@ -8,43 +8,43 @@
 [+   0.00] env WEBKIT_DISABLE_COMPOSITING_MODE=<unset>
 [+   0.00] tauri 2.12.1 on linux x86_64
 [+   0.06] [panel] url App("skins.html")
-[+   0.14] [panel] created: outer_position=Ok((0, 0)) inner_position=Ok((0, 0)) outer_size=Ok((0, 0)) scale=Ok(1.0)
-[+   0.14] [panel] created: always_on_top=Ok(false) visible=Ok(true) focused=Ok(false) minimized=Ok(false) monitor=Ok(Some((Some("screen"), 1280, 900)))
-[+   0.79] [panel] page loaded
-[+   3.14] [test] ---- window test start ----
-[+   3.14] [panel] test 0 initial: outer_position=Ok((0, 0)) inner_position=Ok((0, 0)) outer_size=Ok((0, 0)) scale=Ok(1.0)
-[+   3.14] [panel] test 0 initial: always_on_top=Ok(false) visible=Ok(true) focused=Ok(false) minimized=Ok(false) monitor=Ok(Some((Some("screen"), 1280, 900)))
-[+   3.14] [test] WATCH THE PANEL: 3 moves start in 5 s, 3 s apart. Does it visibly move each time?
-[+   5.80] [panel] probe {"skin":"deck","anim":"on","cssAnimationsRunning":36,"rafPerSec":0,"visibility":"visible"} => OK
-[+   8.14] [test] move 1: set_position(40,40) -> Ok(())
-[+   8.15] [panel] event Moved(40, 40)
-[+   8.15] [panel] event Resized(420x600)
-[+  11.14] [test] move 1: reported outer_position Some((0, 0)) -> Some((40, 40)) (reported a change; the window's own report, not proof)
-[+  11.14] [test] move 2: set_position(700,300) -> Ok(())
-[+  11.15] [panel] event Moved(700, 300)
-[+  11.15] [panel] event Resized(420x600)
-[+  14.15] [test] move 2: reported outer_position Some((40, 40)) -> Some((700, 300)) (reported a change; the window's own report, not proof)
-[+  14.15] [test] move 3: set_position(200,120) -> Ok(())
-[+  14.15] [panel] event Moved(200, 120)
-[+  14.15] [panel] event Resized(420x600)
-[+  17.15] [test] move 3: reported outer_position Some((700, 300)) -> Some((200, 120)) (reported a change; the window's own report, not proof)
-[+  17.17] [panel] event Moved(200, 120)
-[+  17.17] [panel] event Resized(380x520)
-[+  17.75] [test] set_size(380,520) -> Ok(()) (watch: did it shrink?)
-[+  17.75] [panel] test after set_size: outer_position=Ok((200, 120)) inner_position=Ok((200, 120)) outer_size=Ok((380, 520)) scale=Ok(1.0)
-[+  17.75] [panel] test after set_size: always_on_top=Ok(false) visible=Ok(true) focused=Ok(false) minimized=Ok(false) monitor=Ok(Some((Some("screen"), 1280, 900)))
-[+  18.35] [test] set_always_on_top(true) -> Ok(()); is_always_on_top = Ok(false) (stored flag, not proof)
-[+  18.35] [test] ON TOP, NOW (20 s): drag another window (e.g. the terminal) over the panel. Does the panel stay above it?
-[+  38.36] [test] set_always_on_top(false) -> Ok(()); on-top check over
-[+  38.96] [test] hide() -> Ok(()); is_visible = Ok(false)
-[+  38.96] [panel] event Moved(200, 120)
-[+  38.96] [panel] event Resized(380x520)
-[+  39.56] [test] show() -> Ok(()); is_visible = Ok(true)
-[+  39.56] [panel] event Focused(true)
-[+  40.16] [test] set_focus() -> Ok(()); is_focused = Ok(true)
-[+  40.17] [panel] event Moved(450, 190)
-[+  40.17] [panel] event Resized(380x520)
-[+  40.76] [panel] test after center() -> Ok(()) (watch: did it jump to the centre?): outer_position=Ok((450, 190)) inner_position=Ok((450, 190)) outer_size=Ok((380, 520)) scale=Ok(1.0)
-[+  40.76] [panel] test after center() -> Ok(()) (watch: did it jump to the centre?): always_on_top=Ok(false) visible=Ok(true) focused=Ok(true) minimized=Ok(false) monitor=Ok(Some((Some("screen"), 1280, 900)))
-[+  40.76] [test] ---- window test end ----
-[+  55.14] quit-after 55s
+[+   0.17] [panel] created: outer_position=Ok((0, 0)) inner_position=Ok((0, 0)) outer_size=Ok((0, 0)) scale=Ok(1.0)
+[+   0.17] [panel] created: always_on_top=Ok(false) visible=Ok(true) focused=Ok(false) minimized=Ok(false) monitor=Ok(Some((Some("screen"), 1280, 900)))
+[+   0.84] [panel] page loaded
+[+   3.18] [test] ---- window test start ----
+[+   3.18] [panel] test 0 initial: outer_position=Ok((0, 0)) inner_position=Ok((0, 0)) outer_size=Ok((0, 0)) scale=Ok(1.0)
+[+   3.18] [panel] test 0 initial: always_on_top=Ok(false) visible=Ok(true) focused=Ok(false) minimized=Ok(false) monitor=Ok(Some((Some("screen"), 1280, 900)))
+[+   3.18] [test] WATCH THE PANEL: 3 moves start in 5 s, 3 s apart. Does it visibly move each time?
+[+   5.84] [panel] probe {"skin":"deck","anim":"on","cssAnimationsRunning":11,"rafPerSec":0,"visibility":"visible"} => OK
+[+   8.18] [test] move 1: set_position(40,40) -> Ok(())
+[+   8.18] [panel] event Moved(40, 40)
+[+   8.18] [panel] event Resized(420x600)
+[+  11.18] [test] move 1: reported outer_position Some((0, 0)) -> Some((40, 40)) (reported a change; the window's own report, not proof)
+[+  11.18] [test] move 2: set_position(700,300) -> Ok(())
+[+  11.18] [panel] event Moved(700, 300)
+[+  11.18] [panel] event Resized(420x600)
+[+  14.18] [test] move 2: reported outer_position Some((40, 40)) -> Some((700, 300)) (reported a change; the window's own report, not proof)
+[+  14.18] [test] move 3: set_position(200,120) -> Ok(())
+[+  14.18] [panel] event Moved(200, 120)
+[+  14.19] [panel] event Resized(420x600)
+[+  17.18] [test] move 3: reported outer_position Some((700, 300)) -> Some((200, 120)) (reported a change; the window's own report, not proof)
+[+  17.20] [panel] event Moved(200, 120)
+[+  17.20] [panel] event Resized(380x520)
+[+  17.79] [test] set_size(380,520) -> Ok(()) (watch: did it shrink?)
+[+  17.79] [panel] test after set_size: outer_position=Ok((200, 120)) inner_position=Ok((200, 120)) outer_size=Ok((380, 520)) scale=Ok(1.0)
+[+  17.79] [panel] test after set_size: always_on_top=Ok(false) visible=Ok(true) focused=Ok(false) minimized=Ok(false) monitor=Ok(Some((Some("screen"), 1280, 900)))
+[+  18.39] [test] set_always_on_top(true) -> Ok(()); is_always_on_top = Ok(false) (stored flag, not proof)
+[+  18.39] [test] ON TOP, NOW (20 s): drag another window (e.g. the terminal) over the panel. Does the panel stay above it?
+[+  38.39] [test] set_always_on_top(false) -> Ok(()); on-top check over
+[+  38.99] [test] hide() -> Ok(()); is_visible = Ok(false)
+[+  38.99] [panel] event Moved(200, 120)
+[+  38.99] [panel] event Resized(380x520)
+[+  39.59] [test] show() -> Ok(()); is_visible = Ok(true)
+[+  39.59] [panel] event Focused(true)
+[+  40.19] [test] set_focus() -> Ok(()); is_focused = Ok(true)
+[+  40.20] [panel] event Moved(450, 190)
+[+  40.20] [panel] event Resized(380x520)
+[+  40.79] [panel] test after center() -> Ok(()) (watch: did it jump to the centre?): outer_position=Ok((450, 190)) inner_position=Ok((450, 190)) outer_size=Ok((380, 520)) scale=Ok(1.0)
+[+  40.79] [panel] test after center() -> Ok(()) (watch: did it jump to the centre?): always_on_top=Ok(false) visible=Ok(true) focused=Ok(true) minimized=Ok(false) monitor=Ok(Some((Some("screen"), 1280, 900)))
+[+  40.80] [test] ---- window test end ----
+[+  55.18] quit-after 55s

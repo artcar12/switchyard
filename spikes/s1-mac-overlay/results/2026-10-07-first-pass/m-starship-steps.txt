@@ -1,0 +1,11 @@
+launched pid 26111, skin starship; log: <repo>/spikes/s1-mac-overlay/target/s1.log
+stopped pid 26111
+
+== S1 panel skin=starship opts=steps: 60.1 s window, loadavg start [{ 33.96 61.44 81.51 }] end [{ 14.84 51.00 76.24 }] | occlusionVisible=? | skin=starship still=false opts=steps animations=27 visibility=hidden hasFocus=false dpr=2 size=380x420 | 
+    26111  s1-overlay (app)                         cpu    0.00 s    0.00 %
+    26126  com.apple.WebKit.GPU                     cpu    0.00 s    0.00 %
+    26137  com.apple.WebKit.Networking              cpu    0.01 s    0.02 %
+    26138  com.apple.WebKit.WebContent              cpu    0.00 s    0.00 %
+      215  WindowServer (context)                   cpu    4.69 s    7.81 %
+   TOTAL (excl. WindowServer): 0.02 %
+   after quit, still running: none (all attributed helpers exited with the app)

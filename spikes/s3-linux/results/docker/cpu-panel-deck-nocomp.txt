@@ -1,10 +1,10 @@
-measuring pid 8035 and its descendants for 20 s; keep the windows visible and don't touch anything
-# S3 CPU, label=docker-xvfb-panel-deck-nocomp, 2026-10-07 20:59:46, window 20.0 s, root pid 8035
-# session=? GDK_BACKEND=<unset> cores=16 loadavg=2.58 2.01 0.88
+measuring pid 8050 and its descendants for 20 s; keep the windows visible and don't touch anything
+# S3 CPU, label=docker-xvfb-panel-deck-nocomp, 2026-10-07 21:39:19, window 20.0 s, root pid 8050
+# session=? GDK_BACKEND=<unset> cores=16 loadavg=1.99 1.50 0.63
 # WEBKIT_DISABLE_DMABUF_RENDERER=<unset> WEBKIT_DISABLE_COMPOSITING_MODE=<unset>
    cpu%      pid  process
-  95.80     8052  WebKitWebProces (WebKitWebProcess)
-   9.60     8035  s3-linux (s3-linux)
-   0.00     8048  WebKitNetworkPr (WebKitNetworkProcess)
-TOTAL 105.40% of one core (6.59% of the machine, 16 cores)
-saved /work/results/cpu-docker-xvfb-panel-deck-nocomp-20261007-205946.txt
+  63.60     8067  WebKitWebProces (WebKitWebProcess)
+   7.15     8050  s3-linux (s3-linux)
+   0.00     8063  WebKitNetworkPr (WebKitNetworkProcess)
+TOTAL 70.75% of one core (4.42% of the machine, 16 cores)
+saved /work/results/cpu-docker-xvfb-panel-deck-nocomp-20261007-213919.txt

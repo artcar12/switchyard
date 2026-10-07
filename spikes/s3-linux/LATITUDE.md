@@ -56,6 +56,6 @@ Hand back `handback/` (`results/` and `screenshots/` are git-ignored), plus your
 - breakage, and whether the tray appeared (step 2);
 - moved, resized and on-top yes/no for each run (step 4).
 
-**Real skins** (when the ported page exists; it must follow the contract at the top of `ui/skins.html`):
-- Copy it over `ui/skins.html` (assets beside it) and repeat steps 2–3; `run.sh` rebuilds.
+**Real skins** (S1 port, in place; contract in `ui/skins-placeholder.html`):
+- Done: `ui/skins.html` is now the S1 port (`s1-skins.css`, `s1-app.js`); the placeholder is `ui/skins-placeholder.html`. If S1's page changes, copy `skins.css`/`app.js` over `s1-skins.css`/`s1-app.js`.
 - Or, without rebuilding: `bash scripts/cpu-all.sh --skins-url file:///abs/path/page.html [--skins name1,name2]`.

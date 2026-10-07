@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-10-07 18:58'
-updated_date: '2026-10-07 19:11'
+updated_date: '2026-10-07 21:37'
 labels:
   - phase-0
   - spike
@@ -37,3 +37,9 @@ Spike (spec §6 S2, §3 Open on macOS). Switchyard will spawn session-tiles' Swi
 3. Non-prompting checks: sidecar spawn with CLAUDE_OPEN_DISCLAIMED=1, --resolve-only routing, consent state probe.
 4. The prompt itself and live routing need Arthur at the screen on throwaway sessions: hand him a one-script run, then record results.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Two independent reviews, fixes integrated (e06e987). Non-prompting results: own responsible process with CLAUDE_OPEN_DISCLAIMED=1, probe -1744 (open will prompt), A/B rebuild same DR, sidecar CDHash unchanged. codesign refuses the untrusted off-search-list identity; rcodesign used. Sidecar plist patched to its own identity. Prompt wording, rebuild re-prompt and tauri dev wait on Arthur's run-arthur.sh (signed builds live in worktree agent-ab5c302efcacf1d3b).
+<!-- SECTION:NOTES:END -->

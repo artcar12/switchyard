@@ -8,7 +8,7 @@
 [+   0.00] env WEBKIT_DISABLE_COMPOSITING_MODE=<unset>
 [+   0.00] tauri 2.12.1 on linux x86_64
 [+   0.08] [panel] url App("skins.html?skin=deck")
-[+   0.15] [panel] created: outer_position=Ok((0, 0)) inner_position=Ok((0, 0)) outer_size=Ok((0, 0)) scale=Ok(1.0)
-[+   0.15] [panel] created: always_on_top=Ok(false) visible=Ok(true) focused=Ok(false) minimized=Ok(false) monitor=Ok(Some((Some("screen"), 1280, 900)))
-[+   0.81] [panel] page loaded
-[+   5.85] [panel] probe {"skin":"deck","anim":"on","cssAnimationsRunning":36,"rafPerSec":0,"visibility":"visible"} => OK
+[+   0.14] [panel] created: outer_position=Ok((0, 0)) inner_position=Ok((0, 0)) outer_size=Ok((0, 0)) scale=Ok(1.0)
+[+   0.14] [panel] created: always_on_top=Ok(false) visible=Ok(true) focused=Ok(false) minimized=Ok(false) monitor=Ok(Some((Some("screen"), 1280, 900)))
+[+   0.80] [panel] page loaded
+[+   5.82] [panel] probe {"skin":"deck","anim":"on","cssAnimationsRunning":11,"rafPerSec":0,"visibility":"visible"} => OK

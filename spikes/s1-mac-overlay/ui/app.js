@@ -7,6 +7,7 @@ const cfg = Object.assign({ skin: 'djdeck', still: false, opts: '' },
 if (cfg.still === 'true' || cfg.still === '1') cfg.still = true;
 // Experiments: 'nochase' drops the LED chase; 'steps' uses step-end keyframes for it (WebKit runs those on
 // the main thread, see REPORT); the default is a near-discrete linear ramp, which the compositor runs.
+const ORDER = ['djdeck', 'starship', 'both', 'blank'];
 const opt = (o) => String(cfg.opts).split(/[ ,]+/).includes(o);
 
 const t0 = Date.now();
@@ -41,7 +42,7 @@ function djDeck(tiles) {
     const tags = t.tags.map((g) => `<span class="tag" style="--tc:${DJ_TAGS[tagSlot(g) % DJ_TAGS.length]}">${esc(g)}</span>`).join('');
     const meter = t.status === 'busy'
       ? `<span class="lm">${LM_REST.map((r, k) => `<i style="--rest:${r};--p:${LM_PERIOD[k]}s" data-cycle="${2 * LM_PERIOD[k]}"></i>`).join('')}</span>` : '';
-    return `<div class="pad" data-i="${i}" style="--c:${c};--lv:${lv}">
+    return `<div class="pad" data-i="${i}" style="--c:${c};--lv0:${lv}">
       <div class="l glow"></div>
       <div class="l back${t.status === 'waiting' ? ` ${blink(55, .5)}` : ''}"></div>
       <div class="l hot"></div><div class="l rim"></div>
@@ -51,10 +52,10 @@ function djDeck(tiles) {
       <div class="t foot"><span class="proj">${esc(t.project.toUpperCase())}</span>${tags}<span class="sp"></span>${meter}<span class="clock" data-since="${t.since}">${clock(t.since)}</span></div>
     </div>`;
   };
-  return `<section class="panel dj">
-    <div class="hdr" data-tauri-drag-region><span class="title" data-tauri-drag-region>SESSION DECK</span><span class="sp" data-tauri-drag-region></span>
+  return `<section class="panel dj" data-tauri-drag-region>
+    <div class="hdr" data-tauri-drag-region><span class="title" data-skin-btn title="Click: next skin">SESSION DECK</span><span class="sp" data-tauri-drag-region></span>
       ${ctr('CUE', n('waiting'), DJ.waiting, true)}${ctr('IDLE', n('idle'), DJ.idle)}${ctr('LIVE', n('busy'), DJ.busy)}</div>
-    <div class="grid">${tiles.map(pad).join('')}</div></section>`;
+    <div class="grid" data-tauri-drag-region>${tiles.map(pad).join('')}</div></section>`;
 }
 
 function starship(tiles) {
@@ -69,19 +70,19 @@ function starship(tiles) {
     else status = `<span class="status dim">STANDBY</span>`;
     return `<div class="st" data-i="${i}" style="--c:${c}">
       <div class="l glow"><div class="base"></div></div>
-      <div class="l edge${alarm ? ` ${blink(30, .4)}` : ''}"></div>
       <div class="l inner"></div>
+      <svg class="l edge${alarm ? ` ${blink(30, .4)}` : ''}" aria-hidden="true"><path/></svg>
       <div class="t r1"><span class="led${alarm ? ` ${blink(15, .4)}` : ''}"></span><span class="name">${esc(t.name)}</span></div>
       <div class="t r2"><span class="sector">SECTOR ${esc(t.project.toUpperCase())}</span><span class="sp"></span><span class="tplus">T+<span data-since="${t.since}">${clock(t.since)}</span></span></div>
       <div class="t r3">${status}<span class="sp"></span>${tags}</div>
     </div>`;
   };
-  return `<section class="panel ss">
+  return `<section class="panel ss" data-tauri-drag-region>
     <div class="hdr" data-tauri-drag-region>
-      <div class="hrow" data-tauri-drag-region><span class="a">◢ SESSION CONTROL</span><span class="b">// ${tiles.length} ONLINE</span><span class="sp" data-tauri-drag-region></span>
+      <div class="hrow" data-tauri-drag-region><span class="a" data-skin-btn title="Click: next skin">◢ SESSION CONTROL</span><span class="b">// ${tiles.length} ONLINE</span><span class="sp" data-tauri-drag-region></span>
       ${waiting ? `<span class="alert ${blink(20, .5)}">▲ RED ALERT · ${waiting} WAITING</span>` : '<span class="ok">● ALL SYSTEMS NOMINAL</span>'}</div>
       <div class="ruler" data-tauri-drag-region></div></div>
-    <div class="grid">${tiles.map(station).join('')}</div></section>`;
+    <div class="grid" data-tauri-drag-region>${tiles.map(station).join('')}</div></section>`;
 }
 
 const root = document.getElementById('root');
@@ -99,7 +100,18 @@ function render() {
     el.style.animationDelay = `${-(now % cycle) + step}s`;
   }
 }
+// ChamferedRect(cut 9).strokeBorder(lineWidth 1): the path inset by half the line width.
+function drawEdges() {
+  for (const svg of root.querySelectorAll('.st > svg.edge')) {
+    const w = svg.parentElement.offsetWidth, h = svg.parentElement.offsetHeight, c = 9, i = .5;
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+    svg.firstElementChild.setAttribute('d',
+      `M${c + i * .41},${i} H${w - i} V${h - c - i * .41} L${w - c - i * .41},${h - i} H${i} V${c + i * .41} Z`);
+  }
+}
 render();
+drawEdges();
+addEventListener('resize', drawEdges);
 
 // Clock readouts: the Swift panel re-evaluates every 5 s (TimelineView .periodic by 5); same here, text only when it changes.
 setInterval(() => {
@@ -128,10 +140,28 @@ document.addEventListener('visibilitychange', () => report(`ui: visibility=${doc
 root.addEventListener('click', (e) => {
   const tile = e.target.closest('[data-i]');
   report(`ui: click ${tile ? `tile ${tile.dataset.i}` : 'background'} hasFocus=${document.hasFocus()}`);
+  // Skin cycling by clicking the header title: works whether or not the non-activating panel is key
+  // (a key press only reaches the page when it is).
+  if (e.target.closest('[data-skin-btn]')) {
+    cfg.skin = ORDER[(ORDER.indexOf(cfg.skin) + 1) % ORDER.length]; render(); drawEdges(); report(`ui: skin -> ${cfg.skin}`);
+  }
 });
-// Keys (only when the panel is key): s = next skin, q = quit.
-const ORDER = ['djdeck', 'starship', 'both', 'blank'];
+// Native state at the click (app active? panel key? frontmost app?) is logged by the Rust side.
+root.addEventListener('pointerdown', (e) => {
+  const tile = e.target.closest('[data-i]');
+  try { window.__TAURI_INTERNALS__.invoke('s1_click', { what: tile ? `tile ${tile.dataset.i}` : 'background' }); } catch (_) {}
+});
+// Probe (measure.py, via the Rust side): are the loops running and advancing in real time right now?
+window.__s1probe = (n) => {
+  const a = document.getAnimations(), t = a.map((x) => x.currentTime);
+  setTimeout(() => {
+    const running = a.filter((x) => x.playState === 'running').length;
+    const adv = a.filter((x, i) => x.currentTime - t[i] > 900).length;
+    report(`probe ${n} ui: visibility=${document.visibilityState} animations=${a.length} running=${running} advanced=${adv}`);
+  }, 1000);
+};
+// Keys reach the page only if the panel became key: logged so the verdict can tell. q = quit.
 document.addEventListener('keydown', (e) => {
-  if (e.key === 's') { cfg.skin = ORDER[(ORDER.indexOf(cfg.skin) + 1) % ORDER.length]; render(); report(`ui: skin -> ${cfg.skin}`); }
+  report(`ui: keydown ${e.key}`);
   if (e.key === 'q') { try { window.__TAURI_INTERNALS__.invoke('s1_quit'); } catch (_) {} }
 });

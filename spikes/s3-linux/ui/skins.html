@@ -1,155 +1,42 @@
 <!doctype html>
 <!--
-  S3 spike: PLACEHOLDER skins page. Five fake tiles animating in two placeholder skins, "deck" and
-  "starship". These are NOT the ported DJ Deck / Starship skins; they mix compositor-only animations
-  (transform, opacity) with repaint-heavy ones (box-shadow, background-position, filter) so the CPU
-  number is a pessimistic stand-in until the real page lands.
+  S3 spike: the real S1 skins page (DJ Deck / Starship CSS port), copied from spikes/s1-mac-overlay/ui
+  (s1-skins.css = skins.css, s1-app.js = app.js, unchanged). The placeholder is skins-placeholder.html.
 
-  DROP-IN CONTRACT (what the real skins page must do so the S3 app and scripts/cpu-all.sh can
-  measure it and check what they measured):
-    1. Skin from the URL: ?skin=<name> shows that skin. The CPU script asks for "deck" and
-       "starship" by default; other names work with cpu-all.sh --skins name1,name2. With no
-       ?skin=, show a default skin.
-    2. Animation off from the URL: &anim=off renders the same layout with nothing moving: no
-       running CSS animations or transitions, no requestAnimationFrame loop, no timers that
-       repaint. (anim on is the default.)
-    3. Say what is shown, on <html>, and keep it current if it changes (keys, timers):
-         document.documentElement.dataset.skin = '<active skin name>';
-         document.documentElement.dataset.anim = 'on' | 'off';
-    4. Keep document.title free for the app: the probe briefly sets it to "S3PROBE {...}"
-       and puts it back.
-  The app's probe (3 s after load) reads data-skin/data-anim, counts running CSS animations
-  (document.getAnimations) and requestAnimationFrame calls for 2 s, and logs "probe ... => OK" or
-  "=> MISMATCH: <why>". cpu-all.sh records that per row and exits non-zero on any MISMATCH, so a
-  page that ignores ?skin= or &anim=off can't produce mislabelled rows. (A rAF loop that saved its
-  own reference to requestAnimationFrame before the probe isn't counted; CSS animations still are.)
-
-  Where it goes: replace this file (keep the name skins.html; assets beside it under ui/; rebuild
-  with scripts/run.sh), or anywhere on disk with --skins-url file:///abs/path/page.html (no
-  rebuild; cpu-all.sh --skins-url takes the same).
-
-  Query: ?skin=deck|starship (default deck)  &anim=off (static baseline)  &fps=1 (FPS readout)
-  Keys:  s = switch skin   a = toggle animation
+  DROP-IN CONTRACT shim (see skins-placeholder.html for the contract):
+    ?skin=deck|djdeck|starship|both|blank   (deck is an alias for djdeck, the cpu-all.sh default name)
+    &anim=off  -> S1's still mode (every CSS animation off; the 5 s clock text refresh stays)
+    <html data-skin data-anim> kept current, including after a title-click skin change.
+  S1's Tauri invoke() calls fail harmlessly here (no s1_* commands) and fall back to console.log.
 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>S3 skins (placeholder)</title>
-<style>
-  :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; font: 13px/1.3 system-ui, "Ubuntu", "Cantarell", sans-serif; }
-  body { padding: 10px; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
-  .bar { display: flex; align-items: center; gap: 8px; font-size: 11px; opacity: .75; }
-  .bar b { font-weight: 600; }
-  .bar .sp { flex: 1; }
-  .tiles { display: flex; flex-direction: column; gap: 8px; flex: 1; }
-  .tile { position: relative; flex: 1; min-height: 70px; border-radius: 10px; overflow: hidden; display: grid;
-          grid-template-columns: 64px 1fr auto; align-items: center; gap: 10px; padding: 8px 12px; }
-  .title { white-space: nowrap; overflow: hidden; }
-  .title span { display: inline-block; padding-left: 100%; animation: marquee 14s linear infinite; }
-  .sub { font-size: 11px; opacity: .7; }
-  .status { font: 600 11px/1 ui-monospace, "Ubuntu Mono", monospace; text-transform: uppercase; letter-spacing: .08em; }
-  .anim-off, .anim-off *, .anim-off *::before, .anim-off *::after { animation: none !important; transition: none !important; }
-
-  /* ---------------- deck */
-  body.deck { background: linear-gradient(160deg, #1b1d22, #0d0e11); color: #e8e3d8; }
-  .deck .tile { background: linear-gradient(180deg, #2a2d33, #1a1c20); border: 1px solid #3a3e46;
-                box-shadow: inset 0 1px 0 #ffffff14, 0 2px 6px #0008; }
-  .deck .platter { width: 56px; height: 56px; border-radius: 50%;
-                   background: repeating-radial-gradient(circle, #111 0 2px, #1d1d1d 2px 4px),
-                               conic-gradient(from 0deg, #0000 0 80%, #fff3 90%, #0000 100%);
-                   background-blend-mode: screen; border: 2px solid #444; position: relative;
-                   animation: spin 1.8s linear infinite; }
-  .deck .platter::after { content: ""; position: absolute; inset: 20px; border-radius: 50%; background: var(--c); }
-  .deck .vu { display: flex; gap: 3px; height: 36px; align-items: flex-end; }
-  .deck .vu i { width: 5px; height: 100%; background: linear-gradient(0deg, #3c3 0 60%, #ec3 60% 85%, #e33 85%);
-                transform-origin: bottom; animation: vu .9s ease-in-out infinite alternate; }
-  .deck .vu i:nth-child(2) { animation-delay: -.2s } .deck .vu i:nth-child(3) { animation-delay: -.5s }
-  .deck .vu i:nth-child(4) { animation-delay: -.7s } .deck .vu i:nth-child(5) { animation-delay: -.35s }
-  .deck .led { width: 10px; height: 10px; border-radius: 50%; background: var(--c); display: inline-block; margin-right: 6px;
-               animation: glow 1.4s ease-in-out infinite; }
-  .deck .tile.idle .platter, .deck .tile.idle .vu i { animation-play-state: paused; }
-
-  /* ---------------- starship */
-  body.starship { color: #cfe8ff;
-    background:
-      radial-gradient(1px 1px at 20px 30px, #fff 50%, #0000), radial-gradient(1px 1px at 90px 120px, #9cf 50%, #0000),
-      radial-gradient(1.5px 1.5px at 160px 60px, #fff 50%, #0000), radial-gradient(1px 1px at 230px 170px, #fff 50%, #0000),
-      radial-gradient(1px 1px at 300px 90px, #cdf 50%, #0000), #04060d;
-    background-size: 320px 200px; animation: drift 30s linear infinite; }
-  .starship .tile { background: linear-gradient(90deg, #0a1a33ee, #06101fee); border: 1px solid #2a5a9a;
-                    clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
-                    animation: border 2.4s ease-in-out infinite; }
-  .starship .tile::before { content: ""; position: absolute; inset: 0; pointer-events: none;
-                    background: linear-gradient(180deg, #0000 0, #6cf3 50%, #0000 100%); height: 30%;
-                    animation: scan 2.6s linear infinite; }
-  .starship .radar { width: 56px; height: 56px; border-radius: 50%; border: 1px solid #4af8; position: relative; overflow: hidden;
-                     background: radial-gradient(circle, #0000 0 30%, #4af3 31% 32%, #0000 33% 62%, #4af3 63% 64%, #0000 65%); }
-  .starship .radar::after { content: ""; position: absolute; inset: 0; border-radius: 50%;
-                     background: conic-gradient(from 0deg, var(--c) 0deg, #0000 70deg); animation: spin 2.2s linear infinite; }
-  .starship .bars { display: flex; gap: 2px; }
-  .starship .bars i { width: 3px; height: 26px; background: var(--c); filter: drop-shadow(0 0 3px var(--c));
-                      animation: blink 1.1s steps(2) infinite; }
-  .starship .bars i:nth-child(even) { animation-delay: -.55s; }
-  .starship .led { display: inline-block; width: 8px; height: 8px; margin-right: 6px; background: var(--c);
-                   transform: rotate(45deg); animation: glow 1.4s ease-in-out infinite; }
-
-  /* status colours */
-  .tile.waiting { --c: #f5b942; } .tile.busy { --c: #4bd17a; } .tile.idle { --c: #7a8494; } .tile.error { --c: #f05454; }
-  .tile.waiting .status, .tile.error .status { animation: blink 1s steps(2) infinite; }
-
-  @keyframes spin { to { transform: rotate(360deg); } }
-  @keyframes vu { from { transform: scaleY(.15); } to { transform: scaleY(1); } }
-  @keyframes glow { 50% { box-shadow: 0 0 12px 3px var(--c); } }
-  @keyframes marquee { to { transform: translateX(-100%); } }
-  @keyframes drift { to { background-position: -320px 200px; } }
-  @keyframes scan { from { transform: translateY(-100%); } to { transform: translateY(400%); } }
-  @keyframes border { 50% { border-color: #8cf; box-shadow: inset 0 0 18px #4af5; } }
-  @keyframes blink { 50% { opacity: .35; } }
-</style>
+<title>S3 skins (S1 port)</title>
+<link rel="stylesheet" href="s1-skins.css">
+<script>
+  (function () {
+    var q = new URLSearchParams(location.search), asked = q.get('skin') || 'deck';
+    window.__S3_ASKED = asked;
+    window.__S1 = { skin: asked === 'deck' ? 'djdeck' : asked, still: q.get('anim') === 'off' };
+  })();
+</script>
 </head>
 <body>
-<div class="bar"><b>PLACEHOLDER skins</b> <span id="skinName"></span><span class="sp"></span><span id="fps"></span><span>s: skin · a: anim</span></div>
-<div class="tiles" id="tiles"></div>
+<div id="root"></div>
+<script src="s1-app.js"></script>
 <script>
-  const q = new URLSearchParams(location.search);
-  const SKINS = ['deck', 'starship'];
-  let skin = SKINS.includes(q.get('skin')) ? q.get('skin') : 'deck';
-  let anim = q.get('anim') !== 'off';
-  const fake = [
-    ['waiting', 'Port the reader to Rust', 'switchyard · permission prompt'],
-    ['busy', 'Fix flaky paging test', 'atlas-api · 3 subagents'],
-    ['idle', 'Plan the CSV import', 'ledger · 12 min'],
-    ['error', 'Wayland window behaviour', 'switchyard · rate limit 429'],
-    ['busy', 'Raised-bed layout grid', 'garden-planner · running tests'],
-  ];
-  function render() {
-    document.body.className = skin + (anim ? '' : ' anim-off');
-    document.documentElement.dataset.skin = skin;           // contract 3
-    document.documentElement.dataset.anim = anim ? 'on' : 'off';
-    document.getElementById('skinName').textContent = skin + (anim ? '' : ' (static)');
-    const art = skin === 'deck'
-      ? '<div class="platter"></div>'
-      : '<div class="radar"></div>';
-    const meter = skin === 'deck'
-      ? '<div class="vu"><i></i><i></i><i></i><i></i><i></i></div>'
-      : '<div class="bars">' + '<i></i>'.repeat(8) + '</div>';
-    document.getElementById('tiles').innerHTML = fake.map(([st, title, sub]) =>
-      `<div class="tile ${st}">${art}<div><div class="title"><span>${title}</span></div>` +
-      `<div class="sub"><span class="led"></span><span class="status">${st}</span> · ${sub}</div></div>${meter}</div>`).join('');
-  }
-  addEventListener('keydown', (e) => {
-    if (e.key === 's') { skin = SKINS[(SKINS.indexOf(skin) + 1) % SKINS.length]; render(); }
-    if (e.key === 'a') { anim = !anim; render(); }
-  });
-  if (q.get('fps') === '1') {
-    let n = 0, t0 = performance.now();
-    const el = document.getElementById('fps');
-    (function f(t) { n++; if (t - t0 >= 1000) { el.textContent = n + ' fps'; n = 0; t0 = t; } requestAnimationFrame(f); })(t0);
-  }
-  render();
+  (function () {
+    var root = document.getElementById('root'), de = document.documentElement;
+    function sync() {
+      // cfg is s1-app.js's top-level const (global lexical scope).
+      de.dataset.skin = (cfg.skin === 'djdeck' && window.__S3_ASKED === 'deck') ? 'deck' : cfg.skin;
+      de.dataset.anim = cfg.still ? 'off' : 'on';
+    }
+    sync();
+    new MutationObserver(sync).observe(root, { childList: true });
+  })();
 </script>
 </body>
 </html>

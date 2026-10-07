@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-10-07 18:58'
-updated_date: '2026-10-07 19:11'
+updated_date: '2026-10-07 21:37'
 labels:
   - phase-0
   - research
@@ -31,4 +31,6 @@ Research (spec §6 R2). On the Latitude: the record layout under ~/.config/Claud
 
 <!-- SECTION:NOTES:BEGIN -->
 Mac-side prep only until the Latitude is available: spike code and scripts ready to run there.
+
+Collector reviewed and fixed (8519da5): detached deep-link opener (no 20 s hang), records at any depth, timestamped results, hostname scrub, tracked linux-snapshot/. Docker smoke test passes. Waiting on the Latitude run (LATITUDE.md).
 <!-- SECTION:NOTES:END -->

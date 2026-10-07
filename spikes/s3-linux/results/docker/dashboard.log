@@ -7,6 +7,6 @@
 [+   0.00] env WEBKIT_DISABLE_DMABUF_RENDERER=<unset>
 [+   0.00] env WEBKIT_DISABLE_COMPOSITING_MODE=<unset>
 [+   0.00] tauri 2.12.1 on linux x86_64
-[+   0.34] [dashboard] created: outer_position=Ok((0, 0)) inner_position=Ok((0, 0)) outer_size=Ok((0, 0)) scale=Ok(1.0)
-[+   0.34] [dashboard] created: always_on_top=Ok(false) visible=Ok(true) focused=Ok(false) minimized=Ok(false) monitor=Ok(Some((Some("screen"), 1280, 900)))
-[+   0.34] [dashboard] event Focused(true)
+[+   0.21] [dashboard] created: outer_position=Ok((0, 0)) inner_position=Ok((0, 0)) outer_size=Ok((0, 0)) scale=Ok(1.0)
+[+   0.21] [dashboard] created: always_on_top=Ok(false) visible=Ok(true) focused=Ok(false) minimized=Ok(false) monitor=Ok(Some((Some("screen"), 1280, 900)))
+[+   0.21] [dashboard] event Focused(true)
