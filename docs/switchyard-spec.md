@@ -1,0 +1,221 @@
+# Switchyard: spec (DRAFT for Arthur's review, 2026-10-07, revised after the architecture reviews)
+
+Status: **approved by Arthur, 2026-10-07.** Any change to scope, stack or phases needs his OK and a dated entry in §12. Each phase still needs its own go (§9). The canonical copy lives in the switchyard repo at `docs/switchyard-spec.md`; the claude-dash copy is the history record.
+
+Built from:
+- `docs/history/HISTORY.md` (what we learned)
+- `docs/history/switchyard/plan-v3-tauri-rust.md` (the architecture this reuses)
+- `review-3-tauri-plan.md` (its findings, applied here)
+- the 10-07 stack decisions
+- the four architecture reviews of this spec (`.agent-runs/switchyard-spec-review{,-opencode,-agy,-agy-pro}.md`) and Arthur's decisions on them (§12, 10-07 afternoon)
+
+## 1. What it is
+
+Switchyard is one desktop app that shows every coding-agent session on the machine it runs on:
+- a **panel**: tiles you can see at a glance, which is the main tool;
+- a **dashboard**: search, summaries, project pages and history, and Needs-you.
+
+It runs on macOS and Linux and is built from source. It replaces session-tiles, ccsessiond and ccdash-uplink on Arthur's machines.
+
+**Who it's for:** Arthur first. Others might run it from source; support is minimal. It isn't a product: no signed installers, no updater, no onboarding polish.
+
+**Why a rewrite:** the current stack (3 repos, Swift + Python + TS, a Linode) grew as needs came up, and it serves one Mac across the internet. Now the needs are known:
+- the panel is the main tool;
+- each machine runs on its own;
+- it has to work on Mac and Linux;
+- more agents than Claude.
+
+## 2. Scope
+
+### v1 (in)
+
+| Area | Requirement |
+|---|---|
+| Machines | macOS and Linux (Arthur's Mac and the Latitude: Ubuntu 24.04, GNOME 46 on Wayland). Each machine runs on its own; nothing syncs between them. |
+| Agents | **Claude Code**: desktop app (Mac: both instances, `Claude` + `Claude-personal`; Linux: desktop beta in `~/.config/Claude`) and the CLI. **opencode** and **agy**: their TUIs and runs. Behind a provider layer so more agents can be added later. |
+| Status | waiting, busy, idle, error, unknown, with every current ccsession rule: proc-start check (2 s tolerance), subagents count as busy, background shell (`shell`) counts as busy, API error with reset time, interrupts, dormant, archived. |
+| Panel | Live tiles, at a glance. DJ Deck and Starship skins in CSS. Pins, a dormant switch, archive, status and standby filters, and a **close button**. On Mac an Overlay setting (non-activating panel, always on top, all Spaces). On Linux a normal window; always-on-top isn't required. |
+| Open | **Claude desktop sessions**: in the owning instance (Mac: route to the right account's process through the `claude-open` sidecar, never an unrouted fallback; Linux desktop beta: per research R2). **CLI sessions** (Claude, opencode, agy): open the system default terminal in the session's cwd, running that agent's resume command. |
+| Dashboard | Needs-you strip, live sessions, project list and project pages with history, session drawer, ⌘K search (SQLite FTS5 over metadata, titles, prompts and summaries). Pins, tags, notes and done marks are stored per machine. |
+| Classification | work/personal, **project first**: a repo in `work_repos` is work, anything else is personal, whichever account ran it. Account only decides when there's no project. One override: a per-project flip, either way. That's all: no `class_source`, no ticket extraction, no probe-dropping. The rule's inputs (`work_repos`, instance → account map, default class) live in the local config file; defaults are generic and Arthur's rules never enter the repo. |
+| Summaries | Opt-in. Only through CLI providers (`claude -p`, opencode, agy); no API keys. A command template per provider, a **Re-run** button on the project page, the text and date stored. No nightly run, no monthly budget, no per-project cap in v1 (one plain "max input chars" value in the config file). They run in a private cwd and never get counted as user sessions. |
+| Settings | Stored locally. Two tabs in the UI: **Appearance** (skin, overlay) and **Live status** (stale threshold, hide idle). Everything else (classification rules, summary templates and provider paths, tag definitions) lives in one hand-edited config file; the UI has an "Open config file" button and reloads on change. No revisions, no machines. |
+| Tray | Tray icon with a waiting count; menu: show panel, open dashboard, quit. On Linux it needs the AppIndicator extension (enabled on the Latitude). |
+
+### Explicitly out of v1
+- Notifications.
+- Sending a message to a session.
+- Remote or phone view.
+- Windows.
+- Syncing across machines.
+- Signed or notarized builds, installers, the updater.
+- Skins other than DJ Deck and Starship.
+- Migrating data from session-tiles or the Linode (start fresh).
+- An HTTP server.
+- Nightly summaries, token budgets and per-project caps.
+- Ticket extraction (ServiceNow-style regexes, "top tickets" on project pages).
+- Settings forms for classification, summaries and tags (they're in the config file).
+
+### v2 candidates (not designed now beyond the seams in §3)
+- Phone view through an in-process HTTP server plus a tunnel.
+- Notifications.
+- Send-a-message.
+- Windows.
+- More agents.
+- More skins.
+
+## 3. Stack and architecture
+
+**Languages:** Rust for the core and app, TypeScript for the UI. Swift only in the `claude-open` sidecar (macOS Open), built from a session-tiles tag. No Python at runtime.
+
+```
+switchyard/                      private repo artcar12/switchyard (public later, if someone asks), MIT, Backlog.md prefix SY
+  crates/core/                   no Tauri; builds and tests on macOS and Linux
+    model/                       Session (+ provider, machine, class), Topic, UserMeta, Settings, Config
+    providers/                   trait SessionProvider { live(), index(since), prose(id), owner(of), resume_cmd(s) }
+      claude_code/               port of ccsession reader.py + owner.py (function names kept, PORTING.md py→rs map)
+      opencode/                  from research R1
+      agy/                       from research R1
+    platform/                    trait Platform { is_alive, start_time, process_table, parent_pid, arguments }
+                                 macos (sysctl/proc_pidinfo, KERN_PROCARGS2), linux (/proc + btime)
+    constants.rs                 same_start_tolerance_s = 2, LIVE_POLL 0.5 s, INDEX_POLL 2 s, PROCS_POLL 10 s,
+                                 title clip 120, prompt clip 280, min_path_mentions
+    classify/                    the project-first rule + per-project flip, nothing else
+    summaries/                   command template per provider, run, store; no scheduler, no budget
+    store/  api/  engine/
+  crates/cli/                    `switchyard --once --json` (diff harness), `switchyard doctor` (incl. a CLI Test per provider)
+  app/                           Tauri 2: tray, single-instance, autostart, panel and dashboard windows,
+                                 commands api(method,path,body), open(id), archive(id,flag); `changed` events;
+                                 externalBin claude-open (macOS)
+  ui/                            Preact + TS, copied from claude-dash web/ (no history), multi-machine parts removed
+  fixtures/                      reader fixtures (from ccsession + generated by the oracle), provider fixtures
+  scripts/diff-ccsessiond.sh     oracle diff (phase 2 only)
+```
+
+**Main design points:**
+- **Engine** (as in ccsessiond `daemon.py`):
+  - live files every 0.5 s and transcripts every 2 s;
+  - process table re-read when the live id set changes, or every 10 s (owner resolution);
+  - a cold index scan off the live path, with `prime()` first, so the first snapshot comes within 2 s;
+  - snapshots published on a watch channel.
+- **Store:** rusqlite `bundled` (FTS5), tokenizer `unicode61 tokenchars '-_'`. One DB per machine in Tauri's `app_data_dir()`.
+- **App identifier:** `com.artcar12.switchyard` (decided). TCC and the data dir key off it.
+- **Transport seam (hybrid):** the UI calls a `transport` interface. v1 implements it with Tauri IPC only. v2 can add HTTP for a phone view without redesigning the UI.
+- **The UI is owned here, not shared.** claude-dash is frozen, so `web/` is copied and edited directly. This removes review 3's H2 and H3 coupling.
+  - Out: machines grouping, the uplink probe, `viewerStore`, settings revisions and 409, Diagnose, the command queue, Privacy, "Viewing from", the brand.
+  - TS types are generated from the Rust model (`ts-rs` or `specta`); Upload v1 goes away.
+- **Open on macOS:** the core resolves the owner (ppid walk + `KERN_PROCARGS2`, as `owner.py`), then spawns session-tiles' `claude-open` as a Tauri `externalBin` with `CLAUDE_OPEN_DISCLAIMED=1`, so the Switchyard bundle stays the TCC-responsible process. The bundle carries `NSAppleEventsUsageDescription` and the apple-events entitlement (Tauri applies them to the sidecar too), and builds are signed with a **stable local self-signed identity** so a rebuild doesn't re-prompt. Exit codes map as in `daemon.OPEN_ERRORS`. `claude-open` is built in CI from a session-tiles tag that includes the disclaim fix (§8). Sending the Apple Events from Rust via objc2 is a later optimisation, not v1.
+- **Config file:** `config.json` next to the DB in `app_data_dir()`: classification inputs, summary templates and provider paths, tag definitions, `max_input_chars`. Hand-edited; the app watches it and reloads; `doctor` validates it.
+- **Resume in a terminal:**
+  - macOS: a generated `.command` file opened with `open`, so the user's default handler runs it.
+  - Linux: `xdg-terminal-exec` if present, else `x-terminal-emulator`, else `gnome-terminal`.
+  - Per research R3.
+- **Archive:** only for Claude desktop records. Port `set_archived` exactly: exactly one flag, keep the file mode, fsync, rename. Force an index re-read afterwards.
+- **Finding `claude` and the other CLIs:** PATH, then known locations (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `~/.nvm/versions/node/*/bin`, `~/.npm-global/bin`), then `$SHELL -lc 'command -v X'` (no `-i`, 5 s timeout). The result is stored in the config file; `switchyard doctor` runs `X --version` for each provider as the Test.
+- **Privacy:** no network calls of its own. The only outbound traffic is the user's own summary CLI.
+
+## 4. Python as test oracle, not runtime
+
+ccsession v0.5.1 is the reference for Claude reader behaviour.
+
+1. **Fixtures:**
+   - Copy ccsession's 14 reader fixtures and the session fixtures.
+   - Generate fixtures for the 9 rules that have none by running ccsession over crafted inputs: worktree folding, mentions attribution, a record with no transcript, title precedence plus the 120 clip, the `branches[-1]` fallback, `last = max(record, transcript)`, the 280 prompt clip, `_same_session`, and `TranscriptScan.stale()`.
+   - These fixtures live in switchyard; there are no ccsession releases.
+2. **Conformance:** the fixtures run on the real platform (placeholders `{{PID}}`, `{{PROC_START}}`, `{{DEAD_PID}}`), in CI on macOS and Linux.
+3. **Diff:** `scripts/diff-ccsessiond.sh` compares normalised `switchyard --once --json` against ccsessiond's `/v1/live` + `/v1/sessions` on the Mac (already running). The diff runs during phase 2 only. **Mac only:** ccsession has never run on Linux against the desktop beta, so a diff there would prove nothing. Linux correctness comes from the fixtures in CI (real `/proc` platform), research R2 and daily use.
+4. **After a clean diff on the Mac**, ccsession is archived. Never run both long-term.
+5. opencode and agy have no oracle. Their fixtures come from research R1 and real sessions, scrubbed.
+
+## 5. Phases
+
+Each phase has **automated gates**, which an agent runs and must pass, and **Arthur checks**, which are listed explicitly and kept short. A phase isn't done until both pass. No phase starts without Arthur's go.
+
+| # | Phase | Automated gates | Arthur checks |
+|---|---|---|---|
+| 0 | **Spikes + research** (throwaway code under `spikes/`; nothing kept by default) | S1–S3 and R1–R3 reports written to `spikes/REPORT.md` with measurements | Read the report; approve the plan changes it implies (§12) |
+| 1 | **Bootstrap**: repo, Cargo workspace, `tauri init`, `ui/` copied and stripped, transport seam, Backlog, CI (macOS + Linux: build, test, `cargo clippy`, `npm run build`) | CI green; the app opens an empty panel and dashboard on both OSes | Launch on Mac and Latitude: two windows appear, tray icon shows |
+| 2 | **Claude reader + engine**: platform layers, Claude provider, engine with `prime()` | All fixtures pass on both OSes; schema validation; `diff-ccsessiond` clean on the Mac; first snapshot ≤ 2 s cold; owner pid set for both Mac instances | none |
+| 3 | **Panel**: tiles, both skins, filters, pins, dormant, archive, close button, Mac overlay, tray waiting count | UI tests on panel state; idle CPU measured with 5 live sessions (target ≤ 3% Mac) | Use it for a day: statuses match what the sessions are doing; waiting shows within 2 s. Then autostart it on the Mac and keep using it |
+| 4 | **Open + resume**: Mac routing through the sidecar (both instances running, and a cold start of a quit instance), Linux desktop beta per R2, terminal resume for CLI sessions | Routing unit tests; exit-code mapping tests; resume command builder tests per provider | On throwaway sessions: open a work tile, a personal tile, a quit-instance tile, a CLI tile on each OS. Record the consent prompt wording |
+| 5 | **opencode + agy providers** | Provider fixtures pass; tiles appear for live TUI sessions on both OSes | Start one of each; tiles show the right status; resume works |
+| 6 | **Dashboard**: store, FTS search, projects and history, Needs-you, session drawer, the two settings tabs, config file + reload, classification | Golden tests per `/api` route; search finds by title, prompt and summary words; a config edit is picked up without restart | Click through each screen on Mac and Linux in light and dark |
+| 7 | **Summaries**: command template per provider, Re-run, opt-in | Prompt/reply fixtures per provider; summary runs don't show up as sessions | Turn on for one project, Re-run, read the summary |
+| 8 | **Cutover** | Switchyard autostarts on both machines; `doctor` passes | Approve each removal step |
+
+**Phase 8 steps, each one confirmed by Arthur:**
+1. Stop and remove the ccsessiond service and the ccdash-uplink service on the Mac. (SessionTiles.app is already gone, see §8.)
+2. Write and run the Linode disable script: stop and disable `ccdash-server` and `cloudflared`, keep data and config, keep the hardening.
+3. Archive ccsession and session-tiles on GitHub with a README pointer.
+4. claude-dash stays private and frozen as the history record.
+
+## 6. Spikes and research (phase 0)
+
+| ID | Question | Pass looks like | If it fails |
+|---|---|---|---|
+| S1 | Mac overlay in Tauri: non-activating NSPanel (`tauri-nspanel` or custom AppKit via objc2), always on top, all Spaces, doesn't steal focus. CPU of the DJ Deck and Starship CSS animations in WKWebView | Behaves like today's panel; idle CPU ≤ 3% | Simplify the skin animations; if the panel behaviour itself fails, rethink the Mac panel only |
+| S2 | TCC consent with the `claude-open` sidecar: a self-signed Tauri build spawns it with `CLAUDE_OPEN_DISCLAIMED=1`. Who is asked for consent, and what does the prompt say? Does a stable self-signed identity survive a rebuild? Does `tauri dev` (unsigned) prompt separately? | One prompt naming Switchyard; none after a rebuild with the same identity; routes to the right instance | Spawn the sidecar without `CLAUDE_OPEN_DISCLAIMED` so it is its own responsible process (today's session-tiles behaviour); the prompt then names `claude-open` |
+| S3 | Linux: WebKitGTK 4.1 renders both skins and the dashboard; CPU on the Latitude; tray via AppIndicator on GNOME 46 Wayland | Renders correctly, acceptable CPU, tray shows | Lighter skin effects on Linux |
+| R1 | opencode (`~/.local/share/opencode`) and agy (`~/.gemini`): where sessions, transcripts and any live state are stored; how to tell running from idle from waiting; resume command and cwd | A written format spec plus 2–3 scrubbed fixtures each | If there's no live state, status comes from process + transcript activity (document what's possible) |
+| R2 | Claude desktop beta on Linux: record layout in `~/.config/Claude`, live-file entrypoint, whether `claude://` deep links route, and how its process tree looks | Format matches the Mac's, or the differences are documented; open works or is ruled out | Linux desktop sessions open in a terminal resume instead |
+| R3 | Opening the system default terminal with a command in a cwd: macOS `.command` handler, Linux `xdg-terminal-exec` / `x-terminal-emulator` / Ptyxis or gnome-terminal on 24.04 | A command opens in the right cwd on both | Configurable terminal command in Settings |
+
+## 7. Build from source (README)
+
+- **macOS:** Xcode Command Line Tools (also builds the Swift sidecar), rustup, Node 24. One `scripts/setup-signing.sh` creates the local self-signed code-signing identity. `scripts/build-claude-open.sh` builds `claude-open` from the pinned session-tiles tag into `app/binaries/`.
+- **Linux (Ubuntu 24.04):**
+  - `build-essential`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libssl-dev`, rustup, Node 24.
+  - The Latitude already has the runtime libraries, build-essential and Node; it still needs rustup and the `-dev` packages.
+- **Both:** `npm ci && npm run tauri build`. Install from the build output. Autostart is toggled in Settings.
+
+## 8. Interim (until phase 8)
+
+- **SessionTiles.app can be removed now.** Arthur isn't using it in its current form, so nothing waits for phase 8. The new panel becomes his panel as soon as phase 3 passes (autostart on the Mac from then on). Nothing else changes until phase 8: Switchyard only reads Claude's files (plus the archive flag), so it coexists with ccsessiond and the uplink.
+- The Mac keeps running ccsessiond and ccdash-uplink as they are. The Linode dashboard is frozen, not developed.
+- The loose-ends chip (session-tiles disclaim commit, DASH-11) is now **required before phase 4**: the sidecar is the primary Open path, and `claude-open` is built from a tag that must include the disclaim fix. Commit, tag, then pin.
+- No new claude-dash, ccsession or session-tiles features. Fixes only if something breaks.
+
+## 9. Working rules for this project
+
+- Nothing starts without Arthur's explicit go. Each phase gets its own go.
+- The spec is locked. Gaps an agent finds are listed in its report, never filed or built unasked.
+- Agents work in worktrees, never push, and run the phase gates. The parent merges and asks before every push.
+- Each phase ends with a short report:
+  - what changed;
+  - gate results;
+  - the Arthur checks to run, as click-by-click steps;
+  - open issues.
+- Private repo for now; noreply email anyway, so it can go public later with a history check. The no-work-names rule applies only to the public session-tiles tag.
+
+## 10. Risks
+
+- **Undocumented formats change:** Claude Code, opencode and agy can change their files at any time. Mitigation: fixtures for every rule, `doctor` reports parse warnings, the provider layer isolates them.
+- **Rust is new to Arthur:** mitigations are function names kept from Python, `PORTING.md`, and a small core.
+- **The Mac overlay depends on a third-party crate** (`tauri-nspanel`) or custom objc2 code (S1). This is the one spike whose failure changes the architecture, so S1 runs first.
+- **Mac Open depends on session-tiles:** `claude-open` is built from a pinned tag of a public repo Arthur also maintains. Bounded: 109 lines of Swift, frozen except for fixes.
+- **GNOME/Wayland:** no always-on-top (accepted). The tray depends on an extension (present).
+- **One app hosts both panel and dashboard:** a crash takes down both. Mitigation: autostart + single-instance + a restart on crash.
+
+## 11. Resolved items
+
+1. App identifier: `com.artcar12.switchyard`.
+2. License: MIT.
+3. `FINISH-PLAN.md` and Backlog doc-1 now point to this spec. The remaining DASH tickets close as won't-do at cutover.
+4. Stack confirmed after four independent reviews (two for Tauri + Rust, two for keeping Python + Swift): Tauri 2 + Rust core + TS UI, scope trimmed as below.
+5. Mac Open: the Swift `claude-open` sidecar is primary; objc2 Apple Events are a later optimisation.
+6. Transport seam (REST-shaped `api(method, path, body)` over IPC behind a `transport` interface) stays.
+7. Repo starts private.
+
+## 12. Change log
+
+- 2026-10-07: draft. §11 resolved (identifier, MIT, old plan docs replaced by pointers).
+- 2026-10-07 (afternoon), after the four architecture reviews, decided by Arthur:
+  - Mac Open: sidecar primary, S2 rewritten around it; DASH-11 disclaim commit is now a phase-4 prerequisite (§2, §3, §6, §8, §10).
+  - Summaries v1: template + Re-run + stored text; nightly, budget and per-project cap out (§2, §3, §5 phase 7).
+  - Settings: two tabs (Appearance, Live status) plus a hand-edited config file; classification/summaries/tags forms out (§2, §3, §5 phase 6).
+  - Classification: rule + per-project flip only; `class_source`, ticket extraction and probe-dropping out (§2, §3).
+  - Oracle diff on the Mac only; the Latitude diff is dropped (§4, §5 phase 2).
+  - SessionTiles.app is removed now, not at phase 8; the new panel autostarts after phase 3 (§5, §8).
+  - Repo private until someone asks (§3, §9).
+  - Kept as is: the transport seam, the FTS5 store, TS types from Rust, one process for panel and dashboard, the provider trait as written.
+- 2026-10-07 (evening): **approved.** Repo `artcar12/switchyard` created (private); phase 0 tickets SY-1.. filed in its Backlog.
