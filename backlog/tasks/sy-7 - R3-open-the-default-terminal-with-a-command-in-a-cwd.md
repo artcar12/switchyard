@@ -1,9 +1,11 @@
 ---
 id: SY-7
 title: 'R3: open the default terminal with a command in a cwd'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-07 18:58'
+updated_date: '2026-10-07 19:40'
 labels:
   - phase-0
   - research
@@ -23,3 +25,17 @@ Research (spec §6 R3). How to open the system default terminal running a given 
 - [ ] #2 Same on the Latitude, with the mechanism named (xdg-terminal-exec, x-terminal-emulator, or a specific emulator)
 - [ ] #3 REPORT.md states whether a configurable terminal command is needed in config.json
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. macOS: .command via open, test Terminal and iTerm handling, marker file proves cwd + command ran.
+2. Linux: script testing xdg-terminal-exec, x-terminal-emulator, ptyxis, gnome-terminal, ready for the Latitude.
+3. REPORT.md R3 with the config.json verdict.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Mac mechanism tested in Terminal and iTerm (open F.command; self-deleting sh script). Fresh-context review found a // cwd-compare bug and a crash in mac-test.sh, the 10 s start timeout contradicting measured delays, and rm-before-cd; all fixed or reflected in REPORT. Linux pending: Arthur runs spikes/r3-terminal/linux-test.sh on the Latitude.
+<!-- SECTION:NOTES:END -->

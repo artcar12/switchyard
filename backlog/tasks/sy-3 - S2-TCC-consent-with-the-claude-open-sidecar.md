@@ -1,9 +1,11 @@
 ---
 id: SY-3
 title: 'S2: TCC consent with the claude-open sidecar'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-07 18:58'
+updated_date: '2026-10-07 19:11'
 labels:
   - phase-0
   - spike
@@ -26,3 +28,12 @@ Spike (spec §6 S2, §3 Open on macOS). Switchyard will spawn session-tiles' Swi
 - [ ] #3 REPORT.md records whether a rebuild with the same self-signed identity re-prompts, and whether tauri dev prompts separately
 - [ ] #4 If the prompt names the wrong process or re-prompts, REPORT.md states the fallback (spawn without CLAUDE_OPEN_DISCLAIMED, prompt names claude-open) and whether it worked
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Disclaim fix already merged in session-tiles (c557058, PR #10); tagged locally v0.1.0 at 51ca7d3, not pushed. Build claude-open from it.
+2. Tauri app bundling claude-open as externalBin, NSAppleEventsUsageDescription + apple-events entitlement, signed with a self-signed identity kept in a dedicated keychain (login keychain and trust settings untouched).
+3. Non-prompting checks: sidecar spawn with CLAUDE_OPEN_DISCLAIMED=1, --resolve-only routing, consent state probe.
+4. The prompt itself and live routing need Arthur at the screen on throwaway sessions: hand him a one-script run, then record results.
+<!-- SECTION:PLAN:END -->

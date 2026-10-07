@@ -1,10 +1,11 @@
 ---
 id: SY-1
 title: 'Phase 0: spikes and research'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-07 18:58'
-updated_date: '2026-10-07 18:58'
+updated_date: '2026-10-07 19:11'
 labels:
   - phase-0
 dependencies:

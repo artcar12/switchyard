@@ -1,0 +1,10 @@
+# Built / generated; never commit. signing/ holds the private key.
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/binaries/
+signing/
+out/
+results/
+.build-claude-open/
+.tools/

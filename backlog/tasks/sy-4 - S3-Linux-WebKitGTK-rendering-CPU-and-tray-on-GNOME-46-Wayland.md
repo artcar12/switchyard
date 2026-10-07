@@ -1,9 +1,11 @@
 ---
 id: SY-4
 title: 'S3: Linux WebKitGTK rendering, CPU and tray on GNOME 46 Wayland'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-07 18:58'
+updated_date: '2026-10-07 19:11'
 labels:
   - phase-0
   - spike
@@ -25,3 +27,9 @@ Spike (spec §6 S3). On the Latitude (Ubuntu 24.04, GNOME 46, Wayland): does Web
 - [ ] #3 Tray icon appears on GNOME 46 Wayland, or REPORT.md records which extension/package was needed
 - [ ] #4 REPORT.md records which window behaviours (always on top, position) work on Wayland and which do not
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Mac-side prep only until the Latitude is available: spike code and scripts ready to run there.
+<!-- SECTION:NOTES:END -->

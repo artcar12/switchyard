@@ -1,9 +1,11 @@
 ---
 id: SY-5
 title: 'R1: opencode and agy session storage formats'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-07 18:58'
+updated_date: '2026-10-07 19:11'
 labels:
   - phase-0
   - research
@@ -24,3 +26,12 @@ Research (spec §6 R1). For opencode (~/.local/share/opencode) and agy (~/.gemin
 - [ ] #3 Resume command and cwd documented for each tool and tested once by hand
 - [ ] #4 REPORT.md states which SessionProvider methods are meaningful for each tool and which are not
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Inspect ~/.local/share/opencode and ~/.gemini on the Mac with the installed CLIs (opencode 1.18.32, agy 1.3.1).
+2. Throwaway sessions to observe running/idle/waiting transitions.
+3. Format spec per tool, 2-3 scrubbed fixtures each, resume command tested once.
+4. SessionProvider method mapping in REPORT.md R1.
+<!-- SECTION:PLAN:END -->

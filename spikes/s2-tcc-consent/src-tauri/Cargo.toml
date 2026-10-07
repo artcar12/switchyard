@@ -1,0 +1,18 @@
+# Spike S2 (SY-3): TCC consent with the claude-open sidecar. Throwaway.
+# Standalone crate (own [workspace]) so it never joins a future repo workspace.
+[package]
+name = "switchyard-s2"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "=2.7.1", features = [] }
+
+[dependencies]
+tauri = { version = "=2.12.1", features = [] }
+tauri-plugin-shell = "2"
+serde_json = "1"
+libc = "0.2"

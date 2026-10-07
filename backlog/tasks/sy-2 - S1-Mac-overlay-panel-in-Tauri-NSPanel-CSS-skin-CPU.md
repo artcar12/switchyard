@@ -1,9 +1,11 @@
 ---
 id: SY-2
 title: 'S1: Mac overlay panel in Tauri (NSPanel + CSS skin CPU)'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-07 18:58'
+updated_date: '2026-10-07 19:11'
 labels:
   - phase-0
   - spike
@@ -26,3 +28,13 @@ Spike (spec §6 S1). Can a Tauri 2 window behave like today's session-tiles pane
 - [ ] #3 REPORT.md states which approach worked (tauri-nspanel or objc2) and what did not, with crate versions
 - [ ] #4 If the target is missed, REPORT.md names which animation effects to simplify, or recommends rethinking the Mac panel
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Port DJ Deck and Starship from session-tiles Swift/Core Animation to CSS (claude-dash web/ has no skin CSS) with 5 fake tiles.
+2. Tauri 2 app with tauri-nspanel: non-activating panel, floating level, all Spaces; objc2 fallback if short.
+3. Verify panel properties programmatically; Space switch + click-away left as a short Arthur check.
+4. Idle CPU over 60 s summed over app + WebKit helper processes, per skin; session-tiles baseline on the same Mac.
+5. Results to spikes/REPORT.md S1.
+<!-- SECTION:PLAN:END -->

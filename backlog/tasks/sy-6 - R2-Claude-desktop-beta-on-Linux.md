@@ -1,9 +1,11 @@
 ---
 id: SY-6
 title: 'R2: Claude desktop beta on Linux'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-07 18:58'
+updated_date: '2026-10-07 19:11'
 labels:
   - phase-0
   - research
@@ -24,3 +26,9 @@ Research (spec §6 R2). On the Latitude: the record layout under ~/.config/Claud
 - [ ] #2 REPORT.md states whether claude:// deep links route to the running app, with the exact command tried
 - [ ] #3 A process-tree snapshot (ps -ef --forest) of a running session is saved under spikes/r2-linux-desktop/
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Mac-side prep only until the Latitude is available: spike code and scripts ready to run there.
+<!-- SECTION:NOTES:END -->

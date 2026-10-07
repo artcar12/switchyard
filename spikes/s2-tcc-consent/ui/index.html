@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Switchyard S2</title>
+<style>
+  body { font: 13px -apple-system, sans-serif; margin: 12px; }
+  input { width: 100%; box-sizing: border-box; font: 12px ui-monospace, monospace; }
+  pre { white-space: pre-wrap; word-break: break-all; font: 11px ui-monospace, monospace; background: #f3f3f3; padding: 6px; }
+</style>
+</head>
+<body>
+<p>Spike S2. Ops: <code>info probe usage resolve ID resolve-dir DIR resolve-fallback ID open ID open-fallback ID</code></p>
+<input id="ops" value="info probe" autofocus>
+<p><button id="run">Run</button></p>
+<pre id="out"></pre>
+<script>
+  const run = async () => {
+    const res = await window.__TAURI_INTERNALS__.invoke('s2', { ops: document.getElementById('ops').value });
+    document.getElementById('out').textContent = res.map(r => JSON.stringify(r)).join('\n');
+  };
+  document.getElementById('run').onclick = run;
+</script>
+</body>
+</html>
