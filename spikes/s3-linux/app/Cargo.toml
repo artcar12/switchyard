@@ -11,6 +11,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2.12", features = ["tray-icon", "image-png"] }
+serde_json = "1"
 
 [features]
 # Production mode (assets embedded, no dev server) even for a plain `cargo build`.

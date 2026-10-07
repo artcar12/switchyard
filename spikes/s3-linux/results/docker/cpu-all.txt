@@ -1,0 +1,12 @@
+== deck: --page panel --skin deck --no-tray --skins-url skins.html
+   0.00     8170  WebKitNetworkPr (WebKitNetworkProcess)
+TOTAL 271.43% of one core (16.96% of the machine, 16 cores)
+saved /work/results/cpu-deck-20261007-210056.txt
+== static: --page panel --skin deck --anim off --no-tray --skins-url skins.html
+   0.00     8350  WebKitNetworkPr (WebKitNetworkProcess)
+TOTAL 0.12% of one core (0.01% of the machine, 16 cores)
+saved /work/results/cpu-static-20261007-210208.txt
+
+# 2026-10-07 20:59:46 session=? GDK_BACKEND=<unset> WEBKIT_DISABLE_DMABUF_RENDERER=<unset> WEBKIT_DISABLE_COMPOSITING_MODE=<unset> skins-url=skins.html
+deck           TOTAL 271.43% of one core (16.96% of the machine, 16 cores) | probe: {"skin":"deck","anim":"on","cssAnimationsRunning":36,"rafPerSec":0,"visibility":"visible"} => OK
+static         TOTAL 0.12% of one core (0.01% of the machine, 16 cores) | probe: {"skin":"deck","anim":"off","cssAnimationsRunning":0,"rafPerSec":0,"visibility":"visible"} => OK

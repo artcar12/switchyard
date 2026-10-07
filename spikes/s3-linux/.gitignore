@@ -1,0 +1,4 @@
+# Latitude working output: reviewed copies go in handback/ (see LATITUDE.md step 5).
+screenshots/
+results/*
+!results/docker/

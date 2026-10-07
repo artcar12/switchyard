@@ -1,0 +1,14 @@
+== deck: --page panel --skin deck --no-tray --skins-url dashboard/index.html
+   0.00     8538  WebKitNetworkPr (WebKitNetworkProcess)
+TOTAL 0.47% of one core (0.03% of the machine, 16 cores)
+saved /work/results/cpu-deck-20261007-210320.txt
+!! deck: {"skin":null,"anim":null,"cssAnimationsRunning":0,"rafPerSec":0,"visibility":"visible"} => MISMATCH: asked skin=deck, page sets no data-skin (contract); page sets no data-anim (contract); asked anim=on, measured 0 running CSS animations and 0 rAF/s (nothing is animating)
+
+# 2026-10-07 20:59:46 session=? GDK_BACKEND=<unset> WEBKIT_DISABLE_DMABUF_RENDERER=<unset> WEBKIT_DISABLE_COMPOSITING_MODE=<unset> skins-url=skins.html
+deck           TOTAL 271.43% of one core (16.96% of the machine, 16 cores) | probe: {"skin":"deck","anim":"on","cssAnimationsRunning":36,"rafPerSec":0,"visibility":"visible"} => OK
+static         TOTAL 0.12% of one core (0.01% of the machine, 16 cores) | probe: {"skin":"deck","anim":"off","cssAnimationsRunning":0,"rafPerSec":0,"visibility":"visible"} => OK
+# 2026-10-07 21:02:10 session=? GDK_BACKEND=<unset> WEBKIT_DISABLE_DMABUF_RENDERER=<unset> WEBKIT_DISABLE_COMPOSITING_MODE=<unset> skins-url=dashboard/index.html
+deck           TOTAL 0.47% of one core (0.03% of the machine, 16 cores) | probe: {"skin":null,"anim":null,"cssAnimationsRunning":0,"rafPerSec":0,"visibility":"visible"} => MISMATCH: asked skin=deck, page sets no data-skin (contract); page sets no data-anim (contract); asked anim=on, measured 0 running CSS animations and 0 rAF/s (nothing is animating)
+
+!! Some rows did not render what their label says (MISMATCH / NO PROBE above). The numbers are kept but don't use those rows as labelled.
+cpu-all exit 3

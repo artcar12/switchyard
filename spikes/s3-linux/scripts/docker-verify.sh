@@ -48,8 +48,13 @@ docker run --rm --platform linux/amd64 \
     # Fallbacks (no GPU here: the animated panel may not paint with the default renderer).
     SHOOT_ENV="WEBKIT_DISABLE_DMABUF_RENDERER=1" shoot panel-deck-nodmabuf --page panel --skin deck --pos 0,0
     SHOOT_ENV="WEBKIT_DISABLE_COMPOSITING_MODE=1" shoot panel-deck-nocomp --page panel --skin deck --pos 0,0
-    SHOOT_ENV="WEBKIT_DISABLE_COMPOSITING_MODE=1" shoot panel-starship-nocomp --page panel --skin starship --pos 0,0
-    cp -f results/cpu-*.txt /out/ 2>/dev/null || true
+    # cpu-all.sh end to end (probe => OK expected), then against a page that ignores the contract
+    # (the dashboard as --skins-url: expect "probe ... => MISMATCH" and exit 3).
+    bash scripts/cpu-all.sh --only "deck static" > /out/cpu-all.txt 2>&1 || echo "cpu-all exit $?" >> /out/cpu-all.txt
+    bash scripts/cpu-all.sh --skins-url dashboard/index.html --only deck > /out/cpu-all-mismatch.txt 2>&1 || echo "cpu-all exit $?" >> /out/cpu-all-mismatch.txt
+    cp results/cpu-summary.txt /out/cpu-summary.txt
+    # Window-test sequence (no window manager here, so only the log flow means anything).
+    timeout 70 app/target/release/s3-linux --page panel --no-tray --window-test --quit-after 55 > /out/window-test.log 2>&1 || true
     echo done
   '
 echo "results in $HERE/results/docker/"

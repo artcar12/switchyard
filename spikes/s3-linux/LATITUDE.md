@@ -1,4 +1,4 @@
-# S3 on the Latitude (about 30 min, half of it unattended)
+# S3 on the Latitude (about 35 min, half of it unattended)
 
 All from `~/Projects/switchyard/spikes/s3-linux`. Nothing is uploaded; apt and rustup download as usual.
 
@@ -8,39 +8,54 @@ sudo bash scripts/setup.sh apt          # sudo: the -dev packages
 bash scripts/setup.sh rust && . ~/.cargo/env
 bash scripts/setup.sh env               # versions -> results/env.txt
 bash scripts/run.sh --build-only        # first build ~5-10 min
+bash scripts/renderer.sh default
 ```
 
-**2. Render + tray** (`scripts/run.sh` = both windows + tray; log in `results/`)
+**2. Render + tray** (`run.sh` = both windows + tray; log in `results/`)
 ```
 bash scripts/run.sh --label render
 ```
 Look:
-- Panel window: 5 tiles animating (placeholder "deck" skin). Click it, press `s` for "starship", `a` toggles animation.
-- Dashboard window: claude-dash on mock data. Click Work, a project, Sessions; Ctrl+K search.
-- Top bar: tray icon with a "2" beside it. Click it: menu. "Waiting count +1" should make it 3.
+- Panel: 5 tiles animating ("deck"). Click it, press `s` for "starship", `a` toggles animation. The log shows `[panel] probe ... => OK` about 5 s after it opens.
+- Dashboard: claude-dash on mock data. Click Work, a project, Sessions; Ctrl+K search.
+- Top bar: tray icon with a "2" beside it. Click it to get the menu; "Waiting count +1" should make it 3.
 - Anything broken (blank window, missing fonts, glitches, jank)? Note it.
 
-Screenshots: focus a window, **Alt+Print** (saves at once). Take, in this order: panel deck, panel starship, dashboard home, a project page; then open the tray menu and press **Shift+Print** (whole screen). Then:
+Blank or black window after ~15 s? Quit (tray → Quit, or Ctrl+C), then `bash scripts/renderer.sh nodmabuf` and rerun with `--label render-nodmabuf`. Still blank: `bash scripts/renderer.sh nocomp` and `--label render-nocomp`. The choice sticks for steps 3–4 and is recorded in every log and CPU file. Note which one you needed.
+
+Screenshots: focus a window, press **Alt+Print** (window only, saved at once). Take, in this order: panel deck, panel starship, dashboard home, a project page. Then the tray: move any terminal away from the top-right of the screen, open the tray menu, press **Shift+Print**. Then:
 ```
 bash scripts/shots.sh panel-deck panel-starship dashboard-home dashboard-project tray-menu
 ```
-Quit from the tray menu.
-
-If a window stays blank or black after ~15 s: rerun as `WEBKIT_DISABLE_DMABUF_RENDERER=1 bash scripts/run.sh --label render-nodmabuf`, and if still blank `WEBKIT_DISABLE_COMPOSITING_MODE=1 bash scripts/run.sh --label render-nocomp`. Say which one worked.
+It crops the tray shot to the top-right corner. Open `screenshots/` and check that nothing personal is visible (prompt, names, other windows). Quit from the tray menu.
 
 **3. Idle CPU** (hands-off, ~6 min; don't touch anything, keep each new window visible)
 ```
 bash scripts/cpu-all.sh
 ```
-Measures deck, starship, static (animation off), dashboard, both+tray: app + WebKit helpers, 60 s each. Results: `results/cpu-summary.txt`.
+Measures deck, starship, static (animation off), dashboard, and both+tray: app plus WebKit helpers, 60 s each. Results go to `results/cpu-summary.txt`; each panel row ends `probe: ... => OK`. In "both" the panel opens on top of the dashboard; if the dashboard covers it, drag the dashboard aside within the first 15 s. If it ends with "!!" lines, say so.
 
 **4. Window behaviour** (Wayland, then XWayland)
 ```
 bash scripts/run.sh --label wintest --page panel --window-test
 bash scripts/run.sh --x11 --label wintest --page panel --window-test
 ```
-Watch the panel. When the log says **LOOK NOW**, click another window (e.g. the terminal) over the panel: does the panel stay on top? Note yes/no for each run. Also note whether it visibly moved for the set_position steps. Quit from the tray. The log records what the window reported (MATCH/MISMATCH per position).
+Logs: `results/wintest-*.log` and `results/wintest-x11-*.log`. Follow the log as it runs:
+- **WATCH THE PANEL**: 5 s later it tries 3 moves, 3 s apart, then a resize. Note whether it visibly moved and resized.
+- **ON TOP, NOW (20 s)**: drag the terminal (or any window) over the panel. Does the panel stay above it?
+- Then hide/show/focus/centre. Did it jump to the centre?
 
-**5. Hand back** `results/` and `screenshots/`, plus your notes: breakage (step 2), tray yes/no (step 2), on-top yes/no and moved yes/no (step 4, both runs).
+Quit from the tray. Your eyes are the result here. The log's "reported a change" and `is_always_on_top` are only what the window says about itself, and on Wayland that isn't reliable. To repeat a check without restarting, use the tray: **Run window test**, or **Panel always on top** / **Move panel to ...**.
 
-Real skins: when the ported DJ Deck/Starship page exists, copy it over `ui/skins.html` (assets beside it), then repeat steps 2-3 (`run.sh` rebuilds). Or, without rebuilding: `--skins-url file:///abs/path/skins.html`.
+**5. Hand back.** After checking the images:
+```
+mkdir -p handback/results && cp results/*.txt results/*.log handback/results/ && cp -r screenshots handback/
+```
+Hand back `handback/` (`results/` and `screenshots/` are git-ignored), plus your notes:
+- renderer needed (step 2);
+- breakage, and whether the tray appeared (step 2);
+- moved, resized and on-top yes/no for each run (step 4).
+
+**Real skins** (when the ported page exists; it must follow the contract at the top of `ui/skins.html`):
+- Copy it over `ui/skins.html` (assets beside it) and repeat steps 2–3; `run.sh` rebuilds.
+- Or, without rebuilding: `bash scripts/cpu-all.sh --skins-url file:///abs/path/page.html [--skins name1,name2]`.

@@ -20,6 +20,10 @@ with open(f"{H}/.claude/projects/{slug}/{cli}.jsonl", "w") as f:
 json.dump({"sessionId": f"local_{host}", "cliSessionId": cli, "cwd": cwd, "originCwd": cwd, "title": "PRIVATE TITLE",
            "isArchived": False, "lastActivityAt": 1791100000000, "lastFocusedAt": 1791100000000,
            "email": "someone@example.com", "accountUuid": acct}, open(f"{rec_dir}/local_{host}.json", "w"))
+# A record one folder deeper than the Mac layout (discovery must not assume <acct>/<org>/).
+os.makedirs(f"{rec_dir}/extra-level")
+json.dump({"sessionId": f"local_{uuid.uuid4()}", "cliSessionId": str(uuid.uuid4()), "title": "PRIVATE DEEP TITLE",
+           "isArchived": True}, open(f"{rec_dir}/extra-level/local_deep.json", "w"))
 json.dump({"mcpServers": {"client-crm": {"command": "x", "env": {"API_TOKEN": "abc"}}}},
           open(f"{H}/.config/Claude/claude_desktop_config.json", "w"))
 # Chromium's dangling singleton symlinks (crashed collect.py once).

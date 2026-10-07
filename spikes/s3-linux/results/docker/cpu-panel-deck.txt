@@ -1,9 +1,10 @@
 measuring pid 7402 and its descendants for 20 s; keep the windows visible and don't touch anything
-# S3 CPU, label=docker-xvfb-panel-deck, 2026-10-07 20:24:09, window 20.0 s, root pid 7402
-# session=? GDK_BACKEND=<unset> cores=16 loadavg=4.09 3.38 3.78
+# S3 CPU, label=docker-xvfb-panel-deck, 2026-10-07 20:58:25, window 20.0 s, root pid 7402
+# session=? GDK_BACKEND=<unset> cores=16 loadavg=5.31 2.15 0.82
+# WEBKIT_DISABLE_DMABUF_RENDERER=<unset> WEBKIT_DISABLE_COMPOSITING_MODE=<unset>
    cpu%      pid  process
- 330.77     7489  WebKitWebProces (WebKitWebProcess)
-   7.70     7402  s3-linux (s3-linux)
+ 339.68     7489  WebKitWebProces (WebKitWebProcess)
+   6.65     7402  s3-linux (s3-linux)
    0.00     7415  WebKitNetworkPr (WebKitNetworkProcess)
-TOTAL 338.47% of one core (21.15% of the machine, 16 cores)
-saved /work/results/cpu-docker-xvfb-panel-deck-20261007-202409.txt
+TOTAL 346.33% of one core (21.65% of the machine, 16 cores)
+saved /work/results/cpu-docker-xvfb-panel-deck-20261007-205825.txt

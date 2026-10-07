@@ -1,9 +1,9 @@
-# R2 collection (macOS), 2026-10-07 16:09
+# R2 collection (macOS), 2026-10-07 16:55
 
 ## Machine
 - platform: Darwin 25.6.0 x86_64
 - Claude.app: 2.26454.0
-- claude CLI: ~/.local/bin/claude 
+- claude CLI: ~/.local/bin/claude 2.1.289 (Claude Code)
 - CLAUDE_CONFIG_DIR: unset
 
 ## Desktop data dirs
@@ -22,14 +22,14 @@ dir  File System                                  13 files (chromium, not read)
 dir  GPUCache                                     5 files (chromium, not read)
 dir  IndexedDB                                    9 files (chromium, not read)
 file Local State                                  57 B
-dir  Local Storage                                10 files (chromium, not read)
+dir  Local Storage                                8 files (chromium, not read)
 file Network Persistent State                     12464 B
 dir  Partitions                                   59 files (chromium, not read)
 file Preferences                                  303 B
 dir  Session Storage                              9 files (chromium, not read)
 dir  Shared Dictionary                            4 files (chromium, not read)
 file SharedStorage                                4096 B
-file TransportSecurity                            8871 B
+file TransportSecurity                            8872 B
 file Trust Tokens                                 36864 B
 file Trust Tokens-journal                         0 B
 dir  VideoDecodeStats                             3 files (chromium, not read)
@@ -165,6 +165,7 @@ dir  worktree-dep-seed                            0 files
 - cliSessionId has a transcript in ~/.claude/projects: 192
 - has cliSessionId: 192
 - isArchived true: 161
+- record at depth 2 (folders between claude-code-sessions/ and the file; Mac: 2 = <acct>/<org>): 193
 - records: 193
 - sessionId == file name: 193
 - transcript dir == slug(cwd): 149
@@ -172,6 +173,7 @@ dir  worktree-dep-seed                            0 files
 - cliSessionId has a transcript in ~/.claude/projects: 93
 - has cliSessionId: 93
 - isArchived true: 73
+- record at depth 2 (folders between claude-code-sessions/ and the file; Mac: 2 = <acct>/<org>): 93
 - records: 93
 - sessionId == file name: 93
 - transcript dir == slug(cwd): 64
@@ -179,6 +181,7 @@ dir  worktree-dep-seed                            0 files
 - cliSessionId has a transcript in ~/.claude/projects: 0
 - has cliSessionId: 2
 - isArchived true: 0
+- record at depth 2 (folders between local-agent-mode-sessions/ and the file; Mac: 2 = <acct>/<org>): 2
 - records: 2
 - sessionId == file name: 2
 
@@ -199,7 +202,7 @@ dir  worktree-dep-seed                            0 files
 
 ## Transcripts (Mac: ~/.claude/projects/<slug>/<cliSessionId>.jsonl)
 - 326 transcripts; key sets from the 5 newest desktop ones (see keys.txt)
-- entry types: {'attachment': 315, 'assistant': 291, 'user': 202, 'queue-operation': 134, 'custom-title': 86, 'last-prompt': 81, 'agent-name': 81, 'atis-latch': 81, 'system': 32, 'file-history-snapshot': 21, 'file-history-delta': 9, 'pr-link': 1}
+- entry types: {'attachment': 346, 'assistant': 334, 'user': 230, 'queue-operation': 188, 'custom-title': 104, 'last-prompt': 99, 'agent-name': 99, 'atis-latch': 99, 'system': 40, 'file-history-snapshot': 21, 'file-history-delta': 9, 'pr-link': 1}
 
 ## Processes (Mac owner rule: live pid -> ppid chain -> desktop main; --user-data-dir names the data dir)
 - desktop main processes: 1

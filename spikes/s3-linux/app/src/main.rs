@@ -2,10 +2,12 @@
 //! dashboard on mock data), a tray icon with a menu and a waiting count, and window-behaviour
 //! probes (always on top, position) that log what the window reports back.
 //!
-//!   s3-linux [--page panel|dashboard|both] [--skin NAME] [--skins-url PATH|file://URL]
+//!   s3-linux [--page panel|dashboard|both] [--skin NAME] [--anim on|off] [--skins-url PATH|file://URL]
 //!            [--on-top] [--pos X,Y] [--window-test] [--no-tray] [--quit-after SECS]
 //!
 //! Everything is logged to stdout as `[+secs] ...`; scripts/run.sh tees it into results/.
+//! 3 s after the panel page loads, a probe reads back what the page says it rendered (see the
+//! contract in ui/skins.html) and logs `[panel] probe {...} => OK` or `=> MISMATCH: ...`.
 
 use std::io::Write;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -15,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
+use tauri::webview::PageLoadEvent;
 use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, RunEvent, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
@@ -36,6 +39,7 @@ macro_rules! log {
 struct Opts {
     page: String,
     skin: Option<String>,
+    anim: bool,
     skins_url: String,
     on_top: bool,
     pos: Option<(f64, f64)>,
@@ -48,6 +52,7 @@ fn parse_opts() -> Opts {
     let mut o = Opts {
         page: "both".into(),
         skin: None,
+        anim: true,
         skins_url: "skins.html".into(),
         on_top: false,
         pos: None,
@@ -60,6 +65,7 @@ fn parse_opts() -> Opts {
         match a.as_str() {
             "--page" => o.page = args.next().unwrap_or_default(),
             "--skin" => o.skin = args.next(),
+            "--anim" => o.anim = args.next().as_deref() != Some("off"),
             "--skins-url" => o.skins_url = args.next().unwrap_or_default(),
             "--on-top" => o.on_top = true,
             "--pos" => {
@@ -72,7 +78,7 @@ fn parse_opts() -> Opts {
             "--no-tray" => o.tray = false,
             "--quit-after" => o.quit_after = args.next().and_then(|v| v.parse().ok()),
             "-h" | "--help" => {
-                println!("{}", include_str!("main.rs").lines().take(9).collect::<Vec<_>>().join("\n"));
+                println!("{}", include_str!("main.rs").lines().take(11).collect::<Vec<_>>().join("\n"));
                 std::process::exit(0);
             }
             other => eprintln!("ignoring unknown argument {other}"),
@@ -87,6 +93,10 @@ fn skins_url(o: &Opts) -> WebviewUrl {
         u.push(if u.contains('?') { '&' } else { '?' });
         u.push_str("skin=");
         u.push_str(skin);
+    }
+    if !o.anim {
+        u.push(if u.contains('?') { '&' } else { '?' });
+        u.push_str("anim=off");
     }
     if u.starts_with("file://") || u.starts_with("http://") || u.starts_with("https://") {
         WebviewUrl::External(u.parse().expect("bad --skins-url"))
@@ -130,26 +140,107 @@ fn report(w: &WebviewWindow, why: &str) {
     );
 }
 
-fn build_windows(app: &AppHandle, o: &Opts) -> tauri::Result<()> {
-    if o.page == "panel" || o.page == "both" {
-        let url = skins_url(o);
-        log!("[panel] url {url:?}");
-        let mut b = WebviewWindowBuilder::new(app, "panel", url)
-            .title("S3 panel (skins)")
-            .inner_size(420.0, 600.0)
-            .always_on_top(o.on_top);
-        if let Some((x, y)) = o.pos {
-            b = b.position(x, y);
+/// Injected into the panel page 3 s after load. Counts requestAnimationFrame calls for 2 s (catches
+/// canvas/JS loops) and running CSS/Web animations, reads the contract attributes, and hands the
+/// result back through document.title (works for app and file:// pages; no IPC permission needed).
+const PROBE_JS: &str = r#"(function () {
+  var n = 0, orig = window.requestAnimationFrame;
+  window.requestAnimationFrame = function (cb) { n++; return orig.call(window, cb); };
+  setTimeout(function () {
+    window.requestAnimationFrame = orig;
+    var d = document.documentElement, running = -1;
+    try { running = document.getAnimations().filter(function (a) { return a.playState === 'running'; }).length; } catch (e) {}
+    var r = { skin: d.dataset.skin || null, anim: d.dataset.anim || null, cssAnimationsRunning: running,
+              rafPerSec: n / 2, visibility: document.visibilityState };
+    var t = document.title;
+    document.title = 'S3PROBE ' + JSON.stringify(r);
+    setTimeout(function () { document.title = t; }, 500);
+  }, 2000);
+})();"#;
+
+/// Compares what the page reported with what was asked (--skin, --anim).
+fn check_probe(o: &Opts, json: &str) {
+    let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    let mut bad = Vec::new();
+    let skin = v["skin"].as_str();
+    if let Some(want) = &o.skin {
+        match skin {
+            None => bad.push(format!("asked skin={want}, page sets no data-skin (contract)")),
+            Some(got) if got != want => bad.push(format!("asked skin={want}, page shows {got}")),
+            _ => {}
         }
+    }
+    let running = v["cssAnimationsRunning"].as_i64().unwrap_or(-1);
+    let raf = v["rafPerSec"].as_f64().unwrap_or(0.0);
+    let moving = running > 0 || raf >= 5.0;
+    let want = if o.anim { "on" } else { "off" };
+    match v["anim"].as_str() {
+        None => bad.push("page sets no data-anim (contract)".into()),
+        Some(d) if d != want => bad.push(format!("asked anim={want}, page says {d}")),
+        _ => {}
+    }
+    if moving != o.anim {
+        bad.push(format!(
+            "asked anim={want}, measured {running} running CSS animations and {raf} rAF/s ({})",
+            if moving { "it IS animating" } else { "nothing is animating" }
+        ));
+    }
+    if v["visibility"].as_str() != Some("visible") {
+        bad.push("page not visible (hidden/covered windows throttle rAF)".into());
+    }
+    let verdict = if bad.is_empty() { "OK".to_string() } else { format!("MISMATCH: {}", bad.join("; ")) };
+    log!("[panel] probe {json} => {verdict}");
+}
+
+fn build_panel(app: &AppHandle, o: &Opts) -> tauri::Result<()> {
+    let url = skins_url(o);
+    log!("[panel] url {url:?}");
+    let probe_opts = o.clone();
+    let mut b = WebviewWindowBuilder::new(app, "panel", url)
+        .title("S3 panel (skins)")
+        .inner_size(420.0, 600.0)
+        .always_on_top(o.on_top)
+        .on_page_load(|w, p| {
+            if matches!(p.event(), PageLoadEvent::Finished) {
+                log!("[panel] page loaded");
+                std::thread::spawn(move || {
+                    sleep(Duration::from_secs(3));
+                    if let Err(e) = w.eval(PROBE_JS) {
+                        log!("[panel] probe eval failed: {e}");
+                    }
+                });
+            }
+        })
+        .on_document_title_changed(move |_, title| {
+            if let Some(j) = title.strip_prefix("S3PROBE ") {
+                check_probe(&probe_opts, j);
+            }
+        });
+    // "both": GNOME ignores positions on Wayland; XWayland honours these. The panel is created last
+    // so it opens on top of the dashboard either way.
+    let pos = o.pos.or(if o.page == "both" { Some((40.0, 40.0)) } else { None });
+    if let Some((x, y)) = pos {
+        b = b.position(x, y);
+    }
+    let w = b.build()?;
+    report(&w, "created");
+    Ok(())
+}
+
+fn build_windows(app: &AppHandle, o: &Opts) -> tauri::Result<()> {
+    if o.page == "dashboard" || o.page == "both" {
+        let mut b = WebviewWindowBuilder::new(app, "dashboard", WebviewUrl::App("dashboard/index.html".into()))
+            .title("S3 dashboard (claude-dash build, mock data)");
+        b = if o.page == "both" {
+            b.inner_size(1000.0, 700.0).position(500.0, 40.0)
+        } else {
+            b.inner_size(1200.0, 800.0)
+        };
         let w = b.build()?;
         report(&w, "created");
     }
-    if o.page == "dashboard" || o.page == "both" {
-        let w = WebviewWindowBuilder::new(app, "dashboard", WebviewUrl::App("dashboard/index.html".into()))
-            .title("S3 dashboard (claude-dash build, mock data)")
-            .inner_size(1200.0, 800.0)
-            .build()?;
-        report(&w, "created");
+    if o.page == "panel" || o.page == "both" {
+        build_panel(app, o)?;
     }
     Ok(())
 }
@@ -163,6 +254,7 @@ fn show(app: &AppHandle, label: &str, o: &Opts) {
     } else {
         let mut o = o.clone();
         o.page = label.into();
+        o.pos = None;
         if let Err(e) = build_windows(app, &o) {
             log!("[{label}] create failed: {e}");
         }
@@ -250,7 +342,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Scripted probe on the panel: each step logs what was asked and what the window reports.
+/// Scripted probe on the panel. What the window reports is logged, but it is not proof: on Wayland
+/// outer_position is typically (0,0) whatever happens, under XWayland it includes the title-bar
+/// offset, and is_always_on_top is just the stored flag. Arthur's eyes are the result; the log
+/// gives the cue for each step so he knows what to watch.
 fn spawn_window_test(app: AppHandle) {
     std::thread::spawn(move || {
         let Some(w) = panel(&app) else {
@@ -258,32 +353,35 @@ fn spawn_window_test(app: AppHandle) {
             return;
         };
         let pause = || sleep(Duration::from_millis(600));
+        let pos = |w: &WebviewWindow| w.outer_position().ok().map(|p| (p.x, p.y));
         log!("[test] ---- window test start ----");
         report(&w, "test 0 initial");
+        log!("[test] WATCH THE PANEL: 3 moves start in 5 s, 3 s apart. Does it visibly move each time?");
+        sleep(Duration::from_secs(5));
+        let mut prev = pos(&w);
         for (i, (x, y)) in [(40.0, 40.0), (700.0, 300.0), (200.0, 120.0)].into_iter().enumerate() {
             let r = w.set_position(LogicalPosition::new(x, y));
-            pause();
-            let got = w.outer_position().ok().map(|p| {
-                let s = w.scale_factor().unwrap_or(1.0);
-                ((p.x as f64 / s).round(), (p.y as f64 / s).round())
-            });
+            log!("[test] move {}: set_position({x},{y}) -> {r:?}", i + 1);
+            sleep(Duration::from_secs(3));
+            let now = pos(&w);
             log!(
-                "[test] {}: set_position({x},{y}) -> {r:?}; outer_position (logical) = {got:?} => {}",
+                "[test] move {}: reported outer_position {prev:?} -> {now:?} ({}; the window's own report, not proof)",
                 i + 1,
-                if got == Some((x, y)) { "MATCH" } else { "MISMATCH" }
+                if now != prev { "reported a change" } else { "reported no change" }
             );
+            prev = now;
         }
         let r = w.set_size(LogicalSize::new(380.0, 520.0));
         pause();
-        log!("[test] set_size(380,520) -> {r:?}");
+        log!("[test] set_size(380,520) -> {r:?} (watch: did it shrink?)");
         report(&w, "test after set_size");
         let r = w.set_always_on_top(true);
         pause();
-        log!("[test] set_always_on_top(true) -> {r:?}; is_always_on_top = {:?}", w.is_always_on_top());
-        log!("[test] LOOK NOW (15 s): click another window over the panel. Does the panel stay on top?");
-        sleep(Duration::from_secs(15));
+        log!("[test] set_always_on_top(true) -> {r:?}; is_always_on_top = {:?} (stored flag, not proof)", w.is_always_on_top());
+        log!("[test] ON TOP, NOW (20 s): drag another window (e.g. the terminal) over the panel. Does the panel stay above it?");
+        sleep(Duration::from_secs(20));
         let r = w.set_always_on_top(false);
-        log!("[test] set_always_on_top(false) -> {r:?}; is_always_on_top = {:?}", w.is_always_on_top());
+        log!("[test] set_always_on_top(false) -> {r:?}; on-top check over");
         let r = w.hide();
         pause();
         log!("[test] hide() -> {r:?}; is_visible = {:?}", w.is_visible());
@@ -295,7 +393,7 @@ fn spawn_window_test(app: AppHandle) {
         log!("[test] set_focus() -> {r:?}; is_focused = {:?}", w.is_focused());
         let r = w.center();
         pause();
-        report(&w, &format!("test after center() -> {r:?}"));
+        report(&w, &format!("test after center() -> {r:?} (watch: did it jump to the centre?)"));
         log!("[test] ---- window test end ----");
     });
 }

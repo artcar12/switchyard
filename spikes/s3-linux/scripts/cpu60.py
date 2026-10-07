@@ -118,6 +118,7 @@ def main():
     lines = [
         f"# S3 CPU, label={a.label}, {time.strftime('%Y-%m-%d %H:%M:%S')}, window {secs:.1f} s, root pid {root}",
         f"# session={os.environ.get('XDG_SESSION_TYPE', '?')} GDK_BACKEND={os.environ.get('GDK_BACKEND', '<unset>')} cores={cores} loadavg={' '.join(load)}",
+        "# " + " ".join(f"{k}={os.environ.get(k, '<unset>')}" for k in ("WEBKIT_DISABLE_DMABUF_RENDERER", "WEBKIT_DISABLE_COMPOSITING_MODE")),
         f"{'cpu%':>7}  {'pid':>7}  process",
     ]
     lines += [f"{pct:7.2f}  {k[0]:>7}  {names[k]}" for pct, k in rows]

@@ -5,12 +5,30 @@
   (transform, opacity) with repaint-heavy ones (box-shadow, background-position, filter) so the CPU
   number is a pessimistic stand-in until the real page lands.
 
-  Drop-in contract: replace this file with the ported skins page (keep the name skins.html, any
-  assets beside it under ui/), or put it elsewhere under ui/ and run with --skins-url <path>, or
-  point --skins-url at a file:// URL to skip the rebuild. The app appends ?skin=<name> when --skin
-  is given; a page that ignores the query is fine.
+  DROP-IN CONTRACT (what the real skins page must do so the S3 app and scripts/cpu-all.sh can
+  measure it and check what they measured):
+    1. Skin from the URL: ?skin=<name> shows that skin. The CPU script asks for "deck" and
+       "starship" by default; other names work with cpu-all.sh --skins name1,name2. With no
+       ?skin=, show a default skin.
+    2. Animation off from the URL: &anim=off renders the same layout with nothing moving: no
+       running CSS animations or transitions, no requestAnimationFrame loop, no timers that
+       repaint. (anim on is the default.)
+    3. Say what is shown, on <html>, and keep it current if it changes (keys, timers):
+         document.documentElement.dataset.skin = '<active skin name>';
+         document.documentElement.dataset.anim = 'on' | 'off';
+    4. Keep document.title free for the app: the probe briefly sets it to "S3PROBE {...}"
+       and puts it back.
+  The app's probe (3 s after load) reads data-skin/data-anim, counts running CSS animations
+  (document.getAnimations) and requestAnimationFrame calls for 2 s, and logs "probe ... => OK" or
+  "=> MISMATCH: <why>". cpu-all.sh records that per row and exits non-zero on any MISMATCH, so a
+  page that ignores ?skin= or &anim=off can't produce mislabelled rows. (A rAF loop that saved its
+  own reference to requestAnimationFrame before the probe isn't counted; CSS animations still are.)
 
-  Query: ?skin=deck|starship (default deck)  &anim=off (static, for a baseline)  &fps=1 (FPS readout)
+  Where it goes: replace this file (keep the name skins.html; assets beside it under ui/; rebuild
+  with scripts/run.sh), or anywhere on disk with --skins-url file:///abs/path/page.html (no
+  rebuild; cpu-all.sh --skins-url takes the same).
+
+  Query: ?skin=deck|starship (default deck)  &anim=off (static baseline)  &fps=1 (FPS readout)
   Keys:  s = switch skin   a = toggle animation
 -->
 <html lang="en">
@@ -33,7 +51,7 @@
   .title span { display: inline-block; padding-left: 100%; animation: marquee 14s linear infinite; }
   .sub { font-size: 11px; opacity: .7; }
   .status { font: 600 11px/1 ui-monospace, "Ubuntu Mono", monospace; text-transform: uppercase; letter-spacing: .08em; }
-  .anim-off *, .anim-off *::before, .anim-off *::after { animation: none !important; }
+  .anim-off, .anim-off *, .anim-off *::before, .anim-off *::after { animation: none !important; transition: none !important; }
 
   /* ---------------- deck */
   body.deck { background: linear-gradient(160deg, #1b1d22, #0d0e11); color: #e8e3d8; }
@@ -109,6 +127,8 @@
   ];
   function render() {
     document.body.className = skin + (anim ? '' : ' anim-off');
+    document.documentElement.dataset.skin = skin;           // contract 3
+    document.documentElement.dataset.anim = anim ? 'on' : 'off';
     document.getElementById('skinName').textContent = skin + (anim ? '' : ' (static)');
     const art = skin === 'deck'
       ? '<div class="platter"></div>'

@@ -930,96 +930,96 @@
   waitingFor                                       str='input needed'                       1/15
 
 [transcript entry keys (top level + message.*)]
-  (1334 documents)
-  .                                                object                                   1334/1334
-  advisorModel                                     str:text                                 176/1334
-  agentName                                        str:text                                 81/1334
-  apiBlockIndex                                    int                                      291/1334
-  atis                                             str:empty                                81/1334
-  attachment                                       object                                   315/1334
-  attributionMcpServer                             str:text                                 13/1334
-  attributionMcpTool                               str:text                                 13/1334
-  attributionSkill                                 str:text                                 3/1334
-  backup                                           object                                   9/1334
-  commandUuid                                      str:uuid                                 34/1334
-  compactMetadata                                  object                                   1/1334
-  content                                          str:text                                 101/1334
-  customTitle                                      str:text                                 86/1334
-  cwd                                              str:abs-path                             840/1334
-  deliveryId                                       str:uuid                                 34/1334
-  effort                                           str='high' | str='medium'                291/1334
-  entrypoint                                       str='claude-desktop'                     840/1334
-  gitBranch                                        str:text                                 840/1334
-  hasOutput                                        bool                                     31/1334
-  hookAdditionalContext                            object                                   31/1334
-  hookCount                                        int                                      31/1334
-  hookErrors                                       object                                   31/1334
-  hookInfos                                        object                                   31/1334
-  isCompactSummary                                 bool                                     1/1334
-  isMeta                                           bool                                     10/1334
-  isSidechain                                      bool                                     840/1334
-  isSnapshotUpdate                                 bool                                     21/1334
-  isVisibleInTranscriptOnly                        bool                                     1/1334
-  lastPrompt                                       str:text                                 81/1334
-  leafUuid                                         str:uuid                                 81/1334
-  level                                            str='info' | str='suggestion'            32/1334
-  logicalParentUuid                                str:uuid                                 1/1334
-  mcpMeta                                          object                                   10/1334
-  message                                          object                                   493/1334
-  message.container                                null                                     291/1334
-  message.content                                  null                                     493/1334
-  message.context_management                       null                                     291/1334
-  message.diagnostics                              null                                     291/1334
-  message.id                                       null                                     291/1334
-  message.input_transformations                    null                                     291/1334
-  message.model                                    null                                     291/1334
-  message.role                                     null                                     493/1334
-  message.stop_details                             null                                     291/1334
-  message.stop_reason                              null                                     291/1334
-  message.stop_sequence                            null                                     291/1334
-  message.type                                     null                                     291/1334
-  message.usage                                    null                                     291/1334
-  messageId                                        str:uuid                                 30/1334
-  operation                                        str='dequeue' | str='enqueue' | str='remove' 134/1334
-  origin                                           object                                   33/1334
-  parentUuid                                       null | str:uuid                          840/1334
-  perTurnEffort                                    str:text                                 291/1334
-  permissionMode                                   str='auto'                               33/1334
-  prNumber                                         int                                      1/1334
-  prRepository                                     str:text                                 1/1334
-  prUrl                                            str:url                                  1/1334
-  preventedContinuation                            bool                                     31/1334
-  promptId                                         str:uuid                                 202/1334
-  promptSource                                     str:text                                 33/1334
-  queueSkipAttachments                             bool                                     12/1334
-  reason                                           str:text                                 34/1334
-  rendered                                         object                                   237/1334
-  renderedBesideToolResult                         bool                                     7/1334
-  renderedInHumanTurn                              object                                   10/1334
-  renderedRole                                     str:text                                 237/1334
-  requestId                                        str:req_<id>                             291/1334
-  serverClassifierContext                          object                                   126/1334
-  serverClassifierRequest                          str:uuid                                 291/1334
-  sessionId                                        str:uuid                                 1304/1334
-  slug                                             str:text                                 166/1334
-  snapshot                                         object                                   21/1334
-  snapshotMessageId                                str:uuid                                 9/1334
-  sourceToolAssistantUUID                          str:uuid                                 162/1334
-  sourceToolUseID                                  str:toolu_<id>                           1/1334
-  stopReason                                       str:empty                                31/1334
-  subtype                                          str='compact_boundary' | str='stop_hook_summary' 32/1334
-  thinkingDurationMs                               int                                      84/1334
-  timestamp                                        str:iso-date(9999-99-99A99:99:99.999A)   984/1334
-  toolDenialKind                                   str:text                                 2/1334
-  toolUseID                                        str:uuid                                 31/1334
-  toolUseResult                                    object | str:text                        162/1334
-  trackingPath                                     str:abs-path | str:text                  9/1334
-  turnCompanion                                    bool                                     1/1334
-  turnOrigin                                       str:text                                 34/1334
-  turnPosition                                     object                                   34/1334
-  type                                             str='agent-name' | str='assistant' | str='atis-latch' | str='attachment' | str='custom-title' | str='file-history-delta' | str='file-history-snapshot' | str='last-prompt' | str='pr-link' | str='queue-operation' | str='system' | str='user' 1334/1334
-  userType                                         str:text                                 840/1334
-  uuid                                             str:uuid                                 840/1334
-  version                                          str:text                                 840/1334
-  wireIngestContext                                object                                   2/1334
-  wireToolInputs                                   object                                   162/1334
+  (1570 documents)
+  .                                                object                                   1570/1570
+  advisorModel                                     str:text                                 219/1570
+  agentName                                        str:text                                 99/1570
+  apiBlockIndex                                    int                                      334/1570
+  atis                                             str:empty                                99/1570
+  attachment                                       object                                   346/1570
+  attributionMcpServer                             str:text                                 13/1570
+  attributionMcpTool                               str:text                                 13/1570
+  attributionSkill                                 str:text                                 3/1570
+  backup                                           object                                   9/1570
+  commandUuid                                      str:uuid                                 51/1570
+  compactMetadata                                  object                                   1/1570
+  content                                          str:text                                 147/1570
+  customTitle                                      str:text                                 104/1570
+  cwd                                              str:abs-path                             950/1570
+  deliveryId                                       str:uuid                                 51/1570
+  effort                                           str='high' | str='medium'                334/1570
+  entrypoint                                       str='claude-desktop'                     950/1570
+  gitBranch                                        str:text                                 950/1570
+  hasOutput                                        bool                                     39/1570
+  hookAdditionalContext                            object                                   39/1570
+  hookCount                                        int                                      39/1570
+  hookErrors                                       object                                   39/1570
+  hookInfos                                        object                                   39/1570
+  isCompactSummary                                 bool                                     1/1570
+  isMeta                                           bool                                     17/1570
+  isSidechain                                      bool                                     950/1570
+  isSnapshotUpdate                                 bool                                     21/1570
+  isVisibleInTranscriptOnly                        bool                                     1/1570
+  lastPrompt                                       str:text                                 99/1570
+  leafUuid                                         str:uuid                                 99/1570
+  level                                            str='info' | str='suggestion'            40/1570
+  logicalParentUuid                                str:uuid                                 1/1570
+  mcpMeta                                          object                                   10/1570
+  message                                          object                                   564/1570
+  message.container                                null                                     334/1570
+  message.content                                  null                                     564/1570
+  message.context_management                       null                                     334/1570
+  message.diagnostics                              null                                     334/1570
+  message.id                                       null                                     334/1570
+  message.input_transformations                    null                                     334/1570
+  message.model                                    null                                     334/1570
+  message.role                                     null                                     564/1570
+  message.stop_details                             null                                     334/1570
+  message.stop_reason                              null                                     334/1570
+  message.stop_sequence                            null                                     334/1570
+  message.type                                     null                                     334/1570
+  message.usage                                    null                                     334/1570
+  messageId                                        str:uuid                                 30/1570
+  operation                                        str='dequeue' | str='enqueue' | str='remove' 188/1570
+  origin                                           object                                   41/1570
+  parentUuid                                       null | str:uuid                          950/1570
+  perTurnEffort                                    str:text                                 334/1570
+  permissionMode                                   str='auto'                               41/1570
+  prNumber                                         int                                      1/1570
+  prRepository                                     str:text                                 1/1570
+  prUrl                                            str:url                                  1/1570
+  preventedContinuation                            bool                                     39/1570
+  promptId                                         str:uuid                                 230/1570
+  promptSource                                     str:text                                 41/1570
+  queueSkipAttachments                             bool                                     20/1570
+  reason                                           str:text                                 53/1570
+  rendered                                         object                                   268/1570
+  renderedBesideToolResult                         bool                                     7/1570
+  renderedInHumanTurn                              object                                   17/1570
+  renderedRole                                     str:text                                 268/1570
+  requestId                                        str:req_<id>                             334/1570
+  serverClassifierContext                          object                                   144/1570
+  serverClassifierRequest                          str:uuid                                 334/1570
+  sessionId                                        str:uuid                                 1540/1570
+  slug                                             str:text                                 276/1570
+  snapshot                                         object                                   21/1570
+  snapshotMessageId                                str:uuid                                 9/1570
+  sourceToolAssistantUUID                          str:uuid                                 182/1570
+  sourceToolUseID                                  str:toolu_<id>                           1/1570
+  stopReason                                       str:empty                                39/1570
+  subtype                                          str='compact_boundary' | str='stop_hook_summary' 40/1570
+  thinkingDurationMs                               int                                      98/1570
+  timestamp                                        str:iso-date(9999-99-99A99:99:99.999A)   1148/1570
+  toolDenialKind                                   str:text                                 2/1570
+  toolUseID                                        str:uuid                                 39/1570
+  toolUseResult                                    object | str:text                        182/1570
+  trackingPath                                     str:abs-path | str:text                  9/1570
+  turnCompanion                                    bool                                     1/1570
+  turnOrigin                                       str:text                                 42/1570
+  turnPosition                                     object                                   42/1570
+  type                                             str='agent-name' | str='assistant' | str='atis-latch' | str='attachment' | str='custom-title' | str='file-history-delta' | str='file-history-snapshot' | str='last-prompt' | str='pr-link' | str='queue-operation' | str='system' | str='user' 1570/1570
+  userType                                         str:text                                 950/1570
+  uuid                                             str:uuid                                 950/1570
+  version                                          str:text                                 950/1570
+  wireIngestContext                                object                                   2/1570
+  wireToolInputs                                   object                                   182/1570

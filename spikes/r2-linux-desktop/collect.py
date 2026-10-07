@@ -70,10 +70,11 @@ def scrub(s):
     s = HEX_RX.sub("<hex>", s)
     s = PREFIXED_ID_RX.sub(lambda m: m.group(1) + "_<id>", s)
     s = TOKEN_RX.sub("<token>", s)
-    if USER and len(USER) > 2:
-        s = re.sub(r"\b" + re.escape(USER) + r"\b", "<user>", s)
+    # Hostname first: it often contains the username ("name-Latitude-5440").
     if HOST_CHECKED:
         s = re.sub(r"\b" + re.escape(HOST) + r"\b", "<host>", s, flags=re.I)
+    if USER and len(USER) > 2:
+        s = re.sub(r"\b" + re.escape(USER) + r"\b", "<user>", s)
     for word in EXTRA:
         s = re.sub(re.escape(word), "<redacted>", s, flags=re.I)
     # Repo and folder names under home are private too.
@@ -230,6 +231,23 @@ CHROMIUM = {"Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUC
 RECORD_DIRS = ("claude-code-sessions", "local-agent-mode-sessions")
 
 
+def find_records(root, max_depth=6):
+    """Every local_*.json under root, at any depth (Mac: <acct>/<org>/local_<uuid>.json). Cowork's
+    local_<uuid>/ session folders hold transcripts, not records, so they're skipped."""
+    out = []
+    for dp, dns, fns in os.walk(root):
+        if os.path.relpath(dp, root).count(os.sep) >= max_depth:
+            dns[:] = []
+        dns[:] = [x for x in dns if not x.startswith("local_")]
+        out += [os.path.join(dp, fn) for fn in fns if fn.startswith("local_") and fn.endswith(".json")]
+    return out
+
+
+def record_folders(f, root):
+    """Folder names between root and the record file."""
+    return os.path.relpath(f, root).split(os.sep)[:-1]
+
+
 def count_files(d, limit=20000):
     n = 0
     for _, _, files in os.walk(d):
@@ -362,10 +380,11 @@ def section_layout(w, keys_out, dirs):
             for pat, n in pats.most_common(40):
                 w(f"{n:6}  {pat}")
             w("```")
-            for f in glob.glob(os.path.join(root, "*", "*", "local_*.json")):
-                acct, org = os.path.relpath(f, root).split(os.sep)[:2]
-                placeholder(acct, "ACCT")
-                placeholder(org, "ORG")
+            for f in find_records(root):
+                folders = record_folders(f, root)
+                if len(folders) == 2:  # the Mac shape
+                    placeholder(folders[0], "ACCT")
+                    placeholder(folders[1], "ORG")
                 records.setdefault((d, sub), []).append(f)
     w("")
     return records
@@ -389,8 +408,9 @@ def section_records(w, keys_out, records):
                 continue
             ks.add(j)
             stem = os.path.splitext(os.path.basename(f))[0]
-            acct, org = os.path.relpath(f, os.path.join(d, sub)).split(os.sep)[:2]
+            folders = record_folders(f, os.path.join(d, sub))
             c["records"] += 1
+            c[f"record at depth {len(folders)} (folders between {sub}/ and the file; Mac: 2 = <acct>/<org>)"] += 1
             c["sessionId == file name"] += j.get("sessionId") == stem
             cli = j.get("cliSessionId")
             c["has cliSessionId"] += bool(cli)
@@ -399,11 +419,11 @@ def section_records(w, keys_out, records):
             if cli and cli in tx and isinstance(cwd, str):
                 c["transcript dir == slug(cwd)"] += os.path.basename(os.path.dirname(tx[cli])) == slug(cwd)
             c["isArchived true"] += j.get("isArchived") is True
+            names = ["account folder", "org folder"] if len(folders) == 2 else [f"folder {i + 1}" for i in range(len(folders))]
             for k, v in j.items():
-                if isinstance(v, str) and v == acct:
-                    c[f"field {k} == account folder"] += 1
-                if isinstance(v, str) and v == org:
-                    c[f"field {k} == org folder"] += 1
+                for name, folder in zip(names, folders):
+                    if isinstance(v, str) and v == folder:
+                        c[f"field {k} == {name}"] += 1
             if j.get("sessionId"):
                 by_host[j["sessionId"]] = (f, j)
         w(f"### {scrub(os.path.basename(d))}/{sub}: {len(files)} records")
@@ -782,7 +802,7 @@ def deeplink(args, outdir):
     dirs = data_dirs()
     recs = []
     for d in dirs:
-        for f in glob.glob(os.path.join(d, "claude-code-sessions", "*", "*", "local_*.json")):
+        for f in find_records(os.path.join(d, "claude-code-sessions")):
             j = load_json(f)
             if isinstance(j, dict) and j.get("sessionId") and not j.get("isArchived"):
                 try:
@@ -809,38 +829,78 @@ def deeplink(args, outdir):
     if args.opener == "gio":
         opener = ["gio", "open", url]
 
-    def mains():
-        return desktop_mains(proc_table())
+    def state():
+        """(mains, helpers): desktop main pids, and Claude Electron helper pids."""
+        procs = proc_table()
+        return desktop_mains(procs), {p for p, (_, _, a) in procs.items() if helper_type(a)}
 
     def focused():
         jj = load_json(f) or {}
         return jj.get("lastFocusedAt"), os.path.getmtime(f)
 
-    before_mains, (lf0, mt0) = mains(), focused()
-    print(f"\nApp running: {'yes' if before_mains else 'no'} ({len(before_mains)} main process(es)).")
-    print("Put a DIFFERENT session (or another app) in front, then press Enter to send the link.")
+    print("\nPut a DIFFERENT session (or another app) in front, then press Enter to send the link.")
     input()
+    # Running vs cold, decided now (not before the prompt). Helpers without a main = Claude still
+    # shutting down: wait for that to finish rather than mislabel the run.
+    before_mains, helpers = state()
+    waited = 0
+    while not before_mains and helpers and waited < 30:
+        if waited == 0:
+            print("Claude is still shutting down (helper processes left); waiting up to 30 s ...")
+        time.sleep(1)
+        waited += 1
+        before_mains, helpers = state()
+    if before_mains:
+        kind = "running"
+    elif helpers:
+        kind = "unclear"
+        print("Helpers still present after 30 s without a main process; recording the run as 'unclear'.")
+    else:
+        kind = "cold"
+    print(f"App state: {kind} ({len(before_mains)} main, {len(helpers)} helper processes). Sending ...")
+    lf0, mt0 = focused()
     t0 = time.time()
-    rc, out, err = run(opener, timeout=20)
-    print("sent; waiting 6 s ...")
-    time.sleep(6)
-    after_mains, (lf1, mt1) = mains(), focused()
+    # The opener (xdg-open / gio) may start Claude itself; that child must not inherit our pipes
+    # (capturing would block until Claude exits) or our process group (Ctrl+C here would kill it).
+    try:
+        proc = subprocess.Popen(opener, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            rc = proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            rc = "none: opener still running after 20 s (left running)"
+    except OSError as e:
+        rc = f"none: could not start ({e.__class__.__name__})"
+    opener_secs = time.time() - t0
+    print(f"opener exit code: {rc} after {opener_secs:.1f} s; watching the record for up to 20 s ...")
+    landed = None
+    while time.time() - t0 < 20:
+        lf1, mt1 = focused()
+        if lf1 != lf0:
+            landed = time.time() - t0
+            break
+        time.sleep(1)
+    time.sleep(2)
+    after_mains, _ = state()
+    lf1, mt1 = focused()
     ans = input("Did Claude come to the front showing THAT session? [y/n/other]: ").strip()
     note = input("Anything else you saw (optional, saved as typed): ").strip()
     lines = [
         f"# R2 deep-link test, {dt.datetime.now().strftime('%Y-%m-%d %H:%M')}",
         f"- command: `{' '.join(opener[:-1])} \"{DEEP_LINK.format('<HOST-SESSION-ID>')}\"` "
-        f"(<HOST-SESSION-ID> = the record's sessionId, local_<uuid>)",
-        f"- exit code: {rc}; stdout: {scrub(out.strip()) or '(empty)'}; stderr: {scrub(err.strip()) or '(empty)'}",
-        f"- app running before: {'yes' if before_mains else 'no'} ({len(before_mains)} main); after: {len(after_mains)} main; "
+        f"(<HOST-SESSION-ID> = the record's sessionId, local_<uuid>); run detached (own session, stdio to /dev/null)",
+        f"- opener exit code: {rc} after {opener_secs:.1f} s",
+        f"- app state before: {kind} ({len(before_mains)} main, {len(helpers)} helpers"
+        f"{f', waited {waited} s for shutdown' if waited else ''}); after: {len(after_mains)} main; "
         f"new main processes: {len(after_mains - before_mains)}",
-        f"- record lastFocusedAt changed: {lf0 != lf1} (before {'set' if lf0 else 'unset'}); record mtime changed: {mt0 != mt1}",
+        f"- record lastFocusedAt changed: {lf0 != lf1}"
+        f"{f' ({landed:.1f} s after sending)' if landed is not None else ''} (before {'set' if lf0 else 'unset'}); "
+        f"record mtime changed: {mt0 != mt1}",
         f"- Arthur: routed to that session? {ans or '(no answer)'}",
         f"- note: {scrub(note) or '-'}",
-        f"- elapsed: {time.time() - t0:.1f} s",
     ]
     label = args.opener if (LINUX or args.opener == "gio") else "open"
-    path = os.path.join(outdir, f"deeplink-{'running' if before_mains else 'cold'}-{label}.md")
+    path = os.path.join(outdir, f"deeplink-{kind}-{label}-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.md")
     with open(path, "w") as fh:
         fh.write("\n".join(lines) + "\n")
     print("\n".join(lines))
@@ -851,7 +911,8 @@ def deeplink(args, outdir):
 
 def self_check(outdir):
     bad = []
-    needles = [n for n in (USER, HOST if HOST_CHECKED else "", HOME, *EXTRA) if n and len(n) > 2]
+    host_forms = [HOST, HOST.replace(USER, "<user>")] if HOST_CHECKED and USER else [HOST if HOST_CHECKED else ""]
+    needles = [n for n in (USER, *host_forms, HOME, *EXTRA) if n and len(n) > 2]
     for f in glob.glob(os.path.join(outdir, "*")):
         if not os.path.isfile(f):
             continue
@@ -859,7 +920,8 @@ def self_check(outdir):
         for n in needles:
             if n.lower() in text.lower():
                 bad.append(f"{os.path.basename(f)}: contains {n!r}")
-        for rx, what in ((EMAIL_RX, "an email"), (UUID_RX, "a UUID"), (HEX_RX, "a long hex string")):
+        for rx, what in ((EMAIL_RX, "an email"), (UUID_RX, "a UUID"), (HEX_RX, "a long hex string"),
+                         (re.compile(r"<user>[-_.][A-Za-z0-9]"), "a partly scrubbed name (<user>-..., e.g. a hostname)")):
             if rx.search(text):
                 bad.append(f"{os.path.basename(f)}: contains {what}")
     return bad

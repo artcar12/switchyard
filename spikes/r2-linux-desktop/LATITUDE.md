@@ -11,14 +11,18 @@ Needs: Claude desktop beta installed and signed in, `python3` (stock on 24.04). 
 3. Deep link, app running (it lists recent sessions by title on screen only; pick one that is NOT in front):
    ```
    python3 collect.py deeplink
-   python3 collect.py deeplink --opener gio
    ```
    Look: does Claude come to the front showing that session? Answer the prompt.
-4. Deep link, app not running: quit Claude completely (tray icon → Quit; check `pgrep -af -i claude` shows no desktop process), then:
+4. Deep link, app not running: quit Claude completely (tray icon → Quit), then:
    ```
    python3 collect.py deeplink
    ```
-   Look: does it start and open that session, or only start?
-5. Review `out-linux/` (summary.md, keys.txt, ps-tree.txt, ps-ef-forest.txt, deeplink-*.md). The script's self-check prints any username, hostname, email or UUID it finds; delete anything you don't want committed. Then hand `out-linux/` back.
+   It waits if Claude is still shutting down. Look: does it start and open that session, or only start? Claude keeps running afterwards; Ctrl+C in the terminal won't kill it.
+5. Review `out-linux/` (git-ignored): summary.md, keys.txt, ps-tree.txt, ps-ef-forest.txt, deeplink-*.md (one per run, timestamped). The self-check prints any username, hostname, email or UUID it finds; edit out anything you don't want committed. Then copy the reviewed files to the tracked folder and hand that back:
+   ```
+   mkdir -p linux-snapshot && cp out-linux/* linux-snapshot/
+   ```
 
 What answers the ticket: `summary.md` "Live files" (entrypoint), "Desktop records" (match counts), "Processes" (owner chain), "claude:// handler"; `deeplink-*.md` (routing, exact command); `ps-ef-forest.txt` (AC 3). Comparison checklist: `COMPARE.md`.
+
+Not needed: `--opener gio`. On GNOME, `xdg-open` already hands URLs to `gio open`, so the two can't differ on 24.04.

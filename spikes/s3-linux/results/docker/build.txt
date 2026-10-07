@@ -1,8 +1,8 @@
 rustc 1.99.0 (b940084d7 2026-09-28)
 libwebkit2gtk-4.1-0 2.52.6-0ubuntu0.24.04.1
    Compiling s3-linux v0.0.0 (/work/app)
-    Finished `release` profile [optimized] target(s) in 42.74s
+    Finished `release` profile [optimized] target(s) in 1m 04s
 linked libs:
 	libwebkit2gtk-4.1.so.0 => /lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so.0
 	libgtk-3.so.0 => /lib/x86_64-linux-gnu/libgtk-3.so.0
--rwxr-xr-x 2 root root 12074168 Oct  7 20:23 app/target/release/s3-linux
+-rwxr-xr-x 2 root root 12231072 Oct  7 20:57 app/target/release/s3-linux

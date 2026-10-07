@@ -1,6 +1,6 @@
 # R2: Mac vs Linux desktop format, checklist
 
-Mac column: what ccsession's reader (`ccsession/reader.py`, `owner.py`, `daemon.py`) relies on, from the code and HISTORY.md §6, checked against this Mac on 2026-10-07 (`mac-baseline/`, collected with `collect.py`: Claude.app 2.26454.0, CLI 2.1.289). Linux column: fill from `out-linux/` and the deep-link files. "Reader impact" says what changes in the Rust port if Linux differs.
+Mac column: what ccsession's reader (`ccsession/reader.py`, `owner.py`, `daemon.py`) relies on, from the code and HISTORY.md §6, checked against this Mac on 2026-10-07 (`mac-baseline/`, collected with `collect.py`: Claude.app 2.26454.0, CLI 2.1.289). Linux column: fill from `linux-snapshot/` (the reviewed copy of `out-linux/`) and its deep-link files. "Reader impact" says what changes in the Rust port if Linux differs.
 
 Mark each Linux cell **same**, **differs: …** or **absent**.
 
@@ -10,7 +10,7 @@ Mark each Linux cell **same**, **differs: …** or **absent**.
 |---|---|---|---|---|
 | A1 | Desktop data dir(s) | `~/Library/Application Support/Claude` (default instance) and `Claude-personal` (second instance). `discover_data_dirs()` globs `Claude*` that contain `claude-code-sessions/` | expected `~/.config/Claude` (spec §2) | data-dir discovery per platform (`$XDG_CONFIG_HOME/Claude*`) |
 | A2 | Second instance possible | yes, `--user-data-dir=<dir>` from a launcher app (`open -na`) | ? (only one expected) | owner resolution may collapse to "the one instance" |
-| A3 | Code session records | `<data dir>/claude-code-sessions/<acct-uuid>/<org-uuid>/local_<uuid>.json` (193 + 93 here) | | glob in `read_desktop_index` |
+| A3 | Code session records | `<data dir>/claude-code-sessions/<acct-uuid>/<org-uuid>/local_<uuid>.json` (193 + 93 here); depth 2 below `claude-code-sessions/` | collector searches any depth and reports it | glob in `read_desktop_index` (make it recursive if Linux differs) |
 | A4 | Other files beside records | `scheduled-tasks.json`, `archived-sessions.idx`, a uuid-named file, `backlog/*.json` under `<acct>/<org>/` (reader ignores them) | | none, unless `archived-sessions.idx` now matters for archive (see B5; worth a look on the Mac too) |
 | A5 | Cowork records | `<data dir>/local-agent-mode-sessions/<acct>/<org>/local_<uuid>.json`, plus a `local_<uuid>/` folder with `.claude/projects/...` transcripts | | `_cowork_dir` transcript glob |
 | A6 | Account folder | account id; no field inside the record equals it (here). Reader's `account` = folder name | | none |
@@ -33,7 +33,7 @@ Mark each Linux cell **same**, **differs: …** or **absent**.
 | B9 | `prs[]` | `{prNumber, url, repo, state, branch, baseRef, host, provider, own, ...}` | | |
 | B10 | `writtenBranches[]` | strings (branch fallback) | | |
 | B11 | `initialMessage`, `userSelectedFolders` | cowork records only | | |
-| B12 | Full key set | `mac-baseline/keys.txt` `[record keys: ...]` | `out-linux/keys.txt` | diff the two lists; list every key only on one side |
+| B12 | Full key set | `mac-baseline/keys.txt` `[record keys: ...]` | `linux-snapshot/keys.txt` | diff the two lists; list every key only on one side |
 
 ## C. Live file fields (`~/.claude/sessions/<pid>.json`)
 
@@ -56,7 +56,7 @@ Mark each Linux cell **same**, **differs: …** or **absent**.
 | D3 | Chain from live pid | `claude` (bundled CLI at `<data dir>/claude-code/<ver>/<hash>/claude.app/Contents/MacOS/claude`) → `Contents/Helpers/disclaimer [--pgroup] -- <cli> <args>` → `Claude` main | | ppid walk depth; a missing `disclaimer` hop is fine (walk stops at main) |
 | D4 | Helpers | `--type=renderer / gpu-process / utility` children of main | | must not be taken for mains |
 | D5 | CLI flags from desktop | `--output-format stream-json --input-format stream-json --permission-prompt-tool stdio --setting-sources ... --resume=<uuid>` etc. | | none (informational) |
-| D6 | Snapshot | `mac-baseline/ps-tree.txt` | `out-linux/ps-ef-forest.txt` (AC 3) | |
+| D6 | Snapshot | `mac-baseline/ps-tree.txt` | `linux-snapshot/ps-ef-forest.txt` (AC 3) | |
 
 ## E. Open
 
@@ -64,7 +64,7 @@ Mark each Linux cell **same**, **differs: …** or **absent**.
 |---|---|---|---|---|
 | E1 | Link format | `claude://claude.ai/epitaxy/<hostSessionId>` (`daemon.DEEP_LINK`) | same link tried | |
 | E2 | Handler registration | LaunchServices | `xdg-mime query default x-scheme-handler/claude` + `.desktop` `Exec=` | |
-| E3 | Plain link, app running | goes to whichever process LaunchServices picks; no single-instance forwarding, so it can misroute between the two instances | `out-linux/deeplink-running-*.md` | if it routes: Linux Open = `xdg-open <link>` |
-| E4 | Plain link, app not running | (Mac uses `claude-open` to cold-start the right instance) | `out-linux/deeplink-cold-*.md` | |
+| E3 | Plain link, app running | goes to whichever process LaunchServices picks; no single-instance forwarding, so it can misroute between the two instances | `linux-snapshot/deeplink-running-*.md` | if it routes: Linux Open = `xdg-open <link>` |
+| E4 | Plain link, app not running | (Mac uses `claude-open` to cold-start the right instance) | `linux-snapshot/deeplink-cold-*.md` | |
 | E5 | Proof it landed | record `lastFocusedAt` changes | same check, automated | |
 | E6 | Fallback | n/a | if E3 fails: terminal resume `claude --resume <cliSessionId>` in the cwd (R3) | spec §6 R2 "if it fails" |
