@@ -1,0 +1,289 @@
+//! Desktop records: `<data dir>/claude-code-sessions/<acct>/<org>/local_<uuid>.json` (Code) and
+//! `<data dir>/local-agent-mode-sessions/...` (Cowork), in every desktop data dir (ccsession
+//! `discover_data_dirs`, `data_dirs`, `read_desktop_index`).
+
+use std::collections::HashMap;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use super::pyjson::{self, Json, get, get_str, get_text, get_truthy};
+use super::pytext::{basename, glob1, normpath, text, to_ms};
+use crate::model::{Config, Pr, SessionKind};
+
+/// A file's change signature: mtime (ns) and size.
+pub(crate) type Sig = (i128, u64);
+
+pub(crate) fn sig(md: &fs::Metadata) -> Sig {
+    (
+        i128::from(md.mtime()) * 1_000_000_000 + i128::from(md.mtime_nsec()),
+        md.size(),
+    )
+}
+
+/// One desktop record, as ccsession's desktop index holds it (keyed by `cliSessionId`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Meta {
+    /// The data dir's name (`Claude`, `Claude-personal`).
+    pub instance: String,
+    /// The account-id folder.
+    pub account: String,
+    pub kind: SessionKind,
+    /// The record's `sessionId` (`local_<uuid>`); live files carry it as `hostSessionId`.
+    pub desktop_id: Option<String>,
+    pub cwd: Option<String>,
+    pub title: Option<String>,
+    pub summary: Option<String>,
+    pub needs_user: Option<bool>,
+    pub prs: Vec<Pr>,
+    /// `writtenBranches[-1]`.
+    pub last_branch: Option<String>,
+    pub archived: bool,
+    pub created: Option<i64>,
+    pub last: Option<i64>,
+    pub turns: Option<i64>,
+    pub initial: Option<String>,
+    /// The record's mtime, part of its transcript's change signature.
+    pub mtime: i128,
+    /// Cowork: the record's folder (the path without `.json`), which holds its transcript.
+    pub cowork_dir: Option<PathBuf>,
+    /// The data dir, normalised.
+    pub data_dir: String,
+    pub path: PathBuf,
+}
+
+/// cliSessionId -> record, in first-read order (a Python dict: a repeated id keeps its first
+/// position and takes the last record).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DesktopIndex {
+    order: Vec<String>,
+    map: HashMap<String, Meta>,
+}
+
+impl DesktopIndex {
+    fn insert(&mut self, cli: String, meta: Meta) {
+        if !self.map.contains_key(&cli) {
+            self.order.push(cli.clone());
+        }
+        self.map.insert(cli, meta);
+    }
+
+    pub(crate) fn get(&self, cli: &str) -> Option<&Meta> {
+        self.map.get(cli)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &Meta)> {
+        self.order.iter().map(|k| (k.as_str(), &self.map[k]))
+    }
+
+    /// `{m["desktop_id"]: m for m in desktop.values() if m.get("desktop_id")}`.
+    pub(crate) fn by_host(&self) -> HashMap<&str, &Meta> {
+        self.iter()
+            .filter_map(|(_, m)| {
+                m.desktop_id
+                    .as_deref()
+                    .filter(|d| !d.is_empty())
+                    .map(|d| (d, m))
+            })
+            .collect()
+    }
+}
+
+/// Every `Claude*` dir under `root` with a `claude-code-sessions` dir, sorted.
+pub(crate) fn discover_data_dirs(root: &Path) -> Vec<PathBuf> {
+    glob1(root, "Claude", "", false)
+        .into_iter()
+        .filter(|d| d.join("claude-code-sessions").is_dir())
+        .collect()
+}
+
+/// The configured data dirs, else the discovered ones.
+pub(crate) fn data_dirs(cfg: &Config) -> Vec<PathBuf> {
+    match &cfg.claude_data_dirs {
+        Some(dirs) => dirs.clone(),
+        None => discover_data_dirs(&cfg.claude_data_root),
+    }
+}
+
+/// What a record file held the last time it was read: its signature and its entry (`None` for a
+/// record without `cliSessionId`).
+pub(crate) type Cache = HashMap<PathBuf, (Sig, Option<(String, Meta)>)>;
+
+/// `<base>/<sub>/*/*/local_*.json`, with the account folder of each.
+fn records(base: &Path, sub: &str) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    for acct in glob1(&base.join(sub), "", "", true) {
+        let name = acct
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        for org in glob1(&acct, "", "", true) {
+            for f in glob1(&org, "local_", ".json", false) {
+                out.push((name.clone(), f));
+            }
+        }
+    }
+    out
+}
+
+/// ccsession `read_desktop_index` with its cache: records whose signature is unchanged aren't
+/// read again. Records that can't be read or aren't a JSON object go to `failures`.
+pub(crate) fn read_desktop_index(
+    dirs: &[PathBuf],
+    cache: &mut Cache,
+    failures: &mut Vec<PathBuf>,
+) -> DesktopIndex {
+    let mut idx = DesktopIndex::default();
+    for base in dirs {
+        let base_s = normpath(&text(base));
+        let base = PathBuf::from(&base_s);
+        let instance = basename(&base_s).to_owned();
+        for (kind, sub) in [
+            (SessionKind::Code, "claude-code-sessions"),
+            (SessionKind::Cowork, "local-agent-mode-sessions"),
+        ] {
+            for (account, f) in records(&base, sub) {
+                let Ok(md) = fs::metadata(&f) else { continue };
+                let s = sig(&md);
+                if let Some((hit_sig, hit)) = cache.get(&f)
+                    && *hit_sig == s
+                {
+                    if let Some((cli, meta)) = hit {
+                        idx.insert(cli.clone(), meta.clone());
+                    }
+                    continue;
+                }
+                let j = fs::read(&f)
+                    .ok()
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .and_then(|t| pyjson::loads(&t).ok())
+                    .filter(Json::is_obj);
+                let Some(j) = j else {
+                    failures.push(f);
+                    continue;
+                };
+                let Some(cli) = get_text(Some(&j), "cliSessionId") else {
+                    // A non-string id would key ccsession's index; it can't name a session here.
+                    cache.insert(f, (s, None));
+                    continue;
+                };
+                let meta = meta_of(&j, kind, &instance, &account, &base_s, &f, s.0);
+                idx.insert(cli.to_owned(), meta.clone());
+                cache.insert(f, (s, Some((cli.to_owned(), meta))));
+            }
+        }
+    }
+    idx
+}
+
+fn meta_of(
+    j: &Json,
+    kind: SessionKind,
+    instance: &str,
+    account: &str,
+    data_dir: &str,
+    path: &Path,
+    mtime: i128,
+) -> Meta {
+    let j = Some(j);
+    let pts = get(j, "postTurnSummary").filter(|p| p.is_obj());
+    let cwd = if kind == SessionKind::Cowork {
+        match get(j, "userSelectedFolders") {
+            Some(Json::Arr(f)) => f.first().and_then(Json::as_str).map(str::to_owned),
+            _ => None,
+        }
+    } else {
+        get_text(j, "originCwd")
+            .or_else(|| get_str(j, "cwd"))
+            .map(str::to_owned)
+    };
+    let prs = match get(j, "prs") {
+        Some(Json::Arr(prs)) => prs
+            .iter()
+            .filter(|p| p.is_obj())
+            .map(|p| {
+                let p = Some(p);
+                let s = |k| get_str(p, k).map(str::to_owned);
+                Pr {
+                    number: match get(p, "prNumber") {
+                        Some(Json::Int(n)) => u32::try_from(*n).ok(),
+                        _ => None,
+                    },
+                    url: s("url"),
+                    repo: s("repo"),
+                    state: s("state"),
+                    branch: s("branch"),
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let last_branch = match get(j, "writtenBranches") {
+        Some(Json::Arr(b)) => b.last().and_then(Json::as_str).map(str::to_owned),
+        _ => None,
+    };
+    Meta {
+        instance: instance.to_owned(),
+        account: account.to_owned(),
+        kind,
+        desktop_id: get_str(j, "sessionId").map(str::to_owned),
+        cwd,
+        title: get_str(j, "title").map(str::to_owned),
+        summary: get_str(pts, "status_detail").map(str::to_owned),
+        needs_user: needs_user(pts),
+        prs,
+        last_branch,
+        archived: get_truthy(j, "isArchived"),
+        created: to_ms(get(j, "createdAt")),
+        last: to_ms(get(j, "lastActivityAt")),
+        turns: to_ms(get(j, "completedTurns")),
+        initial: get_str(j, "initialMessage").map(str::to_owned),
+        mtime,
+        cowork_dir: (kind == SessionKind::Cowork).then(|| path.with_extension("")),
+        data_dir: data_dir.to_owned(),
+        path: path.to_path_buf(),
+    }
+}
+
+/// Deliberate divergence from ccsession (fixtures `divergences/needs-action`): current records
+/// write `postTurnSummary.needs_action`; ccsession reads only `needs_user`. `needs_action` wins
+/// when present (and not null), `needs_user` is the fallback. Only booleans count.
+fn needs_user(pts: Option<&Json>) -> Option<bool> {
+    let flag = |k| match get(pts, k) {
+        Some(Json::Bool(b)) => Some(*b),
+        _ => None,
+    };
+    match get(pts, "needs_action") {
+        Some(v) if *v != Json::Null => flag("needs_action"),
+        _ => flag("needs_user"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pts(text: &str) -> Option<bool> {
+        needs_user(Some(&pyjson::loads(text).unwrap()))
+    }
+
+    #[test]
+    fn needs_action_wins_over_needs_user() {
+        assert_eq!(pts(r#"{"needs_action": true}"#), Some(true));
+        assert_eq!(
+            pts(r#"{"needs_action": false, "needs_user": true}"#),
+            Some(false)
+        );
+        assert_eq!(pts(r#"{"needs_user": true}"#), Some(true));
+        assert_eq!(
+            pts(r#"{"needs_action": null, "needs_user": true}"#),
+            Some(true)
+        );
+        assert_eq!(pts(r#"{}"#), None);
+        assert_eq!(needs_user(None), None);
+    }
+}

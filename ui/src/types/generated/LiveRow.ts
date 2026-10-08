@@ -31,7 +31,17 @@ machine: string,
 /**
  * Account label: the desktop instance's account, or the CLI account label.
  */
-account: string, kind: SessionKind, class: Class, 
+account: string, 
+/**
+ * Claude desktop instance: the name of the data dir holding the session's record
+ * (`Claude`, `Claude-personal`); null without a desktop record (ccsession `instance`).
+ */
+instance: string | null, 
+/**
+ * Claude desktop account id: the record's account folder; null without a desktop record
+ * (ccsession `account`).
+ */
+account_id: string | null, kind: SessionKind, class: Class, 
 /**
  * Repo name, with `.claude/worktrees/<x>` folded into its repo.
  */

@@ -24,6 +24,8 @@ pub struct Paths {
     pub home: PathBuf,
     /// `CLAUDE_CONFIG_DIR`, if set and non-empty.
     pub claude_config_dir: Option<PathBuf>,
+    /// `XDG_CONFIG_HOME`, if set and non-empty (Linux: where the Claude desktop data dir lives).
+    pub xdg_config_home: Option<PathBuf>,
 }
 
 impl Paths {
@@ -32,14 +34,20 @@ impl Paths {
         Self::from_vars(
             std::env::var_os("HOME"),
             std::env::var_os("CLAUDE_CONFIG_DIR"),
+            std::env::var_os("XDG_CONFIG_HOME"),
         )
     }
 
-    fn from_vars(home: Option<OsString>, claude: Option<OsString>) -> Option<Paths> {
+    fn from_vars(
+        home: Option<OsString>,
+        claude: Option<OsString>,
+        xdg: Option<OsString>,
+    ) -> Option<Paths> {
         let nonempty = |v: Option<OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
         Some(Paths {
             home: nonempty(home)?,
             claude_config_dir: nonempty(claude),
+            xdg_config_home: nonempty(xdg),
         })
     }
 }
@@ -53,6 +61,13 @@ pub struct Config {
     /// Claude Code's config dir (live files, transcripts). Default `$CLAUDE_CONFIG_DIR`, else
     /// `~/.claude`.
     pub claude_dir: PathBuf,
+    /// Claude desktop data dirs to read (ccsession `app_dirs`). Unset (null) reads every
+    /// `Claude*` dir under `claude_data_root` that has `claude-code-sessions`.
+    pub claude_data_dirs: Option<Vec<PathBuf>>,
+    /// Where the Claude desktop data dirs live: macOS `~/Library/Application Support`, Linux
+    /// `${XDG_CONFIG_HOME:-~/.config}` (phase 0 R2). A desktop main process without
+    /// `--user-data-dir` uses `<claude_data_root>/Claude`.
+    pub claude_data_root: PathBuf,
     /// Repo names that classify as work; any other repo is personal.
     pub work_repos: Vec<String>,
     /// Account label by desktop instance (data dir name). Unlisted instances keep their name.
@@ -109,6 +124,8 @@ impl Config {
         Config {
             projects_root: PathBuf::new(),
             claude_dir: PathBuf::new(),
+            claude_data_dirs: None,
+            claude_data_root: PathBuf::new(),
             work_repos: Vec::new(),
             instance_accounts: BTreeMap::new(),
             cli_account: "cli".to_owned(),
@@ -139,10 +156,32 @@ impl Config {
         } else {
             expand(&self.claude_dir)
         };
+        self.claude_data_root = if self.claude_data_root.as_os_str().is_empty() {
+            default_claude_data_root(paths, cfg!(target_os = "linux"))
+        } else {
+            expand(&self.claude_data_root)
+        };
+        if let Some(dirs) = self.claude_data_dirs.as_mut() {
+            for d in dirs {
+                *d = expand(d);
+            }
+        }
         for p in self.provider_paths.values_mut() {
             *p = expand(p);
         }
         self
+    }
+}
+
+/// The Claude desktop data-dir root for this OS (see `Config::claude_data_root`).
+fn default_claude_data_root(paths: &Paths, linux: bool) -> PathBuf {
+    if linux {
+        paths
+            .xdg_config_home
+            .clone()
+            .unwrap_or_else(|| paths.home.join(".config"))
+    } else {
+        paths.home.join("Library").join("Application Support")
     }
 }
 
@@ -151,7 +190,7 @@ mod tests {
     use super::*;
 
     fn paths(claude: Option<&str>) -> Paths {
-        Paths::from_vars(Some("/home/u".into()), claude.map(OsString::from)).unwrap()
+        Paths::from_vars(Some("/home/u".into()), claude.map(OsString::from), None).unwrap()
     }
 
     #[test]
@@ -190,8 +229,38 @@ mod tests {
 
     #[test]
     fn paths_need_a_home() {
-        assert_eq!(Paths::from_vars(None, None), None);
-        assert_eq!(Paths::from_vars(Some("".into()), None), None);
+        assert_eq!(Paths::from_vars(None, None, None), None);
+        assert_eq!(Paths::from_vars(Some("".into()), None, None), None);
         assert_eq!(paths(Some("")).claude_config_dir, None);
+        let p = Paths::from_vars(Some("/h".into()), None, Some("".into())).unwrap();
+        assert_eq!(p.xdg_config_home, None);
+    }
+
+    #[test]
+    fn claude_data_root_follows_the_os() {
+        let mut p = paths(None);
+        assert_eq!(
+            default_claude_data_root(&p, false),
+            PathBuf::from("/home/u/Library/Application Support")
+        );
+        assert_eq!(
+            default_claude_data_root(&p, true),
+            PathBuf::from("/home/u/.config")
+        );
+        p.xdg_config_home = Some("/x/cfg".into());
+        assert_eq!(default_claude_data_root(&p, true), PathBuf::from("/x/cfg"));
+        let c = Config::defaults(&p);
+        assert_eq!(
+            c.claude_data_root,
+            default_claude_data_root(&p, cfg!(target_os = "linux"))
+        );
+        assert_eq!(c.claude_data_dirs, None);
+        let text = r#"{"claude_data_dirs": ["~/a", "/b"], "claude_data_root": "~/r"}"#;
+        let c = Config::parse(text, &p).unwrap();
+        assert_eq!(
+            c.claude_data_dirs,
+            Some(vec![PathBuf::from("/home/u/a"), PathBuf::from("/b")])
+        );
+        assert_eq!(c.claude_data_root, PathBuf::from("/home/u/r"));
     }
 }
