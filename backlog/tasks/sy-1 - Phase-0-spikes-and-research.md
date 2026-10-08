@@ -1,11 +1,11 @@
 ---
 id: SY-1
 title: 'Phase 0: spikes and research'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-07 18:58'
-updated_date: '2026-10-08 03:44'
+updated_date: '2026-10-08 16:20'
 labels:
   - phase-0
 dependencies:
@@ -36,4 +36,12 @@ Umbrella for the six phase-0 items (S1–S3 spikes, R1–R3 research) from docs/
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-10-08: Arthur approved the report and gave the go for phase 1. Decisions: signing rcodesign post-build, sidecar identity by build-time plist patch, opencode waiting = storage + log, session-tiles v0.1.0 pushed; Linux animations default off (SY-9), lighter animations parked (SY-10). SY-1 stays In Progress until SY-2 (S1 Mac checks) and SY-3 (S2 run) close.
+
+2026-10-08: SY-3 closed after Arthur's S2 run; all six phase-0 items done.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Phase 0 done: S1-S3 and R1-R3 each have a REPORT.md section with measurements; plan changes recorded in spec §12; Arthur approved and S1/S2 Mac checks passed.
+<!-- SECTION:FINAL_SUMMARY:END -->

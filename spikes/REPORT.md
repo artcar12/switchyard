@@ -9,7 +9,7 @@ Machine for the Mac items: Intel Mac (i9-9980HK, x86_64), macOS 26.7.1, Rust 1.9
 | Item | Result | Waiting on |
 |---|---|---|
 | S1 Mac overlay | tauri-nspanel 2.1.0 works; properties match FloatingPanel. **CPU target met on the quick check**: both skins 0.08% (Session Tiles 0.65%; target ≤ 3%); render cost sits in WindowServer, ~+1.7 points, noisy. First pass (older build) was 7.99%. A Tauri launch-activation trap was found and fixed. Window check: tile click doesn't activate, stays on top; **a title-text click activated the app** (phase 3 fix). | Done (Spaces waived) |
-| S2 TCC consent | The signed build spawns the sidecar as its own responsible process. **Arthur's run: one Allow covers both instances, the A/B rebuild (same DR) doesn't prompt again, routing is right, and `tauri dev` prompts separately, naming Terminal.** codesign can't use a self-signed identity without a security-setting change; rcodesign works. The sidecar needs its own plist identity, or it carries Session Tiles'. | Done (signed prompt wording not captured) |
+| S2 TCC consent | The signed build spawns the sidecar as its own responsible process. **Arthur's run: one Allow covers both instances, the A/B rebuild (same DR) doesn't prompt again, routing is right, and `tauri dev` prompts separately, naming Terminal.** codesign can't use a self-signed identity without a security-setting change; rcodesign works. The sidecar needs its own plist identity, or it carries Session Tiles'. | Done |
 | S3 Linux WebKitGTK | Latitude: both skins and the dashboard render on the default renderer; the tray icon, its count label and its menu work. **Animated skins cost 17–22% of one core** (still mode 0.23%, dashboard 0.57%). Native Wayland ignores move, on-top and centre (resize works); XWayland honours all four. A native GTK skin menu works from a worker thread, not from inside a WebKit signal. | Nothing; SY-4 done |
 | R1 opencode / agy formats | Done. Both have meaningful `live()`, `index()`, `prose()`, `resume_cmd()`; `owner()` folds into `live()`. 16 fixtures, 42/42 checker cases pass. opencode non-bash waiting needs a decision. | Decision (opencode waiting) |
 | R2 Claude desktop on Linux | Done. Record format matches the Mac (depth 2, same keys); data dir `~/.config/Claude`. `xdg-open claude://…` routes running and cold; when running, GNOME shows a chip instead of raising the window. **`procStart` on Linux is `/proc/<pid>/stat` starttime (ticks since boot), so ccsession's liveness check would drop every Linux session**; the port compares it with stat field 22. Mac drift found (`needs_action` vs `needs_user`, new live-file fields). | Nothing |
@@ -162,7 +162,7 @@ Files: `spikes/s1-mac-overlay/` `src/main.rs`, `ui/{index.html,skins.css,app.js}
 
 ## S2: TCC consent with the claude-open sidecar (SY-3)
 
-**Status.** Done 2026-10-08 with Arthur's run (results below). The disclaimed sidecar works: the consent goes to the app, one Allow covers both Claude instances, and a rebuild under the same identity doesn't prompt again. The signed build's prompt wording wasn't captured; the evidence says the grant belongs to the app. The signed builds and the identity exist only in the agent worktree (`.claude/worktrees/agent-ab5c302efcacf1d3b/spikes/s2-tcc-consent/`, gitignored parts). From a fresh checkout, `build-all.sh` rebuilds them (~20 min, new identity).
+**Status.** Done 2026-10-08 with Arthur's run (results below). The disclaimed sidecar works: the consent goes to the app, one Allow covers both Claude instances, and a rebuild under the same identity doesn't prompt again. The signed build's prompt named Switchyard S2 (Arthur; full text not captured). The signed builds and the identity exist only in the agent worktree (`.claude/worktrees/agent-ab5c302efcacf1d3b/spikes/s2-tcc-consent/`, gitignored parts). From a fresh checkout, `build-all.sh` rebuilds them (~20 min, new identity).
 
 ### Setup
 
@@ -226,7 +226,7 @@ Unsigned binary; embedded `__info_plist` has `CFBundleName` and the usage string
 
 ### What isn't proven yet
 
-- The signed build's prompt wording. Allow led to delivery, and the grant sits with the app identity (see results).
+- The signed build's full prompt text (it named Switchyard S2; Allow led to delivery).
 - How TCC keys a non-bundled client (signing identifier, embedded `CFBundleIdentifier`, or path). Neither of the spike sidecar's identities matches Session Tiles', so it can't land on that record by id.
 - Which process TCC consulted: the re-spawn detector proves a self-responsible child existed, nothing more. The fallback client's consent state can't be probed on its behalf.
 
@@ -237,8 +237,8 @@ Three runs, logs under `results/run-20261008-*` in the agent worktree. In the fi
 | check | result |
 |---|---|
 | A-work: probe before open; dialog? | First run: probe **-1744** for both instances. The open blocked 3.9 s, then delivered (`delivered: true`, exit 0). A dialog appeared and Allow was clicked. |
-| A-work dialog wording, verbatim | **Not captured**: the script stopped before the wording step. |
-| App named | Not captured. Evidence: after that Allow, the signed builds' own responsible process probes **0 (allowed)** for both instances, while a Terminal-responsible process still probes -1744. So the grant belongs to the Switchyard S2 identity, not Terminal. |
+| A-work dialog wording | Full text not captured: the script stopped before the wording step. Arthur confirms the dialog named **"Switchyard S2"** as the app asking to control "Claude". |
+| App named | **Switchyard S2** (Arthur). Consistent with the probes: after that Allow, the signed builds' own responsible process probes **0 (allowed)** for both instances, while a Terminal-responsible process still probes -1744. So the grant belongs to the Switchyard S2 identity, not Terminal. |
 | A-work routing / visible | Full run: probe 0 for both instances. No dialog; open took 131 ms. `Claude`, pid = the Work main pid, `launched` false. The throwaway session showed with its window in front (f). The script logged "MISMATCH want=Claude/none" here: its expected-pid lookup still used the old Work match. The pid it got is the Work instance's, by the probe and resolve rows. |
 | A-personal | Probe 0, no dialog, 110 ms, `Claude-personal`, pid = the Personal main pid, `launched` false, in front. **The one Allow covered both instances**: TCC keys the target by bundle id, and both instances share it. |
 | B-work / B-personal | Probe 0. **No dialog: the rebuild (same DR, new app CDHash) didn't prompt again.** 134 / 116 ms, routed right, in front. |
