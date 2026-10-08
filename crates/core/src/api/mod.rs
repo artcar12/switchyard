@@ -115,6 +115,10 @@ pub trait Host {
     /// for the engine to apply (`engine::Flips`).
     fn class_flips_changed(&self, _flips: ClassFlips) {}
 
+    /// One flip was stored (`None`: cleared) but the whole set couldn't be read back: the engine
+    /// applies this change to the set it has (`engine::Flips::change`).
+    fn class_flip_stored(&self, _key: &str, _class: Option<Class>) {}
+
     /// Why the config file wasn't applied, if it wasn't (`engine::ConfigStatus`).
     fn config_error(&self) -> Option<String> {
         None
@@ -301,10 +305,13 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
                 if let Err(e) = store.set_class_override(&req.key, req.class, now_ms()) {
                     return store_failed(store, "override", &e);
                 }
-                // Stored either way: a failed read back applies at the next start.
                 match store.class_overrides() {
                     Ok(flips) => ctx.host.class_flips_changed(flips),
-                    Err(e) => store.log(&format!("[store] overrides: read failed: {e}")),
+                    // Stored: the engine gets this change on the set it has.
+                    Err(e) => {
+                        store.log(&format!("[store] overrides: read failed: {e}"));
+                        ctx.host.class_flip_stored(&req.key, req.class);
+                    }
                 }
             }
             ok(&OkResponse { ok: true })
@@ -1304,11 +1311,18 @@ mod tests {
 
     /// A host that records the flips it is handed and reports a config error.
     #[derive(Default)]
-    struct FlipHost(std::sync::Mutex<Vec<ClassFlips>>);
+    struct FlipHost(
+        std::sync::Mutex<Vec<ClassFlips>>,
+        std::sync::Mutex<Vec<(String, Option<Class>)>>,
+    );
 
     impl Host for FlipHost {
         fn class_flips_changed(&self, flips: ClassFlips) {
             self.0.lock().unwrap().push(flips);
+        }
+
+        fn class_flip_stored(&self, key: &str, class: Option<Class>) {
+            self.1.lock().unwrap().push((key.to_owned(), class));
         }
 
         fn config_error(&self) -> Option<String> {
@@ -1356,6 +1370,27 @@ mod tests {
         assert_eq!(live.body["config_error"], "unknown key `work_repo`");
         let live = api(&with_store(&snap, &store), "GET", "/api/live", None);
         assert!(live.body.get("config_error").is_none(), "{}", live.body);
+        // Stored but not read back (a row the read can't take): the change alone is handed over.
+        unreadable_flip(&path);
+        let body = json!({ "key": "toys", "class": "work" });
+        let ctx = with_store(&snap, &store).with_host(&host);
+        assert_eq!(api(&ctx, "POST", "/api/override", Some(&body)).status, 200);
+        assert_eq!(host.0.lock().unwrap().len(), 3, "no set read back");
+        assert_eq!(
+            *host.1.lock().unwrap(),
+            [("toys".to_owned(), Some(Class::Work))]
+        );
+    }
+
+    /// A row in the flip table whose class is a blob, not text, through a second connection: the store's
+    /// reads of the table fail, its writes don't.
+    fn unreadable_flip(db: &std::path::Path) {
+        let conn = rusqlite::Connection::open(db).unwrap();
+        conn.execute_batch(
+            "PRAGMA ignore_check_constraints = ON;
+             INSERT INTO class_override (project, class, updated) VALUES ('odd', X'01', 0);",
+        )
+        .unwrap();
     }
 
     /// A host whose engine classifies with `0`.
@@ -1415,10 +1450,24 @@ mod tests {
         store
             .set_class_override("garden", Some(Class::Personal), 1)
             .unwrap();
-        let got = classes(&ConfigHost(cfg));
+        let got = classes(&ConfigHost(cfg.clone()));
         assert_eq!(got[0], "personal");
         assert_eq!(got[1], "personal");
         assert_eq!(got[4], "personal");
+        // The flips can't be read: the engine's class (the row's), not the base rule.
+        unreadable_flip(&dir.0.join(crate::store::DB_FILE));
+        let got = classes(&ConfigHost(cfg));
+        assert_eq!(
+            got,
+            [
+                json!("work"),
+                Value::Null,
+                json!("work"),
+                json!("work"),
+                json!("work"),
+                Value::Null
+            ]
+        );
     }
 
     #[test]

@@ -7,7 +7,8 @@
 //!
 //! - `override`: the per-project flip from the store (`class_overrides`); `class`: the newest
 //!   session's, by `class_now`: the stored flips over the engine's config, so a flip just set or
-//!   cleared shows before the engine's next tick reclassifies the rows.
+//!   cleared shows before the engine's next tick reclassifies the rows (the engine's class when
+//!   the flips can't be read).
 //! - A session's activity is its `last`; a live session's is the latest of its `last`,
 //!   `status_since` and `started`, else the snapshot's time (a session that just started has no
 //!   `last` yet but is the newest there is).
@@ -37,7 +38,7 @@ pub(super) fn projects(ctx: &Ctx, class: Option<Class>) -> ProjectsResponse {
     let stale = live_stale(ctx.snapshot, now_ms(), &ctx.settings());
     let mut projects: Vec<Project> = grouped(ctx)
         .into_iter()
-        .map(|(key, rows)| fold(ctx, &meta, &flips, stale, key, &rows))
+        .map(|(key, rows)| fold(ctx, &meta, flips.as_ref(), stale, key, &rows))
         .filter(|p| class.is_none_or(|c| p.class == c))
         .collect();
     projects.sort_by(|a, b| cmp_nulls_last(a.last, b.last, true).then_with(|| a.key.cmp(&b.key)));
@@ -55,7 +56,7 @@ pub(super) fn project(ctx: &Ctx, key: &str) -> Option<ProjectDetail> {
         .iter()
         .map(|r| SessionRow {
             session: Session {
-                class: class_now(cfg.as_ref(), &flips, &r.session),
+                class: class_now(cfg.as_ref(), flips.as_ref(), &r.session),
                 ..r.session.clone()
             },
             status: r.status,
@@ -64,32 +65,41 @@ pub(super) fn project(ctx: &Ctx, key: &str) -> Option<ProjectDetail> {
         })
         .collect();
     Some(ProjectDetail {
-        project: fold(ctx, &meta, &flips, stale, key.to_owned(), &rows),
+        project: fold(ctx, &meta, flips.as_ref(), stale, key.to_owned(), &rows),
         sessions,
     })
 }
 
 /// `session`'s class as the engine will set it at its next tick: by `cfg` (the engine's) and the
-/// stored `flips`; without `cfg`, its flip if any, else the class the engine gave it.
-pub(super) fn class_now(cfg: Option<&Config>, flips: &ClassFlips, session: &Session) -> Class {
-    match cfg {
-        Some(cfg) => class_of(cfg, flips, session),
-        None => project_key(session.project.as_deref())
+/// stored `flips`; without `cfg`, its flip if any, else the class the engine gave it; without
+/// `flips` (unreadable), the class the engine gave it.
+pub(super) fn class_now(
+    cfg: Option<&Config>,
+    flips: Option<&ClassFlips>,
+    session: &Session,
+) -> Class {
+    match (cfg, flips) {
+        (_, None) => session.class,
+        (Some(cfg), Some(flips)) => class_of(cfg, flips, session),
+        (None, Some(flips)) => project_key(session.project.as_deref())
             .and_then(|k| flips.get(&k).copied())
             .unwrap_or(session.class),
     }
 }
 
-/// Every per-project class flip in the store, by project key; none without a store or when it
-/// can't be read (logged once), so every project follows the rule.
-pub(super) fn class_overrides(ctx: &Ctx) -> ClassFlips {
+/// Every per-project class flip in the store, by project key: none without a store; `None` when
+/// they can't be read (logged once).
+pub(super) fn class_overrides(ctx: &Ctx) -> Option<ClassFlips> {
     let Some(store) = ctx.store else {
-        return ClassFlips::new();
+        return Some(ClassFlips::new());
     };
-    store.class_overrides().unwrap_or_else(|e| {
-        store.log_once(&format!("[store] overrides: {e}; answering without them"));
-        ClassFlips::new()
-    })
+    match store.class_overrides() {
+        Ok(flips) => Some(flips),
+        Err(e) => {
+            store.log_once(&format!("[store] overrides: {e}; answering without them"));
+            None
+        }
+    }
 }
 
 /// Every session the snapshot knows (index rows, then live rows with no index row), by project
@@ -136,7 +146,7 @@ fn activity(r: &Row, at: i64) -> Option<i64> {
 fn fold(
     ctx: &Ctx,
     meta: &MetaMap,
-    flips: &ClassFlips,
+    flips: Option<&ClassFlips>,
     stale: bool,
     key: String,
     rows: &[&Row],
@@ -164,7 +174,7 @@ fn fold(
     let class = newest.map_or(Class::Personal, |s| class_now(cfg.as_ref(), flips, s));
     Project {
         class,
-        class_override: flips.get(&key).copied(),
+        class_override: flips.and_then(|f| f.get(&key).copied()),
         project: Some(key.clone()),
         sessions: count(rows.len()),
         first: rows

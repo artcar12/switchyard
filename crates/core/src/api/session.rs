@@ -60,10 +60,10 @@ pub(super) fn session_detail(
         ),
     };
     let flips = class_overrides(ctx);
-    let class_override = key.as_deref().and_then(|k| flips.get(k).copied());
+    let class_override = (key.as_deref().zip(flips.as_ref())).and_then(|(k, f)| f.get(k).copied());
     let mut session = row.session.clone();
     // A flip just stored or cleared applies before the engine's next tick does.
-    session.class = class_now(ctx.host.class_config().as_ref(), &flips, &session);
+    session.class = class_now(ctx.host.class_config().as_ref(), flips.as_ref(), &session);
     Some(SessionDetail {
         class_override,
         session: SessionRow {

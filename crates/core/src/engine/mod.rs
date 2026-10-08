@@ -265,6 +265,19 @@ impl Flips {
         st.load = None;
     }
 
+    /// Set (`None`: clear) one project's flip in the current set: an override stored when the
+    /// whole set couldn't be read back. A pending `load` stays (its read will include it).
+    pub fn change(&self, key: &str, class: Option<Class>) {
+        let mut st = self.lock();
+        let mut flips = (*st.flips).clone();
+        match class {
+            Some(c) => flips.insert(key.to_owned(), c),
+            None => flips.remove(key),
+        };
+        st.version += 1;
+        st.flips = Arc::new(flips);
+    }
+
     /// Fill the flips with `load` (a read of the store): now, and while it fails, again at the
     /// engine's `INDEX_POLL` cadence until it succeeds or `set` replaces them, so the engine never
     /// goes on without the flips the api reads. Ok(how many), or why the first read failed.
@@ -509,6 +522,10 @@ pub struct Engine {
     rebuild_backoff: Option<(Instant, Duration)>,
     /// When a failed read of the stored flips (`Flips::load`) was last tried again.
     last_flips_try: Option<Instant>,
+    /// The results end of a scan given up while stuck (`abandon_scan`), until its thread ends.
+    stuck: Option<Receiver<JobResults>>,
+    /// The next scan is a full one: a scan given up took the providers' scan state with it.
+    full_due: bool,
     /// The `read_full` providers as of the current snapshot (`full_index`), and a copy the
     /// engine compares with.
     full: FullIndex,
@@ -585,6 +602,8 @@ impl Engine {
             make_providers: Arc::new(|c| providers::all(&for_providers(c))),
             rebuild_backoff: None,
             last_flips_try: None,
+            stuck: None,
+            full_due: false,
             full: FullIndex::default(),
             full_now: BTreeSet::new(),
         }
@@ -773,13 +792,19 @@ impl Engine {
         if self.pending.is_none() {
             self.urgent = false;
         }
+        self.poll_stuck();
         // A scan stuck past the index timeout (a path on a hung mount, say) doesn't hold up the
-        // providers of a newer config: it is abandoned, with its thread.
-        if self.providers_due && self.pending.as_ref().is_some_and(|p| p.late) {
+        // providers of a newer config when they can start now: it is abandoned, with its thread.
+        // One at a time: while an abandoned scan still runs, the next stuck one is waited for.
+        let rebuild_paused = self.rebuild_backoff.is_some_and(|(until, _)| now < until);
+        if self.providers_due
+            && !rebuild_paused
+            && self.stuck.is_none()
+            && self.pending.as_ref().is_some_and(|p| p.late)
+        {
             self.abandon_scan(now);
         }
         // The new providers start once the running scan (the old ones') is merged.
-        let rebuild_paused = self.rebuild_backoff.is_some_and(|(until, _)| now < until);
         if self.providers_due && self.pending.is_none() && !rebuild_paused {
             match self.rebuild_providers(now) {
                 Some(d) => {
@@ -798,10 +823,15 @@ impl Engine {
         // A requested scan starts once the running one is merged.
         let asked = self.pending.is_none() && self.reindex.take();
         if asked || (self.pending.is_none() && due(self.last_index, INDEX_POLL, now)) {
-            let ran = if self.inline_index {
-                Some(self.index_inline(Scan::Changed, now))
+            let scan = if std::mem::take(&mut self.full_due) {
+                Scan::Full
             } else {
-                self.start_index(Scan::Changed, now)
+                Scan::Changed
+            };
+            let ran = if self.inline_index {
+                Some(self.index_inline(scan, now))
+            } else {
+                self.start_index(scan, now)
             };
             match ran {
                 Some(d) => {
@@ -1050,12 +1080,31 @@ impl Engine {
         let Some(p) = self.pending.take() else {
             return;
         };
-        self.worker = None;
+        // Its jobs end dropped: the thread ends once the scan does and its results are read.
+        self.stuck = self.worker.take().map(|w| w.results);
+        // The scan took the providers' scan state with it: the next one reads everything, and
+        // a session deleted meanwhile is dropped by that full scan.
+        self.full_due = true;
         let secs = now.saturating_duration_since(p.started).as_secs();
         self.say(&format!(
             "[engine] index: abandoned a scan running for {secs} s, for the new config's providers"
         ));
         self.clear((ENGINE, "index"));
+    }
+
+    /// Whether the abandoned scan (`abandon_scan`) still runs: reported while it does.
+    fn poll_stuck(&mut self) {
+        let Some(results) = &self.stuck else {
+            return;
+        };
+        let key = (ENGINE, "abandoned scan");
+        if let Err(TryRecvError::Empty) = results.try_recv() {
+            let text = "still running; a later stuck scan is waited for, not given up".to_owned();
+            self.fail_text(key, text, false, true);
+        } else {
+            self.stuck = None;
+            self.clear(key);
+        }
     }
 
     fn say(&self, line: &str) {
@@ -2952,6 +3001,13 @@ mod tests {
         assert!(r.engine.errors().is_empty(), "{:?}", r.engine.errors());
         let snap = r.engine.snapshot();
         assert!(snap.sessions.iter().all(|r| r.session.class == Class::Work));
+        // One change on the current set (a stored override that couldn't be read back).
+        let flips = Flips::default();
+        flips.set(ClassFlips::from([("a".to_owned(), Class::Work)]));
+        flips.change("b", Some(Class::Personal));
+        flips.change("a", None);
+        let want = ClassFlips::from([("b".to_owned(), Class::Personal)]);
+        assert_eq!((flips.get().0, &*flips.get().1), (3, &want));
         // An override's set wins over a read still pending.
         let flips = Flips::default();
         assert!(flips.load(|| Err("locked".into())).is_err());
@@ -3089,6 +3145,67 @@ mod tests {
     }
 
     #[test]
+    fn a_stuck_scan_is_abandoned_once_and_only_for_a_rebuild_that_can_start() {
+        let mut r = Rig::new();
+        r.tick(0);
+        r.tick(100); // the full index
+        r.engine.set_inline_index(false);
+        r.engine.set_index_timeout(Duration::from_secs(1));
+        // The old provider's scans hang (a hung mount); every build of new ones panics.
+        let hung = Arc::new(Gate::default());
+        r.prov().gate = Some(Arc::clone(&hung));
+        r.engine
+            .set_make_providers(|_| -> Vec<Box<dyn SessionProvider>> { panic!("can't build") });
+        r.tick(2200);
+        assert!(r.engine.indexing(), "a regular scan, hanging");
+        new_root(&mut r, "/elsewhere");
+        // Late: given up for the rebuild, which panics on a new thread and pauses.
+        let ms = r.until_merged(3300);
+        assert!(r.engine.errors().iter().any(|e| e.contains("can't build")));
+        let abandoned = |r: &Rig| {
+            let logged = r.logged();
+            logged
+                .iter()
+                .filter(|l| l.contains("abandoned a scan"))
+                .count()
+        };
+        assert_eq!(abandoned(&r), 1);
+        // The next scan is a full one (the abandoned scan took the scan state), and hangs too.
+        r.tick(ms + 2000);
+        assert!(r.engine.indexing());
+        assert_eq!(r.prov().index_calls.last(), Some(&Scan::Full));
+        // Late while the rebuild is paused: not given up.
+        r.tick(ms + 3100);
+        assert_eq!(abandoned(&r), 1, "paused rebuild: kept");
+        // Late with the rebuild due again, but the first abandoned scan still runs: kept, and
+        // the stall reported.
+        r.tick(ms + 5000);
+        assert!(r.engine.indexing());
+        assert_eq!(abandoned(&r), 1, "one abandoned thread at a time");
+        assert!(
+            r.engine
+                .errors()
+                .iter()
+                .any(|e| e.starts_with("engine abandoned scan: still running")),
+            "{:?}",
+            r.engine.errors()
+        );
+        // The mount comes back: both scans end, the report clears.
+        hung.open();
+        r.until_merged(ms + 5001);
+        std::thread::sleep(Duration::from_millis(20));
+        r.tick(ms + 5100);
+        assert!(
+            !r.engine
+                .errors()
+                .iter()
+                .any(|e| e.contains("abandoned scan")),
+            "{:?}",
+            r.engine.errors()
+        );
+    }
+
+    #[test]
     fn a_stuck_rebuild_is_abandoned_for_a_newer_config() {
         let mut r = Rig::new();
         r.tick(0);
@@ -3111,6 +3228,12 @@ mod tests {
         new_root(&mut r, "/hung");
         r.tick(100);
         assert!(r.engine.indexing());
+        // The first build has run (on its thread) before the revert's.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while tries.load(Ordering::Relaxed) == 0 {
+            assert!(Instant::now() < deadline, "the build never ran");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         // Reverted while the scan hangs: past the timeout it is given up, and the revert's
         // providers go ahead on a new thread.
         new_root(&mut r, "/back");

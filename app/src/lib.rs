@@ -45,7 +45,7 @@ use serde_json::Value;
 use switchyard_core::api::{ApiResponse, Ctx, Host, OpenResponse, OpenState};
 use switchyard_core::classify::ClassFlips;
 use switchyard_core::engine::{ConfigStatus, Flips, Reindex, Row};
-use switchyard_core::model::{CONFIG_FILE, Config, Paths};
+use switchyard_core::model::{CONFIG_FILE, Class, Config, Paths};
 use switchyard_core::open::{FindEnv, OpenError, Opener, Os, SystemSpawner, script_dir};
 use switchyard_core::store::{DB_FILE, Store};
 use tauri::ipc::Invoke;
@@ -166,6 +166,12 @@ impl Host for AppHost<'_> {
 
     fn config_error(&self) -> Option<String> {
         self.config.and_then(ConfigStatus::error)
+    }
+
+    fn class_flip_stored(&self, key: &str, class: Option<Class>) {
+        if let Some(f) = self.flips {
+            f.change(key, class);
+        }
     }
 
     fn class_config(&self) -> Option<Config> {

@@ -158,18 +158,40 @@ fn once(snapshot: &Snapshot, json: bool, out: &mut impl Write) -> io::Result<()>
     }
 }
 
-/// Each config file's problems (the first is the one the provider checks read with), then counts
-/// only: what each provider found and what it skipped. False when a config file has problems.
+/// Each config file's problems, then counts only: what each provider found and what it skipped,
+/// read with the first file that exists (the release app's, else the dev build's; the defaults
+/// when it has problems or none does), named. False when a config file has problems.
 fn doctor(files: &[PathBuf], paths: &Paths, out: &mut impl Write) -> io::Result<bool> {
     writeln!(out, "switchyard {}", switchyard_core::VERSION)?;
     let mut all_ok = true;
-    let mut first = None;
+    let mut used: Option<(&PathBuf, Config, bool)> = None;
     for file in files {
         let (cfg, ok) = check_file(file, paths, out)?;
         all_ok &= ok;
-        first.get_or_insert(cfg);
+        let there = std::fs::symlink_metadata(file).is_ok();
+        if there && used.is_none() {
+            used = Some((file, cfg, ok));
+        }
     }
-    providers(&first.unwrap_or_else(|| Config::defaults(paths)), out)?;
+    let cfg = match used {
+        Some((file, cfg, true)) => {
+            writeln!(out, "providers: read with {}", file.display())?;
+            cfg
+        }
+        Some((file, cfg, false)) => {
+            writeln!(
+                out,
+                "providers: read with the defaults ({} has problems)",
+                file.display()
+            )?;
+            cfg
+        }
+        None => {
+            writeln!(out, "providers: read with the defaults (no config file)")?;
+            Config::defaults(paths)
+        }
+    };
+    providers(&cfg, out)?;
     Ok(all_ok)
 }
 
@@ -492,6 +514,21 @@ mod tests {
         );
         assert!(
             text.contains(&format!("config: {}: 1 problem;", dev.display())),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "providers: read with the defaults ({} has problems)",
+                dev.display()
+            )),
+            "{text}"
+        );
+        // Only the dev file, and it checks out: the providers read with it.
+        std::fs::write(&dev, r#"{"work_repos": ["garden"]}"#).unwrap();
+        let (text, ok) = run_with(&["doctor"], &paths);
+        assert!(ok, "{text}");
+        assert!(
+            text.contains(&format!("providers: read with {}", dev.display())),
             "{text}"
         );
     }
