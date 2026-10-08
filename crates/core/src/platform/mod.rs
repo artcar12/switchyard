@@ -182,6 +182,18 @@ mod tests {
                 .stderr(Stdio::null());
             tweak(&mut cmd);
             let child = cmd.spawn().unwrap();
+            // spawn() can return before the kernel has finished the exec: for a moment
+            // /proc/<pid>/cmdline and comm still show the test binary. Wait for `sleep 30`.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while native()
+                .arguments(child.id())
+                .and_then(|a| a.last().cloned())
+                .as_deref()
+                != Some("30")
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             Sleeper { child, file }
         }
 

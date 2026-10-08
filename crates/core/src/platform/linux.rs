@@ -359,7 +359,15 @@ mod tests {
         let pid = child.id();
         guard.child = Some(child);
 
-        let raw = fs::read_to_string(proc_path(pid, "stat")).unwrap();
+        // The exec may not have finished when spawn() returns; wait for the new comm.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let raw = loop {
+            let raw = fs::read_to_string(proc_path(pid, "stat")).unwrap();
+            if raw.contains("(a) (b c) ") || std::time::Instant::now() > deadline {
+                break raw;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
         let p = LinuxPlatform;
         assert_eq!(p.parent_pid(pid), Some(std::process::id()));
         let ticks = p.start_time(pid).expect("start time").ticks.expect("ticks");
