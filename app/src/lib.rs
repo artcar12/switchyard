@@ -19,6 +19,8 @@
 //! is the engine's `Reindex` handle (an archive asks it for an index re-read) and the core's
 //! `Opener` (open a session, open the config file), built in `setup` with the real spawner, the
 //! claude-open sidecar beside the app's executable (macOS) and `config.json` in the app data dir.
+//! It also carries the engine's `Flips` (filled from the store in `setup`; a stored override sets
+//! it) and `ConfigStatus` (the config file's problems, for `/api/live`).
 //!
 //! macOS activation: a Regular app (Dock icon, app menu, Cmd-Tab), because the dashboard is an
 //! ordinary window. With the Overlay setting on, the panel is a non-activating NSPanel (`overlay`),
@@ -40,7 +42,8 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::Value;
 use switchyard_core::api::{ApiResponse, Ctx, Host, OpenResponse, OpenState};
-use switchyard_core::engine::{Reindex, Row};
+use switchyard_core::classify::ClassFlips;
+use switchyard_core::engine::{ConfigStatus, Flips, Reindex, Row};
 use switchyard_core::model::{CONFIG_FILE, Paths};
 use switchyard_core::open::{FindEnv, OpenError, Opener, Os, SystemSpawner, script_dir};
 use switchyard_core::store::{DB_FILE, Store};
@@ -80,9 +83,13 @@ async fn api<R: Runtime>(
         let store = handle.try_state::<Store>();
         let reindex = handle.try_state::<Reindex>();
         let opener = handle.try_state::<Opener>();
+        let flips = handle.try_state::<Flips>();
+        let config = handle.try_state::<ConfigStatus>();
         let host = AppHost {
             reindex: reindex.as_ref().map(|r| r.inner()),
             opener: opener.as_ref().map(|o| o.inner()),
+            flips: flips.as_ref().map(|f| f.inner()),
+            config: config.as_ref().map(|c| c.inner()),
         };
         let ctx = Ctx::new(&snapshot)
             .with_store(store.as_ref().map(|s| s.inner()))
@@ -115,11 +122,14 @@ async fn api<R: Runtime>(
     res
 }
 
-/// The api's host in the app: the engine's re-read handle and the opener, each `None` when not
-/// managed (tests): no re-read, and opens refused with 501 `open_unavailable`.
+/// The api's host in the app: the engine's re-read, flips and config-status handles and the
+/// opener, each `None` when not managed (tests): no re-read, flips not applied, no config error,
+/// and opens refused with 501 `open_unavailable`.
 struct AppHost<'a> {
     reindex: Option<&'a Reindex>,
     opener: Option<&'a Opener>,
+    flips: Option<&'a Flips>,
+    config: Option<&'a ConfigStatus>,
 }
 
 impl Host for AppHost<'_> {
@@ -143,6 +153,16 @@ impl Host for AppHost<'_> {
         self.opener
             .ok_or_else(OpenError::unavailable)?
             .open_state(token)
+    }
+
+    fn class_flips_changed(&self, flips: ClassFlips) {
+        if let Some(f) = self.flips {
+            f.set(flips);
+        }
+    }
+
+    fn config_error(&self) -> Option<String> {
+        self.config.and_then(ConfigStatus::error)
     }
 }
 
@@ -248,6 +268,20 @@ pub fn open_store(dir: &Path) -> Option<Store> {
     }
 }
 
+/// The engine's flips handle, filled from the store's flips (none, logged, when they can't be
+/// read: the engine then applies none until the next override is stored).
+pub fn flips_from(store: &Store) -> Flips {
+    let flips = Flips::default();
+    match store.class_overrides() {
+        Ok(f) => {
+            log!("[store] {} class flips", f.len());
+            flips.set(f);
+        }
+        Err(e) => log!("[store] class flips: {e}; none applied"),
+    }
+    flips
+}
+
 /// Single instance needs a D-Bus session bus on Linux; without one the plugin can't start, so it is
 /// left out there (logged) rather than taking the app down.
 fn single_instance_available() -> bool {
@@ -282,6 +316,7 @@ pub fn run() {
         ))
         .manage(engine::Current::default())
         .manage(Reindex::default())
+        .manage(ConfigStatus::default())
         .invoke_handler(handler())
         .on_window_event(|window, event| {
             // Closing a window hides it; the tray brings it back, Quit exits.
@@ -335,6 +370,7 @@ pub fn run() {
             let data_dir = match app.path().app_data_dir() {
                 Ok(dir) => {
                     if let Some(store) = open_store(&dir) {
+                        app.manage(flips_from(&store));
                         app.manage(store);
                     }
                     Some(dir)

@@ -129,6 +129,12 @@ h1 { font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
 }
 .offline b { font-weight: 600; }
 .offline button { height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--stale); background: transparent; color: var(--stale-fg); font-weight: 500; }
+.config-problem {
+  flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 16px;
+  background: var(--err-bg); border-bottom: 1px solid var(--err); color: var(--err-fg); font-size: 12.5px; overflow-wrap: anywhere;
+}
+.config-problem b { font-weight: 600; }
+.config-problem button { height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--err); background: transparent; color: var(--err-fg); font-weight: 500; }
 .ring { width: 8px; height: 8px; border-radius: 50%; border: 1.5px dashed var(--stale); flex: none; }
 
 @media (max-width: 760px) {

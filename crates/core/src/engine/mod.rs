@@ -45,8 +45,27 @@
 //!   index row is in `live` only, as in ccsessiond.
 //!
 //! Every row carries `machine` (this host's name, as ccsessiond's default), its live `status`
-//! (null when not live) and its `owner`. The per-project class flip lands with the store (phase 6);
-//! until then `class` is the provider's base rule.
+//! (null when not live) and its `owner`.
+//!
+//! ## Config and class
+//!
+//! Each row's `class` is set here (`classify::class_of`): the project's flip, if the user set one
+//! (`ClassFlips`, from the store through the `Flips` handle the api updates), else the base rule
+//! over the engine's current config. An engine built with `with_providers` classifies with the
+//! defaults' rule (nothing is work) until `set_config`.
+//!
+//! With `watch_config` the engine polls the config file every `INDEX_POLL` (`ConfigWatch`: mtime,
+//! size, inode). A changed file that checks out (`check_config`) becomes the config: every row is
+//! classified again at once (the next snapshot shows it), and when a key the providers read
+//! changed (paths, account labels) the providers are built again and a full index scan runs
+//! before the next live read, while the snapshot keeps the old rows (the engine thread waits for
+//! that scan, up to the index timeout). Keys only the engine or the opener read (`work_repos`,
+//! the class keys, `provider_paths`, which the providers are built without and the opener reads
+//! from the file at each open, and the summary and tag keys) rebuild nothing, so Switchyard's own
+//! `provider_paths` writes cost one read of the file and no loop. A file with problems keeps the
+//! previous config; its problems are the error `engine config` (logged once per distinct text,
+//! cleared when the file is fixed) and are shared through the `ConfigStatus` handle, which the
+//! api answers in `/api/live`. A change of that error counts as a change for `tick`.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -59,8 +78,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::classify::{ClassFlips, class_of};
 use crate::constants::{INDEX_POLL, LIVE_POLL, PROCS_POLL};
-use crate::model::{Config, LiveSession, LiveStatus, Provider, Session};
+use crate::model::{Class, Config, ConfigWatch, LiveSession, LiveStatus, Provider, Session};
 use crate::platform::{Platform, ProcInfo, host_name};
 use crate::providers::{
     self, IndexJob, IndexResult, ProviderError, ResumeCmd, Scan, SessionProvider, panic_message,
@@ -205,6 +225,43 @@ impl Reindex {
     }
 }
 
+/// The per-project class flips, shared between the api (which stores a change, then sets the
+/// whole set here) and the engine (which applies the newest set at its next tick). Clones share
+/// one set; it outlives an engine restart.
+#[derive(Clone, Default)]
+pub struct Flips(Arc<Mutex<(u64, Arc<ClassFlips>)>>);
+
+impl Flips {
+    /// Replace the flips.
+    pub fn set(&self, flips: ClassFlips) {
+        let mut st = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        st.0 += 1;
+        st.1 = Arc::new(flips);
+    }
+
+    /// The flips and their version (0: never set).
+    fn get(&self) -> (u64, Arc<ClassFlips>) {
+        let st = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        (st.0, Arc::clone(&st.1))
+    }
+}
+
+/// The config file's problems as the engine last saw them (`None`: none, or no file watched),
+/// shared with the api. Clones share one value.
+#[derive(Clone, Default)]
+pub struct ConfigStatus(Arc<Mutex<Option<String>>>);
+
+impl ConfigStatus {
+    /// Why the config file wasn't applied, if it wasn't.
+    pub fn error(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn set(&self, error: Option<String>) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = error;
+    }
+}
+
 /// A provider and what the engine holds from it.
 struct Slot {
     provider: Box<dyn SessionProvider>,
@@ -292,12 +349,27 @@ pub struct Engine {
     /// The running scan on the index thread was asked for: its end wakes `run` for the merge.
     /// A regular scan's end doesn't, so the poll cadence stays as it was.
     urgent: bool,
+    /// The config the rows are classified with (see the module docs).
+    config: Config,
+    /// The flips applied, with their `Flips` version.
+    flips: Arc<ClassFlips>,
+    flips_seen: u64,
+    flips_handle: Flips,
+    /// Every row needs its class set again (the config or the flips changed).
+    reclassify_due: bool,
+    /// The providers must be built again from `config` (a key they read changed).
+    providers_due: bool,
+    watch: Option<ConfigWatch>,
+    last_config: Option<Instant>,
+    config_status: ConfigStatus,
 }
 
 impl Engine {
     /// The engine over every provider (`providers::all`), on `platform`.
     pub fn new(config: &Config, platform: impl Platform + 'static) -> Engine {
-        Self::with_providers(platform, providers::all(config))
+        let mut engine = Self::with_providers(platform, providers::all(&for_providers(config)));
+        engine.config = config.clone();
+        engine
     }
 
     pub fn with_providers(
@@ -339,7 +411,66 @@ impl Engine {
             log: None,
             reindex: Reindex::default(),
             urgent: false,
+            // Only its class keys matter until `set_config`; no path is read from it.
+            config: Config::defaults(&crate::model::Paths {
+                home: PathBuf::new(),
+                claude_config_dir: None,
+                xdg_config_home: None,
+                xdg_data_home: None,
+            }),
+            flips: Arc::default(),
+            flips_seen: 0,
+            flips_handle: Flips::default(),
+            reclassify_due: false,
+            providers_due: false,
+            watch: None,
+            last_config: None,
+            config_status: ConfigStatus::default(),
         }
+    }
+
+    /// Use `config` from the next tick on: rows are classified again, and the providers built
+    /// again when a key they read changed (see the module docs; on a `with_providers` engine
+    /// that replaces its providers with `providers::all`).
+    pub fn set_config(&mut self, config: Config) {
+        if self.config == config {
+            return;
+        }
+        self.providers_due |= provider_inputs(&self.config) != provider_inputs(&config);
+        self.reclassify_due = true;
+        self.config = config;
+    }
+
+    /// The config the rows are classified with.
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Take the per-project flips from `flips` (one the caller keeps across engine restarts,
+    /// which the api sets).
+    pub fn set_flips(&mut self, flips: Flips) {
+        self.flips_handle = flips;
+        self.flips_seen = 0;
+    }
+
+    /// Watch the config file (see the module docs). `error` is the problem of the read the engine
+    /// was built from, if it had one (`ConfigWatch::load`).
+    pub fn watch_config(&mut self, watch: ConfigWatch, error: Option<String>) {
+        self.watch = Some(watch);
+        self.last_config = None;
+        // Not logged here: the caller logs `errors()` after the prime, as the app does.
+        if let Some(e) = error {
+            self.fail_text((ENGINE, "config"), e, false, false);
+        }
+        self.config_status
+            .set(self.errors.get(&(ENGINE, "config")).cloned());
+    }
+
+    /// Share the config file's problems through `status` (one the caller keeps across engine
+    /// restarts).
+    pub fn set_config_status(&mut self, status: ConfigStatus) {
+        status.set(self.config_status.error());
+        self.config_status = status;
     }
 
     /// The name stamped on every row (default: the host name up to its first dot).
@@ -409,6 +540,8 @@ impl Engine {
         if self.primed() {
             return self.snapshot();
         }
+        // The first rows get their flips already.
+        self.take_flips();
         self.read_procs(now);
         // The process table was read just now: don't read it again for the new live id set.
         self.read_live(now, false);
@@ -426,7 +559,8 @@ impl Engine {
         self.last_live.is_some()
     }
 
-    /// Run what is due at `now` (primes first if needed). True when the snapshot's rows changed.
+    /// Run what is due at `now` (primes first if needed). True when the snapshot's rows changed,
+    /// or the config file's error did.
     pub fn tick(&mut self, now: Instant) -> bool {
         if !self.primed() {
             let before = self.snapshot();
@@ -434,10 +568,20 @@ impl Engine {
         }
         let mut dirty = false;
         let mut indexed = false;
+        let mut config_changed = false;
+        if self.watch.is_some() && due(self.last_config, INDEX_POLL, now) {
+            config_changed = self.poll_config(now);
+        }
         if let Some(d) = self.poll_index(now) {
             dirty |= d;
             indexed = true;
         }
+        // The new providers start once the running scan (the old ones') is merged.
+        if self.providers_due && self.pending.is_none() {
+            dirty |= self.rebuild_providers(now);
+            indexed = true;
+        }
+        dirty |= self.reclassify();
         if self.pending.is_none() {
             self.urgent = false;
         }
@@ -466,7 +610,7 @@ impl Engine {
         if live_due {
             self.stamp();
         }
-        changed
+        changed || config_changed
     }
 
     /// An index scan (after the one running, if any), then the live rows over it. Waits up to
@@ -527,6 +671,103 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Read the config file if it changed, and use it if it checks out. True when its error (see
+    /// `ConfigStatus`) changed.
+    fn poll_config(&mut self, now: Instant) -> bool {
+        self.last_config = Some(now);
+        let Some(read) = self.watch.as_mut().and_then(ConfigWatch::poll) else {
+            return false;
+        };
+        let key = (ENGINE, "config");
+        let before = self.errors.get(&key).cloned();
+        match read {
+            Ok(config) => {
+                self.clear(key);
+                if self.config != config {
+                    self.say("[engine] config file reloaded");
+                    self.set_config(config);
+                }
+            }
+            // The previous config stays.
+            Err(e) => self.fail_text(key, e, false, true),
+        }
+        let after = self.errors.get(&key).cloned();
+        let changed = before != after;
+        if changed {
+            self.config_status.set(after);
+        }
+        changed
+    }
+
+    /// Take the newest flips from the handle, if they changed.
+    fn take_flips(&mut self) {
+        let (version, flips) = self.flips_handle.get();
+        if version != self.flips_seen {
+            self.flips_seen = version;
+            if flips != self.flips {
+                self.flips = flips;
+                self.reclassify_due = true;
+            }
+        }
+    }
+
+    /// Set every row's class again if the config or the flips changed. True when one changed.
+    fn reclassify(&mut self) -> bool {
+        self.take_flips();
+        if !std::mem::take(&mut self.reclassify_due) {
+            return false;
+        }
+        let (cfg, flips) = (&self.config, &*self.flips);
+        let mut changed = false;
+        for slot in &mut self.slots {
+            for row in slot.index.values_mut() {
+                let class = class_of(cfg, flips, &row.session);
+                if row.session.class != class {
+                    Arc::make_mut(row).session.class = class;
+                    changed = true;
+                }
+            }
+            for (live, _) in &mut slot.live {
+                let class = class_of(cfg, flips, &live.session);
+                if live.session.class != class {
+                    live.session.class = class;
+                    changed = true;
+                }
+            }
+        }
+        self.base_dirty |= changed;
+        changed
+    }
+
+    /// Build the providers again from the config, keeping the rows the old ones found, and
+    /// index at once: a new provider's first scan is a full one, whose rows replace the old.
+    /// It is waited for (up to the index timeout), so no live read meets a provider with no
+    /// index. True when a row changed.
+    fn rebuild_providers(&mut self, now: Instant) -> bool {
+        self.providers_due = false;
+        let cfg = &self.config;
+        let fresh = match caught(|| providers::all(&for_providers(cfg))) {
+            Ok(p) => p,
+            Err(p) => {
+                let e = ProviderError::Panicked(panic_message(&*p));
+                self.fail((ENGINE, "providers"), &e, true);
+                return false;
+            }
+        };
+        self.clear((ENGINE, "providers"));
+        for (slot, provider) in self.slots.iter_mut().zip(fresh) {
+            if slot.provider.provider() == provider.provider() {
+                slot.provider = provider;
+                slot.backoff = None;
+            }
+        }
+        let fast = self.slots.iter().any(|s| s.provider.live_needs_procs());
+        self.procs_every = if fast { PROCS_POLL_FAST } else { PROCS_POLL };
+        self.say("[engine] providers rebuilt for the new config; indexing again");
+        // A scan past the timeout is reported, and merged by a later tick.
+        self.index_wait(Scan::Changed, now).unwrap_or(false)
     }
 
     fn say(&self, line: &str) {
@@ -815,6 +1056,7 @@ impl Engine {
         let mut sessions = delta.sessions;
         for s in &mut sessions {
             s.machine.clone_from(&self.machine);
+            s.class = class_of(&self.config, &self.flips, s);
         }
         let resolved = self.owners_of(i, &sessions.iter().collect::<Vec<_>>());
         let slot = &mut self.slots[i];
@@ -885,6 +1127,7 @@ impl Engine {
                     self.clear(key);
                     for l in &mut rows {
                         l.session.machine.clone_from(&self.machine);
+                        l.session.class = class_of(&self.config, &self.flips, &l.session);
                     }
                     changed |= self.set_live(i, rows);
                 }
@@ -1112,6 +1355,29 @@ impl Engine {
             });
         }
     }
+}
+
+/// The config the providers are built with: `provider_paths` left out, so resume commands name
+/// the bare program and the opener looks its path up in the config file at each open (a hand edit
+/// counts at once, without building the providers again).
+fn for_providers(cfg: &Config) -> Config {
+    let mut c = cfg.clone();
+    c.provider_paths.clear();
+    c
+}
+
+/// The part of the config the providers read: a change there builds them again. The rest
+/// (classification, provider paths, summaries, tags) is blanked here.
+fn provider_inputs(cfg: &Config) -> Config {
+    let mut c = cfg.clone();
+    c.work_repos.clear();
+    c.account_class.clear();
+    c.default_class = Class::Personal;
+    c.provider_paths.clear();
+    c.summary_templates.clear();
+    c.tags.clear();
+    c.max_input_chars = 0;
+    c
 }
 
 /// ccsessiond `query`: newest `last` first; ties by provider and id so the order is stable.
@@ -2225,6 +2491,57 @@ mod tests {
         r.prov().live_fails = false;
         assert!(!r.tick(5500));
         assert!(r.engine.errors().is_empty());
+    }
+
+    #[test]
+    fn flips_apply_at_the_next_tick_to_index_and_live_rows() {
+        let mut r = Rig::with(|st| st.live = vec![live("b", LiveStatus::Busy)]);
+        let flips = Flips::default();
+        r.engine.set_flips(flips.clone());
+        r.tick(0);
+        let classes = |r: &Rig| -> Vec<Class> {
+            let snap = r.engine.snapshot();
+            snap.live
+                .iter()
+                .chain(snap.sessions.iter().map(|r| &**r))
+                .map(|r| r.session.class)
+                .collect()
+        };
+        assert_eq!(classes(&r), [Class::Personal; 4]);
+        // Every sample session's project is "switchyard".
+        flips.set(ClassFlips::from([("switchyard".to_owned(), Class::Work)]));
+        assert!(r.tick(100));
+        assert_eq!(classes(&r), [Class::Work; 4]);
+        assert!(!r.tick(200), "applied once");
+        // Cleared: back to the base rule.
+        flips.set(ClassFlips::new());
+        assert!(r.tick(300));
+        assert_eq!(classes(&r), [Class::Personal; 4]);
+    }
+
+    #[test]
+    fn only_keys_the_providers_read_rebuild_them() {
+        let base = Config::defaults(&crate::model::Paths {
+            home: "/h".into(),
+            claude_config_dir: None,
+            xdg_config_home: None,
+            xdg_data_home: None,
+        });
+        let mut c = base.clone();
+        c.work_repos = vec!["garden".into()];
+        c.default_class = Class::Work;
+        c.provider_paths.insert(Provider::Agy, "/x/agy".into());
+        c.max_input_chars = 5;
+        assert_eq!(provider_inputs(&c), provider_inputs(&base));
+        for change in [
+            |c: &mut Config| c.projects_root = "/elsewhere".into(),
+            |c: &mut Config| c.cli_account = "me".into(),
+            |c: &mut Config| c.claude_data_dirs = Some(vec![]),
+        ] {
+            let mut c = base.clone();
+            change(&mut c);
+            assert_ne!(provider_inputs(&c), provider_inputs(&base));
+        }
     }
 
     #[test]
