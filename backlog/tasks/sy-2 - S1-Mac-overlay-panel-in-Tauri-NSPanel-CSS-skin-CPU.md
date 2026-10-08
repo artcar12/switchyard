@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-10-07 18:58'
-updated_date: '2026-10-07 21:37'
+updated_date: '2026-10-08 04:02'
 labels:
   - phase-0
   - spike
@@ -24,9 +24,9 @@ Spike (spec §6 S1). Can a Tauri 2 window behave like today's session-tiles pane
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 A Tauri window that does not activate the app when clicked, stays above other windows, and appears on every Space (verified by switching Spaces and clicking into another app while it stays up)
-- [ ] #2 Idle CPU with both skins animating and 5 tiles measured over 60 s (Activity Monitor or top) and recorded in spikes/REPORT.md; target ≤ 3%
+- [x] #2 Idle CPU with both skins animating and 5 tiles measured over 60 s (Activity Monitor or top) and recorded in spikes/REPORT.md; target ≤ 3%
 - [x] #3 REPORT.md states which approach worked (tauri-nspanel or objc2) and what did not, with crate versions
-- [ ] #4 If the target is missed, REPORT.md names which animation effects to simplify, or recommends rethinking the Mac panel
+- [x] #4 If the target is missed, REPORT.md names which animation effects to simplify, or recommends rethinking the Mac panel
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -43,4 +43,6 @@ Spike (spec §6 S1). Can a Tauri 2 window behave like today's session-tiles pane
 
 <!-- SECTION:NOTES:BEGIN -->
 Two independent reviews; verified findings fixed (worktree commit 50faed6, integrated): tools now built by run.sh build, full-window validity gate with 3 probes, 3 reps per row, open -n attribution, Tauri launch-activation fix, verdict.py with real Space/occlusion/layer checks. First-pass CPU (single samples, older build): both skins 7.99%, Starship 6.52%, DJ Deck 0.08%: target missed; cause unproven. AC1 and AC2/AC4 wait on Arthur: run.sh check, measure-all.sh with the screen unlocked.
+
+Quick check 2026-10-08 (current build, one 60 s sample each, VALID): both skins + 5 tiles 0.08% (app+WebKit helpers); Session Tiles 0.65%; WindowServer 47.5% vs 45.7% on a loaded machine (~+1.7 pt, noisy). AC2 met; AC4 not applicable since the target is met. Full measure-all.sh not run (Arthur chose the quick check). AC1 still waits on run.sh check.
 <!-- SECTION:NOTES:END -->

@@ -8,7 +8,7 @@ Machine for the Mac items: Intel Mac (i9-9980HK, x86_64), macOS 26.7.1, Rust 1.9
 
 | Item | Result | Waiting on |
 |---|---|---|
-| S1 Mac overlay | tauri-nspanel 2.1.0 works; properties match FloatingPanel. **CPU target missed on first-pass numbers**: both skins 7.99%, Starship 6.52%, DJ Deck 0.08% (target ≤ 3%). Cause unproven; candidate fix in place, unmeasured. A Tauri launch-activation trap was found and fixed. | Arthur: `run.sh check` (3 min) and `measure-all.sh` (40 min unattended, screen unlocked) |
+| S1 Mac overlay | tauri-nspanel 2.1.0 works; properties match FloatingPanel. **CPU target met on the quick check**: both skins 0.08% (Session Tiles 0.65%; target ≤ 3%); render cost sits in WindowServer, ~+1.7 points, noisy. First pass (older build) was 7.99%. A Tauri launch-activation trap was found and fixed. | Arthur: `run.sh check` (3 min) |
 | S2 TCC consent | Signed build spawns the sidecar as its own responsible process; probe says an open will prompt (-1744). The A/B rebuild keeps the same DR. **codesign can't use a self-signed identity without a security-setting change; rcodesign works.** The sidecar needs its own plist identity, or it carries Session Tiles'. | Arthur: `run-arthur.sh` (10 min, both Claude instances open): prompt wording, rebuild re-prompt, `tauri dev` |
 | S3 Linux WebKitGTK | Latitude: both skins and the dashboard render on the default renderer; the tray icon, its count label and its menu work. **Animated skins cost 17–22% of one core** (still mode 0.23%, dashboard 0.57%). Native Wayland ignores move, on-top and centre (resize works); XWayland honours all four. A native GTK skin menu works from a worker thread, not from inside a WebKit signal. | Nothing; SY-4 done |
 | R1 opencode / agy formats | Done. Both have meaningful `live()`, `index()`, `prose()`, `resume_cmd()`; `owner()` folds into `live()`. 16 fixtures, 42/42 checker cases pass. opencode non-bash waiting needs a decision. | Decision (opencode waiting) |
@@ -23,7 +23,7 @@ Machine for the Mac items: Intel Mac (i9-9980HK, x86_64), macOS 26.7.1, Rust 1.9
 
 ## S1: Mac overlay panel in Tauri (SY-2)
 
-**Status: criterion 2 MISSED on the only valid measurements; criterion 1 partly shown, needs Arthur's check; the fixes are unmeasured.** With both skins animating and 5 tiles the panel cost **7.99%** CPU (target ≤ 3%); Starship alone **6.52%**; only DJ Deck alone was under target (0.08%). All three are single 60 s samples from an older build. The chase change and the reworked harness have not been measured: the screen locked mid-session and stayed locked, and every later run was invalid.
+**Status: criterion 2 MET on the quick check (2026-10-08); criterion 1 needs Arthur's `run.sh check`.** With both skins animating, 5 tiles and the new chase, the panel processes cost **0.08%** (one 60 s sample, VALID: every animation probed running and advancing). Session Tiles on the same Mac: 0.65%. The render work sits in WindowServer, which was 47.5% with the panel and Session Tiles both up vs 45.7% with Session Tiles alone: a ~1.7-point difference on a loaded machine (load avg 16 → 7), so read it as "small", not as a measurement. The first-pass 7.99% (older build, `step-end` chase) no longer reproduces. See "Quick check" below.
 
 **Premise correction.** claude-dash `web/` has no DJ Deck or Starship CSS; the skins exist only in Swift (session-tiles `Skins/DJDeckSkin.swift`, `StarshipSkin.swift`, `LayerEffects.swift`). Both were ported to CSS (`ui/skins.css`) with the same colours, periods, lows, easing and wall-clock phase alignment. Fidelity changes after review (unmeasured):
 - one blur mapping (CSS blur = 2 × shadowRadius) for pad, LED and station glows;
@@ -65,6 +65,19 @@ Machine for the Mac items: Intel Mac (i9-9980HK, x86_64), macOS 26.7.1, Rust 1.9
   - no click made while the app was inactive;
   - fewer than 2 Space checks;
   - no full-screen check (required).
+
+### Criterion 2: quick check (2026-10-08, current build, single 60 s samples)
+
+`./run.sh build && python3 measure.py skin both --reps 1 && python3 measure.py pid SessionTiles <pid> --reps 1`, screen unlocked, Session Tiles running for both rows.
+
+| Row | Panel / app total | Breakdown | WindowServer (separate) | Load avg at start | Gate |
+|---|---|---|---|---|---|
+| **Both skins, new chase, 5 tiles** | **0.08%** | app 0.00, GPU 0.05, WebContent 0.03, Networking 0.00 | 47.46% | 16.3 | VALID (3 probes, all animations running and advancing) |
+| Session Tiles (own skin and tiles) | 0.65% | | 45.73% | 7.0 | VALID (animations not probeable) |
+
+- The panel's own processes are far under the 3% target and under Session Tiles.
+- WindowServer is the open question: ~1.7 points more with the panel up, but parallel builds from phase 1 agents were running and the load fell during the run. A quiet-machine `blank` vs `both` pair would size it; not needed for the criterion as written (app + WebKit helpers).
+- The full 40-minute suite (`measure-all.sh`) was not run; Arthur asked for the quick check instead.
 
 ### Criterion 2: idle CPU (first pass, single 60 s samples, older build)
 
