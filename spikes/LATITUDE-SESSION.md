@@ -13,28 +13,13 @@ You are a Claude session on Arthur's Latitude (Ubuntu 24.04, GNOME 46, Wayland),
 - The repo may go public later: no employer names, work ticket IDs, internal URLs, hostnames, usernames, emails, or real prompts/session titles in anything committed. Before committing, review every file and image going into the branch, and redact or drop anything private. Screenshots: check what's visible in them.
 - Don't use the Backlog CLI here; the parent owns the tickets.
 
-## CURRENT STEP (step 3), set by the parent after reviewing step 2
+## CURRENT STEP: none
 
-Steps 1–2 are reviewed and merged into `main`. Stay on `latitude-results` (`git pull origin main` first). No Backlog, spec or spike-code edits. This is a small step: about 5 minutes.
+Phase 0 Linux work is complete: steps 1–3 are reviewed and merged into `main`. Nothing to do. Don't change anything; tell Arthur there's no current step.
 
-**Why:** on Linux, the `procStart` field in `~/.claude/sessions/<pid>.json` is a string of digits, but on the Mac it is a date. Switchyard uses it to tell a live session from a stale one, so the parent needs to know exactly what the number is.
+## Step 3 (done)
 
-1. Make sure at least one Claude desktop Code session is open, then run this from any directory. It prints pids and numbers only, with no titles or paths:
-   ```sh
-   btime=$(awk '/^btime/{print $2}' /proc/stat); hz=$(getconf CLK_TCK)
-   for f in ~/.claude/sessions/*.json; do
-     pid=$(basename "$f" .json); [ -r "/proc/$pid/stat" ] || continue
-     ps=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("procStart"), d.get("entrypoint"))' "$f")
-     st=$(sed 's/.*) //' "/proc/$pid/stat" | awk '{print $20}')
-     echo "pid=$pid procStart+entrypoint=$ps stat22=$st btime=$btime hz=$hz stat22_epoch=$((btime + st / hz)) lstart_utc=$(LC_ALL=C TZ=UTC ps -o lstart= -p "$pid")"
-   done
-   ```
-2. Check whether the desktop main process carries a `claude://` URL in its arguments (it was started by the cold deep link in step 2). This prints only yes/no and the argument count:
-   ```sh
-   for p in $(pgrep -x claude-desktop); do a=$(tr '\0' '\n' < /proc/$p/cmdline); case "$a" in *--type=*) continue;; esac; n=$(printf '%s\n' "$a" | wc -l); case "$a" in *claude://*) u=yes;; *) u=no;; esac; echo "main pid=$p args=$n has_claude_url=$u"; done
-   ```
-3. Ask Arthur: in step 2 he opened 2 desktop sessions, but only 1 had a live `claude` process. Had he closed or stopped one of them, or were both still open and idle? Then, with two desktop sessions open now (one idle), run `ls ~/.claude/sessions/*.json | wc -l` and record how many live files exist.
-4. Paste the outputs and Arthur's answer into `spikes/latitude-notes.md` under a new "Step 3" heading. Commit, push to `latitude-results`, tell Arthur it's pushed, and stop.
+(procStart format, desktop main args, live-file count: done and merged.)
 
 ## Step 2 (done)
 
