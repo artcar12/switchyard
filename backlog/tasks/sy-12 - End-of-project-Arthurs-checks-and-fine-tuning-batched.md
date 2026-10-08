@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 07:17'
+updated_date: '2026-10-08 07:18'
 labels: []
 dependencies: []
 priority: low
@@ -38,4 +38,6 @@ Phase 1 (SY-11), on the Mac and the Latitude: with Node 24 on PATH, run `npm ci 
 Phase 3 Mac overlay and tray (SY-14.3, SY-14.4): turn Overlay on in Settings > Appearance, panel visible, Finder frontmost. Click the panel's top bar, drag the panel by it, click a tile: the menu bar must still say Finder after each. Drag a Finder window over the panel: the panel stays on top. Turn Overlay off: a normal titled window returns. With a session waiting, the menu-bar number appears within 2 s and is gone at 0. Latitude: the tray label shows the waiting count.
 
 Phase 2 (SY-13 AC4): with both Claude desktop instances running, from the repo root run: cargo build --release -p switchyard-cli && target/release/switchyard --prime-only --json | python3 -c 'import json,sys,collections as c; s=json.load(sys.stdin); n=c.Counter((r["account"], r["owner"] is not None and r["owner"].get("pid") is not None) for r in s["sessions"] if r["kind"]!="cli"); print(dict(n))'. Look for: each account label has its rows with True (pid set). Only counts are printed.
+
+Correction to the phase 2 owner pid command above: use this one instead. cargo build --release -p switchyard-cli && target/release/switchyard --once --prime-only --json | python3 -c 'import json,sys,collections as c; s=json.load(sys.stdin); print(c.Counter((r["instance"], r["owner"] is not None and r["owner"].get("pid") is not None) for r in s["sessions"] if r["kind"]!="cli"))'. Look for: each desktop instance's rows counted under True (pid set). Today Claude-personal shows False because it wasn't running.
 <!-- SECTION:NOTES:END -->
