@@ -779,6 +779,45 @@ fn prose_splits_universal_newlines() {
     assert_eq!(prose, ["first", "second", "third"]);
 }
 
+/// A FIFO where a transcript, live file or desktop record should be is skipped, not read (a read
+/// would block until something writes to it).
+#[test]
+fn fifos_are_skipped_not_read() {
+    let procs = Procs::start();
+    let home = Home::new("fifo");
+    let h = home.0.clone();
+    let rec = h.join("Library/Application Support/Claude/claude-code-sessions/a/o");
+    let sessions = h.join(".claude/sessions");
+    let projects = h.join(".claude/projects/-p");
+    for d in [&rec, &sessions, &projects] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let good = "{\"type\": \"user\", \"timestamp\": \"2026-10-01T12:00:00.000Z\", \
+                \"message\": {\"role\": \"user\", \"content\": \"hello\"}}\n";
+    fs::write(projects.join("s-good.jsonl"), good).unwrap();
+    for f in [
+        projects.join("s-fifo.jsonl"),
+        sessions.join(format!("{}.json", procs.live.id())),
+        rec.join("local_f.json"),
+    ] {
+        let ok = Command::new("mkfifo").arg(&f).status().unwrap().success();
+        assert!(ok, "mkfifo");
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut p = ClaudeCode::new(&config(&Value::Null, &h));
+        let delta = p.index(Scan::Changed).unwrap();
+        let live = p.live(&native(), &[]).unwrap();
+        let prose = p.prose("s-fifo").unwrap();
+        let ids: Vec<String> = delta.sessions.iter().map(|s| s.id.clone()).collect();
+        tx.send((ids, live.len(), prose.len())).unwrap();
+    });
+    let got = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("a read blocked on a FIFO");
+    assert_eq!(got, (vec!["s-good".to_owned()], 0, 0));
+}
+
 /// The native platform with an empty process table: owners resolve to no running instance, so
 /// nothing on this machine leaks into the rows.
 struct NoProcs(NativePlatform);
@@ -864,7 +903,7 @@ fn snapshot_rows_match_the_successor_schema() {
         let mut engine = Engine::new(&config(&value, &home.0), NoProcs(native()));
         engine.set_inline_index(true);
         let primed = serde_json::to_value(&*engine.prime(Instant::now())).unwrap();
-        engine.index_now(Instant::now());
+        engine.index_now(Instant::now()).unwrap();
         let full = serde_json::to_value(&*engine.snapshot()).unwrap();
         assert!(engine.errors().is_empty(), "{name}: {:?}", engine.errors());
 

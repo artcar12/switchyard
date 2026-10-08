@@ -308,6 +308,10 @@ pub(crate) fn scan_index(
                 continue;
             }
         };
+        // A FIFO, socket or device named *.jsonl is not a transcript (reading one could block).
+        if !md.is_file() {
+            continue;
+        }
         have.insert(sid.clone());
         let meta = desktop.get(&sid);
         let sig = FileSig::Transcript(md.mtime(), md.size(), meta.map_or(0, |m| m.mtime));

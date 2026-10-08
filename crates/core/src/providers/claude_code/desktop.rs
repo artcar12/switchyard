@@ -191,7 +191,7 @@ pub(crate) fn read_desktop_index(
                     cached(&mut idx, cache);
                     continue;
                 }
-                let j = fs::read(&f)
+                let j = crate::providers::read_regular(&f)
                     .ok()
                     .and_then(|b| String::from_utf8(b).ok())
                     .and_then(|t| pyjson::loads(&t).ok())

@@ -2,7 +2,6 @@
 //! `read_live`, `live_status`, `is_live`, `same_start`).
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::pyjson::{self, Json, get, get_str};
@@ -133,7 +132,7 @@ pub(crate) fn read_live(
     cache.retain(|p, _| paths.contains(p));
     let mut out = Vec::new();
     for path in paths {
-        let fresh = fs::read(&path)
+        let fresh = crate::providers::read_regular(&path)
             .ok()
             .and_then(|b| String::from_utf8(b).ok())
             .and_then(|t| pyjson::loads(&t).ok())

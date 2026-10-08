@@ -2,7 +2,6 @@
 //! (`_text`, `api_error`, `notifications`, `outcome_of`), read incrementally.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -352,7 +351,7 @@ impl TranscriptScan {
 
     /// Reads from where the last read stopped. `final_read` also reads a partial last line.
     pub(crate) fn read(&mut self, final_read: bool) -> std::io::Result<()> {
-        let mut f = File::open(&self.path)?;
+        let mut f = crate::providers::open_regular(&self.path)?;
         self.ino = Some(f.metadata()?.ino());
         f.seek(SeekFrom::Start(self.offset))?;
         let mut r = BufReader::new(f);

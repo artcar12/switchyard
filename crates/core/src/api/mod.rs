@@ -327,7 +327,12 @@ fn sessions(snapshot: &Snapshot, query: &str) -> Result<SessionsResponse, ApiRes
             && to.is_none_or(|t| s.last.is_some_and(|l| l <= t))
             && (words.is_empty() || found())
     };
-    let mut rows: Vec<&Row> = snapshot.sessions.iter().filter(|r| matches(r)).collect();
+    let mut rows: Vec<&Row> = snapshot
+        .sessions
+        .iter()
+        .map(|r| &**r)
+        .filter(|r| matches(r))
+        .collect();
 
     let sort = param("sort").unwrap_or_else(|| "-last".to_owned());
     let desc = sort.starts_with('-');
@@ -592,7 +597,7 @@ mod tests {
         Snapshot {
             at: 1,
             live: vec![],
-            sessions: Arc::new(rows),
+            sessions: Arc::new(rows.into_iter().map(Arc::new).collect()),
         }
     }
 
