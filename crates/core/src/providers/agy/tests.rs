@@ -58,6 +58,7 @@ fn resume_argv_uses_the_configured_cli() {
         home: "/h".into(),
         claude_config_dir: None,
         xdg_config_home: None,
+        xdg_data_home: None,
     });
     assert_eq!(
         resume_argv(&cfg, ID),
@@ -82,6 +83,7 @@ impl Home {
             home: dir.join("home"),
             claude_config_dir: None,
             xdg_config_home: None,
+            xdg_data_home: None,
         });
         fs::create_dir_all(cfg.agy_dir.join("presence")).unwrap();
         fs::create_dir_all(cfg.agy_dir.join("conversations")).unwrap();

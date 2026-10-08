@@ -99,6 +99,7 @@ impl Store {
             home: self.home.clone(),
             claude_config_dir: None,
             xdg_config_home: None,
+            xdg_data_home: None,
         })
     }
 
@@ -418,6 +419,7 @@ fn a_store_that_is_missing_or_empty_costs_nothing_and_shows_nothing() {
         home: dir.clone(),
         claude_config_dir: None,
         xdg_config_home: None,
+        xdg_data_home: None,
     });
     let mut p = Agy::new(&cfg);
     assert!(!p.live_needs_procs());

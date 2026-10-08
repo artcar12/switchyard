@@ -44,12 +44,9 @@ pub type IndexJob = Box<dyn FnOnce() -> IndexResult + Send>;
 /// What an `IndexJob` produced, for `SessionProvider::apply_index` of the provider that made it.
 pub type IndexResult = Box<dyn Any + Send>;
 
-/// An `IndexJob` whose work is already done: `delta` comes back as it is (see `apply_ready`).
-pub(crate) fn ready(delta: IndexDelta) -> IndexJob {
-    Box::new(move || Box::new(delta) as IndexResult)
-}
-
-/// `apply_index` for a provider whose jobs come from `ready`.
+/// `apply_index` for a provider whose jobs hand back an `IndexDelta` as it is (the engine tests'
+/// fake provider).
+#[cfg(test)]
 pub(crate) fn apply_ready(result: IndexResult) -> Result<IndexDelta, ProviderError> {
     result
         .downcast::<IndexDelta>()
@@ -318,24 +315,6 @@ pub fn all(cfg: &Config) -> Vec<Box<dyn SessionProvider>> {
         Box::new(opencode::Opencode::new(cfg)),
         Box::new(agy::Agy::new(cfg)),
     ]
-}
-
-/// Incremental-scan bookkeeping the stubs share: the first scan, and every `Scan::Full`, is full.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ScanState {
-    primed: bool,
-}
-
-impl ScanState {
-    /// The stubs' answer: nothing in the store, reported as a full scan when one is due.
-    pub(crate) fn empty_delta(&mut self, scan: Scan) -> IndexDelta {
-        let full = scan == Scan::Full || !self.primed;
-        self.primed = true;
-        IndexDelta {
-            full,
-            ..IndexDelta::default()
-        }
-    }
 }
 
 /// argv[0] for `provider`: its configured path, else `default`.

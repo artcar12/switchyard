@@ -26,7 +26,7 @@
 //!   is `last_modified_time`, else `last_user_input_time`.
 //! - `status_since` is when this provider first saw the current status.
 //! - A live conversation whose steps DB can't be read (and never was) is `unknown`.
-//! - Sessions and processes whose cwd is under `summaries::run_root()` (after `realpath`) are
+//! - Sessions and processes whose cwd is under `Config::summary_dir` (after `realpath`) are
 //!   summary runs and never sessions.
 
 use std::collections::{BTreeMap, HashMap};
@@ -89,7 +89,7 @@ struct Ctx {
     cfg: Config,
     /// `cfg.agy_dir`.
     root: PathBuf,
-    /// Where summary runs work (`summaries::run_root`).
+    /// Where summary runs work (`Config::summary_dir`).
     summary_root: PathBuf,
     fs: Arc<dyn CopyFs>,
     /// Where the private copies go.
@@ -368,7 +368,7 @@ impl Agy {
     pub fn new(cfg: &Config) -> Self {
         Self::with_parts(
             cfg,
-            crate::summaries::run_root(),
+            cfg.summary_dir.clone(),
             Arc::new(RealFs),
             std::env::temp_dir(),
         )
