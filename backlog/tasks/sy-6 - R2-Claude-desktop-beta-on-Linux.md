@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-07 18:58'
-updated_date: '2026-10-08 03:05'
+updated_date: '2026-10-08 03:36'
 labels:
   - phase-0
   - research
@@ -35,6 +35,8 @@ Mac-side prep only until the Latitude is available: spike code and scripts ready
 Collector reviewed and fixed (8519da5): detached deep-link opener (no 20 s hang), records at any depth, timestamped results, hostname scrub, tracked linux-snapshot/. Docker smoke test passes. Waiting on the Latitude run (LATITUDE.md).
 
 Latitude run 2026-10-07 (desktop 2.26454.2 .deb): records/live files match the Mac format (depth 2, same keys); differences in COMPARE.md F. procStart is a digit string on Linux (collect.py's MISMATCH was its own parse failure); exact meaning being confirmed in Latitude step 3. Deep links: running -> record focused in 2 s, window not raised (GNOME chip); cold -> started and opened the session in 10 s.
+
+Step 3: procStart = /proc/<pid>/stat field 22 (ticks since boot), confirmed 3/3; link-started main carries the claude:// URL; an open idle desktop session may have no live process until used.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
