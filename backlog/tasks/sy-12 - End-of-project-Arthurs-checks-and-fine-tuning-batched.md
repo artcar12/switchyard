@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 15:34'
+updated_date: '2026-10-08 16:04'
 labels: []
 dependencies: []
 priority: low
@@ -88,4 +88,6 @@ M12 passed. 2026-10-08, Arthur's M12 on the Mac (release build): Settings > Open
 M13 passed. 2026-10-08, Arthur's M13 on the Mac (release build): with the agy template 'agy --mode plan --sandbox -p "Read the file prompt.txt …"' (7c411c0), Re-run produced a summary showing provider agy, model and date; no new tile or project appeared for the run. Two earlier attempts failed with exit 2 (agy took --mode as the prompt; then 'flag needs an argument' for a trailing -p), fixed in cab633d and 7c411c0.
 
 M14 (Start at login, log out and in) deferred by Arthur on 2026-10-08. Phase 8 step 1 (stop ccsessiond and ccdash-uplink on the Mac) was gated on it; it needs M14 or Arthur's explicit waiver first.
+
+S2 run done 2026-10-08: SY-3 AC1/3/4 met. Signed-prompt wording not captured (AC2), so that waits on Arthur. Automation grants left on his Mac: Switchyard S2 -> Claude, Terminal -> Claude.
 <!-- SECTION:NOTES:END -->

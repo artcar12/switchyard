@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-10-07 18:58'
-updated_date: '2026-10-07 21:37'
+updated_date: '2026-10-08 16:04'
 labels:
   - phase-0
   - spike
@@ -23,10 +23,10 @@ Spike (spec §6 S2, §3 Open on macOS). Switchyard will spawn session-tiles' Swi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A self-signed Tauri build spawns claude-open with CLAUDE_OPEN_DISCLAIMED=1 and routes a GURL to the right Claude instance (both instances running)
+- [x] #1 A self-signed Tauri build spawns claude-open with CLAUDE_OPEN_DISCLAIMED=1 and routes a GURL to the right Claude instance (both instances running)
 - [ ] #2 The consent prompt wording is recorded verbatim in REPORT.md, including which app it names
-- [ ] #3 REPORT.md records whether a rebuild with the same self-signed identity re-prompts, and whether tauri dev prompts separately
-- [ ] #4 If the prompt names the wrong process or re-prompts, REPORT.md states the fallback (spawn without CLAUDE_OPEN_DISCLAIMED, prompt names claude-open) and whether it worked
+- [x] #3 REPORT.md records whether a rebuild with the same self-signed identity re-prompts, and whether tauri dev prompts separately
+- [x] #4 If the prompt names the wrong process or re-prompts, REPORT.md states the fallback (spawn without CLAUDE_OPEN_DISCLAIMED, prompt names claude-open) and whether it worked
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -42,4 +42,6 @@ Spike (spec §6 S2, §3 Open on macOS). Switchyard will spawn session-tiles' Swi
 
 <!-- SECTION:NOTES:BEGIN -->
 Two independent reviews, fixes integrated (e06e987). Non-prompting results: own responsible process with CLAUDE_OPEN_DISCLAIMED=1, probe -1744 (open will prompt), A/B rebuild same DR, sidecar CDHash unchanged. codesign refuses the untrusted off-search-list identity; rcodesign used. Sidecar plist patched to its own identity. Prompt wording, rebuild re-prompt and tauri dev wait on Arthur's run-arthur.sh (signed builds live in worktree agent-ab5c302efcacf1d3b).
+
+2026-10-08 Arthur's run (Terminal.app, both instances): routing right for Work and Personal, A and B. The first signed open prompted once; after Allow, both instances probe allowed for the app identity, while Terminal still probes -1744. B rebuild (same DR) did not prompt again. tauri dev prompted separately, naming Terminal (wording verbatim in REPORT.md). Fallback not needed. AC2 open: the signed build's dialog wording wasn't captured (the script stopped at the wording step), so it waits on Arthur's recollection.
 <!-- SECTION:NOTES:END -->
