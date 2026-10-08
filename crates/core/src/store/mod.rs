@@ -1,7 +1,7 @@
 //! Local storage (spec §3 Store): rusqlite `bundled`, one DB per machine (`DB_FILE` in the app
 //! data dir). Phase 3 keeps the settings and the user meta (pins, done marks, tags, notes); phase 6
-//! adds the session index, FTS5 (tokenizer `unicode61 tokenchars '-_'`), per-project flips and
-//! topics to the same DB through a new `MIGRATIONS` entry.
+//! adds the session search index, FTS5 with the tokenizer `unicode61 tokenchars '-_'` (`search`,
+//! migration 2). Per-project flips and topics come through further `MIGRATIONS` entries.
 //!
 //! - **Schema version**: the `schema_version` table holds one row, the number of `MIGRATIONS`
 //!   applied. `open` applies the missing ones in one transaction; a DB from a newer Switchyard
@@ -28,6 +28,10 @@ use serde_json::{Map, Value};
 
 use crate::model::{MetaKind, Settings, UserMeta};
 
+mod search;
+
+pub use search::{SEARCH_VERSION, SNIPPET_CLOSE, SNIPPET_OPEN, SearchSync, SyncReport};
+
 /// The DB's file name in the app data dir.
 pub const DB_FILE: &str = "switchyard.db";
 
@@ -52,6 +56,55 @@ const MIGRATIONS: &[&str] = &[
          PRIMARY KEY (kind, ref)
      ) WITHOUT ROWID;
      CREATE INDEX user_meta_pinned ON user_meta (pinned) WHERE pinned;",
+    // 2: the session search index (phase 6), as `search::SEARCH_DDL` was at search version 1,
+    // and its state. From here on the search tables are derived data that `search` drops and
+    // builds again when they are missing or older (see `search`), not migrated.
+    "CREATE TABLE search_session (
+         n            INTEGER PRIMARY KEY,
+         provider     TEXT NOT NULL,
+         id           TEXT NOT NULL,
+         hash         INTEGER NOT NULL,
+         account      TEXT NOT NULL,
+         class        TEXT NOT NULL,
+         last         INTEGER,
+         title        TEXT,
+         first_prompt TEXT,
+         last_prompt  TEXT,
+         project      TEXT,
+         branch       TEXT,
+         summary      TEXT,
+         UNIQUE (provider, id)
+     );
+     CREATE INDEX search_session_project ON search_session (project);
+     CREATE VIRTUAL TABLE search_fts USING fts5 (
+         title, first_prompt, last_prompt, project, branch, summary,
+         content = 'search_session', content_rowid = 'n',
+         tokenize = \"unicode61 tokenchars '-_'\"
+     );
+     CREATE TRIGGER search_session_ai AFTER INSERT ON search_session BEGIN
+         INSERT INTO search_fts (rowid, title, first_prompt, last_prompt, project, branch, summary)
+         VALUES (new.n, new.title, new.first_prompt, new.last_prompt, new.project, new.branch,
+                 new.summary);
+     END;
+     CREATE TRIGGER search_session_ad AFTER DELETE ON search_session BEGIN
+         INSERT INTO search_fts (search_fts, rowid, title, first_prompt, last_prompt, project,
+                                 branch, summary)
+         VALUES ('delete', old.n, old.title, old.first_prompt, old.last_prompt, old.project,
+                 old.branch, old.summary);
+     END;
+     CREATE TRIGGER search_session_au AFTER UPDATE ON search_session BEGIN
+         INSERT INTO search_fts (search_fts, rowid, title, first_prompt, last_prompt, project,
+                                 branch, summary)
+         VALUES ('delete', old.n, old.title, old.first_prompt, old.last_prompt, old.project,
+                 old.branch, old.summary);
+         INSERT INTO search_fts (rowid, title, first_prompt, last_prompt, project, branch, summary)
+         VALUES (new.n, new.title, new.first_prompt, new.last_prompt, new.project, new.branch,
+                 new.summary);
+     END;
+     CREATE TABLE search_state (
+         key   TEXT PRIMARY KEY,
+         value INTEGER NOT NULL
+     ) WITHOUT ROWID;",
 ];
 
 /// The schema version this build writes.
@@ -80,6 +133,21 @@ impl fmt::Display for StoreError {
                 f,
                 "schema version {found} is newer than this build's {known}; not touching it"
             ),
+        }
+    }
+}
+
+impl StoreError {
+    /// What failed, without SQLite's message (which may quote the statement's text): for logs
+    /// next to requests that carry session text.
+    pub fn kind(&self) -> String {
+        match self {
+            StoreError::Sqlite(rusqlite::Error::SqliteFailure(e, _)) => {
+                format!("sqlite {:?} ({})", e.code, e.extended_code)
+            }
+            StoreError::Sqlite(_) => "sqlite error".to_owned(),
+            StoreError::Io(e) => format!("i/o error ({:?})", e.kind()),
+            StoreError::Newer { .. } => self.to_string(),
         }
     }
 }

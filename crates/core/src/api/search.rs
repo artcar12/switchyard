@@ -1,0 +1,406 @@
+//! GET /api/search and GET /api/facets, answered from the store's search index
+//! (`store::search`), which the app keeps in step with the engine's snapshot. Without a store
+//! (the CLI, or a DB that couldn't be opened) both answer empty lists.
+
+use super::{ApiResponse, Ctx, Facets, SearchResponse, error, ok, query_param};
+
+/// Sessions a search returns by default, and at most.
+const LIMIT: usize = 50;
+const LIMIT_MAX: usize = 200;
+
+/// GET /api/search?q=<words>[&limit=<n>]: sessions whose title, prompts, project, branch or
+/// summary hold every word (the last as a prefix), best first, with a snippet; and projects whose
+/// name does. FTS5 syntax in `q` is searched as text. An empty `q` finds nothing.
+pub(super) fn search(ctx: &Ctx, query: &str) -> ApiResponse {
+    let q = query_param(query, "q").unwrap_or_default();
+    let limit = match query_param(query, "limit").filter(|v| !v.is_empty()) {
+        None => LIMIT,
+        Some(v) => match v.parse::<usize>() {
+            Ok(n) => n.min(LIMIT_MAX),
+            Err(_) => return error(400, format!("limit must be a count, not {v:?}")),
+        },
+    };
+    let Some(store) = ctx.store else {
+        return ok(&SearchResponse {
+            projects: Vec::new(),
+            sessions: Vec::new(),
+        });
+    };
+    match store.search(&q, limit) {
+        Ok(r) => ok(&r),
+        // The error never repeats the query: it is session-like text.
+        Err(e) => {
+            store.log_once(&format!("[store] search failed: {}", e.kind()));
+            error(500, "the search failed")
+        }
+    }
+}
+
+/// GET /api/facets: the filter values, from the same index (and the tags from the user meta).
+pub(super) fn facets(ctx: &Ctx) -> ApiResponse {
+    let Some(store) = ctx.store else {
+        return ok(&Facets {
+            accounts: Vec::new(),
+            providers: Vec::new(),
+            projects: Vec::new(),
+            tags: Vec::new(),
+        });
+    };
+    match store.facets() {
+        Ok(f) => ok(&f),
+        Err(e) => {
+            store.log_once(&format!("[store] facets failed: {}", e.kind()));
+            error(500, "could not read the facets")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use serde_json::{Value, json};
+
+    use super::super::api;
+    use super::*;
+    use crate::engine::{Row, Snapshot};
+    use crate::model::tests::sample_session;
+    use crate::model::{Class, MetaKind, Provider, Session};
+    use crate::store::{SearchSync, Store};
+
+    fn row(id: &str, f: impl FnOnce(&mut Session)) -> Arc<Row> {
+        let mut s = Session {
+            id: id.into(),
+            ..sample_session()
+        };
+        f(&mut s);
+        Arc::new(Row {
+            session: s,
+            status: None,
+            owner: None,
+            record: None,
+            resume: None,
+        })
+    }
+
+    /// Invented sessions over two projects, three accounts and two providers.
+    fn golden_snapshot() -> Snapshot {
+        let rows = vec![
+            row("s-lantern", |s| {
+                s.project = Some("lighthouse".into());
+                s.class = Class::Work;
+                s.account = "work".into();
+                s.branch = Some("feat/beam-timer".into());
+                s.title = Some("Tune the lantern rotation".into());
+                s.first_prompt = Some("The lantern turns too fast at night.\nSlow it down.".into());
+                s.last_prompt = Some("Now add a test for the rotation speed".into());
+                s.last = Some(1_700_000_300_000);
+            }),
+            row("s-fog", |s| {
+                s.project = Some("lighthouse".into());
+                s.class = Class::Work;
+                s.account = "work".into();
+                s.branch = Some("main".into());
+                s.title = Some("Fog horn schedule".into());
+                s.first_prompt = Some("Sound the horn every [30] seconds in fog".into());
+                s.summary = Some("Horn timer moved to a config value.".into());
+                s.last = Some(1_700_000_200_000);
+            }),
+            row("s-garden", |s| {
+                s.provider = Provider::Opencode;
+                s.project = Some("garden-planner".into());
+                s.class = Class::Personal;
+                s.account = "opencode".into();
+                s.branch = None;
+                s.title = Some("Plan the tomato beds".into());
+                s.first_prompt = Some("Which beds get the most sun for tomatoes?".into());
+                s.last = Some(1_700_000_100_000);
+            }),
+            row("s-loose", |s| {
+                s.project = None;
+                s.account = "cli".into();
+                s.branch = None;
+                s.title = None;
+                s.first_prompt = Some("what does a lantern fish eat".into());
+                s.last = None;
+            }),
+        ];
+        Snapshot {
+            at: 1,
+            live: vec![],
+            sessions: Arc::new(rows),
+        }
+    }
+
+    fn golden_store(snap: &Snapshot) -> Store {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .sync_search(&snap.sessions, true, &mut SearchSync::default())
+            .unwrap();
+        for (kind, r, tags) in [
+            (MetaKind::Session, "s-fog", vec!["sound", "timers"]),
+            (MetaKind::Project, "lighthouse", vec!["timers", "coast"]),
+        ] {
+            store
+                .update_meta(kind, r, 1, |m| {
+                    m.tags = tags.into_iter().map(String::from).collect();
+                })
+                .unwrap();
+        }
+        store
+    }
+
+    fn get(snap: &Snapshot, store: Option<&Store>, path: &str) -> (u16, Value) {
+        let r = api(&Ctx::new(snap).with_store(store), "GET", path, None);
+        (r.status, r.body)
+    }
+
+    #[test]
+    fn search_golden() {
+        let snap = golden_snapshot();
+        let store = golden_store(&snap);
+        let search = |q: &str| get(&snap, Some(&store), &format!("/api/search?q={q}"));
+        assert_eq!(
+            search("lantern"),
+            (
+                200,
+                json!({
+                    "projects": [],
+                    "sessions": [
+                        {
+                            "id": "s-lantern", "provider": "claude_code", "class": "work",
+                            "project": "lighthouse", "project_key": "lighthouse",
+                            "title": "Tune the lantern rotation", "last": 1_700_000_300_000_i64,
+                            "snippet": "Tune the \u{2}lantern\u{3} rotation"
+                        },
+                        {
+                            "id": "s-loose", "provider": "claude_code", "class": "personal",
+                            "project": null, "project_key": null, "title": null, "last": null,
+                            "snippet": "what does a \u{2}lantern\u{3} fish eat"
+                        }
+                    ]
+                })
+            )
+        );
+        // Prefix of the last word, two words, a project name, a branch; brackets in the text
+        // stay text.
+        assert_eq!(
+            search("horn+sec"),
+            (
+                200,
+                json!({
+                    "projects": [],
+                    "sessions": [{
+                        "id": "s-fog", "provider": "claude_code", "class": "work",
+                        "project": "lighthouse", "project_key": "lighthouse",
+                        "title": "Fog horn schedule", "last": 1_700_000_200_000_i64,
+                        "snippet": "Sound the \u{2}horn\u{3} every [30] \u{2}seconds\u{3} in fog"
+                    }]
+                })
+            )
+        );
+        let (status, body) = search("light");
+        assert_eq!(status, 200);
+        assert_eq!(
+            body["projects"],
+            json!([{
+                "key": "lighthouse", "class": "work", "project": "lighthouse", "sessions": 2,
+                "last": 1_700_000_300_000_i64
+            }])
+        );
+        let ids = |b: &Value| -> Vec<String> {
+            b["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        // Both by their project (bm25 favours the shorter session).
+        assert_eq!(ids(&body), ["s-fog", "s-lantern"]);
+        assert_eq!(
+            search("garden-planner").1["projects"][0]["key"],
+            "garden-planner"
+        );
+        assert_eq!(ids(&search("beam-timer").1), ["s-lantern"]);
+        assert_eq!(ids(&search("config+value").1), ["s-fog"], "summary");
+        assert_eq!(ids(&search("TOMATO").1), ["s-garden"], "any case");
+        // Title outranks a prompt; limit.
+        assert_eq!(
+            ids(&get(&snap, Some(&store), "/api/search?q=lantern&limit=1").1),
+            ["s-lantern"]
+        );
+        // Nothing to search: empty, never an error.
+        for q in ["", "+++", "%22", "zzz", "a%22b%22c", "NEAR(x", "*", "-"] {
+            assert_eq!(
+                search(q),
+                (200, json!({ "projects": [], "sessions": [] })),
+                "{q}"
+            );
+        }
+        assert_eq!(
+            get(&snap, Some(&store), "/api/search?q=x&limit=lots").0,
+            400
+        );
+        // No store: empty.
+        assert_eq!(
+            get(&snap, None, "/api/search?q=lantern"),
+            (200, json!({ "projects": [], "sessions": [] }))
+        );
+    }
+
+    #[test]
+    fn facets_golden() {
+        let snap = golden_snapshot();
+        let store = golden_store(&snap);
+        assert_eq!(
+            get(&snap, Some(&store), "/api/facets"),
+            (
+                200,
+                json!({
+                    "accounts": ["cli", "opencode", "work"],
+                    "providers": ["claude_code", "opencode"],
+                    "projects": [["personal", "garden-planner"], ["work", "lighthouse"]],
+                    "tags": ["coast", "sound", "timers"]
+                })
+            )
+        );
+        // A removed session leaves the facets.
+        let rest = Snapshot {
+            sessions: Arc::new(
+                snap.sessions
+                    .iter()
+                    .filter(|r| r.session.id != "s-garden")
+                    .cloned()
+                    .collect(),
+            ),
+            ..snap.clone()
+        };
+        store
+            .sync_search(&rest.sessions, true, &mut SearchSync::default())
+            .unwrap();
+        let (_, body) = get(&rest, Some(&store), "/api/facets");
+        assert_eq!(body["providers"], json!(["claude_code"]));
+        assert_eq!(body["projects"], json!([["work", "lighthouse"]]));
+        assert_eq!(
+            get(&snap, None, "/api/facets"),
+            (
+                200,
+                json!({ "accounts": [], "providers": [], "projects": [], "tags": [] })
+            )
+        );
+    }
+
+    /// A tiny deterministic generator for the invented corpus.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) as usize
+        }
+
+        fn words(&mut self, vocab: &[String], n: usize) -> String {
+            (0..n)
+                .map(|_| vocab[self.next() % vocab.len()].as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+    }
+
+    /// 1,000 invented sessions, prompts at the reader's clip (280 chars).
+    fn corpus(n: usize) -> Vec<Arc<Row>> {
+        // 8,000 words, about the distinct-word count of real prompts at this size.
+        let syllables = [
+            "ka", "lo", "mir", "tan", "sel", "vor", "pe", "dun", "rai", "fo", "gle", "zu", "bri",
+            "sa", "nek", "ul", "ho", "tri", "wen", "ca",
+        ];
+        let mut vocab = Vec::new();
+        for a in syllables {
+            for b in syllables {
+                for c in syllables {
+                    vocab.push(format!("{a}{b}{c}"));
+                }
+            }
+        }
+        let mut g = Lcg(7);
+        (0..n)
+            .map(|i| {
+                let title = g.words(&vocab, 6);
+                let first: String = g.words(&vocab, 60).chars().take(280).collect();
+                let last: String = g.words(&vocab, 60).chars().take(280).collect();
+                let summary = g.words(&vocab, 25);
+                let project = format!("repo-{}", i % 40);
+                row(&format!("s{i:04}"), |s| {
+                    s.title = Some(title);
+                    s.first_prompt = Some(first);
+                    s.last_prompt = Some(last);
+                    s.summary = Some(summary);
+                    s.project = Some(project);
+                    s.account = ["cli", "work", "personal"][i % 3].into();
+                    s.last = Some(1_700_000_000_000 + i as i64);
+                })
+            })
+            .collect()
+    }
+
+    /// Spec: a search answers within 50 ms on 1,000 sessions. The bound holds in release
+    /// (`cargo test --release -p switchyard-core search_is_fast`); a debug build (SQLite and the
+    /// api unoptimised) gets 250 ms.
+    #[test]
+    fn search_is_fast_on_1000_sessions() {
+        let rows = corpus(1000);
+        let store = Store::open_in_memory().unwrap();
+        let t = Instant::now();
+        let r = store
+            .sync_search(&rows, true, &mut SearchSync::default())
+            .unwrap();
+        let built = t.elapsed();
+        assert_eq!(r.added, 1000);
+        let snap = Snapshot {
+            at: 1,
+            live: vec![],
+            sessions: Arc::new(rows),
+        };
+        let bound = if cfg!(debug_assertions) {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_millis(50)
+        };
+        let mut worst = Duration::ZERO;
+        let mut hits = Vec::new();
+        for q in [
+            "kalomir",
+            "ka",
+            "k",
+            "mirtan selvor",
+            "repo-7",
+            "zuzuzu+fofo+gle",
+            "nothing-here",
+            "%22",
+            "s",
+            "t",
+        ] {
+            let t = Instant::now();
+            let (status, body) = get(&snap, Some(&store), &format!("/api/search?q={q}"));
+            let took = t.elapsed();
+            assert_eq!(status, 200, "{q}");
+            hits.push(body["sessions"].as_array().unwrap().len());
+            worst = worst.max(took);
+        }
+        let t = Instant::now();
+        let (status, _) = get(&snap, Some(&store), "/api/facets");
+        assert_eq!(status, 200);
+        let facets = t.elapsed();
+        eprintln!(
+            "search on 1000 sessions: build {built:?}, worst query {worst:?}, facets {facets:?}, hits {hits:?}"
+        );
+        assert!(hits[0] > 0 && hits[1] == LIMIT, "{hits:?}");
+        assert!(worst < bound, "worst query {worst:?} (bound {bound:?})");
+        assert!(facets < bound, "facets {facets:?} (bound {bound:?})");
+    }
+}

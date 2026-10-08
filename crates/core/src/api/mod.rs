@@ -15,8 +15,9 @@
 //! - `POST /api/sessions/{id}/open` opens the session where it lives, and `POST /api/config/open`
 //!   the config file, both through the host (`crate::open` decides and runs). Refusals carry an
 //!   error status and a `code` (the table in `crate::open`).
-//! - The project, search and facet routes answer with empty, well-typed bodies until phase 6;
-//!   summary is a stub.
+//! - `/api/search` and `/api/facets` answer from the store's search index (`search`), which the
+//!   app keeps in step with the snapshot.
+//! - The project routes answer with empty, well-typed bodies until phase 6; summary is a stub.
 //!
 //! ## Actions that need the app
 //!
@@ -32,6 +33,7 @@
 //! (`project_key: null`). The api makes keys (`project_key`); the UI only passes back the
 //! `project_key` it was given, URL-encoded in paths.
 
+mod search;
 mod types;
 
 use serde::Serialize;
@@ -193,20 +195,8 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
             Ok(r) => ok(&r),
             Err(e) => e,
         }),
-        "/api/search" => only(&method, &["GET"], || {
-            ok(&SearchResponse {
-                projects: Vec::new(),
-                sessions: Vec::new(),
-            })
-        }),
-        "/api/facets" => only(&method, &["GET"], || {
-            ok(&Facets {
-                accounts: Vec::new(),
-                providers: Vec::new(),
-                projects: Vec::new(),
-                tags: Vec::new(),
-            })
-        }),
+        "/api/search" => only(&method, &["GET"], || search::search(ctx, query)),
+        "/api/facets" => only(&method, &["GET"], || search::facets(ctx)),
         "/api/meta" => only(&method, &["POST"], || {
             let req: MetaRequest = match parse(body) {
                 Ok(r) => r,

@@ -161,13 +161,16 @@ pub struct SessionHit {
     pub provider: Provider,
     pub class: Class,
     pub project: Option<String>,
+    /// See `api::project_key`; null when the session has no project.
+    pub project_key: Option<String>,
     pub title: Option<String>,
     pub last: Option<i64>,
-    /// FTS5 snippet around the match.
+    /// FTS5 snippet around the best match, on one line, each matched token between U+0002 and
+    /// U+0003 (`store::SNIPPET_OPEN`, `SNIPPET_CLOSE`).
     pub snippet: String,
 }
 
-/// GET /api/search
+/// GET /api/search: sessions best match first, and projects whose name matches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct SearchResponse {
     pub projects: Vec<ProjectHit>,

@@ -31,6 +31,7 @@ mod autostart;
 pub mod engine;
 pub mod log;
 mod overlay;
+mod search;
 mod tray;
 
 use std::path::{Path, PathBuf};
