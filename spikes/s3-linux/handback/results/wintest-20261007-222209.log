@@ -1,0 +1,56 @@
+[+   0.00] opts Opts { page: "panel", skin: None, anim: true, skins_url: "skins.html", on_top: false, pos: None, window_test: true, tray: true, quit_after: None, dash_route: None }
+[+   0.00] env XDG_SESSION_TYPE=wayland
+[+   0.00] env XDG_CURRENT_DESKTOP=ubuntu:GNOME
+[+   0.00] env WAYLAND_DISPLAY=wayland-0
+[+   0.00] env DISPLAY=:0
+[+   0.00] env GDK_BACKEND=<unset>
+[+   0.00] env WEBKIT_DISABLE_DMABUF_RENDERER=<unset>
+[+   0.00] env WEBKIT_DISABLE_COMPOSITING_MODE=<unset>
+[+   0.00] tauri 2.12.1 on linux x86_64
+[+   0.08] [panel] url App("skins.html")
+[+   0.26] [panel] created: outer_position=Ok((0, 0)) inner_position=Ok((26, 23)) outer_size=Ok((0, 0)) scale=Ok(1.0)
+[+   0.26] [panel] created: always_on_top=Ok(false) visible=Ok(true) focused=Ok(false) minimized=Ok(false) monitor=Ok(Some((Some("0x06cb"), 1920, 1080)))
+[+   0.26] [tray] built (title/tooltip/click support varies on Linux; see REPORT)
+[+   0.26] [tray] waiting=2: set_title -> Ok(()), set_tooltip -> Ok(())
+[+   0.27] [panel] event Moved(0, 0)
+[+   0.27] [panel] event Resized(472x689)
+[+   0.32] [panel] event Focused(true)
+[+   0.32] [panel] event Moved(0, 0)
+[+   0.32] [panel] event Resized(472x689)
+[+   0.75] [panel] page loaded
+[+   3.26] [test] ---- window test start ----
+[+   3.26] [panel] test 0 initial: outer_position=Ok((0, 0)) inner_position=Ok((0, 0)) outer_size=Ok((472, 689)) scale=Ok(1.0)
+[+   3.26] [panel] test 0 initial: always_on_top=Ok(false) visible=Ok(true) focused=Ok(true) minimized=Ok(false) monitor=Ok(Some((Some("0x06cb"), 1920, 1080)))
+[+   3.26] [test] WATCH THE PANEL: 3 moves start in 5 s, 3 s apart. Does it visibly move each time?
+[+   5.76] [panel] probe {"skin":"deck","anim":"on","cssAnimationsRunning":11,"rafPerSec":0,"visibility":"visible"} => OK
+[+   8.26] [test] move 1: set_position(40,40) -> Ok(())
+[+  11.26] [test] move 1: reported outer_position Some((0, 0)) -> Some((0, 0)) (reported no change; the window's own report, not proof)
+[+  11.26] [test] move 2: set_position(700,300) -> Ok(())
+[+  14.26] [test] move 2: reported outer_position Some((0, 0)) -> Some((0, 0)) (reported no change; the window's own report, not proof)
+[+  14.26] [test] move 3: set_position(200,120) -> Ok(())
+[+  17.26] [test] move 3: reported outer_position Some((0, 0)) -> Some((0, 0)) (reported no change; the window's own report, not proof)
+[+  17.28] [panel] event Moved(0, 0)
+[+  17.28] [panel] event Resized(432x609)
+[+  17.86] [test] set_size(380,520) -> Ok(()) (watch: did it shrink?)
+[+  17.86] [panel] test after set_size: outer_position=Ok((0, 0)) inner_position=Ok((0, 0)) outer_size=Ok((432, 609)) scale=Ok(1.0)
+[+  17.86] [panel] test after set_size: always_on_top=Ok(false) visible=Ok(true) focused=Ok(true) minimized=Ok(false) monitor=Ok(Some((Some("0x06cb"), 1920, 1080)))
+[+  18.47] [test] set_always_on_top(true) -> Ok(()); is_always_on_top = Ok(false) (stored flag, not proof)
+[+  18.47] [test] ON TOP, NOW (20 s): drag another window (e.g. the terminal) over the panel. Does the panel stay above it?
+[+  38.47] [test] set_always_on_top(false) -> Ok(()); on-top check over
+[+  38.49] [panel] event Focused(false)
+[+  39.07] [test] hide() -> Ok(()); is_visible = Ok(false)
+[+  39.08] [panel] event Moved(0, 0)
+[+  39.08] [panel] event Resized(432x609)
+[+  39.14] [panel] event Focused(true)
+[+  39.14] [panel] event Moved(0, 0)
+[+  39.14] [panel] event Resized(432x609)
+[+  39.67] [test] show() -> Ok(()); is_visible = Ok(true)
+[+  40.27] [test] set_focus() -> Ok(()); is_focused = Ok(true)
+[+  40.87] [panel] test after center() -> Ok(()) (watch: did it jump to the centre?): outer_position=Ok((0, 0)) inner_position=Ok((0, 0)) outer_size=Ok((432, 609)) scale=Ok(1.0)
+[+  40.87] [panel] test after center() -> Ok(()) (watch: did it jump to the centre?): always_on_top=Ok(false) visible=Ok(true) focused=Ok(true) minimized=Ok(false) monitor=Ok(Some((Some("0x06cb"), 1920, 1080)))
+[+  40.87] [test] ---- window test end ----
+[+  43.30] [panel] event Focused(false)
+[+  43.30] [panel] event Moved(0, 0)
+[+  43.30] [panel] event Resized(432x609)
+[+  47.02] [panel] event Moved(0, 0)
+[+  47.02] [panel] event Resized(432x609)

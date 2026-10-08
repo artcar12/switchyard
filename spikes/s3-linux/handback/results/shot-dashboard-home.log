@@ -1,0 +1,16 @@
+[+   0.00] opts Opts { page: "dashboard", skin: None, anim: true, skins_url: "skins.html", on_top: false, pos: None, window_test: false, tray: false, quit_after: Some(18), dash_route: None }
+[+   0.00] env XDG_SESSION_TYPE=wayland
+[+   0.00] env XDG_CURRENT_DESKTOP=ubuntu:GNOME
+[+   0.00] env WAYLAND_DISPLAY=wayland-0
+[+   0.00] env DISPLAY=:0
+[+   0.00] env GDK_BACKEND=<unset>
+[+   0.00] env WEBKIT_DISABLE_DMABUF_RENDERER=<unset>
+[+   0.00] env WEBKIT_DISABLE_COMPOSITING_MODE=<unset>
+[+   0.00] tauri 2.12.1 on linux x86_64
+[+   0.31] [dashboard] created: outer_position=Ok((0, 0)) inner_position=Ok((26, 23)) outer_size=Ok((0, 0)) scale=Ok(1.0)
+[+   0.31] [dashboard] created: always_on_top=Ok(false) visible=Ok(true) focused=Ok(false) minimized=Ok(false) monitor=Ok(Some((Some("0x06cb"), 1920, 1080)))
+[+   0.31] [dashboard] event Moved(0, 0)
+[+   0.31] [dashboard] event Resized(1252x889)
+[+   0.35] [dashboard] event Focused(true)
+[+   0.35] [dashboard] event Moved(0, 0)
+[+   0.35] [dashboard] event Resized(1252x889)

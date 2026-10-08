@@ -10,7 +10,7 @@ Machine for the Mac items: Intel Mac (i9-9980HK, x86_64), macOS 26.7.1, Rust 1.9
 |---|---|---|
 | S1 Mac overlay | tauri-nspanel 2.1.0 works; properties match FloatingPanel. **CPU target missed on first-pass numbers**: both skins 7.99%, Starship 6.52%, DJ Deck 0.08% (target ≤ 3%). Cause unproven; candidate fix in place, unmeasured. A Tauri launch-activation trap was found and fixed. | Arthur: `run.sh check` (3 min) and `measure-all.sh` (40 min unattended, screen unlocked) |
 | S2 TCC consent | Signed build spawns the sidecar as its own responsible process; probe says an open will prompt (-1744). The A/B rebuild keeps the same DR. **codesign can't use a self-signed identity without a security-setting change; rcodesign works.** The sidecar needs its own plist identity, or it carries Session Tiles'. | Arthur: `run-arthur.sh` (10 min, both Claude instances open): prompt wording, rebuild re-prompt, `tauri dev` |
-| S3 Linux WebKitGTK | Builds on 24.04 (Docker); both skins and the dashboard render under Xvfb; the real S1 page is in place, with a probe that rejects mislabelled CPU rows. | Latitude run (`spikes/s3-linux/LATITUDE.md`) |
+| S3 Linux WebKitGTK | Latitude: both skins and the dashboard render on the default renderer; the tray icon, its count label and its menu work. **Animated skins cost 17–22% of one core** (still mode 0.23%, dashboard 0.57%). Native Wayland ignores move, on-top and centre (resize works); XWayland honours all four. A native GTK skin menu works from a worker thread, not from inside a WebKit signal. | Nothing; SY-4 done |
 | R1 opencode / agy formats | Done. Both have meaningful `live()`, `index()`, `prose()`, `resume_cmd()`; `owner()` folds into `live()`. 16 fixtures, 42/42 checker cases pass. opencode non-bash waiting needs a decision. | Decision (opencode waiting) |
 | R2 Claude desktop on Linux | Collector + deep-link test ready, smoke-tested. Mac drift found (`needs_action` vs `needs_user`, new live-file fields). | Latitude run (`spikes/r2-linux-desktop/LATITUDE.md`) |
 | R3 terminal resume | Mac done: `open <script>.command` with a self-deleting `/bin/sh` script; correct cwd and argv in Terminal and iTerm. No config.json override needed on Mac. | Latitude run (`sh spikes/r3-terminal/linux-test.sh`) |
@@ -222,7 +222,7 @@ Unsigned binary; embedded `__info_plist` has `CFBundleName` and the usage string
 2. **Sidecar identity.** Built as-is from `v0.1.0` with codesign's default identifier, Switchyard's sidecar would carry Session Tiles' identity in every field (bundle id, name, usage string), and a fallback Allow could rewrite Session Tiles' Automation record. Switchyard needs its own sidecar plist and identifier: a build-time patch (as here) or a session-tiles change (Arthur's call).
 3. **`tauri dev` can't measure the release consent flow**: it inherits the launching terminal's responsibility.
 
-## S3: Tauri on Ubuntu 24.04 GNOME Wayland (SY-4). Status: results pending (Latitude run)
+## S3: Tauri on Ubuntu 24.04 GNOME Wayland (SY-4). Status: Latitude run done 2026-10-07
 
 **Built:** a Tauri 2.12.1 app (`spikes/s3-linux/app`) with:
 - a skins panel (`ui/skins.html`): **the real S1 CSS port** (`s1-skins.css`, `s1-app.js` copied unchanged) behind a small contract shim (`?skin=deck|starship|both`, `&anim=off` = S1 still mode). The earlier placeholder is `ui/skins-placeholder.html`, whose header holds the drop-in contract;
@@ -241,16 +241,40 @@ A page probe logs what the panel actually rendered: `data-skin`, `data-anim`, ru
 - `setup.sh apt` installs more than spec §7 lists (pkg-config, curl, ca-certificates); a bare 24.04 failed without them. libxdo-dev isn't needed.
 - With no window manager, `is_always_on_top` reads false right after `set_always_on_top(true)`, so the flag the window reports isn't evidence. AC 4 rests on Arthur's observation.
 
+### Latitude run (2026-10-07, Arthur watching, agent driving)
+
+Machine: Dell Latitude 5580, i7-7820HQ (4C/8T), Intel HD 630 + GeForce 940MX (hybrid), Ubuntu 24.04.4, kernel 7.0.0-34, GNOME Shell 46.0 on Wayland, WebKitGTK 2.52.6, libayatana-appindicator3 0.5.93, gnome-shell-extension-appindicator 58 enabled (Ubuntu default), Rust 1.99.0, Tauri 2.12.1, muda 0.20.0. Full list: `handback/results/env.txt`. Setup: `setup.sh apt` (sudo, by Arthur), `setup.sh rust`, first release build 2 min 10 s.
+
 | AC | Result |
 |---|---|
-| 1. Both skins + dashboard render, screenshots | PENDING: `handback/screenshots/panel-deck.png`, `panel-starship.png`, `dashboard-home.png`, `dashboard-project.png`; which renderer was needed |
-| 2. Idle CPU over 60 s | PENDING: `handback/results/cpu-summary.txt` (deck, starship, static, dashboard, both+tray; app + WebKit helpers; every panel row's probe must read OK) |
-| 3. Tray appears, or the package/extension needed | PENDING: yes/no with the AppIndicator extension enabled; `handback/screenshots/tray-menu.png` (cropped to the top-right) |
-| 4. Window behaviour on Wayland | PENDING: Arthur's observation per run (moved / resized / stayed on top / centred) for native Wayland (`wintest-*.log`) and XWayland (`wintest-x11-*.log`) |
+| 1. Both skins + dashboard render, screenshots | **Yes, default renderer** (no fallback needed). `handback/screenshots/panel-deck.png`, `panel-starship.png`, `dashboard-home.png`, `dashboard-project.png`, plus `panel-skin-menu.png`. Arthur: dashboard navigation and Ctrl+K search work, no breakage seen. One defect seen in the shots: S1's 0.5 px scanline gradient renders as uneven horizontal bands in the DJ Deck background at scale 1.0 (also in the Docker shots). |
+| 2. Idle CPU over 60 s | Table below. Every panel row's probe reads OK. |
+| 3. Tray appears | **Yes, nothing extra needed** (Ubuntu's AppIndicator extension is on by default). Arthur saw a "2" label beside the icon that became "3" after "Waiting count +1"; the menu works, including Quit. `handback/screenshots/tray-menu.png`. In that capture (a later run) no number is visible beside the icon; not investigated. |
+| 4. Window behaviour | Native Wayland: **move no, resize yes, always-on-top no, centre no.** XWayland (`GDK_BACKEND=x11`): **all four yes.** Arthur's eyes; logs `wintest-20261007-222209.log`, `wintest-x11-20261007-222344.log`. |
 
-Expected, unverified: on native Wayland GNOME ignores set_position and always-on-top; XWayland honours them.
+**Idle CPU** (`cpu-all.sh`, default renderer, app + WebKit helpers, 60 s each, `handback/results/cpu-summary.txt`; the panel's control strip, below, was in place but static):
 
-Files: `spikes/s3-linux/` `app/`, `ui/skins.html`, `scripts/{setup,run,renderer,shots,cpu-all,docker-verify}.sh`, `scripts/{cpu60,crop_png}.py`, `LATITUDE.md`, `results/docker/`.
+| Scenario | % of one core | % of machine (8 threads) | Probe |
+|---|---|---|---|
+| deck (DJ Deck, animated) | 17.11 | 2.14 | OK, 11 CSS animations |
+| starship (animated) | 22.27 | 2.78 | OK, 27 |
+| static (deck, still mode) | 0.23 | 0.03 | OK, 0 |
+| dashboard | 0.57 | 0.07 | – |
+| both (deck + dashboard + tray) | 20.96 | 2.62 | OK, 11 |
+
+Starship splits 12.2% WebKitWebProcess, 10.1% the app's UI process (compositing), 0% network process. GNOME Shell's own share isn't counted.
+
+**Window-behaviour detail.** On native Wayland every getter is useless as evidence: `outer_position` stays (0,0) through three `set_position` calls, and `is_always_on_top` reads false after `set_always_on_top(true)`. Under XWayland the positions are reported (move 1 landed at 66,40, not 40,40, so 26 px off in x), and `is_always_on_top` still reads false while the panel visibly stayed on top. The flag is not evidence on either backend.
+
+**Added during the run (Arthur's request):** session-tiles' bottom control strip (`ui/strip.css`, `ui/strip.js`): show all, pinned and dormant switches, status knob, standby slider, an ANIM switch and a skin button. The skin button pops a native GTK menu (`popup_menu_at`) listing the 7 session-tiles skins, with the 5 unported ones greyed out. Spec §2/§5 and SY-8 now carry it.
+- Works repeatedly (Arthur: opened both times, switched each time).
+- **Trap:** muda's GTK popup runs a nested main loop until the menu closes. Called from inside WebKit's `notify::title` handler, it never returned (no "closed" log line, later clicks dead). Called from a worker thread, which tauri hands to the event loop as for a JS `menu.popup()`, it opens and closes cleanly.
+- **Offset:** the position is taken relative to the GTK toplevel, which under GNOME's client-side decorations includes the shadow and title bar. The menu opened about 26 px left and 60 px above the requested point, overlapping the button. Compensate, or use an undecorated panel.
+- ANIM switch: off is S1's still mode (the 0.23% row). Arthur confirmed it works.
+
+**Tooling added:** `scripts/autoshot.sh` takes window shots with `gnome-screenshot -w`. It is allowed through GNOME Shell's screenshot interface with no prompt (`sudo apt install gnome-screenshot`). `--dash-route` opens a dashboard page directly. `crop_png.py --box` crops a rectangle.
+
+Files: `spikes/s3-linux/` `app/`, `ui/skins.html`, `ui/strip.{css,js}`, `scripts/{setup,run,renderer,shots,autoshot,cpu-all,docker-verify}.sh`, `scripts/{cpu60,crop_png}.py`, `LATITUDE.md`, `results/docker/`, `handback/`.
 
 ## R1: opencode and agy session storage (SY-5)
 

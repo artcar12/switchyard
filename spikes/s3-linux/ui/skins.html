@@ -8,6 +8,8 @@
     &anim=off  -> S1's still mode (every CSS animation off; the 5 s clock text refresh stays)
     <html data-skin data-anim> kept current, including after a title-click skin change.
   S1's Tauri invoke() calls fail harmlessly here (no s1_* commands) and fall back to console.log.
+  S3 addition: session-tiles' bottom control strip with a skin button that opens a native menu
+  (strip.css, strip.js; the S1 files stay unchanged copies).
 -->
 <html lang="en">
 <head>
@@ -15,6 +17,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>S3 skins (S1 port)</title>
 <link rel="stylesheet" href="s1-skins.css">
+<link rel="stylesheet" href="strip.css">
 <script>
   (function () {
     var q = new URLSearchParams(location.search), asked = q.get('skin') || 'deck';
@@ -25,6 +28,7 @@
 </head>
 <body>
 <div id="root"></div>
+<div id="strip"></div>
 <script src="s1-app.js"></script>
 <script>
   (function () {
@@ -38,5 +42,6 @@
     new MutationObserver(sync).observe(root, { childList: true });
   })();
 </script>
+<script src="strip.js"></script>
 </body>
 </html>

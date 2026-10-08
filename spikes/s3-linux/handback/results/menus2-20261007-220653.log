@@ -1,0 +1,64 @@
+[+   0.00] opts Opts { page: "panel", skin: Some("deck"), anim: true, skins_url: "skins.html", on_top: false, pos: None, window_test: false, tray: true, quit_after: None, dash_route: None }
+[+   0.00] env XDG_SESSION_TYPE=wayland
+[+   0.00] env XDG_CURRENT_DESKTOP=ubuntu:GNOME
+[+   0.00] env WAYLAND_DISPLAY=wayland-0
+[+   0.00] env DISPLAY=:0
+[+   0.00] env GDK_BACKEND=<unset>
+[+   0.00] env WEBKIT_DISABLE_DMABUF_RENDERER=<unset>
+[+   0.00] env WEBKIT_DISABLE_COMPOSITING_MODE=<unset>
+[+   0.00] tauri 2.12.1 on linux x86_64
+[+   0.08] [panel] url App("skins.html?skin=deck")
+[+   0.25] [panel] created: outer_position=Ok((0, 0)) inner_position=Ok((26, 23)) outer_size=Ok((0, 0)) scale=Ok(1.0)
+[+   0.25] [panel] created: always_on_top=Ok(false) visible=Ok(true) focused=Ok(false) minimized=Ok(false) monitor=Ok(Some((Some("0x06cb"), 1920, 1080)))
+[+   0.25] [tray] built (title/tooltip/click support varies on Linux; see REPORT)
+[+   0.25] [tray] waiting=2: set_title -> Ok(()), set_tooltip -> Ok(())
+[+   0.26] [panel] event Moved(0, 0)
+[+   0.26] [panel] event Resized(472x689)
+[+   0.30] [panel] event Focused(true)
+[+   0.30] [panel] event Moved(0, 0)
+[+   0.30] [panel] event Resized(472x689)
+[+   0.71] [panel] page loaded
+[+   3.66] [panel] skin menu #1 (current djdeck) at 351,561: popping up
+[+   6.62] [panel] event Focused(false)
+[+   6.62] [panel] skin menu #1 closed: popup_menu_at -> Ok(())
+[+   6.62] [panel] skin menu: chose starship
+[+   6.62] [panel] event Focused(true)
+[+   8.62] [panel] probe {"skin":"starship","anim":"on","cssAnimationsRunning":27,"rafPerSec":0,"visibility":"visible"} => MISMATCH: asked skin=deck, page shows starship
+[+  14.76] [panel] skin menu #2 (current starship) at 346,564: popping up
+[+  16.41] [panel] skin menu #2 closed: popup_menu_at -> Ok(())
+[+  16.41] [panel] event Focused(false)
+[+  16.41] [panel] skin menu: chose djdeck
+[+  16.42] [panel] event Focused(true)
+[+  17.35] [panel] event Focused(false)
+[+  17.35] [panel] event Moved(0, 0)
+[+  17.35] [panel] event Resized(472x689)
+[+  21.07] [panel] event Moved(0, 0)
+[+  21.07] [panel] event Resized(472x689)
+[+  78.15] [tray] menu: show_panel
+[+  78.15] [panel] show: outer_position=Ok((0, 0)) inner_position=Ok((0, 0)) outer_size=Ok((472, 689)) scale=Ok(1.0)
+[+  78.15] [panel] show: always_on_top=Ok(false) visible=Ok(true) focused=Ok(false) minimized=Ok(false) monitor=Ok(Some((Some("0x06cb"), 1920, 1080)))
+[+  80.27] [panel] event Moved(0, 0)
+[+  80.27] [panel] event Resized(472x689)
+[+  81.37] [panel] event Moved(0, 0)
+[+  81.37] [panel] event Resized(472x689)
+[+  81.37] [panel] event Focused(true)
+[+  84.17] [panel] event Focused(true)
+[+  84.17] [panel] event Focused(false)
+[+  85.26] [panel] event Focused(true)
+[+  87.36] [panel] skin menu #3 (current djdeck) at 351,561: popping up
+[+  88.38] [panel] event Focused(false)
+[+  88.38] [panel] skin menu: chose starship
+[+  88.38] [panel] skin menu #3 closed: popup_menu_at -> Ok(())
+[+  88.39] [panel] event Focused(true)
+[+  90.18] [panel] skin menu #4 (current starship) at 346,564: popping up
+[+  93.07] [panel] skin menu #4 closed: popup_menu_at -> Ok(())
+[+  93.07] [panel] event Focused(false)
+[+  93.07] [panel] skin menu: chose djdeck
+[+  93.07] [panel] event Focused(true)
+[+  95.57] [panel] skin menu #5 (current djdeck) at 351,561: popping up
+[+  99.08] [panel] event Focused(false)
+[+  99.08] [panel] skin menu #5 closed: popup_menu_at -> Ok(())
+[+  99.08] [panel] skin menu: chose starship
+[+  99.08] [panel] event Focused(true)
+[+ 101.47] [panel] event Focused(false)
+[+ 105.84] [tray] menu: quit

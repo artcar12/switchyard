@@ -1,0 +1,6 @@
+# 2026-10-07 22:09:40 session=wayland GDK_BACKEND=<unset> WEBKIT_DISABLE_DMABUF_RENDERER=<unset> WEBKIT_DISABLE_COMPOSITING_MODE=<unset> skins-url=skins.html
+deck           TOTAL 17.11% of one core (2.14% of the machine, 8 cores) | probe: {"skin":"deck","anim":"on","cssAnimationsRunning":11,"rafPerSec":0,"visibility":"visible"} => OK
+starship       TOTAL 22.27% of one core (2.78% of the machine, 8 cores) | probe: {"skin":"starship","anim":"on","cssAnimationsRunning":27,"rafPerSec":0,"visibility":"visible"} => OK
+static         TOTAL 0.23% of one core (0.03% of the machine, 8 cores) | probe: {"skin":"deck","anim":"off","cssAnimationsRunning":0,"rafPerSec":0,"visibility":"visible"} => OK
+dashboard      TOTAL 0.57% of one core (0.07% of the machine, 8 cores) | probe: -
+both           TOTAL 20.96% of one core (2.62% of the machine, 8 cores) | probe: {"skin":"deck","anim":"on","cssAnimationsRunning":11,"rafPerSec":0,"visibility":"visible"} => OK

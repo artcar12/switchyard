@@ -3,14 +3,14 @@
 //! probes (always on top, position) that log what the window reports back.
 //!
 //!   s3-linux [--page panel|dashboard|both] [--skin NAME] [--anim on|off] [--skins-url PATH|file://URL]
-//!            [--on-top] [--pos X,Y] [--window-test] [--no-tray] [--quit-after SECS]
+//!            [--on-top] [--pos X,Y] [--window-test] [--no-tray] [--quit-after SECS] [--dash-route ROUTE]
 //!
 //! Everything is logged to stdout as `[+secs] ...`; scripts/run.sh tees it into results/.
 //! 3 s after the panel page loads, a probe reads back what the page says it rendered (see the
 //! contract in ui/skins.html) and logs `[panel] probe {...} => OK` or `=> MISMATCH: ...`.
 
 use std::io::Write;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -25,6 +25,18 @@ use tauri::{
 
 static T0: OnceLock<Instant> = OnceLock::new();
 static WAITING: AtomicU32 = AtomicU32::new(2);
+static MENU_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// session-tiles' skin menu, in its order. Only the skins S1 ported to CSS can be picked.
+const SKINS: [(&str, &str, bool); 7] = [
+    ("classic", "Classic", false),
+    ("djdeck", "DJ Deck", true),
+    ("starship", "Starship Console", true),
+    ("cyberpunk", "Cyberpunk", false),
+    ("medieval", "Medieval Hall", false),
+    ("reactor", "Reactor Control Room", false),
+    ("arcade", "Retro Arcade", false),
+];
 
 macro_rules! log {
     ($($arg:tt)*) => {{
@@ -46,6 +58,7 @@ struct Opts {
     window_test: bool,
     tray: bool,
     quit_after: Option<u64>,
+    dash_route: Option<String>,
 }
 
 fn parse_opts() -> Opts {
@@ -59,6 +72,7 @@ fn parse_opts() -> Opts {
         window_test: false,
         tray: true,
         quit_after: None,
+        dash_route: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -77,6 +91,8 @@ fn parse_opts() -> Opts {
             "--window-test" => o.window_test = true,
             "--no-tray" => o.tray = false,
             "--quit-after" => o.quit_after = args.next().and_then(|v| v.parse().ok()),
+            // Dashboard page to open, as its hash route: "sessions", "project/work:switchyard", ...
+            "--dash-route" => o.dash_route = args.next(),
             "-h" | "--help" => {
                 println!("{}", include_str!("main.rs").lines().take(11).collect::<Vec<_>>().join("\n"));
                 std::process::exit(0);
@@ -211,9 +227,11 @@ fn build_panel(app: &AppHandle, o: &Opts) -> tauri::Result<()> {
                 });
             }
         })
-        .on_document_title_changed(move |_, title| {
+        .on_document_title_changed(move |w, title| {
             if let Some(j) = title.strip_prefix("S3PROBE ") {
                 check_probe(&probe_opts, j);
+            } else if let Some(req) = title.strip_prefix("S3MENU ") {
+                skin_menu(&w, req);
             }
         });
     // "both": GNOME ignores positions on Wayland; XWayland honours these. The panel is created last
@@ -227,10 +245,60 @@ fn build_panel(app: &AppHandle, o: &Opts) -> tauri::Result<()> {
     Ok(())
 }
 
+/// The skin button (ui/strip.js) asks for the menu through the title: "<seq> <skin> <x> <y>".
+/// A native popup at the button's bottom-left, current skin checked; the choice comes back through
+/// the app's menu-event handler (skin:<id>). seq drops a request seen twice (a title restored late).
+/// The "#N closed" line shows whether the popup's nested loop returned.
+fn skin_menu(w: &WebviewWindow, req: &str) {
+    let p: Vec<&str> = req.split_whitespace().collect();
+    let (Some(seq), Some(cur), Some(x), Some(y)) = (
+        p.first().and_then(|v| v.parse::<u64>().ok()),
+        p.get(1),
+        p.get(2).and_then(|v| v.parse::<f64>().ok()),
+        p.get(3).and_then(|v| v.parse::<f64>().ok()),
+    ) else {
+        log!("[panel] skin menu: bad request {req:?}");
+        return;
+    };
+    if MENU_SEQ.swap(seq, Ordering::SeqCst) == seq {
+        return;
+    }
+    let app = w.app_handle();
+    let built: tauri::Result<Menu<_>> = (|| {
+        let menu = Menu::new(app)?;
+        for (id, name, ported) in SKINS {
+            menu.append(&CheckMenuItem::with_id(app, format!("skin:{id}"), name, ported, id == *cur, None::<&str>)?)?;
+        }
+        Ok(menu)
+    })();
+    match built {
+        Ok(menu) => {
+            // Not from inside WebKit's title signal: muda's GTK popup runs a nested main loop until the
+            // menu closes, and run there it never returned (first Latitude try). From another thread,
+            // tauri hands it to the event loop, the same path as a JS menu.popup() call.
+            log!("[panel] skin menu #{seq} (current {cur}) at {x},{y}: popping up");
+            let w = w.clone();
+            std::thread::spawn(move || {
+                let r = w.popup_menu_at(&menu, LogicalPosition::new(x, y));
+                log!("[panel] skin menu #{seq} closed: popup_menu_at -> {r:?}");
+            });
+        }
+        Err(e) => log!("[panel] skin menu: build failed: {e}"),
+    }
+}
+
 fn build_windows(app: &AppHandle, o: &Opts) -> tauri::Result<()> {
     if o.page == "dashboard" || o.page == "both" {
         let mut b = WebviewWindowBuilder::new(app, "dashboard", WebviewUrl::App("dashboard/index.html".into()))
             .title("S3 dashboard (claude-dash build, mock data)");
+        if let Some(route) = o.dash_route.clone() {
+            b = b.on_page_load(move |w, p| {
+                if matches!(p.event(), PageLoadEvent::Finished) {
+                    let js = format!("location.hash = {}", serde_json::Value::String(format!("#{route}")));
+                    log!("[dashboard] route #{route} -> {:?}", w.eval(js));
+                }
+            });
+        }
         b = if o.page == "both" {
             b.inner_size(1000.0, 700.0).position(500.0, 40.0)
         } else {
@@ -309,6 +377,9 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .tooltip("S3 spike")
         .on_menu_event(move |app, ev| {
             let id = ev.id.as_ref();
+            if id.starts_with("skin:") {
+                return; // the panel's skin menu, handled in main()
+            }
             log!("[tray] menu: {id}");
             let o = app.state::<Opts>().inner().clone();
             match id {
@@ -408,6 +479,16 @@ fn main() {
         .setup(|app| {
             let o = app.state::<Opts>().inner().clone();
             let h = app.handle().clone();
+            h.on_menu_event(|app, ev| {
+                if let Some(skin) = ev.id.as_ref().strip_prefix("skin:") {
+                    log!("[panel] skin menu: chose {skin}");
+                    if let Some(w) = panel(app) {
+                        if let Err(e) = w.eval(format!("window.__s3SetSkin && window.__s3SetSkin('{skin}')")) {
+                            log!("[panel] skin eval failed: {e}");
+                        }
+                    }
+                }
+            });
             build_windows(&h, &o)?;
             if o.tray {
                 if let Err(e) = build_tray(&h) {
