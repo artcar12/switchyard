@@ -9,7 +9,13 @@
 //!   is `.ccsession-`), fsynced, given the record's mode and renamed over the record. A failure
 //!   on the way removes the temp file.
 //!
-//! An already-set flag is no write at all (`Ok(false)`). One difference: the new bytes are decoded
+//! An already-set flag is no write at all (`Ok(false)`). Two differences. Claude desktop may
+//! rewrite the record while it is being archived (a turn ends); ccsession would rename the old
+//! bytes over that update. Here the record's identity (device, inode, size, mtime) is taken before
+//! the read and again just before the rename; if it changed, the whole swap starts again from the
+//! new bytes (up to 3 times, then `record_changed`, 409). A small window remains between that last
+//! check and the rename. As in ccsession, a symlinked record is replaced by a regular file (the
+//! link's target keeps the old flag). And the new bytes are decoded
 //! as the reader decodes records, UTF-8 only, where Python's `json.loads` of bytes also takes a
 //! UTF-8 BOM or UTF-16/32; such a record is refused as `unreadable_record`.
 
@@ -58,10 +64,39 @@ fn refused(status: u16, code: &'static str, detail: String) -> ArchiveError {
     })
 }
 
+/// How many times the swap starts again when the record changes under it.
+const ATTEMPTS: usize = 3;
+
 /// ccsession `set_archived`: swap the record's one `isArchived` flag to `archived` in place and
 /// rename a complete copy over it. `Ok(true)` when the file changed.
 pub fn set_archived(path: &Path, archived: bool) -> Result<bool, ArchiveError> {
+    for _ in 0..ATTEMPTS {
+        match swap(path, archived)? {
+            Some(changed) => return Ok(changed),
+            None => continue,
+        }
+    }
+    Err(refused(
+        409,
+        "record_changed",
+        "the record kept changing while it was archived".to_owned(),
+    ))
+}
+
+/// The record's identity, to notice a rewrite: device, inode, size, mtime.
+fn identity(path: &Path) -> std::io::Result<(u64, u64, u64, i64, i64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    let m = fs::metadata(path)?;
+    Ok((m.dev(), m.ino(), m.size(), m.mtime(), m.mtime_nsec()))
+}
+
+/// One attempt: `None` when the record changed since it was read (nothing written).
+fn swap(path: &Path, archived: bool) -> Result<Option<bool>, ArchiveError> {
+    let before = identity(path)?;
     let data = super::super::read_regular(path)?;
+    if identity(path)? != before {
+        return Ok(None);
+    }
     let hits = archived_flags(&data);
     let [(start, end)] = hits[..] else {
         return Err(refused(
@@ -76,7 +111,7 @@ pub fn set_archived(path: &Path, archived: bool) -> Result<bool, ArchiveError> {
     new.extend_from_slice(value);
     new.extend_from_slice(&data[end..]);
     if new == data {
-        return Ok(false);
+        return Ok(Some(false));
     }
     // `json.loads(new)`, decoded as the reader decodes records (UTF-8 only).
     let parses = std::str::from_utf8(&new).is_ok_and(|t| super::pyjson::loads(t).is_ok());
@@ -96,13 +131,22 @@ pub fn set_archived(path: &Path, archived: bool) -> Result<bool, ArchiveError> {
         file.sync_all()?;
         drop(file);
         fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
-        fs::rename(&tmp, path)
+        if identity(path)? != before {
+            return Ok(false);
+        }
+        fs::rename(&tmp, path).map(|()| true)
     })();
-    if let Err(e) = written {
-        let _ = fs::remove_file(&tmp);
-        return Err(e.into());
+    match written {
+        Ok(true) => Ok(Some(true)),
+        Ok(false) => {
+            let _ = fs::remove_file(&tmp);
+            Ok(None)
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e.into())
+        }
     }
-    Ok(true)
 }
 
 /// A new, empty temp file in `dir` (Python's `tempfile.mkstemp`: created exclusively, mode 0600).

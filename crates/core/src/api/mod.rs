@@ -1229,14 +1229,12 @@ mod tests {
             )
         };
         let flag = Some(json!({ "archived": true }));
-        for bad in [
-            None,
-            Some(json!({})),
-            Some(json!({ "archived": "yes" })),
-            Some(json!({ "archived": true, "x": 1 })),
-        ] {
+        for bad in [None, Some(json!({})), Some(json!({ "archived": "yes" }))] {
             assert_eq!(code_of(&post("d", bad)), (400, "bad_request"));
         }
+        // Other keys are ignored, as in ccsession: this one reaches the record lookup.
+        let extra = Some(json!({ "archived": true, "x": 1 }));
+        assert_eq!(code_of(&post("d", extra)), (404, "record_gone"));
         assert_eq!(code_of(&post("nope", flag.clone())), (404, "not_found"));
         let r = post("z", flag.clone());
         assert_eq!(code_of(&r), (404, "not_found"), "live only, no index row");

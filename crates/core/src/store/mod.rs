@@ -31,7 +31,9 @@ use crate::model::{MetaKind, Settings, UserMeta};
 /// The DB's file name in the app data dir.
 pub const DB_FILE: &str = "switchyard.db";
 
-/// The schema, one entry per version: entry `n` takes a DB from version `n` to `n + 1`.
+/// The schema, one entry per version: entry `n` takes a DB from version `n` to `n + 1`. An entry
+/// is never edited once a build has used it (a DB already at that version would never get the
+/// change); a change is a new entry.
 const MIGRATIONS: &[&str] = &[
     // 1: settings and user meta (phase 3).
     "CREATE TABLE settings (

@@ -2,6 +2,7 @@
 
 /**
  * POST /api/sessions/{id}/archive: set or clear a Claude desktop record's archive flag (spec §3
- * Archive). Answered with `OkResponse`; refusals carry a `code` (see `api::archive`).
+ * Archive). Answered with `OkResponse`; refusals carry a `code` (see `api::archive`). Other keys
+ * are ignored, as ccsession's `(body or {}).get("archived")` does.
  */
 export type ArchiveRequest = { archived: boolean, };
