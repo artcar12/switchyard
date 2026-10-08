@@ -8,7 +8,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::pyjson::{self, Json, get, get_str, get_text, get_truthy};
-use super::pytext::{basename, glob1, normpath, text, to_ms};
+use super::pytext::{basename, glob1, normpath, strip, text, to_ms};
 use crate::model::{Config, Pr, SessionKind};
 
 /// A file's change signature: mtime (ns) and size.
@@ -35,6 +35,8 @@ pub(crate) struct Meta {
     pub title: Option<String>,
     pub summary: Option<String>,
     pub needs_user: Option<bool>,
+    /// `postTurnSummary.needs_action` when it is text: stripped, `None` when blank.
+    pub needs_action_text: Option<String>,
     pub prs: Vec<Pr>,
     /// `writtenBranches[-1]`.
     pub last_branch: Option<String>,
@@ -276,6 +278,7 @@ fn meta_of(
         Some(Json::Arr(b)) => b.last().and_then(Json::as_str).map(str::to_owned),
         _ => None,
     };
+    let (needs_user, needs_action_text) = needs(pts);
     Meta {
         instance: instance.to_owned(),
         account: account.to_owned(),
@@ -284,7 +287,8 @@ fn meta_of(
         cwd,
         title: get_str(j, "title").map(str::to_owned),
         summary: get_str(pts, "status_detail").map(str::to_owned),
-        needs_user: needs_user(pts),
+        needs_user,
+        needs_action_text,
         prs,
         last_branch,
         archived: get_truthy(j, "isArchived"),
@@ -299,44 +303,69 @@ fn meta_of(
     }
 }
 
-/// Deliberate divergence from ccsession (fixtures `divergences/needs-action`): current records
-/// write `postTurnSummary.needs_action`; ccsession reads only `needs_user`. A boolean
-/// `needs_action` wins; otherwise (missing, null or any other type) a boolean `needs_user`. Only
-/// booleans count.
-fn needs_user(pts: Option<&Json>) -> Option<bool> {
-    let flag = |k| match get(pts, k) {
-        Some(Json::Bool(b)) => Some(*b),
-        _ => None,
-    };
-    flag("needs_action").or_else(|| flag("needs_user"))
+/// Deliberate divergence from ccsession (fixture `divergences/needs-action`): current records
+/// write `postTurnSummary.needs_action`, the action wording or `""` when nothing is needed;
+/// ccsession reads only `needs_user`. `needs_user` is true for non-blank text (after `strip()`) or
+/// `true`, false for blank text or `false`; otherwise (missing, null, any other type) a boolean
+/// `needs_user`. The text, stripped, is `needs_action_text` (`None` when blank or not text).
+fn needs(pts: Option<&Json>) -> (Option<bool>, Option<String>) {
+    match get(pts, "needs_action") {
+        Some(Json::Bool(b)) => (Some(*b), None),
+        Some(Json::Str(s)) => {
+            let s = strip(s);
+            (Some(!s.is_empty()), (!s.is_empty()).then(|| s.to_owned()))
+        }
+        _ => match get(pts, "needs_user") {
+            Some(Json::Bool(b)) => (Some(*b), None),
+            _ => (None, None),
+        },
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn pts(text: &str) -> Option<bool> {
-        needs_user(Some(&pyjson::loads(text).unwrap()))
+    fn pts(text: &str) -> (Option<bool>, Option<String>) {
+        needs(Some(&pyjson::loads(text).unwrap()))
+    }
+
+    fn flag(b: Option<bool>) -> (Option<bool>, Option<String>) {
+        (b, None)
     }
 
     #[test]
     fn needs_action_wins_over_needs_user() {
-        assert_eq!(pts(r#"{"needs_action": true}"#), Some(true));
+        assert_eq!(pts(r#"{"needs_action": true}"#), flag(Some(true)));
         assert_eq!(
             pts(r#"{"needs_action": false, "needs_user": true}"#),
-            Some(false)
+            flag(Some(false))
         );
-        assert_eq!(pts(r#"{"needs_user": true}"#), Some(true));
+        assert_eq!(pts(r#"{"needs_user": true}"#), flag(Some(true)));
         assert_eq!(
             pts(r#"{"needs_action": null, "needs_user": true}"#),
-            Some(true)
+            flag(Some(true))
         );
         assert_eq!(
-            pts(r#"{"needs_action": "yes", "needs_user": false}"#),
-            Some(false)
+            pts(r#"{"needs_action": " Review the PR\n", "needs_user": false}"#),
+            (Some(true), Some("Review the PR".into()))
         );
-        assert_eq!(pts(r#"{"needs_action": 1}"#), None);
-        assert_eq!(pts(r#"{}"#), None);
-        assert_eq!(needs_user(None), None);
+        assert_eq!(
+            pts(r#"{"needs_action": "", "needs_user": true}"#),
+            flag(Some(false))
+        );
+        // Python's str.strip(): Unicode whitespace and the \x1c-\x1f separators.
+        assert_eq!(
+            pts(r#"{"needs_action": " \u00a0\u2003\u001f\t"}"#),
+            flag(Some(false))
+        );
+        assert_eq!(
+            pts(r#"{"needs_action": 1, "needs_user": true}"#),
+            flag(Some(true))
+        );
+        assert_eq!(pts(r#"{"needs_action": 1}"#), flag(None));
+        assert_eq!(pts(r#"{"needs_action": ["x"]}"#), flag(None));
+        assert_eq!(pts(r#"{}"#), flag(None));
+        assert_eq!(needs(None), flag(None));
     }
 }

@@ -19,9 +19,11 @@
 //! | `daemon.prose` | `ClaudeCode::prose` |
 //!
 //! Deliberate differences from ccsession:
-//! - `needs_user` is a boolean `postTurnSummary.needs_action` (current records), else a boolean
-//!   `needs_user`; a `needs_action` that is missing, null or not a boolean falls back (fixture
-//!   `divergences/needs-action`).
+//! - `needs_user` comes from `postTurnSummary.needs_action` (current records write the action
+//!   wording, `""` when nothing is needed): true for non-blank text (after `strip()`) or `true`,
+//!   false for blank text or `false`; a `needs_action` that is missing, null or any other type
+//!   falls back to a boolean `needs_user`. The stripped non-blank text is the extra field
+//!   `needs_action_text` (fixture `divergences/needs-action`).
 //! - Linux `procStart` is `/proc/<pid>/stat` field 22, compared exactly; the Linux desktop main
 //!   process is matched by executable (phase 0 R2).
 //! - Passing read failures keep what the provider had instead of dropping it for a scan: a dir that
@@ -240,6 +242,7 @@ impl ClaudeCode {
             title: r.title.clone(),
             summary: r.summary.clone(),
             needs_user: r.needs_user,
+            needs_action_text: r.needs_action_text.clone(),
             first_prompt: r.first_prompt.clone(),
             last_prompt: r.last_prompt.clone(),
             last_reply: r.last_reply.clone(),

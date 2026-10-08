@@ -31,6 +31,7 @@ pub(crate) struct Row {
     pub title: Option<String>,
     pub summary: Option<String>,
     pub needs_user: Option<bool>,
+    pub needs_action_text: Option<String>,
     pub first_prompt: Option<String>,
     pub last_prompt: Option<String>,
     pub last_reply: Option<String>,
@@ -141,6 +142,7 @@ pub(crate) fn build_session(scan: &Facts, meta: Option<&Meta>, projects_root: &s
             .map(|t| clip(Some(&t), TITLE_CLIP)),
         summary: m.and_then(|m| m.summary.clone()),
         needs_user: m.and_then(|m| m.needs_user),
+        needs_action_text: m.and_then(|m| m.needs_action_text.clone()),
         first_prompt: Some(clip(
             or_text(
                 scan.first_prompt.as_deref(),
@@ -413,6 +415,7 @@ pub(crate) fn join_live(
                 title: or_text(m.and_then(|m| m.title.as_deref()), lv.title.as_deref()),
                 summary: None,
                 needs_user: None,
+                needs_action_text: None,
                 first_prompt: None,
                 last_prompt: None,
                 last_reply: None,
@@ -525,6 +528,7 @@ pub(crate) fn live_rows(rows: &mut HashMap<String, Row>, live: &[Row]) -> Vec<Ro
                 let mut r = row.clone();
                 r.summary = None;
                 r.needs_user = None;
+                r.needs_action_text = None;
                 r.prs = Vec::new();
                 r.record = None;
                 r.kind = lv.kind;

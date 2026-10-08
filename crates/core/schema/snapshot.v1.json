@@ -2,8 +2,8 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:switchyard:schema:snapshot.v1",
   "title": "Snapshot v1",
-  "description": "What `switchyard --once --json` prints and the engine publishes: every coding-agent session on this machine. Times are epoch milliseconds (UTC). Successor of ccsession's Session v1 (tests/fixtures/claude/schema/session.v1.json); the rows differ from it only as the $comment below lists, and the test `snapshot_rows_match_the_successor_schema` checks both: every row against this schema, and every row mapped back (account := account_id; provider, machine, class, account_id dropped) against Session v1.",
-  "$comment": "Differences from Session v1. (1) Envelope: {at, live, sessions} instead of /v1/live's {machine, now, sessions}; `at` is the epoch ms of the last live read, `machine` moves onto each row, `sessions` is /v1/sessions (every indexed session, a live one as its live row). (2) `account` is the account label, a string on every row, CLI rows included; Session v1's `account` (the desktop account-id folder, null for cli) is `account_id` here. (3) New keys: `provider` (claude_code, opencode, agy), `machine` (this host's name, per row), `class` (work, personal), `account_id`. (4) Closed: every key is present on every row and no others (Session v1 is open and leaves the optional keys out), so its two error rules (an error status or outcome carries error_kind, api_status, resets_at) hold by construction and are not repeated; `prs` items carry all five keys. (5) opencode and agy rows are kind cli. Everything else (status, owner, the live/dormant/error rules) is Session v1's.",
+  "description": "What `switchyard --once --json` prints and the engine publishes: every coding-agent session on this machine. Times are epoch milliseconds (UTC). Successor of ccsession's Session v1 (tests/fixtures/claude/schema/session.v1.json); the rows differ from it only as the $comment below lists, and the test `snapshot_rows_match_the_successor_schema` checks both: every row against this schema, and every row mapped back (account := account_id; provider, machine, class, needs_action_text, account_id dropped) against Session v1.",
+  "$comment": "Differences from Session v1. (1) Envelope: {at, live, sessions} instead of /v1/live's {machine, now, sessions}; `at` is the epoch ms of the last live read, `machine` moves onto each row, `sessions` is /v1/sessions (every indexed session, a live one as its live row). (2) `account` is the account label, a string on every row, CLI rows included; Session v1's `account` (the desktop account-id folder, null for cli) is `account_id` here. (3) New keys: `provider` (claude_code, opencode, agy), `machine` (this host's name, per row), `class` (work, personal), `account_id`, `needs_action_text` (the desktop record's needs_action wording; Session v1's `needs_user` is read from it too, see the reader's divergences). (4) Closed: every key is present on every row and no others (Session v1 is open and leaves the optional keys out), so its two error rules (an error status or outcome carries error_kind, api_status, resets_at) hold by construction and are not repeated; `prs` items carry all five keys. (5) opencode and agy rows are kind cli. Everything else (status, owner, the live/dormant/error rules) is Session v1's.",
   "$ref": "#/$defs/snapshot",
   "$defs": {
     "snapshot": {
@@ -26,7 +26,7 @@
       "type": "object",
       "required": ["id", "provider", "machine", "account", "instance", "account_id", "kind", "class",
                    "project", "project_source", "cwd", "branch", "title", "summary", "needs_user",
-                   "first_prompt", "last_prompt", "last_reply", "created", "last", "turns", "archived",
+                   "needs_action_text", "first_prompt", "last_prompt", "last_reply", "created", "last", "turns", "archived",
                    "dormant", "outcome", "error_kind", "api_status", "resets_at", "prs",
                    "host_session_id", "entrypoint", "pid", "started", "status_since", "waiting_for",
                    "status", "owner"],
@@ -51,6 +51,8 @@
         "title": {"type": ["string", "null"]},
         "summary": {"type": ["string", "null"]},
         "needs_user": {"type": ["boolean", "null"]},
+        "needs_action_text": {"type": ["string", "null"], "minLength": 1,
+                              "description": "What the user needs to do, as the desktop record words it (postTurnSummary.needs_action, stripped); null when it says nothing or isn't text."},
         "first_prompt": {"type": ["string", "null"], "maxLength": 280},
         "last_prompt": {"type": ["string", "null"], "maxLength": 280},
         "last_reply": {"type": ["string", "null"], "maxLength": 280},

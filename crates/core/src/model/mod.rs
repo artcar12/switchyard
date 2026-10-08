@@ -37,6 +37,7 @@ pub(crate) mod tests {
             title: None,
             summary: None,
             needs_user: None,
+            needs_action_text: None,
             first_prompt: None,
             last_prompt: None,
             last_reply: None,

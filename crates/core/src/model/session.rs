@@ -115,6 +115,9 @@ pub struct Session {
     pub summary: Option<String>,
     /// Desktop record's post-turn "needs the user" flag.
     pub needs_user: Option<bool>,
+    /// What the user needs to do, as the desktop record words it (`postTurnSummary.needs_action`,
+    /// stripped); null when it says nothing or isn't text. Not in Session v1.
+    pub needs_action_text: Option<String>,
     /// Prompts and reply, clipped to `constants::PROMPT_CLIP` characters.
     pub first_prompt: Option<String>,
     pub last_prompt: Option<String>,

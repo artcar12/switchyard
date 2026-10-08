@@ -831,7 +831,7 @@ fn as_session_v1(row: &Value) -> Value {
     let o = v.as_object_mut().unwrap();
     let account_id = o.remove("account_id").unwrap();
     o.insert("account".into(), account_id);
-    for k in ["provider", "machine", "class"] {
+    for k in ["provider", "machine", "class", "needs_action_text"] {
         o.remove(k);
     }
     v
@@ -903,7 +903,7 @@ fn snapshot_rows_match_the_successor_schema() {
         "id": "s", "provider": "claude_code", "machine": "host", "account": "cli",
         "instance": null, "account_id": null, "kind": "cli", "class": "personal",
         "project": null, "project_source": "none", "cwd": null, "branch": null, "title": null,
-        "summary": null, "needs_user": null, "first_prompt": null, "last_prompt": null,
+        "summary": null, "needs_user": null, "needs_action_text": null, "first_prompt": null, "last_prompt": null,
         "last_reply": null, "created": null, "last": null, "turns": 0, "archived": false,
         "dormant": false, "outcome": "ok", "error_kind": null, "api_status": null,
         "resets_at": null, "prs": [], "host_session_id": null, "entrypoint": null, "pid": null,
@@ -916,6 +916,7 @@ fn snapshot_rows_match_the_successor_schema() {
         ("kind", Value::from("code")),
         ("pid", Value::from(7)),
         ("account", Value::Null),
+        ("needs_action_text", Value::from("")),
     ] {
         let mut r = row.clone();
         r[key] = bad;

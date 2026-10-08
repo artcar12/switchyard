@@ -109,7 +109,7 @@ The generator's runs confirm each one still differs from ccsession.
 
 | Fixture | Divergence |
 |---|---|
-| `needs-action` | needs_user comes from `postTurnSummary.needs_action` when present, else `needs_user`. Current desktop records write `needs_action` (spec §12, R2); ccsession reads only `needs_user`. |
+| `needs-action` | needs_user comes from `postTurnSummary.needs_action`: true for non-blank text (after strip) or `true`, false for blank text or `false`; missing, null or another type falls back to `needs_user`. The stripped text is the extra key `needs_action_text`. Current desktop records write `needs_action` as the action wording, `""` when nothing is needed (spec §12); ccsession reads only `needs_user`. |
 | `stale-row-removed` | A transcript read again that no longer makes a row (no turns, no record) has its old row removed (`expect.removed` in the step). ccsessiond keeps the stale row while the file exists. |
 
 ## Regenerating

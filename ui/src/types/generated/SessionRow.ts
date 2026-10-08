@@ -55,6 +55,11 @@ summary: string | null,
  */
 needs_user: boolean | null, 
 /**
+ * What the user needs to do, as the desktop record words it (`postTurnSummary.needs_action`,
+ * stripped); null when it says nothing or isn't text. Not in Session v1.
+ */
+needs_action_text: string | null, 
+/**
  * Prompts and reply, clipped to `constants::PROMPT_CLIP` characters.
  */
 first_prompt: string | null, last_prompt: string | null, last_reply: string | null, created: number | null, last: number | null, turns: number, 

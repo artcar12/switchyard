@@ -1,6 +1,6 @@
 {
-  "rule": "needs_user comes from the desktop record's postTurnSummary.needs_action when that key is present, else from postTurnSummary.needs_user.",
-  "divergence": "Hand-written, not produced by ccsession. Current desktop records write postTurnSummary.needs_action (spec §12, R2); ccsession v0.5.1 reads only needs_user, so it gives null for s-action-only and true for s-both. Switchyard reads needs_action with needs_user as the fallback.",
+  "rule": "needs_user comes from the desktop record's postTurnSummary.needs_action: true for non-blank text (after strip) or true, false for blank text or false; a needs_action that is missing, null or another type falls back to postTurnSummary.needs_user. needs_action_text is the stripped non-blank text, else null.",
+  "divergence": "Hand-written, not produced by ccsession. Current desktop records write postTurnSummary.needs_action as the action wording, \"\" when nothing is needed (spec §12); ccsession v0.5.1 reads only needs_user, so it gives null for s-action-only, s-action-text and s-action-blank, and true for s-both and s-action-empty. needs_action_text is not a ccsession key.",
   "config": {
     "app_dirs": [
       "{{HOME}}/Library/Application Support/Claude"
@@ -40,6 +40,48 @@
         "status_detail": "Asked a question",
         "needs_user": true
       }
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_n4.json": {
+      "sessionId": "local_n4",
+      "cliSessionId": "s-action-text",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Action wording",
+      "postTurnSummary": {
+        "status_detail": "Drafted the fix",
+        "needs_action": "  Review the pull request\n"
+      }
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_n5.json": {
+      "sessionId": "local_n5",
+      "cliSessionId": "s-action-empty",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Empty action",
+      "postTurnSummary": {
+        "status_detail": "All done",
+        "needs_action": "",
+        "needs_user": true
+      }
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_n6.json": {
+      "sessionId": "local_n6",
+      "cliSessionId": "s-action-blank",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Blank action",
+      "postTurnSummary": {
+        "status_detail": "Nothing to do",
+        "needs_action": " \t\u00a0\n"
+      }
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_n7.json": {
+      "sessionId": "local_n7",
+      "cliSessionId": "s-action-other",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Other type",
+      "postTurnSummary": {
+        "status_detail": "Unknown shape",
+        "needs_action": 1,
+        "needs_user": false
+      }
     }
   },
   "expect": {
@@ -47,15 +89,38 @@
     "sessions": {
       "s-action-only": {
         "summary": "Waiting for a review",
-        "needs_user": true
+        "needs_user": true,
+        "needs_action_text": null
       },
       "s-both": {
         "summary": "Done",
-        "needs_user": false
+        "needs_user": false,
+        "needs_action_text": null
       },
       "s-user-only": {
         "summary": "Asked a question",
-        "needs_user": true
+        "needs_user": true,
+        "needs_action_text": null
+      },
+      "s-action-text": {
+        "summary": "Drafted the fix",
+        "needs_user": true,
+        "needs_action_text": "Review the pull request"
+      },
+      "s-action-empty": {
+        "summary": "All done",
+        "needs_user": false,
+        "needs_action_text": null
+      },
+      "s-action-blank": {
+        "summary": "Nothing to do",
+        "needs_user": false,
+        "needs_action_text": null
+      },
+      "s-action-other": {
+        "summary": "Unknown shape",
+        "needs_user": false,
+        "needs_action_text": null
       }
     }
   }
