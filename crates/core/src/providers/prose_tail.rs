@@ -3,20 +3,24 @@
 //!
 //! A transcript can run to tens of megabytes, and the drawer asks again whenever its session
 //! moves. So the JSONL reader keeps, per transcript, where it stopped and the newest turns so far,
-//! and reads on from there the next time; a transcript replaced (another inode) or cut shorter is
-//! read from the start. What it holds is bounded: `TailLimits::turns` turns of at most
-//! `turn_chars + 1` characters each (the extra one tells the caller the turn was longer), one line
-//! of at most `line_bytes` (a longer line is skipped as it streams past, never held, and its turns
-//! aren't counted), and `CACHED` transcripts. Reads take one lock, so requests that pile up for a
-//! session read it once and then find it read.
+//! and reads on from there the next time. It reads from the start instead when the transcript was
+//! replaced (another inode), cut shorter, or rewritten in place: the bytes it last saw at the
+//! start of the file and just before where it stopped (`Seen`) must still be there.
+//!
+//! What it holds is bounded: `TailLimits::turns` turns of at most `turn_chars + 1` characters each
+//! (the extra one tells the caller the turn was longer), one line of at most `line_bytes`, and
+//! `CACHED` transcripts. A longer line is skipped as it streams past, never held; it counts as one
+//! turn left out (it may be a pasted prompt; it may be a tool result, which isn't a turn). The
+//! cache's lock is held only to take a transcript's state out and put it back, not while reading.
 //!
 //! A last line with no newline yet (being written) is read each time but not kept, so the next
 //! read sees it whole. A missing transcript has no turns.
 
 use std::collections::VecDeque;
 use std::fs::File;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::{self, BufRead, BufReader, Read as _, Seek as _, SeekFrom};
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{FileExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -45,6 +49,10 @@ pub(crate) type ParseLine = fn(&[u8], &mut dyn FnMut(ProseEntry));
 
 /// Transcripts whose read state is kept.
 const CACHED: usize = 4;
+
+/// Bytes checked at the start of a transcript, and just before where the last read stopped.
+const HEAD_CHECK: u64 = 4096;
+const TAIL_CHECK: u64 = 256;
 
 static SCANS: Mutex<Vec<Scan>> = Mutex::new(Vec::new());
 
@@ -82,8 +90,35 @@ struct Scan {
     ino: u64,
     /// Bytes read, up to the end of the last whole line.
     offset: u64,
+    /// What the read saw of the bytes before `offset`.
+    seen: Seen,
     limits: TailLimits,
     ring: Ring,
+}
+
+/// The bytes a resumed read expects to find again: a hash of the first `HEAD_CHECK` bytes (or all
+/// of them, when fewer), and the last `TAIL_CHECK` bytes before the offset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Seen {
+    head: u64,
+    tail: Vec<u8>,
+}
+
+impl Seen {
+    /// What `f` holds before `offset` now.
+    fn of(f: &File, offset: u64) -> io::Result<Seen> {
+        let mut head = vec![0; HEAD_CHECK.min(offset) as usize];
+        f.read_exact_at(&mut head, 0)?;
+        let mut h = DefaultHasher::new();
+        head.hash(&mut h);
+        let n = TAIL_CHECK.min(offset);
+        let mut tail = vec![0; n as usize];
+        f.read_exact_at(&mut tail, offset - n)?;
+        Ok(Seen {
+            head: h.finish(),
+            tail,
+        })
+    }
 }
 
 /// The newest turns of a JSONL transcript, each line's turns from `parse`.
@@ -98,22 +133,33 @@ pub(crate) fn jsonl_tail(
         Err(e) => return Err(e),
     };
     let md = f.metadata()?;
-    let mut scans = SCANS.lock().unwrap_or_else(PoisonError::into_inner);
-    let held = scans
-        .iter()
-        .position(|s| s.path == path)
-        .map(|i| scans.remove(i));
+    let held = {
+        let mut scans = SCANS.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = scans.iter().position(|s| s.path == path);
+        at.map(|i| scans.remove(i))
+    };
+    let resumable = |s: &Scan| {
+        s.ino == md.ino()
+            && s.offset <= md.len()
+            && s.limits == limits
+            && Seen::of(&f, s.offset).is_ok_and(|seen| seen == s.seen)
+    };
     let mut scan = match held {
-        Some(s) if s.ino == md.ino() && s.offset <= md.len() && s.limits == limits => s,
+        Some(s) if resumable(&s) => s,
         _ => Scan {
             path: path.to_owned(),
             ino: md.ino(),
             offset: 0,
+            seen: Seen::default(),
             limits,
             ring: Ring::default(),
         },
     };
-    let tail = scan.read_on(f, md.len(), parse)?;
+    let tail = scan.read_on(&f, md.len(), parse)?;
+    scan.seen = Seen::of(&f, scan.offset)?;
+    let mut scans = SCANS.lock().unwrap_or_else(PoisonError::into_inner);
+    // Another read of the same transcript may have put its state back meanwhile: this one is newer.
+    scans.retain(|s| s.path != path);
     scans.insert(0, scan);
     scans.truncate(CACHED);
     Ok(tail)
@@ -122,16 +168,19 @@ pub(crate) fn jsonl_tail(
 impl Scan {
     /// Reads the whole lines past `offset` (up to `len`) into the ring, and answers the ring with
     /// the unfinished last line's turns on top.
-    fn read_on(&mut self, mut f: File, len: u64, parse: ParseLine) -> io::Result<ProseTail> {
+    fn read_on(&mut self, mut f: &File, len: u64, parse: ParseLine) -> io::Result<ProseTail> {
         f.seek(SeekFrom::Start(self.offset))?;
         let mut r = BufReader::new(f.take(len - self.offset));
         let mut line = Vec::new();
         let mut unfinished = Vec::new();
+        let mut skipped = 0;
         let limits = self.limits;
         while let Some(read) = read_line(&mut r, &mut line, limits.line_bytes)? {
             if !read.ended {
                 if read.kept {
                     parse(&line, &mut |e| unfinished.push(e));
+                } else {
+                    skipped += 1;
                 }
                 break;
             }
@@ -139,6 +188,8 @@ impl Scan {
             if read.kept {
                 let ring = &mut self.ring;
                 parse(&line, &mut |e| ring.push(e, limits));
+            } else {
+                self.ring.total += 1;
             }
         }
         let mut ring = self.ring.clone();
@@ -147,7 +198,7 @@ impl Scan {
         }
         Ok(ProseTail {
             entries: ring.entries.into(),
-            total: ring.total,
+            total: ring.total + skipped,
         })
     }
 }
@@ -260,8 +311,8 @@ mod tests {
         }
         append(&p, &body);
         let t = jsonl_tail(&p, LIMITS, whole).unwrap();
-        // The five over-cap lines are skipped, uncounted.
-        assert_eq!(t.total, 4_995);
+        // The five over-cap lines are skipped, and counted as left out.
+        assert_eq!(t.total, 5_000);
         assert_eq!(t.entries.len(), LIMITS.turns);
         let held: usize = t.entries.iter().map(|e| e.text.len()).sum();
         assert!(held <= LIMITS.turns * (LIMITS.turn_chars + 1) * 4);
@@ -292,6 +343,23 @@ mod tests {
         fs::write(&p, "x\n").unwrap();
         let t = jsonl_tail(&p, LIMITS, whole).unwrap();
         assert_eq!((texts(&t), t.total), (vec!["x".to_owned()], 1));
+        // Rewritten in place, longer: the same inode, read from the start.
+        fs::write(&p, "a\nb\n").unwrap();
+        assert_eq!(texts(&jsonl_tail(&p, LIMITS, whole).unwrap()), ["a", "b"]);
+        fs::write(&p, "new1\nnew2\nnew3\n").unwrap();
+        let t = jsonl_tail(&p, LIMITS, whole).unwrap();
+        assert_eq!(
+            (texts(&t), t.total),
+            (vec!["new1".into(), "new2".into(), "new3".into()], 3)
+        );
+        // Rewritten past the head check, the same up to it: the bytes before the offset differ.
+        let head = "h".repeat(HEAD_CHECK as usize);
+        fs::write(&p, format!("{head}\nold\n")).unwrap();
+        jsonl_tail(&p, LIMITS, whole).unwrap();
+        fs::write(&p, format!("{head}\nnew\nmore\n")).unwrap();
+        let t = jsonl_tail(&p, LIMITS, whole).unwrap();
+        // (The long first line is over the cap: skipped, counted.)
+        assert_eq!((texts(&t), t.total), (vec!["new".into(), "more".into()], 3));
         // Replaced by a longer file: another inode, read from the start.
         let q = temp("grow-new");
         fs::write(&q, "p\nq\nr\ns\n").unwrap();

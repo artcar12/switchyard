@@ -284,20 +284,32 @@ pub(crate) fn messages_newest_first(
     Ok(())
 }
 
-/// How many turns `texts` gives over a session's messages once synthetic and blank parts are
-/// left out (blank as SQLite's `trim` of ASCII whitespace sees it).
+/// The `text` parts `texts` gives that hold a turn: not synthetic, not blank (blank as SQLite's
+/// `trim` of ASCII whitespace sees it; Rust's `trim` also takes other whitespace, so a count can
+/// be a little high).
+const TURN_PARTS: &str = "json_extract(data, '$.type') = 'text' \
+     AND typeof(json_extract(data, '$.text')) = 'text' \
+     AND trim(json_extract(data, '$.text'), ' ' || char(9, 10, 11, 12, 13)) <> '' \
+     AND NOT CASE typeof(json_extract(data, '$.synthetic')) \
+       WHEN 'null' THEN 0 WHEN 'text' THEN json_extract(data, '$.synthetic') <> '' \
+       ELSE json_extract(data, '$.synthetic') <> 0 END";
+
+/// How many turns a session's messages hold (`TURN_PARTS`).
 pub(crate) fn text_count(conn: &Connection, sid: &str) -> rusqlite::Result<usize> {
-    let mut st = conn.prepare_cached(
+    let mut st = conn.prepare_cached(&format!(
         "SELECT count(*) FROM part WHERE message_id IN \
-         (SELECT id FROM message WHERE session_id = ?1) \
-         AND json_extract(data, '$.type') = 'text' \
-         AND typeof(json_extract(data, '$.text')) = 'text' \
-         AND trim(json_extract(data, '$.text'), ' ' || char(9, 10, 11, 12, 13)) <> '' \
-         AND NOT CASE typeof(json_extract(data, '$.synthetic')) \
-           WHEN 'null' THEN 0 WHEN 'text' THEN json_extract(data, '$.synthetic') <> '' \
-           ELSE json_extract(data, '$.synthetic') <> 0 END",
-    )?;
+         (SELECT id FROM message WHERE session_id = ?1) AND {TURN_PARTS}"
+    ))?;
     let n: i64 = st.query_row([sid], |r| r.get(0))?;
+    Ok(usize::try_from(n).unwrap_or(0))
+}
+
+/// How many turns one message holds (`TURN_PARTS`).
+pub(crate) fn message_text_count(conn: &Connection, mid: &str) -> rusqlite::Result<usize> {
+    let mut st = conn.prepare_cached(&format!(
+        "SELECT count(*) FROM part WHERE message_id = ?1 AND {TURN_PARTS}"
+    ))?;
+    let n: i64 = st.query_row([mid], |r| r.get(0))?;
     Ok(usize::try_from(n).unwrap_or(0))
 }
 
@@ -329,6 +341,26 @@ pub(crate) fn tool_parts(conn: &Connection, mid: &str) -> rusqlite::Result<Vec<T
             metadata: text(r, 3)?.is_some_and(|t| t != "null"),
             error: text(r, 4)?,
         })
+    })?
+    .collect()
+}
+
+/// `texts` with each text's leading ASCII whitespace dropped and the rest cut to `chars`
+/// characters in the store, so a huge part is never loaded whole.
+pub(crate) fn texts_clipped(
+    conn: &Connection,
+    mid: &str,
+    chars: usize,
+) -> rusqlite::Result<Vec<(String, bool)>> {
+    let mut st = conn.prepare_cached(
+        "SELECT CASE WHEN typeof(json_extract(data, '$.text')) = 'text' THEN \
+         substr(ltrim(json_extract(data, '$.text'), ' ' || char(9, 10, 11, 12, 13)), 1, ?2) END, \
+         json_extract(data, '$.synthetic') \
+         FROM part WHERE message_id = ?1 AND json_extract(data, '$.type') = 'text' ORDER BY id",
+    )?;
+    let chars = i64::try_from(chars).unwrap_or(i64::MAX);
+    st.query_map(rusqlite::params![mid, chars], |r| {
+        Ok((text(r, 0)?.unwrap_or_default(), truthy(r, 1)?))
     })?
     .collect()
 }

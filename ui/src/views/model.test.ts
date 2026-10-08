@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { LiveResponse, LiveRow, LiveStatus, OpenItem, Project, ProseTurn, SessionDetail, SessionRow } from '../api';
 import { dayLabel } from '../format';
 import {
-  branchCounts, detailKey, drawerView, idleHidden, needs, omittedNote, projectList, showsLiveError, shownLive, timeline, turnRuns, withRowOf,
+  branchCounts, detailKey, drawerView, idleHidden, isFor, needs, omittedNote, projectList, showsLiveError, shownLive, timeline, turnRuns, withRowOf,
 } from './model';
 
 const NOW = Date.UTC(2026, 9, 8, 12, 0, 0);
@@ -155,6 +155,22 @@ describe('the session drawer', () => {
     expect(detailKey('s1', 'claude_code', undefined)).not.toBe(k); // it ended
     expect(detailKey('s1', 'agy', lv)).not.toBe(k);
     expect(detailKey('s2', 'claude_code', undefined)).toBe(detailKey('s2', 'claude_code', undefined));
+    // Not live: the row last fetched for it, so a transcript that grows is read again.
+    const ended = { last: NOW - DAY, turns: 9 };
+    const ek = detailKey('s2', 'claude_code', undefined, ended);
+    expect(detailKey('s2', 'claude_code', undefined, { ...ended })).toBe(ek);
+    expect(detailKey('s2', 'claude_code', undefined, { ...ended, turns: 10 })).not.toBe(ek);
+    expect(detailKey('s2', 'claude_code', undefined, { ...ended, last: NOW })).not.toBe(ek);
+  });
+
+  it('takes a fetched detail as this session’s only when id and provider match', () => {
+    const d = detail('s1');
+    expect(isFor(d, { id: 's1', provider: 'claude_code' })).toBe(true);
+    expect(isFor(d, { id: 's1' })).toBe(true);
+    expect(isFor(d, { id: 's1', provider: 'agy' })).toBe(false);
+    expect(isFor(d, { id: 's2' })).toBe(false);
+    expect(isFor(null, { id: 's1' })).toBe(false);
+    expect(drawerView({ id: 's1', provider: 'agy', title: 'mine' }, detail('s1', { title: 'other' }), undefined).s.title).toBe('mine');
   });
 
   it('lays a row fetched without turns over the held detail, keeping its turns', () => {

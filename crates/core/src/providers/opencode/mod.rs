@@ -590,13 +590,15 @@ pub(crate) fn prose_at(db: &Path, id: &str) -> Result<Vec<ProseEntry>, ProviderE
     };
     let mut out = Vec::new();
     for m in store::messages(conn, id).map_err(sql_error)? {
-        out.extend(message_prose(conn, &m).map_err(sql_error)?);
+        let texts = store::texts(conn, &m.id).map_err(sql_error)?;
+        out.extend(message_prose(texts, &m));
     }
     Ok(out)
 }
 
-/// `prose_at` within `limits`, for the drawer: messages read newest first until enough turns
-/// are in, each turn clipped; the total is counted by the store.
+/// `prose_at` within `limits`, for the drawer: messages read newest first until enough turns are
+/// in, each part cut in the store (`store::texts_clipped`). The turns of the messages left unread
+/// are counted by the store; when every message was read, the count is what was read.
 pub(crate) fn prose_tail(
     db: &Path,
     id: &str,
@@ -606,38 +608,49 @@ pub(crate) fn prose_tail(
     let Some(conn) = slot.get(db)? else {
         return Ok(ProseTail::default());
     };
-    // Each message's turns, newest message first.
+    // Each message's turns, newest message first; and the store's count over the messages read.
     let mut newest: Vec<Vec<ProseEntry>> = Vec::new();
-    let mut kept = 0;
+    let (mut kept, mut counted_read) = (0, 0);
+    let mut unread = false;
+    let chars = limits.turn_chars.saturating_add(2);
     store::messages_newest_first(conn, id, |m| {
-        let turns = message_prose(conn, &m)?;
+        if kept >= limits.turns {
+            unread = true;
+            return Ok(false);
+        }
+        let turns = message_prose(store::texts_clipped(conn, &m.id, chars)?, &m);
+        counted_read += store::message_text_count(conn, &m.id)?;
         kept += turns.len();
         newest.push(turns);
-        Ok(kept < limits.turns)
+        Ok(true)
     })
     .map_err(sql_error)?;
+    let older_unread = if unread {
+        store::text_count(conn, id)
+            .map_err(sql_error)?
+            .saturating_sub(counted_read)
+    } else {
+        0
+    };
     let all: Vec<ProseEntry> = newest.into_iter().rev().flatten().collect();
+    let total = all.len() + older_unread;
     let older = all.len().saturating_sub(limits.turns);
     let entries: Vec<ProseEntry> = all
         .into_iter()
         .skip(older)
         .map(|e| prose_tail::clip(e, limits.turn_chars))
         .collect();
-    let counted = store::text_count(conn, id).map_err(sql_error)?;
-    Ok(ProseTail {
-        total: counted.max(entries.len()),
-        entries,
-    })
+    Ok(ProseTail { total, entries })
 }
 
-/// One message's turns: its `text` parts, trimmed, synthetic and blank ones skipped.
-fn message_prose(conn: &Connection, m: &store::Msg) -> rusqlite::Result<Vec<ProseEntry>> {
+/// One message's turns from its `text` parts: trimmed, synthetic and blank ones skipped.
+fn message_prose(texts: Vec<(String, bool)>, m: &store::Msg) -> Vec<ProseEntry> {
     let role = if m.user {
         ProseRole::User
     } else {
         ProseRole::Assistant
     };
-    Ok(store::texts(conn, &m.id)?
+    texts
         .into_iter()
         .filter(|(text, synthetic)| !synthetic && !text.trim().is_empty())
         .map(|(text, _)| ProseEntry {
@@ -645,5 +658,5 @@ fn message_prose(conn: &Connection, m: &store::Msg) -> rusqlite::Result<Vec<Pros
             text: text.trim().to_owned(),
             at: Some(m.created),
         })
-        .collect())
+        .collect()
 }

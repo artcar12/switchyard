@@ -98,7 +98,7 @@ export function branchCounts(sessions: SessionRow[], max = 12): [string, number]
 /** What the drawer shows for a session: the row it was opened with, the detail fetched for it
  *  (when it is this session's), and the live row on top; and its status pill. */
 export function drawerView(base: AnySession, detail: SessionDetail | null, live: LiveRow | undefined): { s: AnySession; status: RowStatus } {
-  const full = detail && detail.session.id === base.id ? detail.session : null;
+  const full = isFor(detail, base) ? detail.session : null;
   const s: AnySession = { ...base, ...(full || {}), ...(live || {}) };
   // The fetched meta is newer than the row's, the live row's included.
   if (full) s.meta = full.meta;
@@ -108,10 +108,21 @@ export function drawerView(base: AnySession, detail: SessionDetail | null, live:
 
 /** When the drawer fetches the session again: when it opens, and when its own row moves (new
  *  activity, another status, more turns, or it ends). Not on every data bump: each fetch reads the
- *  session's turns from its provider. */
-export function detailKey(id: string, provider: string | null | undefined, live: LiveRow | undefined): string {
-  const row = live ? [live.last, live.status, live.status_since, live.turns].join('|') : 'ended';
-  return [provider ?? '', id, row].join('\n');
+ *  session's turns from its provider. A live session's row is its live row; another's is the row
+ *  last fetched for it (`row`), which a data bump refreshes without its turns. */
+export function detailKey(
+  id: string, provider: string | null | undefined, live: LiveRow | undefined,
+  row?: { last?: number | null; turns?: number | null } | null,
+): string {
+  const at = live
+    ? ['live', live.last, live.status, live.status_since, live.turns]
+    : ['ended', row?.last, row?.turns];
+  return [provider ?? '', id, at.map((x) => x ?? '').join('|')].join('\n');
+}
+
+/** Whether a fetched detail is the session the drawer shows (same id, and provider when known). */
+export function isFor(detail: SessionDetail | null, base: AnySession): detail is SessionDetail {
+  return !!detail && detail.session.id === base.id && (!base.provider || detail.session.provider === base.provider);
 }
 
 /** A detail fetched without its turns (meta, the project's flip) laid over the one held, keeping

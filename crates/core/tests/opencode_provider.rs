@@ -858,6 +858,19 @@ fn the_store_is_read_only_with_or_without_wal() {
         (&tail.entries[..], tail.total),
         (&prose[prose.len() - 1..], prose.len())
     );
+    // Parts are cut in the store: the texts as `prose` has them, cut to 4 characters.
+    let short = TailLimits {
+        turns: usize::MAX,
+        turn_chars: 3,
+        line_bytes: 1 << 20,
+    };
+    let cut: Vec<String> = prose
+        .iter()
+        .map(|e| e.text.chars().take(4).collect())
+        .collect();
+    let tail = source.read_tail(short).unwrap();
+    let got: Vec<String> = tail.entries.iter().map(|e| e.text.clone()).collect();
+    assert_eq!((got, tail.total), (cut, prose.len()));
     assert_eq!(files(&home.db()), before, "the store's files changed");
 
     // opencode back: the WAL is read in place.

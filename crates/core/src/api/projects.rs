@@ -112,33 +112,12 @@ fn fold(ctx: &Ctx, meta: &MetaMap, stale: bool, key: String, rows: &[&Row]) -> P
     let newest = rows.first().map(|r| &r.session);
     let mut accounts = BTreeMap::new();
     let mut providers = BTreeMap::new();
-    let mut prs: Vec<Pr> = Vec::new();
-    let mut seen_prs: HashMap<String, usize> = HashMap::new();
     for r in rows {
         let s = &r.session;
         *accounts.entry(s.account.clone()).or_insert(0) += 1;
         *providers.entry(s.provider).or_insert(0) += 1;
-        for pr in &s.prs {
-            let id = match (&pr.repo, pr.number, &pr.url) {
-                (Some(repo), Some(n), _) => format!("pr {repo} {n}"),
-                (_, _, Some(url)) => format!("url {url}"),
-                (None, Some(n), None) => format!("pr  {n}"),
-                // Nothing to tell it apart by: kept as it is.
-                _ => format!("row {}", prs.len()),
-            };
-            match seen_prs.get(&id) {
-                Some(&i) => {
-                    if prs[i].url.is_none() {
-                        prs[i].url.clone_from(&pr.url);
-                    }
-                }
-                None => {
-                    seen_prs.insert(id, prs.len());
-                    prs.push(pr.clone());
-                }
-            }
-        }
     }
+    let prs = distinct_prs(rows.iter().flat_map(|r| &r.session.prs));
     let mut live = BTreeMap::new();
     for r in ctx.snapshot.live.iter().filter(|_| !stale) {
         if let Some(status) = r.status
@@ -175,6 +154,65 @@ fn fold(ctx: &Ctx, meta: &MetaMap, stale: bool, key: String, rows: &[&Row]) -> P
     }
 }
 
+/// Each PR once, in the order first mentioned. Two mentions are one PR when their urls match or
+/// their repos and numbers do (a number alone, with neither, matches the same number alone); the
+/// first mention is kept, with a url or repo a later one adds. A mention with none of these is
+/// kept as it is.
+fn distinct_prs<'a>(mentions: impl Iterator<Item = &'a Pr>) -> Vec<Pr> {
+    fn keys(pr: &Pr) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(url) = &pr.url {
+            out.push(format!("url {url}"));
+        }
+        match (&pr.repo, pr.number) {
+            (Some(repo), Some(n)) => out.push(format!("pr {repo} {n}")),
+            (None, Some(n)) if pr.url.is_none() => out.push(format!("number {n}")),
+            _ => {}
+        }
+        out
+    }
+    // A mention that matches two PRs so far joins them: the later one folds into the earlier.
+    let mut prs: Vec<Option<Pr>> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let fill = |kept: &mut Pr, from: &Pr| {
+        if kept.url.is_none() {
+            kept.url.clone_from(&from.url);
+        }
+        if kept.repo.is_none() {
+            kept.repo.clone_from(&from.repo);
+        }
+    };
+    for pr in mentions {
+        let ks = keys(pr);
+        let mut hits: Vec<usize> = ks.iter().filter_map(|k| seen.get(k).copied()).collect();
+        hits.sort_unstable();
+        hits.dedup();
+        let i = match hits.split_first() {
+            None => {
+                prs.push(Some(pr.clone()));
+                prs.len() - 1
+            }
+            Some((&i, rest)) => {
+                for &j in rest {
+                    if let Some(other) = prs[j].take() {
+                        fill(prs[i].as_mut().expect("a kept PR"), &other);
+                    }
+                    for v in seen.values_mut().filter(|v| **v == j) {
+                        *v = i;
+                    }
+                }
+                fill(prs[i].as_mut().expect("a kept PR"), pr);
+                i
+            }
+        };
+        let merged = keys(prs[i].as_ref().expect("a kept PR"));
+        for k in merged.into_iter().chain(ks) {
+            seen.insert(k, i);
+        }
+    }
+    prs.into_iter().flatten().collect()
+}
+
 /// A PR whose state says it's open (`open`, or GitLab's `opened`), in any case.
 fn is_open(pr: &Pr) -> bool {
     pr.state
@@ -184,4 +222,48 @@ fn is_open(pr: &Pr) -> bool {
 
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pr(url: Option<&str>, repo: Option<&str>, number: Option<u32>) -> Pr {
+        Pr {
+            number,
+            url: url.map(str::to_owned),
+            repo: repo.map(str::to_owned),
+            state: None,
+            branch: None,
+        }
+    }
+
+    #[test]
+    fn a_pr_mentioned_twice_is_one_pr_whichever_details_each_mention_has() {
+        let u = Some("https://example.invalid/r/pull/5");
+        let a = pr(u, None, Some(5));
+        let b = pr(u, Some("r"), Some(5));
+        let c = pr(None, Some("r"), Some(5));
+        for order in [
+            vec![&a, &b, &c],
+            vec![&b, &a, &c],
+            vec![&c, &a, &b],
+            vec![&c, &b, &a],
+        ] {
+            let got = distinct_prs(order.into_iter());
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert_eq!(
+                (got[0].url.as_deref(), got[0].repo.as_deref()),
+                (u, Some("r"))
+            );
+        }
+        // Another repo or number is another PR; a mention with nothing to match by stays.
+        let other = [
+            pr(None, Some("r"), Some(6)),
+            pr(None, Some("q"), Some(5)),
+            pr(None, None, None),
+            pr(None, None, None),
+        ];
+        assert_eq!(distinct_prs([&b].into_iter().chain(&other)).len(), 5);
+    }
 }

@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, type AnySession, type Meta, type ProseTurn, type SessionDetail } from '../api';
 import { saveMeta } from '../actions';
 import { ClassChip, CopyBtn, PrChip, StatusPill, Star, TagEditor, useEscape } from '../components/ui';
 import { ClsToggle, OpenBtn, ProjectLink, errorLine } from '../components/session';
 import { clock, dateTime, ago } from '../format';
 import { dataVersion, drawerStore, liveStore, useStore } from '../state';
-import { detailKey, drawerView, omittedNote, showsLiveError, turnRuns, withRowOf } from './model';
+import { detailKey, drawerView, isFor, omittedNote, showsLiveError, turnRuns, withRowOf } from './model';
 
 const EMPTY_META: Meta = { pinned: false, done: false, tags: [], note: '', updated: null };
 
@@ -29,16 +29,26 @@ export function SessionDrawer() {
   const close = () => drawerStore.set(null);
   useEscape(!!base, close);
   const liveRow = base ? liveData?.sessions.find((x) => x.id === base.id && (!base.provider || x.provider === base.provider)) : undefined;
-  const key = base ? detailKey(base.id, base.provider, liveRow) : null;
+  // Only the detail fetched for this session counts (the drawer can switch sessions while a fetch is out).
+  const mine = base && isFor(detail, base) ? detail : null;
+  const key = base ? detailKey(base.id, base.provider, liveRow, mine?.session) : null;
+  // The key the held turns were read for.
+  const readFor = useRef<string | null>(null);
 
   // The full row, the project's flip and the session's turns (GET /api/sessions/{id}), read again
   // only when this session's own row moves: each read goes through its transcript.
   useEffect(() => {
     setLoadErr(null);
-    if (!base) { setDetail(null); return; }
+    if (!base) { setDetail(null); readFor.current = null; return; }
+    if (key === readFor.current) return;
     let off = false;
-    api.session(base.id, base.provider).then((d) => { if (!off) setDetail(d); })
-      .catch((e) => { if (!off) setLoadErr((e as Error).message || 'failed'); });
+    const live = liveRow;
+    api.session(base.id, base.provider).then((d) => {
+      if (off) return;
+      // A live session's key comes from its live row; another's from the row just read.
+      readFor.current = live ? key : detailKey(base.id, base.provider, undefined, d.session);
+      setDetail(d);
+    }).catch((e) => { if (!off) setLoadErr((e as Error).message || 'failed'); });
     return () => { off = true; };
   }, [key]);
 
@@ -51,8 +61,6 @@ export function SessionDrawer() {
     return () => { off = true; };
   }, [ver]);
 
-  // Only the detail fetched for this session counts (the drawer can switch sessions while a fetch is out).
-  const mine = detail && base && detail.session.id === base.id ? detail : null;
   useEffect(() => { setNote(mine?.session.meta?.note ?? base?.meta?.note ?? ''); }, [base?.id, mine?.session.meta?.note]);
 
   if (!base) return null;
