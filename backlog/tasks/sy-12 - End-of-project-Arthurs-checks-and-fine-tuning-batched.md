@@ -4,6 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
+updated_date: '2026-10-08 05:18'
 labels: []
 dependencies: []
 priority: low
@@ -32,4 +33,23 @@ Initial list (2026-10-08):
 - Phase 3 Mac panel: title-bar click must not activate the app (S1 finding; spec §12). Spaces waived.
 - SY-10 (lighter Linux animations) stays parked unless Arthur picks it up.
 - Cleanup Arthur listed for himself: opencode test sessions, agy test conversations and trustedWorkspaces entries, leftover Terminal window and iTerm instance from phase 0.
+
+Phase 1 (SY-11): on the Mac and the Latitude, 
+> switchyard@0.1.0 postinstall
+> npm ci --prefix ui --no-audit --no-fund
+
+added 92 packages in 4s
+
+added 2 packages, and audited 3 packages in 5s
+
+1 package is looking for funding
+  run `npm fund` for details
+
+found 0 vulnerabilities
+
+> switchyard@0.1.0 tauri
+> TAURI_APP_PATH=app TAURI_FRONTEND_PATH=ui tauri build
+
+> switchyard-ui@0.1.0 build
+> tsc --noEmit && vite build (or install the bundle), launch: dashboard and panel windows appear, tray icon shows; tray menu: Show panel, Open dashboard, Quit each work; a second launch focuses the first. Mac tray title is hidden at 0 (tooltip says 0 waiting).
 <!-- SECTION:NOTES:END -->

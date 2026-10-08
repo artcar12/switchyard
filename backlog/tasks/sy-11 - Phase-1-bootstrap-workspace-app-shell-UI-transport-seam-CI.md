@@ -1,10 +1,10 @@
 ---
 id: SY-11
 title: 'Phase 1: bootstrap (workspace, app shell, UI, transport seam, CI)'
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-10-08 03:44'
-updated_date: '2026-10-08 04:24'
+updated_date: '2026-10-08 05:18'
 labels:
   - phase-1
 dependencies: []
@@ -22,7 +22,7 @@ Spec §5 phase 1. Arthur gave the go on 2026-10-08 after approving the phase 0 r
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 CI is green on macOS and Linux: cargo build, cargo test, cargo clippy -D warnings, npm ci + npm run build
+- [x] #1 CI is green on macOS and Linux: cargo build, cargo test, cargo clippy -D warnings, npm ci + npm run build
 - [ ] #2 The app opens an empty panel window and an empty dashboard window, and a tray icon with a menu (show panel, open dashboard, quit), on macOS and on Ubuntu 24.04
 - [ ] #3 Arthur check: launch on the Mac and the Latitude; two windows appear and the tray icon shows
 <!-- AC:END -->
@@ -31,4 +31,12 @@ Spec §5 phase 1. Arthur gave the go on 2026-10-08 after approving the phase 0 r
 
 <!-- SECTION:NOTES:BEGIN -->
 UI gap for phase 2: OpenItem carries only project_key; add project name and class so the dashboard's Needs-you strip can show them (UI shows the key, no class chip, for now).
+
+Phase 1 automated gates pass (CI 37730711522). AC2 on macOS verified by the scripted launch check (windows + tray built); the visual tray/menu check and Ubuntu launch, and AC3 (Arthur's launch on both machines), are batched in SY-12 per Arthur's 2026-10-08 decision.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Phase 1 bootstrap done on automated gates: workspace, core/cli skeleton, ui/ with transport seam and generated types, Tauri shell, CI on both OSes. Arthur's launch check moved to SY-12.
+<!-- SECTION:FINAL_SUMMARY:END -->
