@@ -227,19 +227,49 @@ impl Config {
 }
 
 /// Create the config file from `Config::template` if it doesn't exist (and its dir). An existing
-/// file is left as it is.
+/// file (or a symlink, even a dangling one) is left as it is. The template is written to a temp
+/// file first and linked into place, so the file never exists half-written, and a file that
+/// appears meanwhile isn't replaced.
 pub fn ensure_config_file(file: &Path) -> std::io::Result<()> {
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
+    let _lock = write_lock();
+    if std::fs::symlink_metadata(file).is_ok() {
+        return Ok(());
     }
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(file)
-    {
-        Ok(mut f) => std::io::Write::write_all(&mut f, Config::template().as_bytes()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(e) => Err(e),
+    let tmp = write_temp(file, Config::template().as_bytes(), None)?;
+    #[cfg(test)]
+    tests::MID_WRITE.with(|h| h.borrow_mut().as_mut().map(|f| f(file)));
+    // A failed link with a file there now: another program made it meanwhile, and it stays.
+    if std::fs::hard_link(&tmp, file).is_err() && std::fs::symlink_metadata(file).is_err() {
+        // No hard links on this file system: a rename, which could replace a file made since the
+        // check above by another program (this process holds the lock).
+        return std::fs::rename(&tmp, file).inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        });
+    }
+    let _ = std::fs::remove_file(&tmp);
+    Ok(())
+}
+
+/// Serialises this process's writes to the config file (`store_provider_path`'s
+/// read-modify-write, `ensure_config_file`): two opens at once must not lose an update.
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The file a write goes to: `file`, or, when it is a symlink, the file it points to, so a config
+/// file kept elsewhere (a dotfiles repo) stays linked; a rename over the link would replace it
+/// with a regular file. A link whose target is missing is refused.
+fn write_target(file: &Path) -> std::io::Result<PathBuf> {
+    match std::fs::symlink_metadata(file) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(file).map_err(|e| {
+            std::io::Error::new(
+                e.kind(),
+                format!("it is a symlink whose target can't be resolved: {e}"),
+            )
+        }),
+        _ => Ok(file.to_path_buf()),
     }
 }
 
@@ -286,8 +316,13 @@ impl<'de> Deserialize<'de> for Ordered {
 /// Set `provider_paths[provider]` to `path` in the config file (spec §3 Finding `claude`: the
 /// found path is stored there), creating the file from the template if it is missing. The other
 /// keys keep their order and their values as written; only the top level is re-indented. The
-/// file is replaced atomically and keeps its mode. A file that isn't a JSON object is left alone
-/// (an error): the user may be in the middle of an edit.
+/// file is replaced atomically and keeps its mode; a symlink is written through (`write_target`).
+/// A file that isn't a JSON object is left alone (an error): the user may be in the middle of an
+/// edit.
+///
+/// Writes in this process are serialised (`WRITE_LOCK`), and the file is read again just before
+/// the rename: if it changed since it was read (a save in the editor), the change is made again
+/// on the new text, so a hand edit isn't lost.
 pub fn store_provider_path(
     file: &Path,
     provider: Provider,
@@ -297,19 +332,54 @@ pub fn store_provider_path(
     let path = path
         .to_str()
         .ok_or_else(|| ConfigError("the path isn't UTF-8".into()))?;
-    let (text, mode) = match std::fs::read_to_string(file) {
-        Ok(t) => {
-            let mode = std::fs::metadata(file).map(|m| {
-                use std::os::unix::fs::PermissionsExt as _;
-                m.permissions().mode() & 0o7777
-            });
-            (t, mode.ok())
+    let _lock = write_lock();
+    let target = write_target(file).map_err(|e| err("write", &e))?;
+    /// The file's text (`None` when missing) and mode.
+    fn read(file: &Path) -> std::io::Result<(Option<String>, Option<u32>)> {
+        match std::fs::read_to_string(file) {
+            Ok(t) => {
+                let mode = std::fs::metadata(file).map(|m| {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    m.permissions().mode() & 0o7777
+                });
+                Ok((Some(t), mode.ok()))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((None, None)),
+            Err(e) => Err(e),
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::template(), None),
-        Err(e) => return Err(err("read", &e)),
-    };
-    let Ordered(mut keys) =
-        serde_json::from_str(&text).map_err(|e| err("not a JSON object", &e))?;
+    }
+    for _ in 0..5 {
+        let (text, mode) = read(&target).map_err(|e| err("read", &e))?;
+        let out = with_provider_path(
+            text.as_deref().unwrap_or(&Config::template()),
+            provider,
+            path,
+        )?;
+        let tmp = write_temp(&target, out.as_bytes(), mode).map_err(|e| err("write", &e))?;
+        #[cfg(test)]
+        tests::MID_WRITE.with(|h| h.borrow_mut().as_mut().map(|f| f(&target)));
+        let now = read(&target).map(|r| r.0);
+        if now.as_ref().ok() != Some(&text) {
+            // Changed (or unreadable) since the read: start again on what is there now.
+            let _ = std::fs::remove_file(&tmp);
+            now.map_err(|e| err("read", &e))?;
+            continue;
+        }
+        return std::fs::rename(&tmp, &target).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            err("write", &e)
+        });
+    }
+    Err(ConfigError(
+        "the file kept changing while the path was stored".into(),
+    ))
+}
+
+/// `text` (a JSON object) with `provider_paths[provider]` set to `path`; see
+/// `store_provider_path`.
+fn with_provider_path(text: &str, provider: Provider, path: &str) -> Result<String, ConfigError> {
+    let err = |what: &str, e: &dyn fmt::Display| ConfigError(format!("{what}: {e}"));
+    let Ordered(mut keys) = serde_json::from_str(text).map_err(|e| err("not a JSON object", &e))?;
     let mut paths = serde_json::Map::new();
     let slot = keys.iter().position(|(k, _)| k == "provider_paths");
     if let Some(i) = slot {
@@ -333,35 +403,57 @@ pub fn store_provider_path(
         out.push_str(if i + 1 < keys.len() { ",\n" } else { "\n" });
     }
     out.push_str("}\n");
-    write_atomically(file, out.as_bytes(), mode.unwrap_or(0o644)).map_err(|e| err("write", &e))
+    Ok(out)
 }
 
-/// Write `bytes` to a temp file beside `file` with `mode`, then rename it over `file`.
-fn write_atomically(file: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+/// Write `bytes` to a new temp file beside `file` (its dir made if missing) and return its path.
+/// Its mode is `mode` (an existing file's, kept), else 0666 less the umask, as a new file of any
+/// program's. Each temp file has its own name (pid and a counter) and is created with
+/// `create_new`, so two writes never share one, and a file left by a crash is never reused.
+fn write_temp(file: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<PathBuf> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let tmp = file.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    let written = (|| {
-        let mut f = std::fs::OpenOptions::new()
+    let pid = std::process::id();
+    for _ in 0..100 {
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let tmp = file.with_file_name(format!(".{name}.{pid}.{n}.tmp"));
+        let mut f = match std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(mode)
-            .open(&tmp)?;
-        f.write_all(bytes)?;
-        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
-        f.sync_all()?;
-        std::fs::rename(&tmp, file)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+            .create_new(true)
+            .mode(mode.unwrap_or(0o666))
+            .open(&tmp)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        // An explicit mode bypasses the umask, as the file being replaced had it.
+        let written = f
+            .write_all(bytes)
+            .and_then(|()| match mode {
+                Some(m) => f.set_permissions(std::fs::Permissions::from_mode(m)),
+                None => Ok(()),
+            })
+            .and_then(|()| f.sync_all());
+        return match written {
+            Ok(()) => Ok(tmp),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                Err(e)
+            }
+        };
     }
-    written
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no free temp file name beside the config file",
+    ))
 }
 
 /// The Claude desktop data-dir root for this OS (see `Config::claude_data_root`).
@@ -527,6 +619,111 @@ mod tests {
         assert_eq!(leftovers, 1, "no temp files left");
     }
 
+    /// Runs once the temp file is written, before it is put in place (`store_provider_path`'s
+    /// re-read, `ensure_config_file`'s link), on this thread only.
+    pub(super) type Hook = Box<dyn FnMut(&Path)>;
+    thread_local! {
+        pub(super) static MID_WRITE: std::cell::RefCell<Option<Hook>> =
+            std::cell::RefCell::new(None);
+    }
+
+    #[test]
+    fn concurrent_stores_lose_no_update_and_leave_no_temp_files() {
+        let dir = Dir::new("concurrent");
+        let file = dir.0.join(CONFIG_FILE);
+        std::fs::write(&file, "{\"cli_account\": \"me\"}\n").unwrap();
+        const ROUNDS: usize = 20;
+        // One writer per provider: only it changes its provider's path, so after each store the
+        // file holds exactly that path unless another writer put back an older copy of the file.
+        let threads: Vec<_> = Provider::ALL
+            .into_iter()
+            .map(|p| {
+                let file = file.clone();
+                std::thread::spawn(move || {
+                    for i in 0..ROUNDS {
+                        let path = PathBuf::from(format!("/t/{}/{i}", p.as_str()));
+                        store_provider_path(&file, p, &path).unwrap();
+                        let text = std::fs::read_to_string(&file).unwrap();
+                        assert_eq!(stored_provider_path(&text, p, Path::new("/")), Some(path));
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        let c = Config::parse(&text, &paths(None)).unwrap();
+        assert_eq!(c.cli_account, "me");
+        for p in Provider::ALL {
+            let got = c.provider_paths[&p].to_string_lossy().into_owned();
+            assert!(
+                got.ends_with(&format!("/{}/{}", p.as_str(), ROUNDS - 1)),
+                "{got}"
+            );
+        }
+        let names: Vec<_> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [CONFIG_FILE], "no temp files left");
+    }
+
+    #[test]
+    fn a_hand_edit_saved_during_a_store_is_kept() {
+        let dir = Dir::new("reread");
+        let file = dir.0.join(CONFIG_FILE);
+        std::fs::write(&file, "{\"cli_account\": \"me\"}\n").unwrap();
+        let mut saved = false;
+        MID_WRITE.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |f: &Path| {
+                // The editor saves once, while the first attempt waits to be renamed.
+                if !std::mem::replace(&mut saved, true) {
+                    std::fs::write(f, "{\"cli_account\": \"edited\"}\n").unwrap();
+                }
+            }))
+        });
+        let r = store_provider_path(&file, Provider::Agy, Path::new("/y/agy"));
+        MID_WRITE.with(|h| *h.borrow_mut() = None);
+        r.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{\n  \"cli_account\": \"edited\",\n  \"provider_paths\": {\"agy\":\"/y/agy\"}\n}\n"
+        );
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_symlinked_config_file_is_written_through() {
+        let dir = Dir::new("symlink");
+        let real = dir.0.join("dotfiles").join("switchyard.json");
+        std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+        std::fs::write(&real, "{\"cli_account\": \"me\"}").unwrap();
+        let link = dir.0.join(CONFIG_FILE);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        store_provider_path(&link, Provider::Agy, Path::new("/y/agy")).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let text = std::fs::read_to_string(&real).unwrap();
+        assert_eq!(
+            stored_provider_path(&text, Provider::Agy, Path::new("/")),
+            Some(PathBuf::from("/y/agy"))
+        );
+        // A dangling link is refused, and left as it is.
+        std::fs::remove_file(&real).unwrap();
+        let e = store_provider_path(&link, Provider::Agy, Path::new("/z")).unwrap_err();
+        assert!(e.to_string().contains("symlink"), "{e}");
+        assert!(std::fs::symlink_metadata(&link).is_ok() && !real.exists());
+        // ensure leaves a link (even a dangling one) alone.
+        ensure_config_file(&link).unwrap();
+        assert!(!real.exists());
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 2);
+    }
+
     #[test]
     fn ensure_creates_once() {
         let dir = Dir::new("ensure");
@@ -536,6 +733,60 @@ mod tests {
         std::fs::write(&file, "{}").unwrap();
         ensure_config_file(&file).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+        // Created whole, never truncated or half-written, by many at once; no temp files left.
+        let file = dir.0.join("b").join(CONFIG_FILE);
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let file = file.clone();
+                std::thread::spawn(move || {
+                    ensure_config_file(&file).unwrap();
+                    std::fs::read_to_string(&file).unwrap()
+                })
+            })
+            .collect();
+        for t in threads {
+            assert_eq!(t.join().unwrap(), Config::template());
+        }
+        assert_eq!(
+            std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
+            1
+        );
+        // Made by another program (the editor) while the template was being written: theirs
+        // stays, whole, and nothing is left behind. Before the link, no file shows at all (never
+        // an empty or half-written one).
+        let file = dir.0.join("c").join(CONFIG_FILE);
+        MID_WRITE.with(|h| {
+            *h.borrow_mut() = Some(Box::new(|f: &Path| {
+                assert!(
+                    std::fs::symlink_metadata(f).is_err(),
+                    "nothing in place yet"
+                );
+                std::fs::write(f, "{\"cli_account\": \"theirs\"}").unwrap();
+            }))
+        });
+        let r = ensure_config_file(&file);
+        MID_WRITE.with(|h| *h.borrow_mut() = None);
+        r.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{\"cli_account\": \"theirs\"}"
+        );
+        assert_eq!(
+            std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
+            1
+        );
+        // A new file's mode follows the umask, as any program's: never wider than 0666.
+        use std::os::unix::fs::PermissionsExt as _;
+        let file = dir.0.join("d").join(CONFIG_FILE);
+        ensure_config_file(&file).unwrap();
+        // SAFETY: umask only reads and sets this process's mask; it is set back at once.
+        let mask = unsafe {
+            let m = libc::umask(0o022);
+            libc::umask(m);
+            m
+        } as u32;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o666 & !mask);
     }
 
     #[test]

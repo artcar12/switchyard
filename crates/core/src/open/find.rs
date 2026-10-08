@@ -111,8 +111,10 @@ fn version_key(name: &str) -> Vec<u64> {
         .unwrap_or_default()
 }
 
-/// The path the login shell gives for `name`: the last output line that is an absolute path to
-/// an executable (profiles may print other lines first; an alias or function isn't a path).
+/// The path the login shell gives for `name`: its last non-empty output line, `command -v`'s
+/// answer, when that is an absolute path to an executable. Profiles may print other lines first,
+/// which are never taken: for an alias or function `command -v` prints its definition, and an
+/// earlier line that happens to be a path (`/usr/local/bin/python3`) isn't `name`.
 fn from_login_shell(name: &str, env: &FindEnv, spawner: &dyn Spawner) -> Option<PathBuf> {
     let shell = env.shell.as_ref().filter(|s| s.is_absolute())?;
     let cmd = Cmd::new(shell).arg("-lc").arg(format!("command -v {name}"));
@@ -126,9 +128,9 @@ fn from_login_shell(name: &str, env: &FindEnv, spawner: &dyn Spawner) -> Option<
     };
     String::from_utf8_lossy(&stdout)
         .lines()
-        .rev()
         .map(str::trim)
-        .find(|l| l.starts_with('/'))
+        .rfind(|l| !l.is_empty())
+        .filter(|l| l.starts_with('/'))
         .map(PathBuf::from)
         .filter(|p| is_executable(p))
 }
@@ -289,7 +291,7 @@ pub(crate) mod tests {
         let e = env(&d.0.join("home"), None, Some("/bin/zsh"));
         assert_eq!(
             find_agent("opencode", &e, &fake),
-            Some((found, Source::LoginShell))
+            Some((found.clone(), Source::LoginShell))
         );
         let ran = fake.ran.lock().unwrap().clone();
         assert_eq!(ran.len(), 1);
@@ -298,8 +300,33 @@ pub(crate) mod tests {
             Cmd::new("/bin/zsh").arg("-lc").arg("command -v opencode")
         );
         assert_eq!((ran[0].1, ran[0].2), (LOGIN_SHELL_WAIT, OnTimeout::Kill));
-        // An alias, a missing file, a failure, a timeout: not found.
+        // Only the last non-empty line counts: an alias after a profile line that prints some
+        // other executable's path is not found, not that path.
+        let python = d.exe("usr/local/bin/python3");
+        let noisy = format!("{}\nalias agy='npx agy'\n\n", python.display()).into_bytes();
+        let fake = FakeSpawner::answering(vec![Ok(Ran::Exited {
+            code: Some(0),
+            stdout: noisy,
+            stderr: vec![],
+        })]);
+        assert_eq!(find_agent("agy", &e, &fake), None);
+        let trailing = format!("{}\n\n  \n", found.display()).into_bytes();
+        let fake = FakeSpawner::answering(vec![Ok(Ran::Exited {
+            code: Some(0),
+            stdout: trailing,
+            stderr: vec![],
+        })]);
+        assert_eq!(
+            find_agent("opencode", &e, &fake),
+            Some((found.clone(), Source::LoginShell))
+        );
+        // An alias, a missing file, a relative path, a failure, a timeout: not found.
         for answer in [
+            Ok(Ran::Exited {
+                code: Some(0),
+                stdout: b"bin/agy\n".to_vec(),
+                stderr: vec![],
+            }),
             Ok(Ran::Exited {
                 code: Some(0),
                 stdout: b"alias agy='x'\n".to_vec(),

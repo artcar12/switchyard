@@ -14,7 +14,9 @@
 //!   ccsession's codes (`ApiErrorBody::code`).
 //! - `POST /api/sessions/{id}/open` opens the session where it lives, and `POST /api/config/open`
 //!   the config file, both through the host (`crate::open` decides and runs). Refusals carry an
-//!   error status and a `code` (the table in `crate::open`).
+//!   error status and a `code` (the table in `crate::open`). A terminal resume answers with a
+//!   `pending` token; `GET /api/opens/{token}` says whether the terminal has run it yet, so the
+//!   UI can show "opening" and, after about 2 minutes, that the terminal didn't start.
 //! - `/api/search` and `/api/facets` answer from the store's search index (`search`), which the
 //!   app keeps in step with the snapshot.
 //! - The project routes answer with empty, well-typed bodies until phase 6; summary is a stub.
@@ -65,6 +67,7 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/settings"),
     ("PUT", "/api/settings"),
     ("POST", "/api/config/open"),
+    ("GET", "/api/opens/{token}"),
 ];
 
 /// The project key for a session's project (see the module docs): the project name, or `None`.
@@ -88,6 +91,12 @@ pub trait Host {
     fn open_config(&self) -> Result<(), OpenError> {
         Err(OpenError::unavailable())
     }
+
+    /// How the terminal resume `token` (`OpenResponse::pending`) is getting on
+    /// (`Opener::open_state`).
+    fn open_state(&self, _token: &str) -> Result<OpenState, OpenError> {
+        Err(OpenError::unavailable())
+    }
 }
 
 /// The opener alone is a host that opens (and re-reads nothing).
@@ -98,6 +107,10 @@ impl Host for Opener {
 
     fn open_config(&self) -> Result<(), OpenError> {
         Opener::open_config(self)
+    }
+
+    fn open_state(&self, token: &str) -> Result<OpenState, OpenError> {
+        Opener::open_state(self, token)
     }
 }
 
@@ -293,6 +306,12 @@ fn dynamic(ctx: &Ctx, method: &str, route: &str, body: Option<&Value>) -> ApiRes
         .and_then(segment);
     if let Some(id) = open_id {
         return only(method, &["POST"], || open(ctx, &id));
+    }
+    if let Some(token) = route.strip_prefix("/api/opens/").and_then(segment) {
+        return only(method, &["GET"], || match ctx.host.open_state(&token) {
+            Ok(state) => ok(&OpenStatus { state }),
+            Err(e) => refused(&e),
+        });
     }
     let archive_id = route
         .strip_prefix("/api/sessions/")
@@ -945,7 +964,8 @@ mod tests {
         for (method, path) in ROUTES {
             let path = path
                 .replace("{key}", "some%2Fkey")
-                .replace("{id}", "abc%20def");
+                .replace("{id}", "abc%20def")
+                .replace("{token}", "1");
             let body = match path.as_str() {
                 "/api/meta" => Some(json!({ "kind": "session", "ref": "x" })),
                 p if p.ends_with("/archive") => Some(json!({ "archived": true })),
@@ -961,8 +981,12 @@ mod tests {
                 r.body
             );
             if r.status == 501 {
-                // Opening the config file needs the app.
-                assert_eq!((*method, path.as_str()), ("POST", "/api/config/open"));
+                // Opening the config file, and an open's state, need the app.
+                assert!(
+                    [("POST", "/api/config/open"), ("GET", "/api/opens/1")]
+                        .contains(&(*method, path.as_str())),
+                    "{method} {path}"
+                );
             }
             if r.status == 404 {
                 // An unknown project; archiving or opening a session the (empty) snapshot
@@ -1039,6 +1063,35 @@ mod tests {
         fn open_config(&self) -> Result<(), OpenError> {
             self.config.clone()
         }
+
+        fn open_state(&self, token: &str) -> Result<OpenState, OpenError> {
+            match token {
+                "w" => Ok(OpenState::Waiting),
+                "s t" => Ok(OpenState::Stalled),
+                _ => Err(OpenError::new(404, "not_found", "no such open")),
+            }
+        }
+    }
+
+    #[test]
+    fn an_opens_state_comes_from_the_host() {
+        let snap = Snapshot::default();
+        let host = OpenHost {
+            opened: Default::default(),
+            answer: Err(OpenError::unavailable()),
+            config: Ok(()),
+        };
+        let ctx = Ctx::new(&snap).with_host(&host);
+        let r = api(&ctx, "GET", "/api/opens/w", None);
+        assert_eq!((r.status, r.body), (200, json!({ "state": "waiting" })));
+        let s: OpenStatus = typed(api(&ctx, "GET", "/api/opens/s%20t", None));
+        assert_eq!(s.state, OpenState::Stalled);
+        let r = api(&ctx, "GET", "/api/opens/x", None);
+        assert_eq!(code_of(&r), (404, "not_found"));
+        assert_eq!(api(&ctx, "POST", "/api/opens/w", None).status, 405);
+        assert_eq!(api(&ctx, "GET", "/api/opens/a/b", None).status, 404);
+        let r = api(&Ctx::new(&snap), "GET", "/api/opens/w", None);
+        assert_eq!(code_of(&r), (501, "open_unavailable"));
     }
 
     #[test]
@@ -1056,6 +1109,7 @@ mod tests {
             via: crate::api::OpenVia::Desktop,
             instance: Some("Claude".into()),
             launched: Some(false),
+            pending: None,
         };
         let host = OpenHost {
             opened: Default::default(),
@@ -1077,7 +1131,7 @@ mod tests {
         let body = api(&ctx, "POST", "/api/sessions/a/open", None).body;
         assert_eq!(
             body,
-            json!({ "ok": true, "via": "desktop", "instance": "Claude", "launched": false })
+            json!({ "ok": true, "via": "desktop", "instance": "Claude", "launched": false, "pending": null })
         );
         let c: OkResponse = typed(api(&ctx, "POST", "/api/config/open", None));
         assert!(c.ok);

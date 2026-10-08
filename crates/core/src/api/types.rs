@@ -243,13 +243,36 @@ pub enum OpenVia {
 
 /// POST /api/sessions/{id}/open, when it worked. `instance` names the desktop instance the
 /// session was routed to (null for a terminal resume, or when claude-open didn't say);
-/// `launched` says whether a cold app or a terminal had to be started (null when unknown).
-/// Refusals answer with an error status and an `ApiErrorBody` whose `code` is ccsession's (see
-/// `open`).
+/// `launched` says whether a cold app or a terminal had to be started (null when unknown);
+/// `pending`, for a terminal resume, is the token `GET /api/opens/{token}` answers for, which
+/// says whether the terminal has run the resume yet (null otherwise). Refusals answer with an
+/// error status and an `ApiErrorBody` whose `code` is ccsession's (see `open`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct OpenResponse {
     pub ok: bool,
     pub via: OpenVia,
     pub instance: Option<String>,
     pub launched: Option<bool>,
+    pub pending: Option<String>,
+}
+
+/// How a terminal resume is getting on (`OpenStatus`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenState {
+    /// The resume script still waits for its terminal, for less than `RESUME_START_LIMIT`.
+    Waiting,
+    /// The script is gone: the terminal ran it (it deletes itself first thing).
+    Started,
+    /// The script still waits after `RESUME_START_LIMIT` (about 2 minutes): the terminal didn't
+    /// start, or waits behind a dialog.
+    Stalled,
+}
+
+/// GET /api/opens/{token}: the state of the terminal resume `OpenResponse::pending` named. 404
+/// `not_found` for a token this run didn't hand out, or one forgotten: tokens older than
+/// `STALE_SCRIPT` are dropped at the next resume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OpenStatus {
+    pub state: OpenState,
 }

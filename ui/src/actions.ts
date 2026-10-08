@@ -1,4 +1,5 @@
 import { api, ApiError, type Cls, type Meta } from './api';
+import { createOpenWatcher } from './opening';
 import { bump, toast } from './state';
 
 export async function saveMeta(
@@ -45,12 +46,19 @@ export function openErrorText(e: unknown): string {
   return known || (e as Error)?.message || 'Open failed';
 }
 
+/** This window's watcher of terminal resumes on their way (opening.ts). */
+export const openWatcher = createOpenWatcher({ state: api.openState });
+
+/** What to tell the user when a terminal never ran a resume (the core's 'stalled'). */
+export const OPEN_STALLED = "The terminal didn't start. If it is waiting behind a dialog, answer it; otherwise open the session again.";
+
 /** Desktop sessions open in their Claude instance; CLI sessions resume in a terminal. */
 export async function openSession(s: { id: string }) {
   try {
     const r = await api.open(s.id);
     if (r.via === 'terminal') {
       toast('Opening in a terminal…');
+      if (r.pending) openWatcher.watch(r.pending, (end) => { if (end === 'stalled') toast(OPEN_STALLED, true); });
     } else {
       const where = r.instance ? ` in ${r.instance}` : '';
       toast(`${r.launched ? 'Launched and opened' : 'Opened'}${where}`);

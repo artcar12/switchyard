@@ -19,8 +19,8 @@ use ts_rs::{Config, ExportError, TS};
 
 use crate::api::{
     ApiErrorBody, ApiResponse, ArchiveRequest, Facets, LiveResponse, MetaRequest, MetaResponse,
-    OkResponse, OpenResponse, OverrideRequest, ProjectDetail, ProjectsResponse, SearchResponse,
-    SessionsResponse,
+    OkResponse, OpenResponse, OpenStatus, OverrideRequest, ProjectDetail, ProjectsResponse,
+    SearchResponse, SessionsResponse,
 };
 use crate::model::{Session, Settings};
 
@@ -55,6 +55,7 @@ fn write_all(dir: &Path) -> Result<(), ExportError> {
     OverrideRequest::export_all(&cfg)?;
     ArchiveRequest::export_all(&cfg)?;
     OpenResponse::export_all(&cfg)?;
+    OpenStatus::export_all(&cfg)?;
     OkResponse::export_all(&cfg)?;
     ApiErrorBody::export_all(&cfg)?;
     ApiResponse::export_all(&cfg)?;
@@ -130,6 +131,8 @@ mod tests {
             "Provider",
             "Settings",
             "OpenResponse",
+            "OpenStatus",
+            "OpenState",
         ] {
             assert!(index.contains(&format!("'./{name}'")), "{name} missing");
         }

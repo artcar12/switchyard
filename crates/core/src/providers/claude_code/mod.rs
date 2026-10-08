@@ -558,9 +558,9 @@ impl SessionProvider for ClaudeCode {
     }
 
     /// CLI sessions only: desktop sessions open in their owning instance instead. An id starting
-    /// with `-` would be read as an option, so it has no resume command.
+    /// with `-` would be read as an option, so it has no resume command (`resume_in_cwd`).
     fn resume_cmd(&self, s: &Session) -> Option<ResumeCmd> {
-        if s.kind != SessionKind::Cli || s.id.is_empty() || s.id.starts_with('-') {
+        if s.kind != SessionKind::Cli {
             return None;
         }
         let claude = program(&self.cfg, Provider::ClaudeCode, "claude");

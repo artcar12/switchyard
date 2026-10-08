@@ -16,7 +16,10 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use super::{Platform, ProcInfo, ProcPath, ProcStart, c_pid, pid_alive, trim_trailing_empty};
+use super::{
+    Glance, Platform, ProcInfo, ProcPath, ProcStart, argv_names_agent, c_pid, is_agent_name,
+    pid_alive, trim_trailing_empty, wanted,
+};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LinuxPlatform;
@@ -36,22 +39,55 @@ impl Platform for LinuxPlatform {
         let dir = fs::read_dir("/proc").ok()?;
         let boot = btime(); // once per table: every row uses the same estimate
         // /proc lists thread group leaders only, so no Tgid check is needed here.
-        let mut out: Vec<ProcInfo> = dir
+        let mut all: Vec<(u32, Stat, Vec<u8>)> = dir
             .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
             .filter_map(|pid| {
                 // A process that exits mid-scan has no stat: leave it out.
-                let s = stat(pid)?;
-                Some(ProcInfo {
-                    pid,
-                    ppid: s.ppid,
-                    start: Some(proc_start(s.starttime, boot)),
-                    args: cmdline(pid).unwrap_or_default(),
-                    exe: link(&proc_path(pid, "exe")).map(strip_deleted),
-                    cwd: link(&proc_path(pid, "cwd")).map(strip_deleted),
-                })
+                c_pid(pid)?;
+                let raw = fs::read(proc_path(pid, "stat")).ok()?;
+                Some((pid, parse_stat(&raw)?, parse_comm(&raw)?.to_vec()))
             })
             .collect();
-        out.sort_unstable_by_key(|r| r.pid);
+        all.sort_unstable_by_key(|(pid, ..)| *pid);
+        let glances: Vec<Glance> = all
+            .iter()
+            .map(|(pid, s, comm)| Glance {
+                pid: *pid,
+                start: s.starttime,
+                name: comm.clone(),
+            })
+            .collect();
+        // `comm` is the name the process was run by (a symlink's, not its target's), so the
+        // first look also checks the executable: the desktop main is matched by it (R2).
+        let wanted = wanted(glances, |i| {
+            let pid = all[i].0;
+            let exe = link(&proc_path(pid, "exe")).is_some_and(|e| {
+                let e = strip_deleted(e).path;
+                e.file_name().is_some_and(|n| is_agent_name(n.as_bytes()))
+            });
+            if exe {
+                return Some(true);
+            }
+            cmdline(pid)
+                .filter(|a| !a.is_empty())
+                .map(|a| argv_names_agent(&a))
+        });
+        let out: Vec<ProcInfo> = all
+            .into_iter()
+            .zip(wanted)
+            .map(|((pid, s, _), agent)| ProcInfo {
+                pid,
+                ppid: s.ppid,
+                start: Some(proc_start(s.starttime, boot)),
+                args: agent.then(|| cmdline(pid)).flatten().unwrap_or_default(),
+                exe: agent
+                    .then(|| link(&proc_path(pid, "exe")).map(strip_deleted))
+                    .flatten(),
+                cwd: agent
+                    .then(|| link(&proc_path(pid, "cwd")).map(strip_deleted))
+                    .flatten(),
+            })
+            .collect();
         (!out.is_empty()).then_some(out)
     }
 
@@ -171,6 +207,13 @@ fn parse_stat(b: &[u8]) -> Option<Stat> {
         ppid: f.get(4 - 3)?.parse().ok()?,
         starttime: f.get(22 - 3)?.parse().ok()?,
     })
+}
+
+/// `comm` from a `/proc/<pid>/stat` line: between the first `(` and the last `)`.
+fn parse_comm(b: &[u8]) -> Option<&[u8]> {
+    let open = b.iter().position(|&c| c == b'(')?;
+    let close = b.iter().rposition(|&c| c == b')')?;
+    b.get(open + 1..close)
 }
 
 /// `btime` from `/proc/stat`: boot time, epoch seconds.

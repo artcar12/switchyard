@@ -1,8 +1,9 @@
 // The panel's data: the live snapshot, the sessions with no process (dormant and offline tiles),
 // the settings, and the user's pending pin and archive changes. Everything goes through the api
-// seam and is refetched on the backend's `changed` event; nothing polls. The decisions about what
+// seam and is refetched on the backend's `changed` event; nothing polls, except a terminal resume
+// on its way, every 2 s for at most about 2 minutes (opening.ts). The decisions about what
 // to show are in model.ts.
-import { openErrorText } from '../actions';
+import { OPEN_STALLED, openErrorText, openWatcher } from '../actions';
 import { api, type LiveResponse, type SessionRow, type Settings } from '../api';
 import { createStore } from '../state';
 import { inTauri, transport } from '../transport';
@@ -29,6 +30,9 @@ export interface PanelData {
   error: string | null;
   /** The last failed action, shown as a banner until clicked or a few seconds pass. */
   notice: { id: number; text: string } | null;
+  /** Sessions resumed in a terminal that hasn't run the resume yet: id → the latest resume's
+   *  token (opening.ts). */
+  opening: ReadonlyMap<string, string>;
 }
 
 const FILTER_KEY = 'switchyard.panel.filter';
@@ -49,7 +53,7 @@ function readPinCache(): Record<string, PinInfo> {
 
 export const panelStore = createStore<PanelData>({
   live: null, ended: [], settings: null, pinOverrides: new Map(), archiveOverrides: new Map(),
-  pinCache: readPinCache(), error: null, notice: null,
+  pinCache: readPinCache(), error: null, notice: null, opening: new Map(),
 });
 
 // The control strip's switches, knob and slider are per machine and per viewer, like
@@ -261,14 +265,35 @@ export async function setArchived(t: Tile, archived: boolean) {
   }
 }
 
-/** Open the session where it lives (its Claude instance, or a terminal for CLI sessions). */
+/** Open the session where it lives (its Claude instance, or a terminal for CLI sessions). A
+ *  terminal resume shows the tile as opening until the terminal ran it; if it hasn't after about
+ *  2 minutes, a notice says the terminal didn't start (SY-15.3). */
 export async function openTile(t: Tile) {
   dismissNotice();
   try {
-    await api.open(t.id);
+    const r = await api.open(t.id);
+    const token = r.pending;
+    if (r.via !== 'terminal' || !token) return;
+    setOpening(t.id, token);
+    openWatcher.watch(token, (end) => {
+      // A newer resume of the same session (allowed once this one waited 2 minutes) owns the
+      // tile now: this one's end changes nothing.
+      if (panelStore.get().opening.get(t.id) !== token) return;
+      setOpening(t.id, null);
+      if (end === 'stalled') notify(`“${t.title}”: ${OPEN_STALLED}`);
+    });
   } catch (e) {
     notify(`Couldn't open “${t.title}”: ${openErrorText(e)}`);
   }
+}
+
+function setOpening(id: string, token: string | null) {
+  panelStore.set((d) => {
+    const opening = new Map(d.opening);
+    if (token) opening.set(id, token);
+    else opening.delete(id);
+    return { ...d, opening };
+  });
 }
 
 /** Save some settings (skin, animations). Shows at once; reverts if the backend refuses. Saves go

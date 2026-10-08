@@ -11,8 +11,12 @@
 //!   argv, a process with no open files).
 //!
 //! Nothing here panics on processes that vanish mid-read or belong to other users.
+//!
+//! `process_table` reads argv, exe and cwd only for processes that may be agents (SY-17): see
+//! [`AGENT_NAMES`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 // linux.rs is also compiled into the macOS test build so its code is type-checked and its pure
 // `/proc` parsers are unit-tested on the Mac; its `/proc`-reading tests only run on Linux.
@@ -71,6 +75,10 @@ pub struct ProcPath {
 }
 
 /// One row of the process table.
+///
+/// `pid`, `ppid` and `start` are filled for every process. `args`, `exe` and `cwd` only for a
+/// process that may be an agent (see [`AGENT_NAMES`]); every other row has empty `args` and no
+/// `exe` or `cwd`, so read them with the single-pid calls if a non-agent process ever matters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcInfo {
     pub pid: u32,
@@ -85,6 +93,113 @@ pub struct ProcInfo {
     pub cwd: Option<ProcPath>,
 }
 
+/// The executable names of the processes the providers inspect in the process table, the only
+/// rows whose argv, exe and cwd [`Platform::process_table`] reads (SY-17: reading them for every
+/// process cost about 20 ms a table on the Mac, most of it argv).
+///
+/// A row gets them when the kernel's short name for the process (macOS `p_comm`, the executable
+/// file's name after symlinks; Linux `comm`, the name it was run by), its argv[0] basename or
+/// (Linux) its executable's file name is one of these. argv[0] and the Linux executable are
+/// looked at once per process (pid, start and name), the first time a table sees it, so a
+/// process run under an agent's name through a symlink or `exec -a` is found too. What is not
+/// seen: a process outside this list that rewrites its argv[0] to an agent's name after that
+/// first look. Node and Bun are listed for that reason (a script's `process.title`).
+///
+/// What each caller matches, and so why a name is here:
+/// - Claude desktop owner resolution (`claude_code::owner`): the main process, argv[0] ending
+///   in `/Contents/MacOS/Claude` (macOS) or the executable `claude-desktop` (Linux). The ppid
+///   walk up from a session's pid needs only `ppid`, which every row has.
+/// - opencode `live()`: argv[0] basename `opencode` (`opencode.exe` is the npm package's image,
+///   which `opencode` symlinks to; R1 opencode.md §4).
+/// - agy `live()`: argv[0] basename `agy` (R1 agy.md §4).
+///
+/// A provider that matches another process must add its name here.
+pub const AGENT_NAMES: &[&str] = &[
+    "Claude",
+    "claude-desktop",
+    "opencode",
+    "opencode.exe",
+    "agy",
+    "node",
+    "bun",
+];
+
+fn is_agent_name(name: &[u8]) -> bool {
+    AGENT_NAMES.iter().any(|n| n.as_bytes() == name)
+}
+
+/// Whether argv names an agent the way the callers read it: argv[0]'s file name (opencode and
+/// agy, `Path::file_name`), or the file name ending the joined argv up to its first ` --` (the
+/// desktop main rules of `claude_code::owner`, which also take a title-rewritten one-string
+/// argv, and even `caffeinate …/Contents/MacOS/Claude`, as a main).
+fn argv_names_agent(args: &[String]) -> bool {
+    let argv0 = args
+        .first()
+        .and_then(|a| Path::new(a).file_name())
+        .is_some_and(|n| is_agent_name(n.as_encoded_bytes()));
+    argv0 || {
+        let joined = args.join(" ");
+        let head = joined.split(" --").next().unwrap_or_default();
+        is_agent_name(head.rsplit('/').next().unwrap_or(head).as_bytes())
+    }
+}
+
+/// A process as the cheap pass of `process_table` sees it.
+#[derive(Clone)]
+struct Glance {
+    pid: u32,
+    /// The start, as a number that differs when the pid is reused (macOS µs, Linux ticks).
+    start: u64,
+    /// The kernel's short name (macOS `p_comm`, Linux `comm`).
+    name: Vec<u8>,
+}
+
+/// First looks at processes whose own name isn't an agent's, by (pid, start, name), sorted by
+/// pid: whether their argv (or the Linux executable) named one. `None`: argv couldn't be read
+/// (another user's process, a zombie, or one caught mid-exec, whose argv reads empty for a
+/// moment), so the next table looks once more before taking that as "no". A new key comes with
+/// every new process and every exec (the name changes with the executable); processes gone
+/// from the latest table are dropped.
+static FIRST_LOOKS: Mutex<Looks> = Mutex::new(Vec::new());
+
+type Looks = Vec<(u32, u64, Vec<u8>, Option<bool>)>;
+
+/// Which of `glances` (sorted by pid) get argv, exe and cwd read (see [`AGENT_NAMES`]).
+/// `first_look(i)` reads whether `glances[i]` runs under an agent's name (`None`: unreadable);
+/// it is called only for a process not seen before, or seen once unreadable.
+fn wanted(glances: Vec<Glance>, first_look: impl FnMut(usize) -> Option<bool>) -> Vec<bool> {
+    let mut looks = FIRST_LOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+    wanted_in(&mut looks, glances, first_look)
+}
+
+fn wanted_in(
+    looks: &mut Looks,
+    glances: Vec<Glance>,
+    mut first_look: impl FnMut(usize) -> Option<bool>,
+) -> Vec<bool> {
+    let mut before = std::mem::take(looks).into_iter().peekable();
+    let mut out = Vec::with_capacity(glances.len());
+    for (i, g) in glances.into_iter().enumerate() {
+        if is_agent_name(&g.name) {
+            out.push(true);
+            continue;
+        }
+        while before.next_if(|b| b.0 < g.pid).is_some() {}
+        let seen = before
+            .next_if(|b| b.0 == g.pid && b.1 == g.start && b.2 == g.name)
+            .map(|b| b.3);
+        let look = match seen {
+            Some(Some(agent)) => Some(agent),
+            // Unreadable twice, a table apart: not an agent.
+            Some(None) => Some(first_look(i).unwrap_or(false)),
+            None => first_look(i),
+        };
+        looks.push((g.pid, g.start, g.name, look));
+        out.push(look.unwrap_or(false));
+    }
+    out
+}
+
 pub trait Platform: Send + Sync {
     /// Whether `pid` names a running process (EPERM counts as alive; so does a zombie, as for
     /// ccsession). Linux: a thread id that is not its thread group's leader is not a process.
@@ -95,6 +210,9 @@ pub trait Platform: Send + Sync {
     /// `owner.instances` keeps the lowest pid per data dir). `None` when the table itself could
     /// not be read, so the caller can keep its previous table; `Some(empty)` never happens on a
     /// working system.
+    ///
+    /// argv, exe and cwd are read only for processes that may be agents ([`AGENT_NAMES`]); the
+    /// other rows have empty `args` and no `exe` or `cwd`.
     fn process_table(&self) -> Option<Vec<ProcInfo>>;
     fn parent_pid(&self, pid: u32) -> Option<u32>;
     /// argv of `pid` (macOS: KERN_PROCARGS2; Linux: `/proc/<pid>/cmdline`). Trailing empty
@@ -162,6 +280,171 @@ fn trim_trailing_empty(mut args: Vec<String>) -> Vec<String> {
         args.pop();
     }
     args
+}
+
+/// Helpers for SY-17's equivalence checks (`process_table` against a full read), shared with
+/// the providers' tests.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::{Platform, ProcInfo, native};
+    use std::os::unix::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// `sleep 30` processes posing as agents; killed, reaped and their files removed on drop.
+    ///
+    /// - opencode: a `sleep` copy named `opencode` (found by its own name), and `sleep` run as
+    ///   `opencode` (argv[0], found on its first look);
+    /// - agy: `sleep` run as `agy`;
+    /// - the desktop main, macOS: a `sleep` copy at `Fake.app/Contents/MacOS/Claude` run with
+    ///   `-- 30`, and `sleep -- 30` run as that path; Linux: a `sleep` copy named
+    ///   `claude-desktop`, and the same run through a symlink `claude` (so its name is `claude`
+    ///   and only the executable says `claude-desktop`); on both, `sh -c 'read x' <main path>`
+    ///   (bash on macOS), which the macOS owner rule also takes for a main (the joined argv ends
+    ///   in the main's path).
+    pub(crate) struct Fakes {
+        kids: Vec<Child>,
+        dir: PathBuf,
+    }
+
+    impl Fakes {
+        pub(crate) fn spawn() -> Fakes {
+            static N: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "switchyard-fake-agents-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            let mut f = Fakes {
+                kids: Vec::new(),
+                dir,
+            };
+            std::fs::create_dir_all(&f.dir).unwrap();
+            let sleep = ["/bin/sleep", "/usr/bin/sleep"]
+                .into_iter()
+                .map(PathBuf::from)
+                .find(|p| p.exists())
+                .expect("sleep binary");
+            let opencode = f.copy(&sleep, "opencode");
+            f.run(Command::new(&opencode).arg("30"));
+            f.run(Command::new(&sleep).arg0("opencode").arg("30"));
+            f.run(Command::new(&sleep).arg0("agy").arg("30"));
+            if cfg!(target_os = "linux") {
+                let main = f.copy(&sleep, "claude-desktop");
+                f.run(Command::new(&main).arg("30"));
+                let link = f.dir.join("claude");
+                std::os::unix::fs::symlink(&main, &link).unwrap();
+                f.run(Command::new(&link).arg("30"));
+            } else {
+                let main = f.copy(&sleep, "Fake.app/Contents/MacOS/Claude");
+                f.run(Command::new(&main).args(["--", "30"]));
+                f.run(Command::new(&sleep).arg0(&main).args(["--", "30"]));
+            }
+            let main = f.dir.join("Fake.app/Contents/MacOS/Claude");
+            // macOS `/bin/sh` is a shim that execs bash after our wait has seen it: run bash.
+            let sh = if cfg!(target_os = "linux") {
+                "/bin/sh"
+            } else {
+                "/bin/bash"
+            };
+            f.run(Command::new(sh).args(["-c", "read x"]).arg(&main));
+            f
+        }
+
+        pub(crate) fn pids(&self) -> Vec<u32> {
+            self.kids.iter().map(Child::id).collect()
+        }
+
+        fn copy(&self, from: &Path, rel: &str) -> PathBuf {
+            let to = self.dir.join(rel);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::copy(from, &to).unwrap();
+            // macOS kills a copied Apple binary at exec unless the copy is re-signed (ad hoc).
+            if cfg!(target_os = "macos") {
+                let signed = Command::new("codesign")
+                    .args(["-s", "-", "-f"])
+                    .arg(&to)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .expect("codesign");
+                assert!(signed.success(), "codesign {to:?}");
+            }
+            to
+        }
+
+        fn run(&mut self, cmd: &mut Command) {
+            // stdin a pipe that stays open, for `read`.
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            // Exec of a just-written binary can hit ETXTBSY while another test thread's fork
+            // still holds the copy's write fd; retry briefly.
+            let child = (0..50)
+                .find_map(|_| match cmd.spawn() {
+                    Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                        std::thread::sleep(Duration::from_millis(20));
+                        None
+                    }
+                    r => Some(r.expect("spawn a fake agent")),
+                })
+                .expect("spawn kept failing with ETXTBSY");
+            let pid = child.id();
+            self.kids.push(child);
+            let last = cmd
+                .get_args()
+                .last()
+                .map(|a| a.to_string_lossy().into_owned());
+            // Wait for the exec, so tables show the fake rather than the forked test binary.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while native().arguments(pid).and_then(|a| a.last().cloned()) != last
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    impl Drop for Fakes {
+        fn drop(&mut self) {
+            for k in &mut self.kids {
+                let _ = k.kill();
+                let _ = k.wait();
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A process table, and the same rows with argv, exe and cwd read for every process through
+    /// the single-pid calls (what `process_table` returned before SY-17: the same reads). Only
+    /// processes that a second table read shows unchanged are kept in both, so a process that
+    /// starts, exits, execs or moves meanwhile can't fail a comparison.
+    pub(crate) fn cheap_and_full() -> (Vec<ProcInfo>, Vec<ProcInfo>) {
+        let p = native();
+        let cheap = p.process_table().expect("process table");
+        let full: Vec<ProcInfo> = cheap
+            .iter()
+            .map(|r| ProcInfo {
+                args: p.arguments(r.pid).unwrap_or_default(),
+                exe: p.exe(r.pid),
+                cwd: p.cwd(r.pid),
+                ..r.clone()
+            })
+            .collect();
+        let again = p.process_table().expect("process table");
+        let steady = |r: &ProcInfo| {
+            again
+                .binary_search_by_key(&r.pid, |a| a.pid)
+                .is_ok_and(|i| again[i] == *r)
+        };
+        cheap
+            .into_iter()
+            .zip(full)
+            .filter(|(c, _)| steady(c))
+            .unzip()
+    }
 }
 
 #[cfg(test)]
@@ -330,9 +613,14 @@ mod tests {
 
     #[test]
     fn process_table_agrees_with_the_single_pid_calls() {
+        use std::os::unix::process::CommandExt;
         let p = native();
         let me = std::process::id();
-        let kid = Sleeper::spawn();
+        // `sleep` run as `agy`: an agent's row, argv, exe and cwd read (by argv[0], its first
+        // look). The test binary itself is not an agent.
+        let kid = Sleeper::spawn_with(|c| {
+            c.arg0("agy");
+        });
         let pid = kid.pid();
         let table = table();
         assert!(table.len() > 2, "table has {} rows", table.len());
@@ -344,18 +632,140 @@ mod tests {
         let mine = table.iter().find(|r| r.pid == me).expect("own row");
         assert_eq!(mine.start, p.start_time(me));
         assert_eq!(Some(mine.ppid), p.parent_pid(me));
-        assert_eq!(Some(mine.args.clone()), p.arguments(me));
-        assert_eq!(mine.exe, p.exe(me));
-        assert_eq!(mine.cwd, p.cwd(me));
+        assert!(mine.args.is_empty() && mine.exe.is_none() && mine.cwd.is_none());
 
         let row = table.iter().find(|r| r.pid == pid).expect("child row");
         assert_eq!(row.ppid, me);
         assert_eq!(row.start, p.start_time(pid));
         assert!(row.start.is_some());
-        assert_eq!(row.args, ["sleep", "30"]);
+        assert_eq!(row.args, ["agy", "30"]);
+        assert_eq!(Some(row.args.clone()), p.arguments(pid));
         assert_eq!(row.exe, p.exe(pid));
+        assert!(row.exe.is_some());
         let cwd = std::env::current_dir().unwrap();
         assert_eq!(row.cwd.as_ref().map(|c| canon(&c.path)), Some(canon(&cwd)));
+    }
+
+    /// SY-17's equivalence check: against a full read (argv, exe and cwd of every process, as
+    /// `process_table` did before), every row is either identical or a non-agent's row with the
+    /// three left out. Covers the real processes on this machine and fake agents run both
+    /// under an agent's file name and under another file name with an agent's argv[0].
+    #[test]
+    fn process_table_matches_a_full_read_for_every_agent() {
+        let fakes = testing::Fakes::spawn();
+        let control = Sleeper::spawn();
+        let (cheap, full) = testing::cheap_and_full();
+        assert_eq!(cheap.len(), full.len());
+        let mut agents = 0;
+        for (c, f) in cheap.iter().zip(&full) {
+            let agent = argv_names_agent(&f.args)
+                || f.exe
+                    .as_ref()
+                    .and_then(|e| e.path.file_name())
+                    .is_some_and(|n| is_agent_name(n.as_encoded_bytes()));
+            if agent {
+                agents += 1;
+                assert_eq!(c, f, "an agent's row differs from the full read");
+            } else if c != f {
+                let stripped = ProcInfo {
+                    args: Vec::new(),
+                    exe: None,
+                    cwd: None,
+                    ..f.clone()
+                };
+                assert_eq!(
+                    c, &stripped,
+                    "pid {}: neither the full row nor stripped",
+                    f.pid
+                );
+            }
+        }
+        for pid in fakes.pids() {
+            let c = cheap.iter().find(|r| r.pid == pid).expect("fake's row");
+            assert!(
+                !c.args.is_empty() && c.exe.is_some() && c.cwd.is_some(),
+                "{c:?}"
+            );
+        }
+        assert!(agents >= fakes.pids().len());
+        let c = cheap.iter().find(|r| r.pid == control.pid()).unwrap();
+        assert!(
+            c.args.is_empty() && c.exe.is_none(),
+            "a non-agent's argv was read"
+        );
+    }
+
+    #[test]
+    fn agent_names_and_argv0() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for yes in [
+            &["opencode", "-s", "x"][..],
+            &["/usr/local/bin/opencode"],
+            &["/a/node_modules/opencode-ai/bin/opencode.exe"],
+            &["agy", "--conversation=x"],
+            &["/Applications/Claude.app/Contents/MacOS/Claude"],
+            &["/usr/lib/claude-desktop/claude-desktop --enable-features=x"],
+            &["node", "/x/cli.js"],
+            &["/a/opencode/."],
+            // The owner rules read the joined argv up to its first ` --`.
+            &[
+                "caffeinate",
+                "-i",
+                "/Applications/Claude.app/Contents/MacOS/Claude",
+            ],
+            &["sudo", "/usr/bin/claude-desktop", "--x"],
+        ] {
+            assert!(argv_names_agent(&v(yes)), "{yes:?}");
+        }
+        for no in [
+            &[][..],
+            &[""],
+            &["sleep", "opencode"],
+            &[
+                "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper",
+            ],
+            &["python3", "opencode-mcp-server"],
+            &["claude"],
+            &["sudo", "/usr/bin/claude-desktop", "x", "--y"],
+        ] {
+            assert!(!argv_names_agent(&v(no)), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn first_looks_are_kept_per_process_and_dropped_with_it() {
+        let g = |pid, start, name: &str| Glance {
+            pid,
+            start,
+            name: name.as_bytes().to_vec(),
+        };
+        let mut looks = Looks::new();
+        let mut run = |glances: &[Glance], answer: Option<bool>| {
+            let mut looked = Vec::new();
+            let got = wanted_in(&mut looks, glances.to_vec(), |i| {
+                looked.push(glances[i].pid);
+                answer
+            });
+            (got, looked)
+        };
+        let t1 = [g(1, 1, "opencode"), g(2, 1, "sh"), g(3, 1, "x")];
+        // An agent's own name needs no look.
+        assert_eq!(run(&t1, Some(true)), (vec![true, true, true], vec![2, 3]));
+        // Seen before: the verdicts are kept, no new look.
+        assert_eq!(run(&t1, Some(false)), (vec![true, true, true], vec![]));
+        // A new start (pid reused) or a new name (exec) is a new process; pid 3 is gone.
+        let t2 = [g(2, 2, "sh"), g(4, 1, "y")];
+        assert_eq!(run(&t2, Some(false)), (vec![false, false], vec![2, 4]));
+        let t3 = [g(2, 2, "zsh"), g(3, 1, "x")];
+        assert_eq!(run(&t3, None), (vec![false, false], vec![2, 3]));
+        // Unreadable: looked at once more, the next table.
+        assert_eq!(run(&t3, Some(true)), (vec![true, true], vec![2, 3]));
+        // Unreadable twice: "no" is kept.
+        let t4 = [g(2, 2, "zsh"), g(5, 1, "kthread")];
+        assert_eq!(run(&t4, None), (vec![true, false], vec![5]));
+        assert_eq!(run(&t4, None), (vec![true, false], vec![5]));
+        assert_eq!(run(&t4, Some(true)), (vec![true, false], vec![]));
+        assert_eq!(looks.len(), 2, "only the latest table's processes are kept");
     }
 
     #[test]
@@ -439,6 +849,39 @@ mod tests {
         let _ = p.cwd(1);
         let _ = p.open_files(1);
         assert!(table().iter().any(|r| r.pid == 1));
+    }
+
+    /// SY-17's measurement: the median of 51 `process_table` reads after one warm-up read, and
+    /// that first read. Run in release: `cargo test -p switchyard-core --release --lib
+    /// process_table_read_cost -- --ignored --nocapture`. Counts and timings only.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn process_table_read_cost() {
+        let p = native();
+        let t = Instant::now();
+        let table = p.process_table().expect("process table");
+        let rows = table.len();
+        let read = table
+            .iter()
+            .filter(|r| r.exe.is_some() || !r.args.is_empty())
+            .count();
+        let first = t.elapsed();
+        let mut ms: Vec<f64> = (0..51)
+            .map(|_| {
+                let t = Instant::now();
+                p.process_table().expect("process table");
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        ms.sort_by(f64::total_cmp);
+        eprintln!(
+            "process_table: {rows} rows ({read} with argv or exe); first read {:.2} ms; median of 51 {:.2} ms (min {:.2}, \
+             max {:.2})",
+            first.as_secs_f64() * 1000.0,
+            ms[25],
+            ms[0],
+            ms[50]
+        );
     }
 
     #[test]
