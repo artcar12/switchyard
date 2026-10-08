@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 14:48'
+updated_date: '2026-10-08 14:50'
 labels: []
 dependencies: []
 priority: low
@@ -82,4 +82,6 @@ M7 passed. 2026-10-08, Arthur's M7 on the Mac (release build): Open on an ended 
 M8 dropped: on the Mac .command opens in Terminal, which runs the script at once, so the 2 min stall can't be produced; the stall hint is covered by core and ui/src/opening.test.ts tests and isn't in spec §5. M9 and M10 passed (Arthur, Mac): opencode and agy tiles show busy, waiting, idle and ended, and resume works from the dashboard. Closes SY-16.1 AC2 and SY-16.2 AC3.
 
 M11 passed (Arthur, Mac, light and dark): drawer, project timeline and branches, quiet-idle note, ⌘K search.
+
+M12 passed. 2026-10-08, Arthur's M12 on the Mac (release build): Settings > Open config file opened config.json; adding a repo to work_repos reclassified its tiles within about 2 s; an invalid edit (unquoted array item) showed the red banner 'config.json has problems and wasn't applied: not valid JSON: expected value at line 9 column 18' with the last good config still in use, and fixing it cleared the banner; a per-project flip survived quit and reopen.
 <!-- SECTION:NOTES:END -->
