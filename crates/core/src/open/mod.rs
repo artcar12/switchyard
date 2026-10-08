@@ -23,7 +23,7 @@
 //! |---|---|---|
 //! | 404 | `not_found` | no session with that id (the api) |
 //! | 409 | `not_openable` | no owner or host session id, a Cowork session, nothing to resume; claude-open exit 3 |
-//! | 409 | `already_running` | a CLI session whose process is running |
+//! | 409 | `already_running` | a CLI session whose process is running, or that Switchyard resumed moments ago |
 //! | 403 | `consent_denied` | claude-open exit 4: Automation consent refused |
 //! | 504 | `launch_failed` | claude-open exit 5, or no answer within 60 s |
 //! | 502 | `send_failed` | claude-open exit 6; `xdg-open` failed |
@@ -48,7 +48,7 @@ pub mod spawn;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -69,6 +69,15 @@ pub const CLAUDE_OPEN_WAIT: Duration = Duration::from_secs(60);
 /// How long an opener (`open`, `xdg-open`, a terminal launcher) gets to fail before it counts as
 /// started; one still running then is left to run.
 pub const OPENER_WAIT: Duration = Duration::from_secs(5);
+
+/// After a resume is started, the same session isn't resumed again for this long (the engine
+/// sees the new process well within it), nor while its script still waits for a terminal, up to
+/// `RESUME_START_LIMIT` (R3: never retry while a terminal may still come up).
+pub const RESUME_SETTLE: Duration = Duration::from_secs(20);
+
+/// How long a resume script may wait for its terminal before a new resume is allowed (R3: a cold
+/// terminal behind a first-run dialog took ~111 s).
+pub const RESUME_START_LIMIT: Duration = Duration::from_secs(120);
 
 /// The deep link a desktop session opens with.
 pub fn deep_link(host_session_id: &str) -> String {
@@ -227,6 +236,8 @@ pub struct Opener {
     script_dir: PathBuf,
     /// Agent paths found this run, by provider.
     found: Mutex<HashMap<Provider, PathBuf>>,
+    /// Resumes started (or in flight: no script yet), by session.
+    resumed: Mutex<HashMap<(Provider, String), Resumed>>,
     log: Box<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -254,6 +265,7 @@ impl Opener {
             config_file: None,
             script_dir,
             found: Mutex::default(),
+            resumed: Mutex::default(),
             log: Box::new(|_| {}),
         }
     }
@@ -418,8 +430,9 @@ impl Opener {
     }
 
     /// The agent's absolute path for `argv0` (see `find`): argv0 itself when it is an absolute
-    /// executable; else, by its file name, the path found earlier this run, the one stored in the
-    /// config file, or a new search, whose result is stored there (and kept for this run).
+    /// executable; else, by its file name, the one stored in the config file (read each time, so
+    /// a hand edit counts at once), the path found earlier this run, or a new search, whose
+    /// result is stored there (and kept for this run). No lock is held during the search.
     pub fn agent_path(&self, provider: Provider, argv0: &str) -> Result<PathBuf, OpenError> {
         let given = Path::new(argv0);
         if given.is_absolute() && find::is_executable(given) {
@@ -443,16 +456,21 @@ impl Opener {
         if !find::valid_name(name) {
             return Err(not_found());
         }
-        let mut found = self.found.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(p) = found.get(&provider).filter(|p| find::is_executable(p)) {
-            return Ok(p.clone());
-        }
         let stored = self.config_file.as_ref().and_then(|f| {
             let text = std::fs::read_to_string(f).ok()?;
             stored_provider_path(&text, provider, &self.env.home)
         });
         if let Some(p) = stored.filter(|p| p.is_absolute() && find::is_executable(p)) {
-            found.insert(provider, p.clone());
+            return Ok(p);
+        }
+        let cached = self
+            .found
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&provider)
+            .filter(|p| find::is_executable(p))
+            .cloned();
+        if let Some(p) = cached {
             return Ok(p);
         }
         let (path, source) =
@@ -465,16 +483,64 @@ impl Opener {
                 "[open] {name}: not stored in the config file: {e}"
             ));
         }
-        found.insert(provider, path.clone());
+        self.found
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(provider, path.clone());
         Ok(path)
     }
 
+    /// `resume_once`, at most once per session until the last one settled (`RESUME_SETTLE`,
+    /// `RESUME_START_LIMIT`): a second click, or one from the other window, before the engine
+    /// sees the new process would resume the session twice.
     fn resume(
         &self,
         provider: Provider,
         id: &str,
         resume: &ResumeCmd,
     ) -> Result<OpenResponse, OpenError> {
+        let key = (provider, id.to_owned());
+        {
+            let mut recent = self.resumed.lock().unwrap_or_else(|p| p.into_inner());
+            let now = Instant::now();
+            recent.retain(|_, r| !r.settled(now));
+            if recent.contains_key(&key) {
+                return Err(OpenError::new(
+                    409,
+                    "already_running",
+                    "this session is being resumed already; waiting for its terminal",
+                ));
+            }
+            recent.insert(
+                key.clone(),
+                Resumed {
+                    at: now,
+                    script: None,
+                },
+            );
+        }
+        let r = self.resume_once(provider, id, resume);
+        let mut recent = self.resumed.lock().unwrap_or_else(|p| p.into_inner());
+        match r {
+            Ok((answer, script)) => {
+                if let Some(entry) = recent.get_mut(&key) {
+                    entry.script = Some(script);
+                }
+                Ok(answer)
+            }
+            Err(e) => {
+                recent.remove(&key);
+                Err(e)
+            }
+        }
+    }
+
+    fn resume_once(
+        &self,
+        provider: Provider,
+        id: &str,
+        resume: &ResumeCmd,
+    ) -> Result<(OpenResponse, PathBuf), OpenError> {
         let (argv0, args) = resume
             .argv
             .split_first()
@@ -528,12 +594,15 @@ impl Opener {
                 failure(&name, code, &err),
             ));
         }
-        Ok(OpenResponse {
-            ok: true,
-            via: OpenVia::Terminal,
-            instance: None,
-            launched: Some(true),
-        })
+        Ok((
+            OpenResponse {
+                ok: true,
+                via: OpenVia::Terminal,
+                instance: None,
+                launched: Some(true),
+            },
+            path,
+        ))
     }
 
     /// Open the config file in the default editor (`open -t` on macOS, `xdg-open` on Linux),
@@ -577,6 +646,22 @@ impl Opener {
             )),
         }
         r
+    }
+}
+
+/// A resume Switchyard started.
+struct Resumed {
+    at: Instant,
+    /// Its script; `None` while the resume is in flight.
+    script: Option<PathBuf>,
+}
+
+impl Resumed {
+    /// Whether a new resume of the same session may start.
+    fn settled(&self, now: Instant) -> bool {
+        let age = now.saturating_duration_since(self.at);
+        let waiting = self.script.as_ref().is_some_and(|s| s.exists());
+        age >= RESUME_SETTLE && !(waiting && age < RESUME_START_LIMIT)
     }
 }
 

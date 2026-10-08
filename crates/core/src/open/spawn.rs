@@ -101,33 +101,62 @@ pub trait Spawner: Send + Sync {
 pub struct SystemSpawner;
 
 impl Spawner for SystemSpawner {
+    /// With `OnTimeout::Kill` stdout and stderr are pipes, and a timeout kills the child's whole
+    /// process group. With `OnTimeout::Leave` the child may outlive Switchyard (a terminal that
+    /// stays in the foreground), so it is never tied to Switchyard's pipes: stdout goes to
+    /// /dev/null and stderr to an unlinked temp file, read back if it exits within the wait.
     fn run(&self, cmd: &Cmd, wait: Duration, on_timeout: OnTimeout) -> io::Result<Ran> {
-        let mut child = Command::new(&cmd.program)
+        let mut command = Command::new(&cmd.program);
+        command
             .args(&cmd.args)
             .envs(cmd.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()?;
+            .process_group(0);
+        let mut err_file = None;
+        match on_timeout {
+            OnTimeout::Kill => {
+                command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            }
+            OnTimeout::Leave => {
+                let f = unlinked_file()?;
+                command
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::from(f.try_clone()?));
+                err_file = Some(f);
+            }
+        }
+        let mut child = command.spawn()?;
         let stdout = drain(child.stdout.take());
         let stderr = drain(child.stderr.take());
         let deadline = Instant::now() + wait;
-        loop {
-            if let Some(status) = child.try_wait()? {
-                return Ok(Ran::Exited {
-                    code: status.code(),
-                    stdout: stdout.collect(),
-                    stderr: stderr.collect(),
-                });
+        let exited = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                // Timed out, or the wait failed: treated as still running.
+                Ok(None) | Err(_) => break None,
             }
-            if Instant::now() >= deadline {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
+        };
+        if let Some(status) = exited {
+            let stderr = match err_file {
+                Some(mut f) => read_back(&mut f),
+                None => stderr.collect(),
+            };
+            return Ok(Ran::Exited {
+                code: status.code(),
+                stdout: stdout.collect(),
+                stderr,
+            });
         }
         match on_timeout {
             OnTimeout::Kill => {
+                if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+                    // SAFETY: killpg has no memory preconditions; the group is the child's own
+                    // (`process_group(0)`), so nothing outside it is signalled.
+                    unsafe { libc::killpg(pid, libc::SIGKILL) };
+                }
                 let _ = child.kill();
                 let _ = child.wait();
             }
@@ -135,6 +164,36 @@ impl Spawner for SystemSpawner {
         }
         Ok(Ran::TimedOut)
     }
+}
+
+/// A new temp file, already unlinked: only the open handles reach it.
+fn unlinked_file() -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!(
+        ".switchyard-stderr-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    std::fs::remove_file(&path)?;
+    Ok(f)
+}
+
+/// The first `OUTPUT_CAP` bytes of `f`, from its start.
+fn read_back(f: &mut std::fs::File) -> Vec<u8> {
+    use std::io::{Seek as _, SeekFrom};
+    let mut out = Vec::new();
+    if f.seek(SeekFrom::Start(0)).is_ok() {
+        let _ = f.by_ref().take(OUTPUT_CAP as u64).read_to_end(&mut out);
+    }
+    out
 }
 
 /// Wait for a child left running, on its own thread, so it doesn't stay a zombie.
@@ -248,6 +307,55 @@ mod tests {
             .run(&sh("sleep 1"), Duration::from_millis(50), OnTimeout::Leave)
             .unwrap();
         assert_eq!(r, Ran::TimedOut);
+    }
+
+    #[test]
+    fn a_left_program_is_off_switchyards_pipes_but_its_stderr_comes_back() {
+        let r = SystemSpawner
+            .run(
+                &sh("printf out; printf 'no app' >&2; exit 1"),
+                Duration::from_secs(10),
+                OnTimeout::Leave,
+            )
+            .unwrap();
+        assert_eq!(
+            r,
+            Ran::Exited {
+                code: Some(1),
+                stdout: Vec::new(),
+                stderr: b"no app".to_vec()
+            }
+        );
+    }
+
+    #[test]
+    fn a_timeout_kills_the_whole_group() {
+        let dir = std::env::temp_dir().join(format!("switchyard-killpg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pidfile = dir.join("pid");
+        let script = format!("sleep 30 & echo $! > '{}'; wait", pidfile.display());
+        let r = SystemSpawner
+            .run(&sh(&script), Duration::from_millis(300), OnTimeout::Kill)
+            .unwrap();
+        assert_eq!(r, Ran::TimedOut);
+        let pid: libc::pid_t = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // The grandchild is gone (reaped by init once killed).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // SAFETY: signal 0 only checks that the pid exists.
+        while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_ne!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "grandchild {pid} survived"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

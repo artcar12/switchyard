@@ -397,12 +397,17 @@ fn linux_cli_resume_takes_the_first_launcher_on_path() {
     // None of the three: 503 no_terminal, and no script.
     assert_eq!(err(rig.opener.open(&row)), (503, "no_terminal"));
     assert!(rig.scripts().is_empty());
+    // A different session each time: one session isn't resumed twice in a row.
+    let mut open_as = |id: &str| {
+        row.session.id = id.into();
+        rig.opener.open(&row).unwrap();
+    };
     let gt = rig.dir.exe("bin/gnome-terminal");
-    rig.opener.open(&row).unwrap();
+    open_as("s1");
     let xte = rig.dir.exe("bin/x-terminal-emulator");
-    rig.opener.open(&row).unwrap();
+    open_as("s2");
     let xdg = rig.dir.exe("bin/xdg-terminal-exec");
-    rig.opener.open(&row).unwrap();
+    open_as("s3");
     let cmds = rig.cmds();
     let script = |c: &Cmd| PathBuf::from(c.args.last().unwrap());
     assert_eq!(cmds[0], Cmd::new(&gt).arg("--").arg(script(&cmds[0])));
@@ -520,6 +525,22 @@ fn the_agent_path_is_found_once_stored_and_reused() {
         crate::model::stored_provider_path(&text, Provider::Opencode, Path::new("/")),
         Some(on_path.clone())
     );
+    // A hand edit counts at once, over the path found earlier.
+    let edited = rig2.dir.exe("elsewhere/opencode");
+    fs::write(
+        &config2,
+        format!(
+            r#"{{"provider_paths": {{"opencode": "{}"}}}}"#,
+            edited.display()
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        rig2.opener
+            .agent_path(Provider::Opencode, "opencode")
+            .unwrap(),
+        edited
+    );
     // Kept for the run: found again without the file.
     fs::remove_file(&config2).unwrap();
     assert_eq!(
@@ -571,6 +592,42 @@ fn open_config_creates_the_file_and_opens_it_in_the_editor() {
         "/nonexistent".into(),
     );
     assert_eq!(none.open_config().unwrap_err().code, "config_failed");
+}
+
+#[test]
+fn a_session_is_not_resumed_twice_in_a_row() {
+    let rig = Rig::new(Os::Mac, vec![]);
+    rig.dir.exe("bin/claude");
+    let row = cli(&["claude", "--resume", "x"], "/p");
+    rig.opener.open(&row).unwrap();
+    let e = rig.opener.open(&row).unwrap_err();
+    assert_eq!((e.status, e.code), (409, "already_running"));
+    assert_eq!(rig.cmds().len(), 1);
+    // Another session isn't held up.
+    let mut other = row.clone();
+    other.session.id = "y".into();
+    rig.opener.open(&other).unwrap();
+    // Settling: a short wait or a script gone is not enough on its own.
+    let now = Instant::now();
+    let script = rig.scripts().into_iter().next().unwrap();
+    let r = |age: u64, script: Option<PathBuf>| Resumed {
+        at: now.checked_sub(Duration::from_secs(age)).unwrap(),
+        script,
+    };
+    assert!(!r(5, None).settled(now));
+    assert!(r(RESUME_SETTLE.as_secs(), None).settled(now));
+    assert!(!r(30, Some(script.clone())).settled(now), "still waiting");
+    assert!(r(RESUME_START_LIMIT.as_secs(), Some(script)).settled(now));
+    assert!(r(30, Some("/gone".into())).settled(now));
+}
+
+#[test]
+fn a_failed_resume_can_be_retried_at_once() {
+    let rig = Rig::new(Os::Mac, vec![exited(1, "", "")]);
+    rig.dir.exe("bin/claude");
+    let row = cli(&["claude", "--resume", "x"], "/p");
+    assert_eq!(err(rig.opener.open(&row)).1, "terminal_failed");
+    rig.opener.open(&row).unwrap();
 }
 
 #[test]
