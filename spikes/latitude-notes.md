@@ -142,6 +142,33 @@ Order: the renderer CPU check (above, under S3), then the refresh rate, then R3,
 - `xdg-terminal-exec`: absent (`command -v` finds nothing; the script also reports it absent).
 
 
+## Step 3 (2026-10-08 UTC, about 02:55–03:35): what `procStart` is
+
+No Backlog, spec or spike-code edits. Commands exactly as given in LATITUDE-SESSION.md step 3.
+
+**1. procStart vs /proc** (one Claude desktop Code session open, plus this agent's terminal session):
+```
+pid=177042 procStart+entrypoint=3358219 claude-desktop stat22=3358219 btime=1791394507 hz=100 stat22_epoch=1791428089 lstart_utc=Thu Oct  8 02:54:49 2026
+pid=58051 procStart+entrypoint=2847323 cli stat22=2847323 btime=1791394507 hz=100 stat22_epoch=1791422980 lstart_utc=Thu Oct  8 01:29:40 2026
+```
+`procStart` equals field 22 of `/proc/<pid>/stat` (`starttime`, clock ticks since boot, CLK_TCK=100) for both entrypoints. `btime + starttime/hz` gives the same second that `ps -o lstart` reports (1791428089 = 02:54:49 UTC; 1791422980 = 01:29:40 UTC).
+
+**2. Desktop main process arguments:**
+```
+main pid=176262 args=1 has_claude_url=yes
+```
+The main process, started by step 2's cold deep link, still carries the `claude://` URL. `args=1` while the URL is present suggests its `/proc/<pid>/cmdline` is one NUL-free string (Electron/Chromium rewriting its process title), not separate arguments. Not checked further, since the command prints only yes/no and a count.
+
+**3. Arthur, and the live-file count.**
+- Asked whether, in step 2, one of the two desktop sessions had been closed or stopped, or both were open and idle. Arthur: "open and idle(now at least)". He means both were still open, with the one without a process idle.
+- With two desktop sessions open now: Arthur: "both open, one idle". `ls ~/.claude/sessions/*.json | wc -l` at 03:35:09 UTC → **3**. The same loop with `status` added:
+  ```
+  pid=177042 procStart+entrypoint+status=3358219 claude-desktop idle stat22=3358219 stat22_epoch=1791428089 lstart_utc=Thu Oct  8 02:54:49 2026
+  pid=186829 procStart+entrypoint+status=3594311 claude-desktop idle stat22=3594311 stat22_epoch=1791430450 lstart_utc=Thu Oct  8 03:34:10 2026
+  pid=58051 procStart+entrypoint+status=2847323 cli busy stat22=2847323 stat22_epoch=1791422980 lstart_utc=Thu Oct  8 01:29:40 2026
+  ```
+  The 3 files are 2 desktop sessions and this agent's CLI session. The second desktop session's `claude` process (pid 186829) started at 03:34:10 UTC, about a minute before the count, while Arthur was opening the two sessions. The agent's reading, not verified: an open desktop session doesn't always have a live `claude` process (step 2 had one with none), and the app starts one when the session is opened or used. procStart matched stat field 22 for the new process too.
+
 ## Problems
 
 1. **Native skin menu hang.** First version: `popup_menu_at` was called inside the WebKit `on_document_title_changed` callback. muda 0.20.0 shows the GTK menu and then spins `gtk::main_iteration()` until `cancel` or `selection-done`. From there it never returned: no "closed" log line, and later clicks opened nothing. Fix: call it from a spawned thread. Tauri's `run_item_main_thread!` then runs it on the event loop, the same path as a JS `menu.popup()`. Verified: opens, closes and switches twice (`menus2` log).
