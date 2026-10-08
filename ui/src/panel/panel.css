@@ -1,6 +1,283 @@
-/* Panel shell only; skins (DJ Deck, Starship) come in phase 3. */
+/* The panel's two skins, DJ Deck and Starship: spike S1's CSS port of session-tiles
+   (Skins/{DJDeckSkin,StarshipSkin,LayerEffects}.swift, spikes/s1-mac-overlay/ui/skins.css), plus the
+   control strip from spike S3 (spikes/s3-linux/ui/strip.css) made live, and what the S1 page didn't
+   need: pin and archive badges, the close button, the skin menu, banners and the statuses session-tiles
+   had no colour for (error) or S1 didn't draw (unknown, dormant, offline).
+   Rule kept from LayerEffects.swift: every looping effect animates only opacity or transform, so the
+   compositor runs it. Glows, gradients and grids are static. Glow mapping: CSS blur = 2 x the Swift
+   shadow radius. Changes from S1: the Starship outline is a clip-path ring instead of an SVG path sized
+   by script, and the 0.5 px background lines become 1 px at half the alpha on 1x screens (S3 saw
+   uneven bands there). */
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0b0d; }
+body { -webkit-user-select: none; user-select: none; cursor: default; -webkit-font-smoothing: antialiased; }
 #panel { height: 100%; }
-.pn-shell { display: flex; flex-direction: column; height: 100%; }
-.pn-bar { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; flex: none; border-bottom: 1px solid var(--line); background: var(--panel); }
-.pn-title { font-family: var(--mono); font-size: 13px; font-weight: 600; }
-.pn-tiles { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; padding: 10px; align-content: start; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; }
+:focus { outline: none; }
+:focus-visible { outline: 1px solid rgb(var(--hi) / .9); outline-offset: 2px; }
+
+.shell { height: 100%; display: flex; flex-direction: column; color: #fff; }
+.panel { position: relative; flex: 1 1 0; min-height: 0; padding: 12px 10px 10px; display: flex; flex-direction: column; overflow: hidden; }
+.hdr { flex: none; height: 24px; }
+.grid { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; align-content: start;
+        padding: 6px; margin: -6px; /* room for glows, as session-tiles' padding(6).padding(-6) */ }
+.sp { flex: 1 1 auto; min-width: 2px; }
+.empty { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--muted); }
+
+.close { flex: none; width: 18px; height: 18px; margin-left: 4px; display: grid; place-items: center; border-radius: 4px; opacity: .55; }
+.close:hover { opacity: 1; background: rgb(255 255 255 / .08); }
+.close svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+
+.banner { flex: none; font-size: 11px; font-weight: 600; line-height: 1.3; padding: 6px 8px; border-radius: 6px; overflow-wrap: anywhere;
+          -webkit-user-select: text; user-select: text; }
+.banner.err { color: #ff6b6b; background: rgb(255 59 48 / .14); cursor: pointer; }
+.banner.warn { color: #ffb347; background: rgb(255 149 0 / .14); }
+
+/* ---------- shared looping effects (LayerEffects.swift) ---------- */
+/* blink(low, period): opacity 1 -> low over `period`, autoreverse, easeInEaseOut, forever. */
+.blink { animation-duration: var(--p); animation-timing-function: ease-in-out;
+         animation-iteration-count: infinite; animation-direction: alternate; }
+.b15 { animation-name: b15; } @keyframes b15 { from { opacity: 1 } to { opacity: .15 } }
+.b20 { animation-name: b20; } @keyframes b20 { from { opacity: 1 } to { opacity: .2 } }
+.b25 { animation-name: b25; } @keyframes b25 { from { opacity: 1 } to { opacity: .25 } }
+.b30 { animation-name: b30; } @keyframes b30 { from { opacity: 1 } to { opacity: .3 } }
+.b55 { animation-name: b55; } @keyframes b55 { from { opacity: 1 } to { opacity: .55 } }
+
+/* LEDChase: 10 segments 5x4, spacing 2, step 0.1 s; lit segment then a 0.55 / 0.3 tail, rest 0.12.
+   One keyframe track, each segment delayed by i * step. Each value is held for one step with 1 ms
+   linear ramps between: looks discrete, and linear keyframes stay on the compositor (S1: step-end
+   ones ran on WebKit's main thread). */
+.chase { display: inline-flex; gap: 2px; height: 4px; }
+.chase i { width: 5px; height: 4px; background: rgb(var(--c)); opacity: .12; animation: chase 1s linear infinite; }
+@keyframes chase { 0%, 9.9% { opacity: 1 } 10%, 19.9% { opacity: .55 } 20%, 29.9% { opacity: .3 } 30%, 99.9% { opacity: .12 } 100% { opacity: 1 } }
+
+/* LevelMeter: 4 bars 2 wide, 1.5 apart, 9 high, scaleY 0.25 <-> 1, periods .23/.31/.19/.27, autoreverse. */
+.lm { display: inline-flex; align-items: flex-end; gap: 1.5px; height: 9px; }
+.lm i { width: 2px; height: 9px; border-radius: .5px; background: rgb(255 255 255 / .9);
+        transform-origin: 50% 100%; transform: scaleY(var(--rest));
+        animation: lvl var(--p) ease-in-out infinite alternate; }
+@keyframes lvl { from { transform: scaleY(.25) } to { transform: scaleY(1) } }
+
+/* Animations off (the ANIM switch; Linux default, SY-9) stops every animation in the panel: S1's
+   still mode, the 0.23% row in S3. The OS's reduce-motion setting does the same, as in session-tiles. */
+.still *, .still *::before, .still *::after { animation: none !important; }
+.still .chase i { opacity: .3; } /* LEDChaseView without animation: every segment at 0.3 */
+@media (prefers-reduced-motion: reduce) {
+  .shell *, .shell *::before, .shell *::after { animation: none !important; }
+  .shell .chase i { opacity: .3; }
+}
+
+/* ---------- tiles: shared ---------- */
+.pad, .st { cursor: pointer; }
+.pad.archived, .st.archived { opacity: .45; } /* archived tiles only show under SHOW ALL */
+.pad.stale, .st.stale { opacity: .55; }
+.badges { position: absolute; top: 0; right: 0; display: flex; z-index: 2; }
+.bdg { width: 20px; height: 20px; display: grid; place-items: center; color: #fff; opacity: 0; pointer-events: none;
+       filter: drop-shadow(0 0 1.5px rgb(0 0 0 / .6)); }
+.bdg svg { width: 11px; height: 11px; fill: currentColor; }
+.pad:hover .bdg, .st:hover .bdg, .bdg:focus-visible { opacity: .6; pointer-events: auto; }
+.bdg.on { opacity: .95; pointer-events: auto; }
+.bdg.arch.on { opacity: .75; }
+.pad:hover .bdg:hover, .st:hover .bdg:hover { opacity: 1; }
+
+/* ---------- DJ Deck ---------- */
+.dj { --hi: 30 167 255; --muted: #8a8a95; font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
+      background:
+        repeating-linear-gradient(to bottom, rgb(255 255 255 / .0125) 0 1px, transparent 1px 2px),
+        linear-gradient(#1c1c21, #0b0b0d); }
+@media (min-resolution: 2dppx) {
+  .dj { background:
+          repeating-linear-gradient(to bottom, rgb(255 255 255 / .025) 0 .5px, transparent .5px 2px),
+          linear-gradient(#1c1c21, #0b0b0d); }
+}
+.dj .panel { gap: 8px; }
+.dj .hdr { display: flex; align-items: center; gap: 10px; }
+.dj .title { font-weight: 900; font-size: 11px; letter-spacing: 2.5px; color: rgb(255 255 255 / .85); white-space: nowrap; }
+.dj .ctr { display: flex; align-items: center; gap: 4px; font: 700 9.5px ui-monospace, monospace; color: rgb(255 255 255 / .6); white-space: nowrap; }
+.dj .ctr .led { width: 6px; height: 6px; border-radius: 3px; background: rgb(var(--c) / .2); }
+.dj .ctr.on .led { background: rgb(var(--c)); box-shadow: 0 0 6px rgb(var(--c)); } /* glow 3 */
+.dj .grid { grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
+
+/* level: waiting .95, busy .85, idle .72, unknown .4, asleep .3; +0.15 hovering, +0.2 pressed (DJPad.level). */
+.pad { --lv: var(--lv0); position: relative; min-height: 84px; padding: 7px; display: flex; flex-direction: column; gap: 3px;
+       color: #fff; transition: transform .12s ease-out; }
+.pad:hover { --lv: min(1, calc(var(--lv0) + .15)); }
+.pad:hover:active { --lv: min(1, calc(var(--lv0) + .35)); }
+.pad:active { transform: scale(.95); }
+.pad > .l { position: absolute; inset: 0; border-radius: 7px; pointer-events: none; }
+/* shadow radius 6, 10 when hovering */
+.pad > .glow { background: #232328; box-shadow: 0 0 12px rgb(var(--c) / calc(.55 * var(--lv))); transition: box-shadow .15s ease-out; }
+.pad:hover > .glow { box-shadow: 0 0 20px rgb(var(--c) / calc(.55 * var(--lv))); }
+.pad > .back { background: rgb(var(--c) / calc(.85 * var(--lv))); }
+.pad > .hot { background: radial-gradient(circle 90px at 50% 50%, rgb(255 255 255 / calc(.28 * var(--lv))), transparent); }
+.pad > .rim { padding: 1px; background: linear-gradient(rgb(255 255 255 / .35), rgb(255 255 255 / .05));
+              -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+              -webkit-mask-composite: xor; mask-composite: exclude; }
+.pad > .t { position: relative; }
+.pad .name { font-weight: 700; font-size: 11.5px; line-height: 1.2; text-shadow: 0 1px 2px rgb(0 0 0 / .45); padding-right: 14px;
+             display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.pad .fill { flex: 1 1 auto; min-height: 2px; }
+.pad .why { align-self: flex-start; max-width: 100%; font-weight: 800; font-size: 8.5px; letter-spacing: .5px; padding: 1px 4px;
+            border-radius: 99px; background: rgb(0 0 0 / .35); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pad .why.plain { background: none; padding: 0; letter-spacing: 0; }
+.pad .foot { display: flex; align-items: flex-end; gap: 4px; }
+.pad .proj { font-weight: 600; font-size: 8.5px; letter-spacing: .4px; opacity: .85; white-space: nowrap;
+             overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pad .tag { font-weight: 800; font-size: 8px; color: rgb(var(--tc)); padding: 1px 3.5px; border-radius: 99px;
+            background: rgb(0 0 0 / .55); text-shadow: 0 0 4px rgb(var(--tc) / .6); }
+.pad .clock { font: 700 9.5px ui-monospace, monospace; }
+
+/* ---------- Starship ---------- */
+.ss { --cy: 57 197 255; --hi: var(--cy); --muted: #5e8aa0; color: #bfefff;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background:
+        repeating-linear-gradient(to bottom, rgb(0 0 0 / .18) 0 1px, transparent 1px 3px),
+        repeating-linear-gradient(to right, rgb(var(--cy) / .025) 0 1px, transparent 1px 24px),
+        repeating-linear-gradient(to bottom, rgb(var(--cy) / .025) 0 1px, transparent 1px 24px),
+        linear-gradient(to bottom right, #0f1a24, #060b10); }
+@media (min-resolution: 2dppx) {
+  .ss { background:
+          repeating-linear-gradient(to bottom, rgb(0 0 0 / .18) 0 1px, transparent 1px 3px),
+          repeating-linear-gradient(to right, rgb(var(--cy) / .05) 0 .5px, transparent .5px 24px),
+          repeating-linear-gradient(to bottom, rgb(var(--cy) / .05) 0 .5px, transparent .5px 24px),
+          linear-gradient(to bottom right, #0f1a24, #060b10); }
+}
+.ss .panel { gap: 7px; }
+/* Corner brackets at the bottom of the tile area. */
+.ss .panel::before, .ss .panel::after { content: ""; position: absolute; bottom: 4px; width: 14px; height: 14px;
+                                        border-bottom: 1.5px solid rgb(var(--cy) / .45); pointer-events: none; }
+.ss .panel::before { left: 4px; border-left: 1.5px solid rgb(var(--cy) / .45); }
+.ss .panel::after { right: 4px; border-right: 1.5px solid rgb(var(--cy) / .45); }
+.ss .hdr { display: flex; flex-direction: column; gap: 3px; }
+.ss .hrow { display: flex; gap: 6px; font-weight: 700; font-size: 9.5px; white-space: nowrap; overflow: hidden; height: 16px; align-items: center; }
+.ss .hrow .a { color: rgb(var(--cy)); }
+.ss .hrow .b { color: rgb(var(--cy) / .5); }
+.ss .hrow .alert { color: #ff3b30; }
+.ss .hrow .ok { color: #34e07a; }
+.ss .hrow .close { color: rgb(var(--cy)); }
+.ss .ruler { height: 5px;
+  background:
+    linear-gradient(rgb(var(--cy) / .4), rgb(var(--cy) / .4)) left bottom / 100% 1px no-repeat,
+    repeating-linear-gradient(to right, rgb(var(--cy) / .4) 0 1px, transparent 1px 30px) left bottom 1px / 100% 4px no-repeat,
+    repeating-linear-gradient(to right, rgb(var(--cy) / .4) 0 1px, transparent 1px 6px) left bottom 1px / 100% 2px no-repeat; }
+.ss .grid { grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 7px; }
+
+.st { position: relative; min-height: 62px; padding: 7px 9px; display: flex; flex-direction: column; gap: 4px;
+      --cut: polygon(9px 0, 100% 0, 100% calc(100% - 9px), calc(100% - 9px) 100%, 0 100%, 0 9px);
+      transition: transform .12s ease-out; }
+.st:active { transform: scale(.97); }
+.st > .l { position: absolute; inset: 0; pointer-events: none; }
+/* Glow on the static base only, never on a blinking layer (a filter over an animating child repaints every frame).
+   shadow radius 4, 8 when hovering */
+.st > .glow { filter: drop-shadow(0 0 8px rgb(var(--c) / .3)); }
+.st:hover > .glow { filter: drop-shadow(0 0 16px rgb(var(--c) / .6)); }
+.st > .glow > .base { position: absolute; inset: 0; background: #0a121a; clip-path: var(--cut); }
+/* ChamferedRect(cut 9).strokeBorder(1): the ring is the chamfered shape in the status colour with the
+   fill drawn 1 px inside it (cut 9 - 2 + sqrt 2 keeps the diagonal 1 px wide). Only the ring blinks. */
+.st > .ring { clip-path: var(--cut); background: rgb(var(--c) / .75); }
+.st:hover > .ring { background: rgb(var(--c)); }
+.st > .inner { inset: 1px; clip-path: polygon(8.41px 0, 100% 0, 100% calc(100% - 8.41px), calc(100% - 8.41px) 100%, 0 100%, 0 8.41px);
+               background: linear-gradient(rgb(255 255 255 / .06), transparent 50%), linear-gradient(rgb(var(--c) / .12), rgb(var(--c) / .12)), #0a121a; }
+.st:hover > .inner { background: linear-gradient(rgb(255 255 255 / .06), transparent 50%), linear-gradient(rgb(var(--c) / .22), rgb(var(--c) / .22)), #0a121a; }
+.st > .t { position: relative; display: flex; gap: 4px; align-items: center; min-width: 0; }
+.st .r1 { gap: 6px; align-items: flex-start; padding-right: 14px; }
+.st .led { flex: none; width: 7px; height: 7px; margin-top: 3px; border-radius: 3.5px; background: rgb(var(--c));
+           box-shadow: 0 0 8px rgb(var(--c)); } /* glow 4 */
+.st .name { font-weight: 700; font-size: 10.5px; line-height: 1.25; color: #e6f8ff; text-transform: uppercase; overflow-wrap: anywhere;
+            display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.st .r2 { font-weight: 500; font-size: 9px; }
+.st .sector { color: rgb(var(--cy) / .7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.st .tplus { color: rgb(var(--c)); white-space: nowrap; }
+.st .status { font-weight: 800; font-size: 9px; color: rgb(var(--c)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.st .status.dim { opacity: .85; }
+.st .eng { display: inline-flex; gap: 6px; align-items: center; }
+.st .tag { font-weight: 700; font-size: 8.5px; color: rgb(var(--tc)); padding: .5px 3px;
+           background: rgb(var(--tc) / .12); box-shadow: inset 0 0 0 1px rgb(var(--tc) / .7); }
+
+/* ---------- control strip (session-tiles ControlDeck; S3 strip.css) ---------- */
+.strip { flex: none; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; padding: 6px 8px 8px; }
+.strip .c { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: none; }
+.strip .c.wide { flex: 1 1 44px; min-width: 44px; align-items: stretch; text-align: center; }
+.strip .c.dim { opacity: .35; pointer-events: none; }
+.strip .w { height: 34px; display: flex; align-items: center; justify-content: center; }
+.strip .lab { font-size: 8px; font-weight: 800; letter-spacing: .8px; color: rgb(255 255 255 / .5); white-space: nowrap; }
+.strip .val { font-size: 9px; font-weight: 700; letter-spacing: .3px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* switch: dark track, square cap; on = lit track, cap right */
+.strip .sw { width: 34px; height: 20px; border-radius: 6px; position: relative; }
+.strip .sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 3px; transition: left .15s ease-out; }
+.strip .sw.on::after { left: 17px; }
+
+/* status knob: four detents over 270 degrees, a cap, and a pointer */
+.strip .knob { position: relative; width: 34px; height: 34px; border-radius: 50%; touch-action: none; }
+.strip .knob i { position: absolute; inset: 0; pointer-events: none; }
+.strip .knob i::before { content: ""; position: absolute; top: 0; left: 50%; width: 3.5px; height: 3.5px; margin-left: -1.75px; border-radius: 50%; }
+.strip .knob .cap { position: absolute; left: 5px; top: 5px; width: 24px; height: 24px; border-radius: 50%; }
+.strip .knob .ptr { position: absolute; inset: 0; pointer-events: none; transition: transform .12s ease-out; }
+.strip .knob .ptr::before { content: ""; position: absolute; top: 7px; left: 50%; width: 2.5px; height: 7px; margin-left: -1.25px; border-radius: 2px; }
+
+/* standby slider: track, fill, thumb, ticks */
+.strip .sl { position: relative; width: 100%; height: 34px; touch-action: none; cursor: pointer; }
+.strip .sl .tr { position: absolute; left: 5px; right: 5px; top: 12px; height: 3px; border-radius: 2px; }
+.strip .sl .fi { position: absolute; left: 5px; top: 12px; height: 3px; border-radius: 2px; }
+.strip .sl .th { position: absolute; top: 5px; width: 10px; height: 17px; border-radius: 2px; margin-left: 0; }
+.strip .sl .th::after { content: ""; position: absolute; left: 2px; right: 2px; top: 7.5px; height: 2px; }
+.strip .sl .tk i { position: absolute; bottom: 4px; width: 1px; height: 4px; }
+.strip .sl .tk i:first-child, .strip .sl .tk i:last-child { height: 6px; }
+
+/* skin button: palette icon */
+.strip .skin { width: 34px; height: 26px; border-radius: 5px; display: flex; align-items: center; justify-content: center; }
+.strip .skin svg { width: 17px; height: 17px; }
+.strip .skin:active { transform: scale(.94); }
+
+.skin-menu { position: fixed; z-index: 10; min-width: 140px; padding: 4px; display: flex; flex-direction: column; gap: 1px;
+             font-size: 12px; font-weight: 600; }
+.skin-menu button { display: flex; align-items: center; gap: 6px; padding: 5px 8px; text-align: left; white-space: nowrap; }
+.skin-menu .ck { width: 12px; flex: none; }
+
+/* ---- DJ Deck: grey hardware, blue light ---- */
+.dj .strip { background: linear-gradient(#141418, #0e0e11); border-top: 1px solid rgb(255 255 255 / .12); }
+.dj .strip .lab { color: #8a8a95; }
+.dj .strip .sw { background: linear-gradient(#2c2c32, #222227); box-shadow: inset 0 1px 2px rgb(0 0 0 / .6), 0 0 0 1px rgb(255 255 255 / .06); }
+.dj .strip .sw::after { background: linear-gradient(#5a5a62, #3a3a40); box-shadow: 0 1px 2px rgb(0 0 0 / .6); }
+.dj .strip .sw.on { background: rgb(var(--hi)); box-shadow: 0 0 10px rgb(var(--hi) / .7), inset 0 1px 1px rgb(255 255 255 / .3); }
+.dj .strip .sw.on::after { background: linear-gradient(#4a4a50, #2a2a2e); }
+.dj .strip .knob .cap { background: radial-gradient(circle at 40% 35%, #55555c, #2a2a2f 70%); box-shadow: 0 2px 4px rgb(0 0 0 / .7), inset 0 0 0 1px rgb(255 255 255 / .08); }
+.dj .strip .knob .ptr::before { background: rgb(var(--hi)); box-shadow: 0 0 4px rgb(var(--hi)); }
+.dj .strip .knob i::before { background: #34343c; }
+.dj .strip .knob i.on::before { background: rgb(var(--hi)); box-shadow: 0 0 4px rgb(var(--hi)); }
+.dj .strip .sl .tr { background: #2a2a30; }
+.dj .strip .sl .fi { background: rgb(var(--hi)); box-shadow: 0 0 6px rgb(var(--hi) / .7); }
+.dj .strip .sl .th { background: linear-gradient(#6a6a72, #3e3e44); box-shadow: 0 1px 3px rgb(0 0 0 / .7); }
+.dj .strip .sl .th::after { background: rgb(var(--hi)); }
+.dj .strip .sl .tk i { background: #34343c; }
+.dj .strip .sl .tk i.on { background: rgb(var(--hi) / .8); }
+.dj .strip .skin { background: linear-gradient(#4a4a52, #34343a); box-shadow: 0 1px 2px rgb(0 0 0 / .6), inset 0 1px 0 rgb(255 255 255 / .12); }
+.dj .strip .skin svg { fill: rgb(var(--hi)); }
+.dj .skin-menu { color: #fff; background: #1c1c21; border-radius: 7px; box-shadow: 0 0 0 1px rgb(255 255 255 / .12), 0 8px 24px rgb(0 0 0 / .6); }
+.dj .skin-menu button { border-radius: 4px; }
+.dj .skin-menu button:hover, .dj .skin-menu button:focus-visible { background: rgb(var(--hi)); outline: none; }
+
+/* ---- Starship: cyan console ---- */
+.ss .strip { background: linear-gradient(#0b141c, #060b10); border-top: 1px solid rgb(var(--hi) / .3); }
+.ss .strip .lab { color: #5e8aa0; }
+.ss .strip .val { color: #e6f8ff; }
+.ss .strip .sw { border-radius: 3px; background: #0d1c28; box-shadow: inset 0 0 0 1px rgb(var(--hi) / .35); }
+.ss .strip .sw::after { border-radius: 2px; background: #1e3446; box-shadow: inset 0 0 0 1px rgb(var(--hi) / .4); }
+.ss .strip .sw.on { background: rgb(var(--hi)); box-shadow: 0 0 10px rgb(var(--hi) / .7); }
+.ss .strip .sw.on::after { background: #0a121a; }
+.ss .strip .knob .cap { background: radial-gradient(circle at 40% 35%, #1d3242, #0a121a 70%); box-shadow: 0 0 0 1px rgb(var(--hi) / .6), 0 0 8px rgb(var(--hi) / .35); }
+.ss .strip .knob .ptr::before { background: rgb(var(--hi)); box-shadow: 0 0 4px rgb(var(--hi)); }
+.ss .strip .knob i::before { background: rgb(var(--hi) / .18); }
+.ss .strip .knob i.on::before { background: rgb(var(--hi)); box-shadow: 0 0 4px rgb(var(--hi)); }
+.ss .strip .sl .tr { background: #12222e; }
+.ss .strip .sl .fi { background: rgb(var(--hi)); box-shadow: 0 0 6px rgb(var(--hi) / .7); }
+.ss .strip .sl .th { border-radius: 1px; background: #1e3446; box-shadow: inset 0 0 0 1px rgb(var(--hi) / .7); }
+.ss .strip .sl .th::after { background: rgb(var(--hi)); }
+.ss .strip .sl .tk i { background: rgb(var(--hi) / .18); }
+.ss .strip .sl .tk i.on { background: rgb(var(--hi) / .8); }
+.ss .strip .skin { border-radius: 2px; background: #0d1c28; box-shadow: inset 0 0 0 1px rgb(var(--hi) / .7), 0 0 8px rgb(var(--hi) / .3); }
+.ss .strip .skin svg { fill: rgb(var(--hi)); }
+.ss .skin-menu { color: #bfefff; background: #0a121a; box-shadow: inset 0 0 0 1px rgb(var(--hi) / .7), 0 0 12px rgb(var(--hi) / .3); font-size: 11px; }
+.ss .skin-menu button:hover, .ss .skin-menu button:focus-visible { background: rgb(var(--hi) / .2); color: #e6f8ff; outline: none; }

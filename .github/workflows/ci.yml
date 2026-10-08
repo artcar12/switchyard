@@ -71,6 +71,11 @@ jobs:
           npm ci
           npm run build
 
+      # Unit tests of the panel's state logic (filters, ordering, pins, dormant, archive, clocks).
+      - name: UI tests
+        working-directory: ui
+        run: npm test
+
       - name: cargo fmt
         run: cargo fmt --all --check
 

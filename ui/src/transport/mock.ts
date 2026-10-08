@@ -1,24 +1,134 @@
-// Dev-only transport for a plain browser: an empty snapshot, so every page shows its empty state.
-// Writes are kept in memory for the tab's lifetime; nothing is sent anywhere.
+// Dev-only transport for a plain browser (`npm run dev`): a made-up machine with live sessions in
+// every status, dormant desktop sessions, pins and an archived session, so the panel and the
+// dashboard's live views have something to draw. All names and text are invented. `?mock=empty`
+// gives the empty snapshot instead, so every page shows its empty state.
+// Writes (settings, pins, archive) are kept in memory for the tab's lifetime and announced with a
+// `changed` event; nothing is sent anywhere. In the console, `__mock.set(id, status)` changes a
+// session's status and `__mock.sessions()` lists the ids.
 import type {
-  Facets, LiveResponse, Meta, MetaResponse, OkResponse, OpenResponse, ProjectsResponse, SearchResponse,
-  SessionsResponse, Settings,
+  Facets, LiveResponse, LiveRow, LiveStatus, Meta, MetaRequest, MetaResponse, OkResponse, OpenResponse, Pinned,
+  ProjectsResponse, SearchResponse, SessionRow, SessionsResponse, Settings,
 } from '../api';
 import { DEFAULT_SETTINGS } from '../settings/defaults';
 import { TransportError, type Method, type Transport } from './types';
 
+type Row = SessionRow;
+const MIN = 60_000;
+
+function base(id: string, over: Partial<Row>): Row {
+  return {
+    status: null, project_key: over.project ?? null, meta: null, id, provider: 'claude_code', machine: 'devbox',
+    account: 'personal', instance: null, account_id: null, kind: 'cli', class: 'personal', project: null,
+    project_source: 'cwd', cwd: null, branch: 'main', title: null, summary: null, needs_user: null,
+    needs_action_text: null, first_prompt: null, last_prompt: null, last_reply: null, created: null, last: null,
+    turns: 4, archived: false, dormant: false, outcome: 'ok', error_kind: null, api_status: null, resets_at: null,
+    prs: [], host_session_id: null, entrypoint: null, pid: null, started: null, status_since: null, waiting_for: null,
+    ...over,
+  };
+}
+
+/** A made-up machine: two desktop instances (two accounts), the Claude CLI, opencode and agy. */
+function fakeSessions(t0: number): Row[] {
+  const ago = (m: number) => t0 - m * MIN;
+  const desk = (inst: 'Claude' | 'Claude-personal') => ({
+    kind: 'code' as const, instance: inst, account_id: inst === 'Claude' ? 'a1f3c9' : 'b7e2d4',
+    account: inst === 'Claude' ? 'main' : 'personal', entrypoint: 'claude-desktop',
+  });
+  const live = (status: LiveStatus, sinceMin: number, over: Partial<Row>): Partial<Row> => ({
+    status, status_since: ago(sinceMin), last: ago(Math.min(sinceMin, 2)), started: ago(sinceMin + 30),
+    created: ago(sinceMin + 40), pid: 40000 + Math.round(sinceMin), ...over,
+  });
+  return [
+    base('s-wait-perm', { ...desk('Claude'), ...live('waiting', 3, {}), host_session_id: 'local_s-wait-perm', project: 'garden-planner',
+      cwd: '/home/dev/Projects/garden-planner', title: 'Add frost dates to the planting calendar', waiting_for: 'permission' }),
+    base('s-wait-q', { ...desk('Claude-personal'), ...live('waiting', 12, {}), host_session_id: 'local_s-wait-q', project: 'recipe-box',
+      cwd: '/home/dev/Projects/recipe-box', title: 'Pick a storage format for scaled recipes', waiting_for: 'question' }),
+    base('s-busy-cli', { ...live('busy', 7, {}), project: 'trail-maps', cwd: '/home/dev/Projects/trail-maps/.claude/worktrees/tiles',
+      title: 'Render elevation tiles off the main thread', entrypoint: 'cli' }),
+    base('s-busy-oc', { ...live('busy', 64, {}), provider: 'opencode', project: 'notes-sync', cwd: '/home/dev/Projects/notes-sync',
+      title: 'Write conflict tests for the merge step' }),
+    base('s-idle-pin', { ...desk('Claude'), ...live('idle', 25, {}), host_session_id: 'local_s-idle-pin', project: 'garden-planner',
+      cwd: '/home/dev/Projects/garden-planner', title: 'Tidy the README and the screenshots' }),
+    base('s-idle-new', { ...desk('Claude-personal'), ...live('idle', 9, {}), host_session_id: 'local_s-idle-new', project: 'bike-log',
+      cwd: '/home/dev/Projects/bike-log', title: 'Chart weekly distance' }),
+    base('s-idle-old', { ...live('idle', 185, {}), project: 'recipe-box', cwd: '/home/dev/Projects/recipe-box',
+      title: 'Bump dependencies', entrypoint: 'cli' }),
+    base('s-error', { ...desk('Claude'), ...live('error', 18, {}), host_session_id: 'local_s-error', project: 'trail-maps',
+      cwd: '/home/dev/Projects/trail-maps', title: 'Import the county trail dataset', outcome: 'error',
+      error_kind: 'rate_limit', api_status: 429, resets_at: t0 + 42 * MIN }),
+    base('s-unknown', { ...live('unknown', 4, {}), provider: 'agy', project: 'notes-sync', cwd: '/home/dev/Projects/notes-sync',
+      title: 'Profile the sync loop' }),
+    base('s-archived-live', { ...desk('Claude'), ...live('idle', 15, {}), host_session_id: 'local_s-archived-live', archived: true,
+      project: 'bike-log', cwd: '/home/dev/Projects/bike-log', title: 'Old experiment with map styles' }),
+    // No live process: desktop records (dormant), a pinned one (offline tile), CLI history.
+    base('s-dorm-1', { ...desk('Claude'), dormant: true, host_session_id: 'local_s-dorm-1', project: 'garden-planner',
+      cwd: '/home/dev/Projects/garden-planner', title: 'Seed list import', last: ago(20), created: ago(300) }),
+    base('s-dorm-2', { ...desk('Claude-personal'), dormant: true, host_session_id: 'local_s-dorm-2', project: 'recipe-box',
+      cwd: '/home/dev/Projects/recipe-box', title: 'Unit conversions', last: ago(48), created: ago(400) }),
+    base('s-dorm-3', { ...desk('Claude'), dormant: true, host_session_id: 'local_s-dorm-3', project: 'trail-maps',
+      cwd: '/home/dev/Projects/trail-maps', title: 'Offline map cache', last: ago(300), created: ago(900) }),
+    base('s-dorm-4', { ...desk('Claude-personal'), dormant: true, host_session_id: 'local_s-dorm-4', project: 'bike-log',
+      cwd: '/home/dev/Projects/bike-log', title: 'GPX parser fixes', last: ago(2 * 1440), created: ago(3 * 1440) }),
+    base('s-dorm-archived', { ...desk('Claude'), dormant: true, archived: true, host_session_id: 'local_s-dorm-archived',
+      project: 'notes-sync', cwd: '/home/dev/Projects/notes-sync', title: 'Archived spike', last: ago(30), created: ago(600) }),
+    base('s-pin-offline', { ...desk('Claude'), dormant: true, host_session_id: 'local_s-pin-offline', project: 'notes-sync',
+      cwd: '/home/dev/Projects/notes-sync', title: 'Design the sync protocol', last: ago(130), created: ago(2000) }),
+    base('s-cli-old', { project: 'trail-maps', cwd: '/home/dev/Projects/trail-maps', title: 'Fix the CI cache key',
+      last: ago(95), created: ago(140), entrypoint: 'cli' }),
+  ];
+}
+
 export function mockTransport(): Transport {
   let settings: Settings = { ...DEFAULT_SETTINGS };
+  const empty = typeof location !== 'undefined' && new URLSearchParams(location.search).get('mock') === 'empty';
+  const rows: Row[] = empty ? [] : fakeSessions(Date.now());
+  const meta = new Map<string, Meta>();
+  if (!empty) {
+    for (const id of ['s-idle-pin', 's-pin-offline']) meta.set(id, { pinned: true, done: false, tags: [], note: '', updated: Date.now() });
+  }
   const listeners = new Set<(p: unknown) => void>();
   const changed = () => listeners.forEach((l) => l({ source: 'mock' }));
 
+  const withMeta = (r: Row): Row => ({ ...r, meta: meta.get(r.id) ?? null });
+  const liveRows = (): LiveRow[] => {
+    const rank: Record<LiveStatus, number> = { waiting: 0, busy: 1, idle: 2, unknown: 3, error: 9 };
+    return rows.filter((r) => r.status)
+      .map((r) => ({ ...withMeta(r), status: r.status!, stale: false }))
+      .sort((a, b) => rank[a.status] - rank[b.status]
+        || (a.status === 'waiting' ? 1 : -1) * ((a.status_since ?? 0) - (b.status_since ?? 0)));
+  };
+  const pinned = (): Pinned[] => [...meta].filter(([, m]) => m.pinned).map(([ref, m]) => ({ kind: 'session', ref, ...m }));
+
+  const sessions = (query: string): SessionsResponse => {
+    const q = new URLSearchParams(query);
+    const p = (k: string) => q.get(k) || null;
+    let out = rows.filter((r) => {
+      const st = p('status');
+      if (st && (r.status ?? 'ended') !== st) return false;
+      for (const k of ['kind', 'project', 'account', 'class'] as const) if (p(k) && r[k] !== p(k)) return false;
+      if (p('archived') && r.archived !== (p('archived') === '1')) return false;
+      if (p('from') && (r.last ?? 0) < Number(p('from'))) return false;
+      if (p('to') && (r.last ?? 0) > Number(p('to'))) return false;
+      if (p('q')) {
+        const hay = [r.title, r.first_prompt, r.last_prompt, r.summary].join('\n').toLowerCase();
+        if (!p('q')!.toLowerCase().split(/\s+/).every((w) => hay.includes(w))) return false;
+      }
+      return !p('tag') && (p('pinned') !== '1' || !!meta.get(r.id)?.pinned);
+    });
+    out = out.sort((a, b) => (b.last ?? 0) - (a.last ?? 0));
+    const total = out.length;
+    const offset = Number(p('offset') || 0), limit = Number(p('limit') || 100);
+    return { total, sessions: out.slice(offset, offset + limit).map(withMeta) };
+  };
+
   const route = (method: Method, path: string, body: unknown): unknown => {
-    const p = path.split('?')[0].replace(/^\/api(?=\/)/, '');
+    const [p0, query = ''] = path.split('?');
+    const p = p0.replace(/^\/api(?=\/)/, '');
     if (method === 'GET') {
-      if (p === '/live') return { now: Date.now(), sessions: [], open_items: [], pinned: [] } satisfies LiveResponse;
+      if (p === '/live') return { now: Date.now(), sessions: liveRows(), open_items: [], pinned: pinned() } satisfies LiveResponse;
       if (p === '/projects') return { projects: [] } satisfies ProjectsResponse;
       if (p.startsWith('/projects/')) throw new TransportError(404, 'No such project');
-      if (p === '/sessions') return { total: 0, sessions: [] } satisfies SessionsResponse;
+      if (p === '/sessions') return sessions(query);
       if (p === '/search') return { projects: [], sessions: [] } satisfies SearchResponse;
       if (p === '/facets') return { accounts: [], providers: [], projects: [], tags: [] } satisfies Facets;
       if (p === '/settings') return settings;
@@ -30,16 +140,47 @@ export function mockTransport(): Transport {
     }
     if (method === 'POST') {
       if (p === '/meta') {
-        const b = body as Partial<Meta>;
-        return { ok: true, meta: { pinned: !!b.pinned, done: !!b.done, tags: b.tags || [], note: b.note || '', updated: Date.now() } } satisfies MetaResponse;
+        const b = body as MetaRequest;
+        const prev = meta.get(b.ref) ?? { pinned: false, done: false, tags: [], note: '', updated: null };
+        const m: Meta = {
+          pinned: b.pinned ?? prev.pinned, done: b.done ?? prev.done, tags: b.tags ?? prev.tags, note: b.note ?? prev.note, updated: Date.now(),
+        };
+        if (b.kind === 'session') meta.set(b.ref, m);
+        changed();
+        return { ok: true, meta: m } satisfies MetaResponse;
       }
       if (p === '/override') return { ok: true } satisfies OkResponse;
       if (/^\/sessions\/[^/]+\/open$/.test(p)) return { ok: false, error: 'preview', detail: 'Open works in the app, not in the browser preview.' } satisfies OpenResponse;
+      const arch = p.match(/^\/sessions\/([^/]+)\/archive$/);
+      if (arch) {
+        const r = rows.find((x) => x.id === decodeURIComponent(arch[1]));
+        if (!r) throw new TransportError(404, 'No such session');
+        if (r.kind === 'cli') throw new TransportError(422, 'Only Claude desktop sessions can be archived');
+        r.archived = !!(body as { archived?: boolean })?.archived;
+        changed();
+        return { ok: true } satisfies OkResponse;
+      }
       if (/^\/projects\/[^/]+\/summary$/.test(p)) throw new TransportError(501, 'Summaries run in the app, not in the browser preview.');
       if (p === '/config/open') throw new TransportError(501, 'The config file opens from the app, not from the browser preview.');
     }
     throw new TransportError(404, `${method} ${path}: not in the dev mock`);
   };
+
+  if (typeof window !== 'undefined') {
+    (window as unknown as { __mock: unknown }).__mock = {
+      sessions: () => rows.map((r) => `${r.id}\t${r.status ?? 'ended'}\t${r.title}`).join('\n'),
+      set(id: string, status: LiveStatus | null) {
+        const r = rows.find((x) => x.id === id);
+        if (!r) return `no session ${id}`;
+        r.status = status;
+        r.status_since = status ? Date.now() : null;
+        r.dormant = !status && r.kind !== 'cli';
+        r.last = Date.now();
+        changed();
+        return `${id} → ${status ?? 'ended'}`;
+      },
+    };
+  }
 
   return {
     async request<T>(method: Method, path: string, body?: unknown): Promise<T> {

@@ -1,0 +1,281 @@
+import { describe, expect, it } from 'vitest';
+import type { LiveResponse, LiveRow, LiveStatus, SessionRow } from '../api';
+import {
+  applyOverrides, buildPanel, clickKnob, clock, DEFAULT_FILTER, endedFrom, instanceTag, nextChangeAt, parseFilter,
+  serverPins, settleOverrides, sourceTags, standbyCutoffMs, standbyLabel, STANDBY_STOPS, summary, titleOf, turnKnob,
+  updatePinCache, type Filter, type PanelInput,
+} from './model';
+
+const NOW = Date.UTC(2026, 9, 8, 12, 0, 0);
+const MIN = 60_000;
+
+function session(id: string, over: Partial<SessionRow> = {}): SessionRow {
+  return {
+    status: null, project_key: null, meta: null, id, provider: 'claude_code', machine: 'm', account: 'a', instance: null,
+    account_id: null, kind: 'cli', class: 'personal', project: 'proj', project_source: 'cwd', cwd: '/p/proj', branch: null,
+    title: `title ${id}`, summary: null, needs_user: null, needs_action_text: null, first_prompt: null, last_prompt: null,
+    last_reply: null, created: null, last: null, turns: 1, archived: false, dormant: false, outcome: 'ok', error_kind: null,
+    api_status: null, resets_at: null, prs: [], host_session_id: null, entrypoint: null, pid: null, started: null,
+    status_since: null, waiting_for: null, ...over,
+  };
+}
+const live = (id: string, status: LiveStatus, sinceMin: number, over: Partial<SessionRow> = {}): LiveRow =>
+  ({ ...session(id, { status_since: NOW - sinceMin * MIN, ...over }), status, stale: false });
+const dormant = (id: string, lastMin: number, over: Partial<SessionRow> = {}): SessionRow =>
+  session(id, { kind: 'code', instance: 'Claude', dormant: true, last: NOW - lastMin * MIN, ...over });
+
+function panel(p: Omit<Partial<PanelInput>, 'filter'> & { filter?: Partial<Filter> }) {
+  return buildPanel({
+    live: [], ended: [], pins: new Set(), archived: new Map(), pinCache: {}, now: NOW, ...p,
+    filter: { ...DEFAULT_FILTER, ...p.filter },
+  });
+}
+const ids = (r: { tiles: { id: string }[] }) => r.tiles.map((t) => t.id);
+
+describe('ordering', () => {
+  it('pinned first, then waiting, idle, busy, error, unknown, dormant, offline', () => {
+    const r = panel({
+      live: [live('u', 'unknown', 1), live('b', 'busy', 1), live('e', 'error', 1), live('i', 'idle', 1), live('w', 'waiting', 1),
+        live('p', 'busy', 1)],
+      ended: [dormant('d', 5), session('o', { last: NOW - 30 * MIN })],
+      pins: new Set(['p', 'o']),
+      filter: { showDormant: true },
+    });
+    expect(ids(r)).toEqual(['p', 'o', 'w', 'i', 'b', 'e', 'u', 'd']);
+  });
+
+  it('waiting longest first; dormant most recent first; ties by id', () => {
+    const r = panel({
+      live: [live('w1', 'waiting', 2), live('w2', 'waiting', 10), live('b2', 'busy', 3), live('b1', 'busy', 3)],
+      ended: [dormant('d-old', 50), dormant('d-new', 5)],
+      filter: { showDormant: true },
+    });
+    expect(ids(r)).toEqual(['w2', 'w1', 'b1', 'b2', 'd-new', 'd-old']);
+  });
+});
+
+describe('status knob and standby', () => {
+  const rows = [live('w', 'waiting', 1), live('i', 'idle', 10), live('old', 'idle', 90), live('b', 'busy', 1), live('e', 'error', 1)];
+
+  it('ANY shows everything inside the standby window; idle past it is hidden and counted', () => {
+    const r = panel({ live: rows });
+    expect(ids(r)).toEqual(['w', 'i', 'b', 'e']);
+    expect(r.hidden).toBe(1);
+  });
+
+  it('each knob position keeps only its status', () => {
+    expect(ids(panel({ live: rows, filter: { status: 'waiting' } }))).toEqual(['w']);
+    expect(ids(panel({ live: rows, filter: { status: 'idle' } }))).toEqual(['i']);
+    expect(ids(panel({ live: rows, filter: { status: 'busy' } }))).toEqual(['b']);
+  });
+
+  it('the standby cutoff only applies to idle sessions; ∞ keeps them all', () => {
+    const long = [live('b', 'busy', 600), live('i', 'idle', 600)];
+    expect(ids(panel({ live: long }))).toEqual(['b']);
+    expect(ids(panel({ live: long, filter: { standbyStop: STANDBY_STOPS.length - 1 } }))).toEqual(['i', 'b']);
+  });
+
+  it('SHOW ALL ignores the knob and the slider', () => {
+    const r = panel({ live: rows, filter: { showAll: true, status: 'busy', standbyStop: 0 } });
+    expect(ids(r).sort()).toEqual(['b', 'e', 'i', 'old', 'w']);
+    expect(r.hidden).toBe(0);
+  });
+});
+
+describe('pins', () => {
+  it('a pinned tile shows whatever the filters say', () => {
+    const r = panel({ live: [live('i', 'idle', 600)], pins: new Set(['i']), filter: { status: 'waiting' } });
+    expect(ids(r)).toEqual(['i']);
+    expect(r.tiles[0].pinned).toBe(true);
+  });
+
+  it('PINNED off hides pinned tiles, offline ones too, unless SHOW ALL', () => {
+    const inp = { live: [live('p', 'busy', 1), live('x', 'busy', 1)], ended: [session('gone')], pins: new Set(['p', 'gone']) };
+    const off = panel({ ...inp, filter: { showPinned: false } });
+    expect(ids(off)).toEqual(['x']);
+    expect(off.hidden).toBe(1);
+    const all = panel({ ...inp, filter: { showPinned: false, showAll: true } });
+    expect(ids(all).sort()).toEqual(['p', 'x']);
+    expect(all.tiles.every((t) => !t.pinned)).toBe(true);
+  });
+
+  it('a pinned session with no process becomes an offline tile, titled from its row or the cache', () => {
+    const r = panel({
+      ended: [session('a', { title: 'from row', last: NOW - 5 * MIN })],
+      pins: new Set(['a', 'b']),
+      pinCache: { b: { title: 'from cache', project: 'cp', lastSeen: NOW - 7 * MIN } },
+    });
+    expect(r.tiles.map((t) => [t.id, t.status, t.title])).toEqual([['b', 'offline', 'from cache'], ['a', 'offline', 'from row']]);
+    expect(r.tiles[0].since).toBe(NOW - 7 * MIN);
+  });
+
+  it('a pinned dormant session is an offline tile, not a dormant one', () => {
+    const r = panel({ ended: [dormant('d', 5)], pins: new Set(['d']), filter: { showDormant: true } });
+    expect(r.tiles.map((t) => t.status)).toEqual(['offline']);
+    expect(r.dormant).toBe(0);
+  });
+
+  it('server pins come from the pinned list and live meta; overrides apply on top and settle', () => {
+    const res: Pick<LiveResponse, 'sessions' | 'pinned'> = {
+      sessions: [{ ...live('m', 'busy', 1), meta: { pinned: true, done: false, tags: [], note: '', updated: 1 } }],
+      pinned: [{ kind: 'session', ref: 'l', pinned: true, done: false, tags: [], note: '', updated: 1 },
+        { kind: 'project', ref: 'proj', pinned: true, done: false, tags: [], note: '', updated: 1 }],
+    };
+    const server = serverPins(res);
+    expect([...server].sort()).toEqual(['l', 'm']);
+    const o = new Map([['m', false], ['n', true]]);
+    expect([...applyOverrides(server, o)].sort()).toEqual(['l', 'n']);
+    const settled = settleOverrides(o, new Set(['l', 'm', 'n']));
+    expect([...settled]).toEqual([['m', false]]);
+    expect(settleOverrides(settled, new Set(['m']))).toBe(settled);
+  });
+
+  it('the pin cache stamps live pinned sessions, drops unpinned ones, and is unchanged otherwise', () => {
+    const rows = [live('p', 'busy', 1, { title: 'T', project: 'P' })];
+    const c1 = updatePinCache({ gone: { title: 'g', project: '', lastSeen: 0 } }, new Set(['p']), rows, NOW);
+    expect(c1).toEqual({ p: { title: 'T', project: 'P', lastSeen: NOW } });
+    expect(updatePinCache(c1, new Set(['p']), rows, NOW + 30_000)).toBe(c1);
+    expect(updatePinCache(c1, new Set(['p']), rows, NOW + 60_000).p.lastSeen).toBe(NOW + 60_000);
+  });
+});
+
+describe('dormant', () => {
+  const ended = [dormant('d1', 10), dormant('d2', 120), dormant('arch', 5, { archived: true }), session('cli', { last: NOW - MIN })];
+
+  it('hidden unless the switch is on, but counted', () => {
+    const r = panel({ ended });
+    expect(ids(r)).toEqual([]);
+    expect(r.dormant).toBe(1);
+    expect(ids(panel({ ended, filter: { showDormant: true } }))).toEqual(['d1']);
+  });
+
+  it('follows the standby window and the ANY and IDLE knob positions; SHOW ALL shows every one', () => {
+    expect(ids(panel({ ended, filter: { showDormant: true, standbyStop: 5 } }))).toEqual(['d1', 'd2']);
+    expect(ids(panel({ ended, filter: { showDormant: true, status: 'idle' } }))).toEqual(['d1']);
+    expect(ids(panel({ ended, filter: { showDormant: true, status: 'busy' } }))).toEqual([]);
+    expect(ids(panel({ ended, filter: { showDormant: true, showAll: true } }))).toEqual(['d1', 'd2']);
+  });
+
+  it('a session with a live process is never also dormant', () => {
+    const r = panel({ live: [live('d1', 'idle', 1)], ended, filter: { showDormant: true } });
+    expect(r.tiles.map((t) => [t.id, t.status])).toEqual([['d1', 'idle']]);
+  });
+});
+
+describe('archive', () => {
+  it('archived live sessions show only under SHOW ALL, flagged', () => {
+    const rows = [live('a', 'busy', 1, { archived: true, kind: 'code' }), live('b', 'busy', 1)];
+    expect(ids(panel({ live: rows }))).toEqual(['b']);
+    const all = panel({ live: rows, filter: { showAll: true } });
+    expect(all.tiles.find((t) => t.id === 'a')).toMatchObject({ archived: true, archivable: true });
+  });
+
+  it('a local archive leaves the panel at once, even pinned; a local unarchive brings it back', () => {
+    const rows = [live('a', 'busy', 1, { kind: 'code' }), live('b', 'busy', 1, { archived: true, kind: 'code' })];
+    const r = panel({ live: rows, pins: new Set(['a']), archived: new Map([['a', true], ['b', false]]) });
+    expect(ids(r)).toEqual(['b']);
+  });
+
+  it('archived pinned sessions with no process get no offline tile', () => {
+    expect(ids(panel({ ended: [dormant('d', 5, { archived: true })], pins: new Set(['d']) }))).toEqual([]);
+    expect(ids(panel({ pins: new Set(['x']), archived: new Map([['x', true]]) }))).toEqual([]);
+  });
+
+  it('only sessions with a desktop record can be archived', () => {
+    const r = panel({ live: [live('cli', 'busy', 1), live('desk', 'busy', 2, { kind: 'code', instance: 'Claude' })] });
+    expect(r.tiles.map((t) => [t.id, t.archivable])).toEqual([['desk', true], ['cli', false]]);
+  });
+});
+
+describe('source tags', () => {
+  it('none when everything comes from one instance and one account', () => {
+    const t = sourceTags([session('a', { instance: 'Claude', account_id: 'x1' }), session('b', { instance: 'Claude', account_id: 'x1' })]);
+    expect([...t.values()].flat()).toEqual([]);
+  });
+
+  it('instance and account letters with distinct slots when there are two of each', () => {
+    const t = sourceTags([
+      session('a', { instance: 'Claude', account_id: 'ab12' }),
+      session('b', { instance: 'Claude-personal', account_id: 'cd34' }),
+    ]);
+    expect(t.get('a')).toEqual([{ text: 'D', slot: 0 }, { text: 'AB', slot: 2 }]);
+    expect(t.get('b')).toEqual([{ text: 'P', slot: 1 }, { text: 'CD', slot: 3 }]);
+  });
+
+  it('a provider tag for non-Claude sessions when more than one agent is present', () => {
+    const t = sourceTags([session('a'), session('o', { provider: 'opencode' })]);
+    expect(t.get('a')).toEqual([]);
+    expect(t.get('o')).toEqual([{ text: 'OC', slot: 1 }]);
+  });
+
+  it('instance tag letters', () => {
+    expect(instanceTag('Claude')).toBe('D');
+    expect(instanceTag('Claude-personal')).toBe('P');
+    expect(instanceTag('Claude_work')).toBe('W');
+  });
+});
+
+describe('filter persistence and controls', () => {
+  it('parses what it saved and falls back field by field', () => {
+    const f: Filter = { showAll: true, status: 'idle', standbyStop: 7, showPinned: false, showDormant: true };
+    expect(parseFilter(JSON.stringify(f))).toEqual(f);
+    expect(parseFilter(null)).toEqual(DEFAULT_FILTER);
+    expect(parseFilter('{bad')).toEqual(DEFAULT_FILTER);
+    expect(parseFilter(JSON.stringify({ status: 'nope', standbyStop: 99, showAll: 'yes' })))
+      .toEqual({ ...DEFAULT_FILTER, standbyStop: STANDBY_STOPS.length - 1 });
+  });
+
+  it('standby labels and cutoffs', () => {
+    expect(STANDBY_STOPS.map((_, i) => standbyLabel(i))).toEqual(['5m', '15m', '30m', '1h', '2h', '4h', '8h', '24h', '3d', '7d', '∞']);
+    expect(standbyCutoffMs(DEFAULT_FILTER)).toBe(60 * MIN);
+    expect(standbyCutoffMs({ ...DEFAULT_FILTER, standbyStop: 10 })).toBeNull();
+    expect(endedFrom(DEFAULT_FILTER, NOW)).toBe(NOW - 60 * MIN);
+    expect(endedFrom({ ...DEFAULT_FILTER, showAll: true }, NOW)).toBeNull();
+  });
+
+  it('the knob clicks round, turns clamp', () => {
+    expect(clickKnob('any', false)).toBe('waiting');
+    expect(clickKnob('busy', false)).toBe('any');
+    expect(clickKnob('any', true)).toBe('busy');
+    expect(turnKnob('idle', 5)).toBe('busy');
+    expect(turnKnob('waiting', -3)).toBe('any');
+  });
+});
+
+describe('clocks and redraws', () => {
+  it('hours and minutes', () => {
+    expect(clock(NOW - 4 * MIN - 59_000, NOW)).toBe('00:04');
+    expect(clock(NOW - 64 * MIN, NOW)).toBe('01:04');
+    expect(clock(NOW + 5000, NOW)).toBe('00:00');
+  });
+
+  it('no tiles and nothing near a cutoff: no timer', () => {
+    expect(nextChangeAt([], { live: [], ended: [], filter: DEFAULT_FILTER, now: NOW })).toBeNull();
+  });
+
+  it('the next minute flip of any clock', () => {
+    const rows = [live('a', 'busy', 0.5), live('b', 'waiting', 2.25)];
+    const r = panel({ live: rows });
+    expect(nextChangeAt(r.tiles, { live: rows, ended: [], filter: DEFAULT_FILTER, now: NOW })).toBe(NOW + 30_000);
+  });
+
+  it('an idle session about to cross the standby cutoff', () => {
+    const rows = [live('i', 'idle', 59.9)];
+    const filter = DEFAULT_FILTER;
+    const at = nextChangeAt([], { live: rows, ended: [], filter, now: NOW });
+    expect(at).toBe(NOW - 59.9 * MIN + 60 * MIN + 1);
+    expect(ids(buildPanel({ live: rows, ended: [], pins: new Set(), archived: new Map(), pinCache: {}, filter, now: at! }))).toEqual([]);
+  });
+
+  it('header counts', () => {
+    const r = panel({ live: [live('w', 'waiting', 1), live('e', 'error', 1), live('b', 'busy', 1)], ended: [dormant('d', 1)], filter: { showDormant: true } });
+    expect(summary(r.tiles)).toMatchObject({ waiting: 1, busy: 1, other: 1, dormant: 1, online: 3 });
+  });
+});
+
+describe('titles', () => {
+  it('title, else the folder (worktrees folded), else the id', () => {
+    expect(titleOf({ id: 'x', title: '  ', cwd: '/p/repo/.claude/worktrees/wt' })).toBe('repo');
+    expect(titleOf({ id: 'x', title: null, cwd: null })).toBe('x');
+  });
+});

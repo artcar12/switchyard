@@ -1,4 +1,4 @@
-// Appearance: the panel's skin and (macOS) overlay mode, stored by the backend; the dashboard's
+// Appearance: the panel's skin, its animations and (macOS) overlay mode, stored by the backend; the dashboard's
 // light/dark theme, kept in the app's local storage.
 import type { Skin } from '../api';
 import { Switch } from '../components/ui';
@@ -7,8 +7,8 @@ import { Field, Loading, SaveBar, SectionHead } from './parts';
 import { edit, settingsStore, value } from './store';
 
 const SKINS: [Skin, string][] = [['dj_deck', 'DJ Deck'], ['starship', 'Starship']];
-const KEYS = ['skin', 'overlay'] as const;
-const LABELS = { skin: 'Skin', overlay: 'Overlay' };
+const KEYS = ['skin', 'animations', 'overlay'] as const;
+const LABELS = { skin: 'Skin', animations: 'Animations', overlay: 'Overlay' };
 
 export function Appearance() {
   const st = useStore(settingsStore);
@@ -24,6 +24,9 @@ export function Appearance() {
               <div class="seg" role="group" aria-label="Skin">
                 {SKINS.map(([k, l]) => <button key={k} aria-pressed={v.skin === k} onClick={() => edit('skin', k)}>{l}</button>)}
               </div>
+            </Field>
+            <Field label="Animations" hint="The skins' blinking and moving lights. Off stops every animation; it starts off on Linux, where they cost far more CPU.">
+              <Switch on={v.animations} onToggle={() => edit('animations', !v.animations)} label={v.animations ? 'On' : 'Off'} />
             </Field>
             <Field label="Overlay" hint="macOS: the panel floats above other windows on every Space and doesn't take focus. Linux shows a normal window.">
               <Switch on={v.overlay} onToggle={() => edit('overlay', !v.overlay)} label={v.overlay ? 'On' : 'Off'} />

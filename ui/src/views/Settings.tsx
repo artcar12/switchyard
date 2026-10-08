@@ -12,7 +12,7 @@ import { changedKeys, isDirty, loadSettings, openConfigFile, settingsStore } fro
 
 const SECTIONS: [string, string][] = [['appearance', 'Appearance'], ['live', 'Live status']];
 /** Which settings keys each tab edits (for its unsaved dot). */
-const TAB_KEYS: Record<string, (keyof SettingsT)[]> = { appearance: ['skin', 'overlay'], live: LIVE_KEYS };
+const TAB_KEYS: Record<string, (keyof SettingsT)[]> = { appearance: ['skin', 'animations', 'overlay'], live: LIVE_KEYS };
 
 function ConfigNote() {
   return (
