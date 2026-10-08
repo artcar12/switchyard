@@ -11,15 +11,25 @@ You are a Claude session on Arthur's Latitude (Ubuntu 24.04, GNOME 46, Wayland),
 - The repo may go public later: no employer names, work ticket IDs, internal URLs, hostnames, usernames, emails, or real prompts/session titles in anything committed. Before committing, review every file and image going into the branch, and redact or drop anything private. Screenshots: check what's visible in them.
 - Don't use the Backlog CLI here; the parent owns the tickets.
 
-## Order and commands (all from the repo root)
+## Step 1 now: report what you actually did in S3, then stop
 
-1. **S3** (`spikes/s3-linux/LATITUDE.md`, ~35 min). Arthur may already be partway through; ask him which step he's on. Results go in `spikes/s3-linux/handback/`.
-2. **R2** (`spikes/r2-linux-desktop/LATITUDE.md`, ~10 min). Needs the Claude desktop beta installed and signed in. Results go in `spikes/r2-linux-desktop/linux-snapshot/`.
-3. **R3**: `sh spikes/r3-terminal/linux-test.sh`. Run it from a terminal inside the GNOME session, not over ssh. Save the full output: `sh spikes/r3-terminal/linux-test.sh 2>&1 | tee spikes/r3-terminal/linux-result.txt`. Ask Arthur whether each window closed by itself after ~4 s and whether any dialog appeared (exact text).
+The parent hasn't seen your S3 run. Before anything else, write `spikes/latitude-notes.md` describing what really happened, not what `spikes/s3-linux/LATITUDE.md` says should have happened:
+- Each step you ran, with its exact command and outcome.
+- Every place you departed from the instructions, and why. Include workarounds (for example skin switching, since the `s`/`a` keys don't work on the real S1 page) and any code or script you changed.
+- What's done, what's missing, and what failed (exact errors).
+- Arthur's observations so far, verbatim.
+- Any of the "Extra information" below that you already have. Don't go collecting the rest yet.
+
+Then commit `spikes/latitude-notes.md` plus whatever S3 output exists (`spikes/s3-linux/handback/`, after the privacy check) to branch `latitude-results` and push it (see "Hand back" for the commands). **Stop there.** Arthur relays it to the parent, which replies with what's still needed for S3 and when to start R2 and R3.
+
+## Later (after the parent replies): R2 and R3, from the repo root
+
+1. **R2** (`spikes/r2-linux-desktop/LATITUDE.md`, ~10 min). Needs the Claude desktop beta installed and signed in. Results go in `spikes/r2-linux-desktop/linux-snapshot/`.
+2. **R3**: `sh spikes/r3-terminal/linux-test.sh`. Run it from a terminal inside the GNOME session, not over ssh. Save the full output: `sh spikes/r3-terminal/linux-test.sh 2>&1 | tee spikes/r3-terminal/linux-result.txt`. Ask Arthur whether each window closed by itself after ~4 s and whether any dialog appeared (exact text).
 
 ## Extra information the parent needs (not covered by the scripts)
 
-Put all of this in `spikes/latitude-notes.md`, using the headings below. Use command output where possible, trimmed, with nothing private.
+Goes in `spikes/latitude-notes.md` under these headings. Use command output where possible, trimmed, with nothing private. For step 1, include only what you already have.
 
 **Machine**
 - `lscpu | grep -E 'Model name|^CPU\(s\)'`, `free -g | head -2`
@@ -50,13 +60,13 @@ Put all of this in `spikes/latitude-notes.md`, using the headings below. Use com
 
 ## Hand back
 
-When all three are done (or as far as they get), from the repo root:
+From the repo root (later pushes add to the same branch: `git checkout latitude-results`, add, commit, push):
 
 ```bash
 git checkout -b latitude-results
-git add spikes/s3-linux/handback spikes/r2-linux-desktop/linux-snapshot spikes/r3-terminal/linux-result.txt spikes/latitude-notes.md
+git add spikes/latitude-notes.md spikes/s3-linux/handback   # later also: spikes/r2-linux-desktop/linux-snapshot spikes/r3-terminal/linux-result.txt
 git status --short   # only those paths, plus any listed spike fix
-git commit -m "Phase 0 Latitude results (S3, R2, R3)"
+git commit -m "Phase 0 Latitude: S3 status"
 git push -u origin latitude-results
 ```
 
