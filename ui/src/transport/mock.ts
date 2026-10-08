@@ -35,6 +35,7 @@ export function mockTransport(): Transport {
       }
       if (p === '/override') return { ok: true } satisfies OkResponse;
       if (/^\/sessions\/[^/]+\/open$/.test(p)) return { ok: false, error: 'preview', detail: 'Open works in the app, not in the browser preview.' } satisfies OpenResponse;
+      if (/^\/sessions\/[^/]+\/archive$/.test(p)) throw new TransportError(501, 'Archive works in the app, not in the browser preview.');
       if (/^\/projects\/[^/]+\/summary$/.test(p)) throw new TransportError(501, 'Summaries run in the app, not in the browser preview.');
       if (p === '/config/open') throw new TransportError(501, 'The config file opens from the app, not from the browser preview.');
     }

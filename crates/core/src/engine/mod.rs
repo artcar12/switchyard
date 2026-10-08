@@ -11,6 +11,9 @@
 //!   whether the snapshot's rows changed, so the app can emit `changed`.
 //! - `run(stop, publish)`: a blocking loop over `tick` for a background thread.
 //! - `index_now(now)`: an index scan, waiting for it up to the index timeout (`switchyard --once`).
+//! - `reindex()`: a handle another thread uses to ask for an index scan at once (after an archive
+//!   write, spec §3 Archive) instead of at the next `INDEX_POLL`. It wakes `run`, which starts the
+//!   scan and merges it as soon as it finishes (the index thread wakes `run` too).
 //!
 //! The index scan never holds up the live read: `tick` takes each provider's scan state out as an
 //! `IndexJob` (`SessionProvider::index_job`), hands the jobs to one long-lived index thread, and
@@ -45,9 +48,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -94,6 +98,11 @@ pub struct Row {
     pub status: Option<LiveStatus>,
     /// Null for sessions no desktop instance owns (CLI sessions, opencode, agy).
     pub owner: Option<SessionOwner>,
+    /// The file an archive writes (`SessionProvider::record`: a Claude desktop record, as
+    /// ccsession's private `_record`), from the index row with this id. Not serialised: it is a
+    /// path on this machine, for the api's archive route only.
+    #[serde(skip)]
+    pub record: Option<PathBuf>,
 }
 
 /// What the engine publishes, and what `switchyard --once --json` prints.
@@ -129,6 +138,66 @@ fn same_list(a: &[Arc<Row>], b: &[Arc<Row>]) -> bool {
             .all(|(x, y)| Arc::ptr_eq(x, y) || **x == **y)
 }
 
+/// Asks a running engine for an index scan now (see the module docs). Clones share one request;
+/// several requests before the scan starts make one scan.
+#[derive(Clone, Default)]
+pub struct Reindex(Arc<Signal>);
+
+#[derive(Default)]
+struct Signal {
+    state: Mutex<SignalState>,
+    cv: Condvar,
+}
+
+#[derive(Default)]
+struct SignalState {
+    /// An index scan was asked for and hasn't started.
+    asked: bool,
+    /// `run` should tick at once (a request, or a scan finished on the index thread).
+    woken: bool,
+}
+
+impl Reindex {
+    /// Ask for an index scan at once (after the running one, if any).
+    pub fn request(&self) {
+        let mut st = self.lock();
+        st.asked = true;
+        st.woken = true;
+        self.0.cv.notify_all();
+    }
+
+    /// Whether a scan was asked for and hasn't started.
+    pub fn asked(&self) -> bool {
+        self.lock().asked
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SignalState> {
+        self.0.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Wake `run` (a scan finished).
+    fn wake(&self) {
+        self.lock().woken = true;
+        self.0.cv.notify_all();
+    }
+
+    /// Take the request, if any.
+    fn take(&self) -> bool {
+        std::mem::take(&mut self.lock().asked)
+    }
+
+    /// Wait up to `timeout` to be woken. True when woken (and no longer).
+    fn wait(&self, timeout: Duration) -> bool {
+        let st = self.lock();
+        let (mut st, _) = self
+            .0
+            .cv
+            .wait_timeout_while(st, timeout, |st| !st.woken)
+            .unwrap_or_else(|p| p.into_inner());
+        std::mem::take(&mut st.woken)
+    }
+}
+
 /// A provider and what the engine holds from it.
 struct Slot {
     provider: Box<dyn SessionProvider>,
@@ -155,7 +224,8 @@ struct Worker {
     results: Receiver<JobResults>,
 }
 
-fn spawn_worker() -> std::io::Result<Worker> {
+/// The index thread; each finished scan wakes `run` through `wake`.
+fn spawn_worker(wake: Reindex) -> std::io::Result<Worker> {
     let (jobs, inbox) = mpsc::channel::<Jobs>();
     let (outbox, results) = mpsc::channel();
     std::thread::Builder::new()
@@ -165,6 +235,7 @@ fn spawn_worker() -> std::io::Result<Worker> {
                 if outbox.send(run_jobs(batch)).is_err() {
                     break;
                 }
+                wake.wake();
             }
         })?;
     Ok(Worker { jobs, results })
@@ -197,7 +268,7 @@ pub struct Engine {
     last_index: Option<Instant>,
     last_procs: Option<Instant>,
     worker: Option<Worker>,
-    spawn: fn() -> std::io::Result<Worker>,
+    spawn: fn(Reindex) -> std::io::Result<Worker>,
     pending: Option<Pending>,
     inline_index: bool,
     index_timeout: Duration,
@@ -210,6 +281,7 @@ pub struct Engine {
     /// Panics per read since it last succeeded.
     panics: BTreeMap<ErrorKey, u64>,
     log: Option<LogSink>,
+    reindex: Reindex,
 }
 
 impl Engine {
@@ -254,6 +326,7 @@ impl Engine {
             errors: BTreeMap::new(),
             panics: BTreeMap::new(),
             log: None,
+            reindex: Reindex::default(),
         }
     }
 
@@ -281,6 +354,17 @@ impl Engine {
     /// always has the current ones).
     pub fn set_log(&mut self, log: impl Fn(&str) + Send + 'static) {
         self.log = Some(Box::new(log));
+    }
+
+    /// The handle that asks this engine for an index scan at once.
+    pub fn reindex(&self) -> Reindex {
+        self.reindex.clone()
+    }
+
+    /// Take requests from `reindex` (one the caller keeps across engine restarts). Set it before
+    /// the first index scan, so the index thread wakes `run` through it too.
+    pub fn set_reindex(&mut self, reindex: Reindex) {
+        self.reindex = reindex;
     }
 
     /// The current snapshot.
@@ -342,7 +426,9 @@ impl Engine {
             dirty |= d;
             indexed = true;
         }
-        if self.pending.is_none() && due(self.last_index, INDEX_POLL, now) {
+        // A requested scan starts once the running one is merged.
+        if self.pending.is_none() && (self.reindex.take() || due(self.last_index, INDEX_POLL, now))
+        {
             let ran = if self.inline_index {
                 Some(self.index_inline(Scan::Changed, now))
             } else {
@@ -380,8 +466,11 @@ impl Engine {
     pub fn next_due(&self) -> Option<Instant> {
         let live = self.last_live? + LIVE_POLL;
         if self.pending.is_some() {
-            // The scan's result is picked up by the next live read.
+            // The scan's result is picked up by the next live read, or when it wakes `run`.
             return Some(live);
+        }
+        if self.reindex.asked() {
+            return self.last_live;
         }
         Some(match self.last_index {
             Some(t) => live.min(t + INDEX_POLL),
@@ -391,15 +480,18 @@ impl Engine {
 
     /// Prime if needed, then tick until `stop` is set. `publish(snapshot, changed)` gets every
     /// snapshot after a read (`changed`: its rows differ from the previous one's). A tick that
-    /// panics (a bug in the engine itself) is logged and the loop goes on.
+    /// panics (a bug in the engine itself) is logged and the loop goes on. A `reindex` request
+    /// or a finished index scan cuts the wait short: the tick runs at once.
     pub fn run(&mut self, stop: &AtomicBool, mut publish: impl FnMut(&Arc<Snapshot>, bool)) {
         while !stop.load(Ordering::Relaxed) {
             let now = Instant::now();
-            match self.next_due() {
-                Some(next) if next > now => {
-                    std::thread::sleep((next - now).min(LIVE_POLL));
-                }
-                _ => match catch_unwind(AssertUnwindSafe(|| self.tick(now))) {
+            let woken = match self.next_due() {
+                Some(next) if next > now => self.reindex.wait((next - now).min(LIVE_POLL)),
+                _ => true,
+            };
+            if woken {
+                let now = Instant::now();
+                match catch_unwind(AssertUnwindSafe(|| self.tick(now))) {
                     Ok(changed) => {
                         self.clear((ENGINE, "tick"));
                         publish(&self.snapshot, changed);
@@ -410,7 +502,7 @@ impl Engine {
                         // Not again at once: the next tick is a live read away.
                         self.last_live = Some(now);
                     }
-                },
+                }
             }
         }
     }
@@ -489,7 +581,7 @@ impl Engine {
             return Some(false);
         }
         if self.worker.is_none() {
-            match (self.spawn)() {
+            match (self.spawn)(self.reindex.clone()) {
                 Ok(w) => {
                     self.worker = Some(w);
                     self.clear((ENGINE, "index thread"));
@@ -671,15 +763,25 @@ impl Engine {
         }
         let owners = self.owners_of(i, &sessions.iter().collect::<Vec<_>>());
         let slot = &mut self.slots[i];
+        let records: Vec<Option<PathBuf>> = sessions
+            .iter()
+            .map(|s| {
+                let provider = &slot.provider;
+                catch_unwind(AssertUnwindSafe(|| provider.record(s)))
+                    .ok()
+                    .flatten()
+            })
+            .collect();
         if delta.full {
             changed |= !slot.index.is_empty();
             slot.index.clear();
         }
-        for (session, owner) in sessions.into_iter().zip(owners) {
+        for ((session, owner), record) in sessions.into_iter().zip(owners).zip(records) {
             let row = Row {
                 session,
                 status: None,
                 owner,
+                record,
             };
             if slot
                 .index
@@ -847,14 +949,16 @@ impl Engine {
             self.base = base;
             self.base_dirty = false;
         }
+        // A live row's record is its index row's, by id (ccsession archives the index row).
         let live: Vec<Row> = self
             .slots
             .iter()
-            .flat_map(|s| &s.live)
-            .map(|(l, owner)| Row {
+            .flat_map(|s| s.live.iter().map(move |l| (s, l)))
+            .map(|(s, (l, owner))| Row {
                 session: l.session.clone(),
                 status: Some(l.status),
                 owner: owner.clone(),
+                record: s.index.get(&l.session.id).and_then(|r| r.record.clone()),
             })
             .collect();
         // ccsessiond's view: the live read replaces the row with its id.
@@ -1143,6 +1247,9 @@ mod tests {
         }
         fn resume_cmd(&self, _: &Session) -> Option<ResumeCmd> {
             None
+        }
+        fn record(&self, of: &Session) -> Option<PathBuf> {
+            Some(format!("/records/{}.json", of.id).into())
         }
     }
 
@@ -1567,6 +1674,134 @@ mod tests {
     }
 
     #[test]
+    fn a_reindex_request_scans_at_the_next_tick() {
+        let mut r = Rig::new();
+        r.engine.prime(r.t0);
+        r.tick(0);
+        assert_eq!(r.calls().0, [Live, Changed]);
+        r.tick(100);
+        assert_eq!(r.calls().0.len(), 2, "not due yet");
+        let reindex = r.engine.reindex();
+        reindex.request();
+        reindex.request();
+        assert!(reindex.asked());
+        assert!(r.engine.next_due().unwrap() <= r.at(100), "due at once");
+        r.prov().next_delta = delta(false, vec![session("d", 4)], &[]);
+        assert!(r.tick(150), "scanned and merged, INDEX_POLL early");
+        assert_eq!(r.calls().0, [Live, Changed, Changed]);
+        assert_eq!(r.ids(), ["d", "b", "c", "a"]);
+        assert!(!reindex.asked());
+        // Two requests made one scan; the poll restarts from it.
+        r.tick(2149);
+        assert_eq!(r.calls().0.len(), 3);
+        r.tick(2150);
+        assert_eq!(r.calls().0.len(), 4);
+    }
+
+    #[test]
+    fn a_reindex_request_during_a_scan_scans_again_after_it() {
+        let mut r = Rig::new();
+        r.engine.set_inline_index(false);
+        r.engine.prime(r.t0);
+        let gate = Arc::new(Gate::default());
+        r.prov().gate = Some(Arc::clone(&gate));
+        r.tick(0);
+        assert!(r.engine.indexing());
+        // Asked while a scan (started before the write) runs: another scan follows it.
+        r.engine.reindex().request();
+        r.tick(10);
+        assert_eq!(r.calls().0, [Live, Changed]);
+        r.prov().gate = None;
+        gate.open();
+        let merged = r.until_merged(20);
+        r.tick(merged + 1);
+        assert_eq!(r.calls().0, [Live, Changed, Changed]);
+        r.until_merged(merged + 2);
+        assert!(!r.engine.reindex().asked());
+    }
+
+    #[test]
+    fn run_wakes_for_a_reindex_request_and_publishes_the_scan() {
+        let mut r = Rig::new();
+        r.engine.set_inline_index(false);
+        let reindex = Reindex::default();
+        r.engine.set_reindex(reindex.clone());
+        let prov = Arc::clone(&r.prov);
+        let stop = AtomicBool::new(false);
+        let published = Mutex::new(Vec::<(Instant, Vec<String>, bool)>::new());
+        let scans = || prov.lock().unwrap().index_calls.len();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                r.engine.run(&stop, |snap, changed| {
+                    let ids = snap.sessions.iter().map(|r| r.session.id.clone()).collect();
+                    published
+                        .lock()
+                        .unwrap()
+                        .push((Instant::now(), ids, changed));
+                });
+            });
+            // The prime's scan and the full one right after it.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while scans() < 2 {
+                assert!(Instant::now() < deadline, "no first scans");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            prov.lock().unwrap().next_delta = delta(false, vec![session("d", 4)], &[]);
+            let asked = Instant::now();
+            reindex.request();
+            let deadline = asked + Duration::from_secs(5);
+            let seen = loop {
+                let found = published
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(_, ids, changed)| *changed && ids.contains(&"d".to_owned()))
+                    .map(|(at, _, _)| *at);
+                if let Some(at) = found {
+                    break at;
+                }
+                assert!(Instant::now() < deadline, "the requested scan never showed");
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            stop.store(true, Ordering::Relaxed);
+            // Well inside INDEX_POLL (2 s): the request woke the loop, and the scan's end woke it
+            // again for the merge (milliseconds here; the bound leaves room for a loaded CI box).
+            let took = seen.saturating_duration_since(asked);
+            assert!(took < INDEX_POLL / 2, "{took:?}");
+        });
+        assert_eq!(r.prov().index_calls.len(), 3);
+    }
+
+    #[test]
+    fn records_come_from_the_index_row_by_id() {
+        let mut r = Rig::new();
+        // "b" is live over its index row; "z" is live with no index row.
+        r.prov().live = vec![live("b", LiveStatus::Busy), live("z", LiveStatus::Idle)];
+        let snap = r.engine.prime(r.t0);
+        let record = |row: &Row| row.record.clone().map(|p| p.display().to_string());
+        let rows: Vec<(String, Option<String>)> = snap
+            .sessions
+            .iter()
+            .map(|r| (r.session.id.clone(), record(r)))
+            .collect();
+        assert_eq!(
+            rows[0],
+            ("b".to_owned(), Some("/records/b.json".to_owned()))
+        );
+        assert!(
+            rows.iter()
+                .all(|(id, rec)| rec.as_deref() == Some(&*format!("/records/{id}.json")))
+        );
+        assert_eq!(record(&snap.live[0]).as_deref(), Some("/records/b.json"));
+        assert_eq!(snap.live[1].session.id, "z");
+        assert_eq!(record(&snap.live[1]), None);
+        // `record` isn't serialised: the snapshot JSON is unchanged.
+        let v = serde_json::to_value(&*snap.sessions[0]).unwrap();
+        assert!(v.get("record").is_none());
+    }
+
+    #[test]
     fn a_hung_index_scan_is_reported_and_not_waited_for() {
         let mut r = Rig::new();
         r.engine.set_inline_index(false);
@@ -1619,7 +1854,7 @@ mod tests {
     fn no_index_thread_scans_in_place_and_stays_reported() {
         let mut r = Rig::new();
         r.engine.set_inline_index(false);
-        r.engine.spawn = || Err(std::io::Error::other("no threads"));
+        r.engine.spawn = |_| Err(std::io::Error::other("no threads"));
         r.engine.prime(r.t0);
         assert_eq!(r.ids(), ["b", "c", "a"], "scanned in place");
         r.tick(0);

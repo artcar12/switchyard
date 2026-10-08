@@ -19,7 +19,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use switchyard_core::engine::{Engine, Snapshot};
+use switchyard_core::api::Ctx;
+use switchyard_core::engine::{Engine, Reindex, Snapshot};
 use switchyard_core::model::{Config, Paths};
 use switchyard_core::platform::native;
 use switchyard_core::providers::panic_message;
@@ -120,6 +121,11 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
     };
     let mut engine = Engine::new(&Config::defaults(&paths), native());
     engine.set_log(|line| log!("{line}"));
+    // The api's archive route asks for an index re-read through the managed handle, which
+    // outlives an engine restart.
+    if let Some(r) = app.try_state::<Reindex>() {
+        engine.set_reindex(r.inner().clone());
+    }
     let t = Instant::now();
     let first = engine.prime(t);
     log!(
@@ -134,7 +140,8 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
     publish(Some(app), &first, true);
     // A logged check of the round trip the UI makes first (status and row count only: the rows
     // are session content).
-    let live = switchyard_core::api::api(&current(app), "GET", "/api/live", None);
+    let snapshot = current(app);
+    let live = switchyard_core::api::api(&Ctx::new(&snapshot), "GET", "/api/live", None);
     let rows = live.body["sessions"].as_array().map_or(0, Vec::len);
     log!(
         "[api] self-check GET /api/live -> {} ({rows} rows)",

@@ -9,6 +9,14 @@
 //! The engine runs on its own thread (`engine`) from `setup` on; the `api` command answers from
 //! its latest snapshot, and the thread emits `changed` when a snapshot's rows change.
 //!
+//! The store (spec §3 Store: settings and pins) is `switchyard.db` in the app data dir, opened in
+//! `setup`. If it can't be opened the error is logged and the app runs without it: settings are
+//! the defaults and nothing the UI saves is kept.
+//!
+//! The `api` command passes the core an `api::Ctx`: the snapshot, the store and the engine's
+//! `Reindex` handle as the host (an archive asks it for an index re-read). Phase 4's host adds
+//! open and open config.
+//!
 //! macOS activation: phase 1 stays a Regular app (Dock icon, app menu, Cmd-Tab), because the
 //! dashboard is an ordinary window and the panel isn't the non-activating overlay yet (phase 3).
 //! Launch still doesn't steal focus: `activate_ignoring_other_apps(false)` stops tao from forcing
@@ -20,12 +28,15 @@ pub mod engine;
 pub mod log;
 mod tray;
 
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
-use switchyard_core::api::ApiResponse;
+use switchyard_core::api::{ApiResponse, Ctx, Host, NoHost};
+use switchyard_core::engine::Reindex;
+use switchyard_core::store::{DB_FILE, Store};
 use tauri::ipc::Invoke;
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, Runtime, Webview, WindowEvent};
@@ -53,12 +64,31 @@ async fn api<R: Runtime>(
     path: String,
     body: Option<Value>,
 ) -> ApiResponse {
-    // Before the engine's first snapshot this waits for it (briefly), off the async runtime.
+    // Off the async runtime: it may wait (briefly) for the engine's first snapshot, and it reads
+    // and writes the DB and desktop records.
     let handle = app.clone();
-    let snapshot = tauri::async_runtime::spawn_blocking(move || engine::current(&handle))
-        .await
-        .unwrap_or_default();
-    let mut res = switchyard_core::api::api(&snapshot, &method, &path, body.as_ref());
+    let (m, p) = (method.clone(), path.clone());
+    let answered = tauri::async_runtime::spawn_blocking(move || {
+        let snapshot = engine::current(&handle);
+        let store = handle.try_state::<Store>();
+        let reindex = handle.try_state::<Reindex>();
+        let host: &dyn Host = match &reindex {
+            Some(r) => r.inner(),
+            None => &NoHost,
+        };
+        let ctx = Ctx::new(&snapshot)
+            .with_store(store.as_ref().map(|s| s.inner()))
+            .with_host(host);
+        switchyard_core::api::api(&ctx, &m, &p, body.as_ref())
+    })
+    .await;
+    let mut res = answered.unwrap_or_else(|e| {
+        log!("[api] {method} {path}: failed: {e}");
+        ApiResponse {
+            status: 500,
+            body: serde_json::json!({ "error": format!("the api call failed: {e}") }),
+        }
+    });
     autostart::patch_settings(&app, &method, &path, &mut res);
     if API_CALLS.fetch_add(1, Ordering::Relaxed) < LOGGED_API_CALLS {
         log!(
@@ -99,6 +129,26 @@ pub fn show_window<R: Runtime>(app: &AppHandle<R>, label: &str) {
     }
 }
 
+/// Open the store in `dir` (the app data dir), with its errors going to the app log. `None` (logged)
+/// when it can't be opened: the api then answers with the default settings and keeps nothing.
+pub fn open_store(dir: &Path) -> Option<Store> {
+    let path = dir.join(DB_FILE);
+    match Store::open(&path) {
+        Ok(mut store) => {
+            store.set_log(|line| log!("{line}"));
+            log!("[store] opened {}", path.display());
+            Some(store)
+        }
+        Err(e) => {
+            log!(
+                "[store] can't open {}: {e}; running with the default settings, nothing is kept",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
 /// Single instance needs a D-Bus session bus on Linux; without one the plugin can't start, so it is
 /// left out there (logged) rather than taking the app down.
 fn single_instance_available() -> bool {
@@ -130,6 +180,7 @@ pub fn run() {
             None,
         ))
         .manage(engine::Current::default())
+        .manage(Reindex::default())
         .invoke_handler(handler())
         .on_window_event(|window, event| {
             // Closing a window hides it; the tray brings it back, Quit exits.
@@ -187,6 +238,14 @@ pub fn run() {
                 Err(e) => log!("[tray] build failed: {e}"),
             }
             set_waiting_count(handle, 0);
+            match app.path().app_data_dir() {
+                Ok(dir) => {
+                    if let Some(store) = open_store(&dir) {
+                        app.manage(store);
+                    }
+                }
+                Err(e) => log!("[store] no app data dir: {e}; running with the default settings"),
+            }
             // The engine thread logs the api self-check after its prime.
             engine::start(handle);
             Ok(())
@@ -214,6 +273,7 @@ mod tests {
 
     use serde_json::{Value, json};
     use switchyard_core::engine::Snapshot;
+    use switchyard_core::store::{DB_FILE, Store};
     use tauri::ipc::{CallbackFn, InvokeBody};
     use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
     use tauri::webview::InvokeRequest;
@@ -222,11 +282,24 @@ mod tests {
     /// Invoke `cmd` with `args` over the mock IPC, as the UI's `invoke` does, with the engine's
     /// current snapshot set to `snapshot` (none managed when `None`).
     fn invoke_with(snapshot: Option<Snapshot>, cmd: &str, args: Value) -> Result<Value, Value> {
+        invoke_in(snapshot, None, cmd, args)
+    }
+
+    /// `invoke_with`, with `store` managed (none when `None`).
+    fn invoke_in(
+        snapshot: Option<Snapshot>,
+        store: Option<Store>,
+        cmd: &str,
+        args: Value,
+    ) -> Result<Value, Value> {
         let mut builder = mock_builder();
         if let Some(s) = snapshot {
             let current = super::engine::Current::default();
             current.set(Arc::new(s));
             builder = builder.manage(current);
+        }
+        if let Some(store) = store {
+            builder = builder.manage(store);
         }
         let app = builder
             .invoke_handler(super::handler())
@@ -311,15 +384,99 @@ mod tests {
 
     #[test]
     fn actions_go_through_the_api_seam() {
+        // The empty snapshot has no session s1: the archive route answers, with ccsession's code.
         let res = call(
             "POST",
             "/api/sessions/s1/archive",
             json!({ "archived": true }),
         );
-        assert_eq!(res["status"], 200, "{res}");
-        assert_eq!(res["body"], json!({ "ok": true }));
+        assert_eq!(res["status"], 404, "{res}");
+        assert_eq!(res["body"]["code"], "not_found");
         for cmd in ["open", "archive"] {
             assert!(invoke(cmd, json!({ "id": "s1" })).is_err(), "{cmd}");
         }
+    }
+
+    /// A temp dir, removed on drop.
+    struct Dir(std::path::PathBuf);
+
+    impl Dir {
+        fn new(tag: &str) -> Dir {
+            let dir =
+                std::env::temp_dir().join(format!("switchyard-app-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            Dir(dir)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn settings_and_pins_survive_a_restart_through_the_store() {
+        let dir = Dir::new("restart");
+        let mut settings = call("GET", "/api/settings", Value::Null)["body"].clone();
+        settings["skin"] = "starship".into();
+        settings["animations"] = (!settings["animations"].as_bool().unwrap()).into();
+        let api = |method: &str, path: &str, body: Value| json!({ "method": method, "path": path, "body": body });
+        // First run.
+        let store = super::open_store(&dir.0).expect("store");
+        let put = invoke_in(
+            None,
+            Some(store),
+            "api",
+            api("PUT", "/api/settings", settings.clone()),
+        );
+        assert_eq!(put.unwrap()["status"], 200);
+        let store = super::open_store(&dir.0).expect("store");
+        let pin = json!({ "kind": "session", "ref": "s1", "pinned": true });
+        let res = invoke_in(None, Some(store), "api", api("POST", "/api/meta", pin)).unwrap();
+        assert_eq!(res["body"]["meta"]["pinned"], true);
+        // After a restart: a new app over the same DB.
+        assert!(dir.0.join(DB_FILE).is_file());
+        let store = super::open_store(&dir.0).expect("store");
+        let got = invoke_in(
+            None,
+            Some(store),
+            "api",
+            api("GET", "/api/settings", Value::Null),
+        );
+        assert_eq!(got.unwrap()["body"], settings);
+        let store = super::open_store(&dir.0).expect("store");
+        let live = invoke_in(
+            None,
+            Some(store),
+            "api",
+            api("GET", "/api/live", Value::Null),
+        );
+        let pinned = &live.unwrap()["body"]["pinned"];
+        assert_eq!(pinned[0]["ref"], "s1");
+        assert_eq!(pinned[0]["pinned"], true);
+    }
+
+    #[test]
+    fn an_unreadable_db_falls_back_to_the_defaults() {
+        let dir = Dir::new("unreadable");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        std::fs::write(
+            dir.0.join(DB_FILE),
+            "not a database, only text in its place",
+        )
+        .unwrap();
+        assert!(super::open_store(&dir.0).is_none());
+        // No store managed: the defaults, and a PUT is echoed but not kept.
+        let defaults = call("GET", "/api/settings", Value::Null);
+        assert_eq!(defaults["status"], 200);
+        let mut s = defaults["body"].clone();
+        s["skin"] = "starship".into();
+        let put = call("PUT", "/api/settings", s.clone());
+        assert_eq!(put["body"], s);
+        assert_eq!(
+            call("GET", "/api/settings", Value::Null)["body"],
+            defaults["body"]
+        );
     }
 }
