@@ -1,11 +1,11 @@
 ---
 id: SY-15
 title: 'Phase 4: Open + resume'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-08 07:52'
-updated_date: '2026-10-08 07:52'
+updated_date: '2026-10-08 09:16'
 labels:
   - phase-4
 dependencies: []
@@ -24,6 +24,12 @@ A tile click has to take the user to the session: Claude desktop sessions in the
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Routing unit tests, exit-code mapping tests and resume command builder tests per provider pass in CI on both OSes
-- [ ] #2 Arthur's phase 4 checks are listed in SY-12
+- [x] #1 Routing unit tests, exit-code mapping tests and resume command builder tests per provider pass in CI on both OSes
+- [x] #2 Arthur's phase 4 checks are listed in SY-12
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Open and resume: core routing, sidecar, open review fixes and the opening state (SY-15.1–15.3). Routing, exit-code mapping and resume builder tests green in CI on macos-latest and ubuntu-24.04 (4856491). Arthur's phase 4 checks are in SY-12.
+<!-- SECTION:FINAL_SUMMARY:END -->
