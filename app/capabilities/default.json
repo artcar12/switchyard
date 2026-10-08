@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Both windows: core IPC only (invoke the app's own commands, listen for `changed`). No shell, fs or plugin JS APIs.",
+  "windows": ["dashboard", "panel"],
+  "permissions": ["core:default"]
+}
