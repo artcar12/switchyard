@@ -55,6 +55,8 @@ cargo test --workspace
 npm ci && npm run tauri build -- --bundles app   # Linux: --bundles deb
 ```
 
+Pushes to `main` and PRs run these on Ubuntu 24.04 only; changes that touch only `docs/`, `backlog/`, `spikes/`, `README.md`, `CLAUDE.md` or `LICENSE` skip CI. The macOS leg (the same checks plus the `claude-open` sidecar build and the `.app` bundle check) costs several times the Actions minutes of Linux, so it runs by hand: `gh workflow run CI --ref <branch>` (or Actions > CI > Run workflow), which runs both legs. Run it before a release and after changes to macOS code, the sidecar or bundling. Until then, a green PR says nothing about macOS.
+
 A plain `cargo build` of `app/` doesn't need `ui/dist`: without Tauri's custom-protocol feature it is a dev build whose windows load the Vite dev server. `npm run tauri build` turns that feature on and embeds `ui/dist`.
 
 ### TS types
