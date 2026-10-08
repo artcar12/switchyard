@@ -17,9 +17,11 @@ use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use switchyard_core::engine::{Engine, Snapshot};
-use switchyard_core::model::{Config, Paths, Provider};
+use switchyard_core::model::{Config, Paths};
 use switchyard_core::platform::{Platform, native};
+use switchyard_core::providers::agy::Agy;
 use switchyard_core::providers::claude_code::ClaudeCode;
+use switchyard_core::providers::opencode::Opencode;
 use switchyard_core::providers::{Scan, SessionProvider};
 
 #[derive(Debug, Parser)]
@@ -165,12 +167,22 @@ fn doctor(cfg: &Config, out: &mut impl Write) -> io::Result<()> {
         }
         (Err(e), _) | (_, Err(e)) => writeln!(out, "provider claude_code: failed: {e}")?,
     }
-    for p in [Provider::Opencode, Provider::Agy] {
-        writeln!(
-            out,
-            "provider {}: not implemented yet (phase 5)",
-            p.as_str()
-        )?;
+    let others: [Box<dyn SessionProvider>; 2] =
+        [Box::new(Opencode::new(cfg)), Box::new(Agy::new(cfg))];
+    for mut p in others {
+        let name = p.provider().as_str();
+        let job = p.index_job(Scan::Full);
+        let index = p.apply_index(job());
+        let live = p.live(&platform, procs.as_deref().unwrap_or(&[]));
+        match (index, live) {
+            (Ok(index), Ok(live)) => writeln!(
+                out,
+                "provider {name}: {} sessions, {} live",
+                index.sessions.len(),
+                live.len()
+            )?,
+            (Err(e), _) | (_, Err(e)) => writeln!(out, "provider {name}: failed: {e}")?,
+        }
     }
     Ok(())
 }
@@ -341,7 +353,10 @@ mod tests {
             "{text}"
         );
         for p in ["opencode", "agy"] {
-            assert!(text.contains(&format!("provider {p}: not implemented yet")));
+            assert!(
+                text.contains(&format!("provider {p}: 0 sessions, 0 live")),
+                "{text}"
+            );
         }
     }
 }
