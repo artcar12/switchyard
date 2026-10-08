@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 08:29'
+updated_date: '2026-10-08 08:32'
 labels: []
 dependencies: []
 priority: low
@@ -48,4 +48,6 @@ Addition to the phase 3 overlay check: after clicking a tile and after dragging 
 Phase 4 sidecar (SY-15.2), Mac, once: run scripts/setup-signing.sh (creates the PEM key under ~/.local/share/switchyard-build/signing and installs rcodesign 0.29.0 there; no keychain or trust change; a few minutes). After that, npm run tauri build gives a signed bundle with claude-open inside. The S2 TCC run (SY-3, run-arthur.sh) is still the check that matters for consent wording.
 
 Phase 4 open and resume (SY-15.1), throwaway sessions only. Mac, signed build with the sidecar: click a desktop tile from each Claude instance and confirm the right account opens; record the Automation prompt wording verbatim. Click an ended Claude CLI session: Terminal opens in its cwd running claude --resume, the .command file is gone from $TMPDIR/switchyard, config.json gains provider_paths.claude_code. Settings > Open config file opens it in TextEdit. Latitude: open a desktop tile (expect GNOME's notification chip), resume a CLI session, open the config file (note which app xdg-open picks for .json). DECISION for Arthur: clicking a live CLI tile shows "already running" instead of opening a second resume (spec §12); keep or change.
+
+Phase 5 opencode (SY-16.1): start an opencode TUI in a throwaway dir. Its tile shows busy while it works, waiting when it asks (a bash permission, a question, and a non-bash permission such as write), idle when done; after quitting, the row shows as ended. Resume from the dashboard opens opencode -s <id> in its cwd.
 <!-- SECTION:NOTES:END -->
