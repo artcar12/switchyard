@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-08 10:07'
-updated_date: '2026-10-08 12:32'
+updated_date: '2026-10-08 15:13'
 labels:
   - phase-7
 dependencies: []
@@ -25,6 +25,12 @@ Spec §2 Summaries, §3 Config file, §5 phase 7. Opt-in project summaries throu
 - [x] #2 Summary runs never show up as sessions (provider tests with a run under summary_dir)
 - [x] #3 Arthur's phase 7 check is listed in SY-12
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-10-08, Arthur's M13 on the Mac (release build): with the agy template 'agy --mode plan --sandbox -p "Read the file prompt.txt …"' (7c411c0), Re-run produced a summary showing provider agy, model and date; no new tile or project appeared for the run. Two earlier attempts failed with exit 2 (agy took --mode as the prompt; then 'flag needs an argument' for a trailing -p), fixed in cab633d and 7c411c0.
+<!-- SECTION:NOTES:END -->
 
 ## Final Summary
 

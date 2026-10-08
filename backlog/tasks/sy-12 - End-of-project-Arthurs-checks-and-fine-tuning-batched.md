@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 14:50'
+updated_date: '2026-10-08 15:13'
 labels: []
 dependencies: []
 priority: low
@@ -84,4 +84,6 @@ M8 dropped: on the Mac .command opens in Terminal, which runs the script at once
 M11 passed (Arthur, Mac, light and dark): drawer, project timeline and branches, quiet-idle note, ⌘K search.
 
 M12 passed. 2026-10-08, Arthur's M12 on the Mac (release build): Settings > Open config file opened config.json; adding a repo to work_repos reclassified its tiles within about 2 s; an invalid edit (unquoted array item) showed the red banner 'config.json has problems and wasn't applied: not valid JSON: expected value at line 9 column 18' with the last good config still in use, and fixing it cleared the banner; a per-project flip survived quit and reopen.
+
+M13 passed. 2026-10-08, Arthur's M13 on the Mac (release build): with the agy template 'agy --mode plan --sandbox -p "Read the file prompt.txt …"' (7c411c0), Re-run produced a summary showing provider agy, model and date; no new tile or project appeared for the run. Two earlier attempts failed with exit 2 (agy took --mode as the prompt; then 'flag needs an argument' for a trailing -p), fixed in cab633d and 7c411c0.
 <!-- SECTION:NOTES:END -->
