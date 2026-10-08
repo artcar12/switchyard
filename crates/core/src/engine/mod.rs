@@ -1039,8 +1039,12 @@ fn quiet_caught_panics() {
             let place = info
                 .location()
                 .map(|l| (l.file().to_owned(), l.line(), l.column()));
-            if !inside || first_at(place) {
+            if !inside {
                 previous(info);
+            } else if first_at(place.clone()) {
+                // Caught in the engine: its message can quote session text, so it is redacted.
+                let at = place.map_or_else(|| "?".into(), |(f, l, c)| format!("{f}:{l}:{c}"));
+                eprintln!("caught panic at {at}: {}", panic_message(info.payload()));
             }
         }));
     });

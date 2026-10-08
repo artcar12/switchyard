@@ -134,12 +134,50 @@ impl std::error::Error for ProviderError {
 /// The message of a caught panic (`catch_unwind`'s payload).
 pub fn panic_message(payload: &(dyn Any + Send)) -> String {
     if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_owned()
+        redact_panic(s)
     } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
+        redact_panic(s)
     } else {
         "(no message)".to_owned()
     }
+}
+
+/// A panic message fit for the log: std quotes the data it choked on (a string slice panic
+/// quotes the whole string in backticks and the char in single quotes; `unwrap` appends the
+/// error's Debug text after "value: "), which can be session text. Backtick spans and
+/// single-quoted chars become `…`, the text after "` value: " goes, and the rest is clipped to
+/// 200 chars.
+pub fn redact_panic(msg: &str) -> String {
+    let msg = match msg.find("` value: ") {
+        Some(i) => &msg[..i + "` value".len()],
+        None => msg,
+    };
+    let chars: Vec<char> = msg.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        out.push(c);
+        // A single quote only quotes a char: 'x' with at most one char (it may be multi-byte
+        // text, never more than one char) in between; an apostrophe elsewhere stays.
+        let close = match c {
+            '`' => chars[i + 1..].iter().position(|&d| d == '`'),
+            '\'' => (chars.get(i + 2) == Some(&'\'')).then_some(1),
+            _ => None,
+        };
+        match close {
+            Some(n) => {
+                out.push('…');
+                out.push(c);
+                i += n + 2;
+            }
+            None => i += 1,
+        }
+    }
+    if out.chars().count() > 200 {
+        out = out.chars().take(200).collect::<String>() + "…";
+    }
+    out
 }
 
 /// Open a file for reading only if it is a regular file: a FIFO, socket or device would block a
@@ -310,6 +348,23 @@ pub(crate) fn resume_in_cwd(s: &Session, argv: Vec<String>) -> Option<ResumeCmd>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panic_messages_lose_the_text_they_quote() {
+        assert_eq!(
+            redact_panic(
+                "byte index 5 is not a char boundary; it is inside 'é' (bytes 4..6) of `secret text`"
+            ),
+            "byte index 5 is not a char boundary; it is inside '…' (bytes 4..6) of `…`"
+        );
+        assert_eq!(
+            redact_panic("called `Result::unwrap()` on an `Err` value: Error(\"secret\")"),
+            "called `…` on an `…` value"
+        );
+        assert_eq!(redact_panic("the scan can't start"), "the scan can't start");
+        assert_eq!(redact_panic("unclosed `quote"), "unclosed `quote");
+        assert_eq!(redact_panic(&"x".repeat(300)).chars().count(), 201);
+    }
     use crate::model::Paths;
     use crate::model::tests::sample_session;
     use crate::platform::native;
