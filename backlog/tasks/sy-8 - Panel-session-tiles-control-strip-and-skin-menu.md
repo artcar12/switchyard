@@ -1,10 +1,11 @@
 ---
 id: SY-8
 title: 'Panel: session-tiles control strip and skin menu'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-08 01:57'
-updated_date: '2026-10-08 06:34'
+updated_date: '2026-10-08 06:46'
 labels:
   - phase-3
   - panel
@@ -29,3 +30,9 @@ Arthur wants the panel to keep session-tiles' look for its controls: a bottom st
 - [ ] #4 Switches, knob and slider drive the pinned, dormant, status and standby filters
 - [ ] #5 An animation switch in the strip turns every skin animation off and on; off costs about what the still mode measured in S3
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Worktree subagent (panel UI): tiles from the snapshot, both skins from the S1 port, control strip and skin menu, animation switch (Linux default off), panel-state unit tests in CI
+<!-- SECTION:PLAN:END -->

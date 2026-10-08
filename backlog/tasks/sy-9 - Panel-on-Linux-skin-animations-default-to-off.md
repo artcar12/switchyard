@@ -1,10 +1,11 @@
 ---
 id: SY-9
 title: 'Panel on Linux: skin animations default to off'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-08 03:41'
-updated_date: '2026-10-08 03:41'
+updated_date: '2026-10-08 06:46'
 labels:
   - phase-3
   - panel
@@ -31,6 +32,12 @@ S3 measured the S1 CSS skin port on the Latitude (i7-7820HQ, Intel HD 630, GNOME
 - [ ] #3 Turning the animation switch on or off on Linux persists across restarts
 - [ ] #4 Idle CPU on the Latitude with the default setting, 5 tiles, over 60 s, is recorded and is within ~0.5% of one core of S3's still-mode figure (0.23%)
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Worktree subagent (panel UI): tiles from the snapshot, both skins from the S1 port, control strip and skin menu, animation switch (Linux default off), panel-state unit tests in CI
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
