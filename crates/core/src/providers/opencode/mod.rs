@@ -5,30 +5,49 @@
 //! message's running parts; non-bash "waiting" also needs the shared log's `asking` line.
 
 use super::{
-    IndexCursor, IndexDelta, Owner, ProseEntry, ProviderError, ResumeCmd, SessionProvider,
-    resume_in_cwd, unchanged,
+    IndexDelta, Owner, ProseEntry, ProviderError, ResumeCmd, Scan, ScanState, SessionProvider,
+    program, resume_in_cwd,
 };
-use crate::model::{Provider, Session};
-use crate::platform::ProcInfo;
+use crate::model::{Config, LiveSession, Provider, Session};
+use crate::platform::{Platform, ProcInfo};
 
-/// `opencode` subcommands that are not sessions; process matching skips them, and also skips
-/// `opencode-mcp-server` processes (R1 gap 4). R1's list ends in "…", so it may be incomplete.
-pub const NON_SESSION_SUBCOMMANDS: &[&str] = &["serve", "web", "attach", "acp", "mcp", "models"];
+/// `opencode` subcommands that are not sessions; process matching skips them (R1 opencode.md §4
+/// item 1). Python `opencode-mcp-server` processes never match, since their argv[0] is
+/// `python`/`uv`, not `opencode`.
+pub const NON_SESSION_SUBCOMMANDS: &[&str] = &[
+    "serve", "web", "attach", "acp", "mcp", "models", "session", "export", "stats", "db", "debug",
+];
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Opencode;
+#[derive(Debug, Clone)]
+pub struct Opencode {
+    cfg: Config,
+    scan: ScanState,
+}
+
+impl Opencode {
+    pub fn new(cfg: &Config) -> Self {
+        Opencode {
+            cfg: cfg.clone(),
+            scan: ScanState::default(),
+        }
+    }
+}
 
 impl SessionProvider for Opencode {
     fn provider(&self) -> Provider {
         Provider::Opencode
     }
 
-    fn live(&self, _procs: &[ProcInfo]) -> Result<Vec<Session>, ProviderError> {
+    fn live(
+        &mut self,
+        _platform: &dyn Platform,
+        _procs: &[ProcInfo],
+    ) -> Result<Vec<LiveSession>, ProviderError> {
         Ok(Vec::new())
     }
 
-    fn index(&self, since: Option<&IndexCursor>) -> Result<IndexDelta, ProviderError> {
-        Ok(unchanged(since))
+    fn index(&mut self, scan: Scan) -> Result<IndexDelta, ProviderError> {
+        Ok(self.scan.empty_delta(scan))
     }
 
     fn prose(&self, _id: &str) -> Result<Vec<ProseEntry>, ProviderError> {
@@ -42,6 +61,7 @@ impl SessionProvider for Opencode {
 
     /// `opencode -s <id>` in `session.directory` (R1).
     fn resume_cmd(&self, s: &Session) -> Option<ResumeCmd> {
-        resume_in_cwd(s, vec!["opencode".into(), "-s".into(), s.id.clone()])
+        let opencode = program(&self.cfg, Provider::Opencode, "opencode");
+        resume_in_cwd(s, vec![opencode, "-s".into(), s.id.clone()])
     }
 }

@@ -2,10 +2,11 @@
 import type { Class } from "./Class";
 
 /**
- * POST /api/override: the per-project class flip. `class: null` clears it.
+ * POST /api/override: the per-project class flip. `class` is required (the router rejects a
+ * body without it); an explicit `null` clears the flip.
  */
 export type OverrideRequest = { 
 /**
- * Project key.
+ * Project key (see `api::project_key`).
  */
 key: string, class: Class | null, };

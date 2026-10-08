@@ -7,38 +7,41 @@
 //! rewrites `ui/src/types/generated/` (one file per type plus `index.ts`). The files are checked
 //! in; CI can run the command and fail on `git diff --exit-code ui/src/types/generated`.
 //! Every `cargo test` run also regenerates them, so a model change shows up in the diff.
+//!
+//! The export goes to a staging dir under the workspace's `target/` first; the checked-in folder
+//! is swapped for it only once every file is written, so a failed export leaves it untouched.
 
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use ts_rs::{Config, ExportError, TS};
 
 use crate::api::{
     ApiErrorBody, ApiResponse, Facets, LiveResponse, MetaRequest, MetaResponse, OkResponse,
-    OverrideRequest, ProjectDetail, ProjectsResponse, SearchResponse, SessionsResponse,
+    OpenResponse, OverrideRequest, ProjectDetail, ProjectsResponse, SearchResponse,
+    SessionsResponse,
 };
 use crate::model::{Session, Settings};
 
-/// `ui/src/types/generated/`, from this crate's manifest dir.
+fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// `ui/src/types/generated/`.
 pub fn out_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/src/types/generated")
+    workspace().join("ui/src/types/generated")
 }
 
 /// i64 timestamps are epoch ms, well inside f64's exact range, so they map to `number`.
-pub fn config(dir: &Path) -> Config {
+fn config(dir: &Path) -> Config {
     Config::new().with_out_dir(dir).with_large_int("number")
 }
 
-/// Write every UI-facing type, and the types they use, into `dir`, plus an `index.ts` that
-/// re-exports them all. Stale `.ts` files in `dir` are removed first.
-pub fn export_all(dir: &Path) -> Result<(), ExportError> {
-    std::fs::create_dir_all(dir)?;
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.extension().is_some_and(|e| e == "ts") {
-            std::fs::remove_file(path)?;
-        }
-    }
-
+/// Write every UI-facing type, the types they use, and an `index.ts` re-exporting them all into
+/// `dir`, which must be empty or absent.
+fn write_all(dir: &Path) -> Result<(), ExportError> {
+    fs::create_dir_all(dir)?;
     let cfg = config(dir);
     // Request and response bodies of every api route; their fields pull in the model types.
     LiveResponse::export_all(&cfg)?;
@@ -50,6 +53,7 @@ pub fn export_all(dir: &Path) -> Result<(), ExportError> {
     MetaRequest::export_all(&cfg)?;
     MetaResponse::export_all(&cfg)?;
     OverrideRequest::export_all(&cfg)?;
+    OpenResponse::export_all(&cfg)?;
     OkResponse::export_all(&cfg)?;
     ApiErrorBody::export_all(&cfg)?;
     ApiResponse::export_all(&cfg)?;
@@ -57,12 +61,11 @@ pub fn export_all(dir: &Path) -> Result<(), ExportError> {
     // Flattened into LiveRow and SessionRow, so not pulled in by them; the UI names it too.
     Session::export_all(&cfg)?;
 
-    let mut names: Vec<String> = std::fs::read_dir(dir)?
+    let mut names: Vec<String> = fs::read_dir(dir)?
         .filter_map(|e| e.ok())
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
-            let stem = name.strip_suffix(".ts")?;
-            (stem != "index").then(|| stem.to_owned())
+            name.strip_suffix(".ts").map(str::to_owned)
         })
         .collect();
     names.sort();
@@ -72,7 +75,43 @@ pub fn export_all(dir: &Path) -> Result<(), ExportError> {
     for n in names {
         index.push_str(&format!("export type * from './{n}';\n"));
     }
-    std::fs::write(dir.join("index.ts"), index)?;
+    fs::write(dir.join("index.ts"), index)?;
+    Ok(())
+}
+
+fn remove_dir_if_present(dir: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Export into a staging dir, then swap it in for `out`.
+pub fn export_into(out: &Path) -> Result<(), ExportError> {
+    let staging = workspace().join("target/ts-bindings");
+    let tag = std::process::id();
+    let new = staging.join(format!("new-{tag}"));
+    let old = staging.join(format!("old-{tag}"));
+    remove_dir_if_present(&new)?;
+    remove_dir_if_present(&old)?;
+    fs::create_dir_all(&staging)?;
+
+    if let Err(e) = write_all(&new) {
+        let _ = fs::remove_dir_all(&new);
+        return Err(e);
+    }
+    let had_old = out.exists();
+    if had_old {
+        fs::rename(out, &old)?;
+    }
+    if let Err(e) = fs::rename(&new, out) {
+        if had_old {
+            fs::rename(&old, out)?;
+        }
+        let _ = fs::remove_dir_all(&new);
+        return Err(e.into());
+    }
+    remove_dir_if_present(&old)?;
     Ok(())
 }
 
@@ -82,10 +121,18 @@ mod tests {
 
     #[test]
     fn export_bindings() {
-        export_all(&out_dir()).expect("TS bindings written");
-        let index = std::fs::read_to_string(out_dir().join("index.ts")).unwrap();
-        for name in ["LiveResponse", "Session", "Provider", "Settings", "Topic"] {
+        export_into(&out_dir()).expect("TS bindings written");
+        let index = fs::read_to_string(out_dir().join("index.ts")).unwrap();
+        for name in [
+            "LiveResponse",
+            "Session",
+            "Provider",
+            "Settings",
+            "OpenResponse",
+        ] {
             assert!(index.contains(&format!("'./{name}'")), "{name} missing");
         }
+        let live_row = fs::read_to_string(out_dir().join("LiveRow.ts")).unwrap();
+        assert!(live_row.contains("status: LiveStatus,"), "{live_row}");
     }
 }

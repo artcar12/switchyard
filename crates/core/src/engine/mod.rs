@@ -5,14 +5,14 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::Session;
+use crate::model::{LiveSession, Session};
 
 /// What the engine publishes, and what `switchyard --once --json` prints.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     /// Sessions with a running process (ccsessiond `/v1/live`).
-    pub live: Vec<Session>,
-    /// Every indexed session (ccsessiond `/v1/sessions`).
+    pub live: Vec<LiveSession>,
+    /// Every indexed session (ccsessiond `/v1/sessions`, minus `status`, which lives in `live`).
     pub sessions: Vec<Session>,
 }
 

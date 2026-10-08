@@ -86,7 +86,8 @@ pub struct Pr {
     pub branch: Option<String>,
 }
 
-/// One session: index fields plus live fields (null when no process is running).
+/// One session: index fields plus live fields (null when no process is running). The live status
+/// itself is not here: `LiveSession` carries it, non-null, and list rows carry it nullable.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Session {
     pub id: String,
@@ -134,10 +135,18 @@ pub struct Session {
     pub pid: Option<u32>,
     /// Live process start.
     pub started: Option<i64>,
-    /// Live status; null when no process is running.
-    pub status: Option<LiveStatus>,
     /// When the current status began; null when not live.
     pub status_since: Option<i64>,
     /// What a waiting session waits for (permission, question, ...).
     pub waiting_for: Option<String>,
+}
+
+/// A session with a running process: a `Session` plus its (always present) live status. This is
+/// what `SessionProvider::live` returns; serialised, it is one flat object like ccsessiond's
+/// `/v1/live` rows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct LiveSession {
+    #[serde(flatten)]
+    pub session: Session,
+    pub status: LiveStatus,
 }

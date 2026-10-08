@@ -38,8 +38,16 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match run(&cli, &mut io::stdout().lock()) {
+    let mut out = io::stdout().lock();
+    exit_code(run(&cli, &mut out).and_then(|()| out.flush()))
+}
+
+/// A reader that stops early (`switchyard --once --json | head -1`) closes the pipe; Rust ignores
+/// SIGPIPE, so writes fail with EPIPE. That is a normal end, not an error.
+fn exit_code(result: io::Result<()>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("switchyard: {e}");
             ExitCode::FAILURE
@@ -137,6 +145,26 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&output(&["--once", "--json"])).unwrap();
         assert_eq!(v, serde_json::json!({ "live": [], "sessions": [] }));
         assert_eq!(output(&["--once"]), "0 live, 0 sessions\n");
+    }
+
+    #[test]
+    fn broken_pipe_exits_quietly_with_success() {
+        let epipe = io::Error::from(io::ErrorKind::BrokenPipe);
+        assert_eq!(exit_code(Err(epipe)), ExitCode::SUCCESS);
+        let other = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert_eq!(exit_code(Err(other)), ExitCode::FAILURE);
+        // serde_json keeps the io error kind when it converts back to io::Error.
+        struct ClosedPipe;
+        impl Write for ClosedPipe {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let err = once(true, &mut ClosedPipe).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
     }
 
     #[test]

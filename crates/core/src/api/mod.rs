@@ -2,7 +2,16 @@
 //! Tauri `api` command forwards to it over IPC; a v2 HTTP server could forward to it too.
 //!
 //! Phase 1 answers every route the UI calls with an empty snapshot: empty, well-typed bodies.
-//! Writes are validated and echoed but not stored. Phase 2 wires in the engine and the store.
+//! Writes are validated and echoed but not stored; actions (open, summary, open config) are stubs.
+//! Phase 2 wires in the engine and the store.
+//!
+//! ## Project keys
+//!
+//! A project key is the project's name: the repo directory under `Config::projects_root`, with
+//! `.claude/worktrees/<x>` folded into its repo (`Session::project`). It does not include the
+//! class, so the per-project flip never changes a key. Sessions with no project have no key
+//! (`project_key: null`). The api makes keys (`project_key`); the UI only passes back the
+//! `project_key` it was given, URL-encoded in paths.
 
 mod types;
 
@@ -14,19 +23,28 @@ pub use types::*;
 
 use crate::model::{Class, Settings, UserMeta};
 
-/// Every route the api answers, as (method, path). `{key}` is a URL-encoded project key.
+/// Every route the api answers, as (method, path). `{key}` is a URL-encoded project key and
+/// `{id}` a URL-encoded session id.
 pub const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/live"),
     ("GET", "/api/projects"),
     ("GET", "/api/projects/{key}"),
+    ("POST", "/api/projects/{key}/summary"),
     ("GET", "/api/sessions"),
+    ("POST", "/api/sessions/{id}/open"),
     ("GET", "/api/search"),
     ("GET", "/api/facets"),
     ("POST", "/api/meta"),
     ("POST", "/api/override"),
     ("GET", "/api/settings"),
     ("PUT", "/api/settings"),
+    ("POST", "/api/config/open"),
 ];
+
+/// The project key for a session's project (see the module docs): the project name, or `None`.
+pub fn project_key(project: Option<&str>) -> Option<String> {
+    project.filter(|p| !p.is_empty()).map(str::to_owned)
+}
 
 /// Answer one request. `path` may carry a query string; `body` is the parsed JSON body, if any.
 pub fn api(method: &str, path: &str, body: Option<&Value>) -> ApiResponse {
@@ -98,6 +116,10 @@ pub fn api(method: &str, path: &str, body: Option<&Value>) -> ApiResponse {
             })
         }),
         "/api/override" => only(&method, &["POST"], || {
+            // `class` must be given; serde alone would read a missing Option as null (= clear).
+            if body.and_then(|b| b.get("class")).is_none() {
+                return error(400, "class is required (work, personal, or null to clear)");
+            }
             let req: OverrideRequest = match parse(body) {
                 Ok(r) => r,
                 Err(e) => return e,
@@ -110,21 +132,48 @@ pub fn api(method: &str, path: &str, body: Option<&Value>) -> ApiResponse {
         "/api/settings" => match method.as_str() {
             "GET" => ok(&Settings::default()),
             "PUT" => match parse::<Settings>(body) {
-                Ok(s) => ok(&s),
+                Ok(s) => match s.validate() {
+                    Ok(()) => ok(&s),
+                    Err(m) => error(400, m),
+                },
                 Err(e) => e,
             },
             _ => not_allowed(&["GET", "PUT"]),
         },
-        _ => match route.strip_prefix("/api/projects/") {
-            Some(key) if !key.is_empty() => only(&method, &["GET"], || {
-                error(
-                    404,
-                    format!("no such project: {}", percent_decode(key, false)),
-                )
-            }),
-            _ => error(404, format!("no such route: {route}")),
-        },
+        "/api/config/open" => only(&method, &["POST"], || ok(&OkResponse { ok: true })),
+        _ => dynamic(&method, route),
     }
+}
+
+/// Routes with a key or id in the path. Keys and ids are single URL-encoded segments.
+fn dynamic(method: &str, route: &str) -> ApiResponse {
+    let segment = |s: &str| (!s.is_empty() && !s.contains('/')).then(|| percent_decode(s, false));
+    if let Some(rest) = route.strip_prefix("/api/projects/") {
+        if rest.strip_suffix("/summary").and_then(segment).is_some() {
+            // Phase 7 runs the summary; the stub accepts the request.
+            return only(method, &["POST"], || ok(&OkResponse { ok: true }));
+        }
+        if let Some(key) = segment(rest) {
+            return only(method, &["GET"], || {
+                error(404, format!("no such project: {key}"))
+            });
+        }
+    }
+    let open_id = route
+        .strip_prefix("/api/sessions/")
+        .and_then(|r| r.strip_suffix("/open"))
+        .and_then(segment);
+    if open_id.is_some() {
+        // Opening lands with the app (Platform and the claude-open sidecar); the stub says so.
+        return only(method, &["POST"], || {
+            ok(&OpenResponse::Failed {
+                ok: OkFalse,
+                error: "not implemented yet".to_owned(),
+                detail: None,
+            })
+        });
+    }
+    error(404, format!("no such route: {route}"))
 }
 
 fn only(method: &str, allowed: &[&str], answer: impl FnOnce() -> ApiResponse) -> ApiResponse {
@@ -254,7 +303,9 @@ mod tests {
     #[test]
     fn every_listed_route_answers() {
         for (method, path) in ROUTES {
-            let path = path.replace("{key}", "some%2Fkey");
+            let path = path
+                .replace("{key}", "some%2Fkey")
+                .replace("{id}", "abc%20def");
             let body = match path.as_str() {
                 "/api/meta" => Some(json!({ "kind": "session", "ref": "x" })),
                 "/api/override" => Some(json!({ "key": "k", "class": null })),
@@ -269,17 +320,85 @@ mod tests {
                 r.body
             );
             if r.status == 404 {
-                assert!(path.starts_with("/api/projects/"), "{path}");
+                assert_eq!(
+                    (*method, path.as_str()),
+                    ("GET", "/api/projects/some%2Fkey")
+                );
             }
         }
     }
 
     #[test]
     fn unknown_project_is_404_with_decoded_key() {
-        let r = get("/api/projects/personal%3Aswitch%20yard");
+        let r = get("/api/projects/switch%20yard");
         assert_eq!(r.status, 404);
         let e: ApiErrorBody = serde_json::from_value(r.body).unwrap();
-        assert_eq!(e.error, "no such project: personal:switch yard");
+        assert_eq!(e.error, "no such project: switch yard");
+        assert_eq!(get("/api/projects/a/b").status, 404);
+        assert_eq!(api("POST", "/api/projects//summary", None).status, 404);
+    }
+
+    #[test]
+    fn project_key_is_the_project_name() {
+        assert_eq!(
+            project_key(Some("switchyard")).as_deref(),
+            Some("switchyard")
+        );
+        assert_eq!(project_key(Some("")), None);
+        assert_eq!(project_key(None), None);
+    }
+
+    #[test]
+    fn action_stubs() {
+        let r = api("POST", "/api/sessions/abc/open", None);
+        assert_eq!(
+            r.body,
+            json!({ "ok": false, "error": "not implemented yet" })
+        );
+        assert!(matches!(
+            typed::<OpenResponse>(r),
+            OpenResponse::Failed { .. }
+        ));
+        let opened: OpenResponse =
+            serde_json::from_value(json!({ "ok": true, "instance": null })).unwrap();
+        assert!(matches!(
+            opened,
+            OpenResponse::Opened { instance: None, .. }
+        ));
+        assert_eq!(api("GET", "/api/sessions/abc/open", None).status, 405);
+        let s: OkResponse = typed(api("POST", "/api/projects/switchyard/summary", None));
+        assert!(s.ok);
+        let c: OkResponse = typed(api("POST", "/api/config/open", None));
+        assert!(c.ok);
+    }
+
+    #[test]
+    fn override_requires_class_and_takes_null_to_clear() {
+        let missing = json!({ "key": "k" });
+        assert_eq!(api("POST", "/api/override", Some(&missing)).status, 400);
+        let clear = json!({ "key": "k", "class": null });
+        assert_eq!(api("POST", "/api/override", Some(&clear)).status, 200);
+        let extra = json!({ "key": "k", "class": "work", "id": "x" });
+        assert_eq!(api("POST", "/api/override", Some(&extra)).status, 400);
+    }
+
+    #[test]
+    fn settings_put_is_a_validated_full_replace() {
+        let full = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(api("PUT", "/api/settings", Some(&full)).status, 200);
+        let partial = json!({ "skin": "starship" });
+        assert_eq!(api("PUT", "/api/settings", Some(&partial)).status, 400);
+        let mut unknown = full.clone();
+        unknown["refresh_s"] = 5.into();
+        assert_eq!(api("PUT", "/api/settings", Some(&unknown)).status, 400);
+        let mut low = full.clone();
+        low["stale_after_s"] = 14.into();
+        let r = api("PUT", "/api/settings", Some(&low));
+        assert_eq!(r.status, 400);
+        assert!(r.body["error"].as_str().unwrap().contains("stale_after_s"));
+        let mut high = full;
+        high["hide_idle_after_s"] = 604_801.into();
+        assert_eq!(api("PUT", "/api/settings", Some(&high)).status, 400);
     }
 
     #[test]
@@ -300,7 +419,7 @@ mod tests {
 
     #[test]
     fn meta_echoes_the_fields_it_was_given() {
-        let body = json!({ "kind": "project", "ref": "personal:x", "pinned": true, "tags": ["a"] });
+        let body = json!({ "kind": "project", "ref": "switchyard", "pinned": true, "tags": ["a"] });
         let r: MetaResponse = typed(api("post", "/api/meta", Some(&body)));
         assert!(r.ok && r.meta.pinned && !r.meta.done);
         assert_eq!(r.meta.tags, vec!["a".to_owned()]);

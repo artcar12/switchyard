@@ -11,10 +11,14 @@ overlay: boolean,
  */
 animations: boolean, 
 /**
- * A live row shows as stale when it hasn't refreshed for this long.
+ * Start Switchyard at login (spec §7).
+ */
+autostart: boolean, 
+/**
+ * A live row shows as stale when it hasn't refreshed for this long (`STALE_AFTER_S`).
  */
 stale_after_s: number, 
 /**
- * Idle sessions quiet for longer drop off the live views.
+ * Idle sessions quiet for longer drop off the live views (`HIDE_IDLE_AFTER_S`).
  */
 hide_idle_after_s: number, };

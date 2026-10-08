@@ -8,9 +8,11 @@ pub mod session;
 pub mod settings;
 pub mod topic;
 
-pub use config::{CONFIG_FILE, Config, TagDef};
+pub use config::{CONFIG_FILE, Config, ConfigError, Paths, TagDef};
 pub use meta::{MetaKind, UserMeta};
-pub use session::{Class, LiveStatus, Outcome, Pr, ProjectSource, Provider, Session, SessionKind};
+pub use session::{
+    Class, LiveSession, LiveStatus, Outcome, Pr, ProjectSource, Provider, Session, SessionKind,
+};
 pub use settings::{Settings, Skin};
 pub use topic::{OpenItemKind, Topic, TopicItem};
 
@@ -50,7 +52,6 @@ pub(crate) mod tests {
             entrypoint: Some("cli".into()),
             pid: None,
             started: None,
-            status: Some(LiveStatus::Idle),
             status_since: None,
             waiting_for: None,
         }
@@ -62,23 +63,48 @@ pub(crate) mod tests {
         let v = serde_json::to_value(&s).unwrap();
         assert_eq!(v["provider"], "claude_code");
         assert_eq!(v["class"], "personal");
-        assert_eq!(v["status"], "idle");
         assert_eq!(v["title"], serde_json::Value::Null);
+        assert!(v.get("status").is_none());
         let back: Session = serde_json::from_value(v).unwrap();
         assert_eq!(back, s);
     }
 
     #[test]
-    fn config_defaults_are_generic_and_fill_missing_keys() {
-        let c: Config = serde_json::from_str(r#"{"work_repos": ["a"]}"#).unwrap();
-        assert_eq!(c.work_repos, vec!["a".to_owned()]);
-        assert!(c.instance_accounts.is_empty());
-        assert_eq!(c.default_class, Class::Personal);
-        assert_eq!(c.cli_account, "cli");
+    fn live_session_is_one_flat_object_with_a_status() {
+        let live = LiveSession {
+            session: sample_session(),
+            status: LiveStatus::Waiting,
+        };
+        let v = serde_json::to_value(&live).unwrap();
+        assert_eq!(v["status"], "waiting");
+        assert_eq!(v["id"], "sample-1");
+        assert_eq!(serde_json::from_value::<LiveSession>(v).unwrap(), live);
+    }
+
+    #[test]
+    fn settings_reject_unknown_and_missing_fields_and_check_bounds() {
+        let mut v = serde_json::to_value(Settings::default()).unwrap();
+        assert!(Settings::default().validate().is_ok());
+        v["skn"] = "starship".into();
+        assert!(serde_json::from_value::<Settings>(v.clone()).is_err());
+        v.as_object_mut().unwrap().remove("skn");
+        v.as_object_mut().unwrap().remove("autostart");
+        assert!(serde_json::from_value::<Settings>(v).is_err());
+        let s = Settings {
+            stale_after_s: 14,
+            ..Settings::default()
+        };
+        assert!(s.validate().unwrap_err().contains("stale_after_s"));
+        let s = Settings {
+            hide_idle_after_s: 604_801,
+            ..Settings::default()
+        };
+        assert!(s.validate().unwrap_err().contains("hide_idle_after_s"));
     }
 
     #[test]
     fn settings_animation_default_follows_platform() {
         assert_eq!(Settings::default().animations, !cfg!(target_os = "linux"));
+        assert!(!Settings::default().autostart);
     }
 }

@@ -13,9 +13,17 @@ import type { UserMeta } from "./UserMeta";
  */
 export type LiveRow = { 
 /**
+ * Always present: a live row has a running process.
+ */
+status: LiveStatus, 
+/**
  * The row hasn't refreshed within `Settings::stale_after_s`.
  */
-stale: boolean, project_key: string, meta: UserMeta | null, id: string, provider: Provider, 
+stale: boolean, 
+/**
+ * See `api::project_key`; null when the session has no project.
+ */
+project_key: string | null, meta: UserMeta | null, id: string, provider: Provider, 
 /**
  * This machine's name. Nothing syncs between machines; the field labels exports.
  */
@@ -76,10 +84,6 @@ pid: number | null,
  * Live process start.
  */
 started: number | null, 
-/**
- * Live status; null when no process is running.
- */
-status: LiveStatus | null, 
 /**
  * When the current status began; null when not live.
  */

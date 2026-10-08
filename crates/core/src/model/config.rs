@@ -1,8 +1,15 @@
 //! The hand-edited config file (spec §3 Config file): `config.json` next to the DB in the app data
 //! dir. The app watches it and reloads; `switchyard doctor` validates it. Defaults are generic;
 //! personal rules never enter the repo. Not exported to TS: the UI only opens the file.
+//!
+//! Unknown keys are an error, so a typo fails loudly instead of being ignored. Paths are resolved
+//! once, at load (`Config::parse`, `Config::defaults`): a missing or empty path gets its default,
+//! and a leading `~/` expands to the home dir. Use sites read the resolved `PathBuf`s as they are.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,9 +18,41 @@ use super::{Class, Provider};
 /// File name inside the app data dir.
 pub const CONFIG_FILE: &str = "config.json";
 
+/// The environment the defaults come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paths {
+    pub home: PathBuf,
+    /// `CLAUDE_CONFIG_DIR`, if set and non-empty.
+    pub claude_config_dir: Option<PathBuf>,
+}
+
+impl Paths {
+    /// From `HOME` and `CLAUDE_CONFIG_DIR`. `None` when `HOME` is unset or empty.
+    pub fn from_env() -> Option<Paths> {
+        Self::from_vars(
+            std::env::var_os("HOME"),
+            std::env::var_os("CLAUDE_CONFIG_DIR"),
+        )
+    }
+
+    fn from_vars(home: Option<OsString>, claude: Option<OsString>) -> Option<Paths> {
+        let nonempty = |v: Option<OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
+        Some(Paths {
+            home: nonempty(home)?,
+            claude_config_dir: nonempty(claude),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default = "Config::unresolved", deny_unknown_fields)]
 pub struct Config {
+    /// Root of the user's repos; a session's project is the first path segment under it
+    /// (ccsession `project_of`). Default `~/Projects`.
+    pub projects_root: PathBuf,
+    /// Claude Code's config dir (live files, transcripts). Default `$CLAUDE_CONFIG_DIR`, else
+    /// `~/.claude`.
+    pub claude_dir: PathBuf,
     /// Repo names that classify as work; any other repo is personal.
     pub work_repos: Vec<String>,
     /// Account label by desktop instance (data dir name). Unlisted instances keep their name.
@@ -26,16 +65,50 @@ pub struct Config {
     pub default_class: Class,
     /// Summary command template per provider.
     pub summary_templates: BTreeMap<Provider, String>,
-    /// Resolved path of each provider's CLI (spec §3 Finding `claude`).
-    pub provider_paths: BTreeMap<Provider, String>,
+    /// Resolved path of each provider's CLI (spec §3 Finding `claude`). Resume commands use it as
+    /// argv[0]; until it is set they use the bare program name.
+    pub provider_paths: BTreeMap<Provider, PathBuf>,
     pub tags: Vec<TagDef>,
     /// Upper bound on the text one summary run sends.
     pub max_input_chars: u32,
 }
 
-impl Default for Config {
-    fn default() -> Self {
+/// A tag the user can put on sessions and projects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TagDef {
+    pub name: String,
+    pub color: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct ConfigError(pub String);
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "config: {}", self.0)
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+impl Config {
+    /// The defaults, with paths resolved against `paths`.
+    pub fn defaults(paths: &Paths) -> Config {
+        Self::unresolved().resolved(paths)
+    }
+
+    /// Parse the config file's text and resolve its paths.
+    pub fn parse(text: &str, paths: &Paths) -> Result<Config, ConfigError> {
+        let raw: Config = serde_json::from_str(text).map_err(|e| ConfigError(e.to_string()))?;
+        Ok(raw.resolved(paths))
+    }
+
+    /// Serde's starting point for missing keys. Paths are empty here and filled by `resolved`.
+    fn unresolved() -> Config {
         Config {
+            projects_root: PathBuf::new(),
+            claude_dir: PathBuf::new(),
             work_repos: Vec::new(),
             instance_accounts: BTreeMap::new(),
             cli_account: "cli".to_owned(),
@@ -47,11 +120,78 @@ impl Default for Config {
             max_input_chars: 30_000,
         }
     }
+
+    fn resolved(mut self, paths: &Paths) -> Config {
+        let expand = |p: &Path| match p.strip_prefix("~") {
+            Ok(rest) => paths.home.join(rest),
+            Err(_) => p.to_path_buf(),
+        };
+        self.projects_root = if self.projects_root.as_os_str().is_empty() {
+            paths.home.join("Projects")
+        } else {
+            expand(&self.projects_root)
+        };
+        self.claude_dir = if self.claude_dir.as_os_str().is_empty() {
+            match &paths.claude_config_dir {
+                Some(dir) => expand(dir),
+                None => paths.home.join(".claude"),
+            }
+        } else {
+            expand(&self.claude_dir)
+        };
+        for p in self.provider_paths.values_mut() {
+            *p = expand(p);
+        }
+        self
+    }
 }
 
-/// A tag the user can put on sessions and projects.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TagDef {
-    pub name: String,
-    pub color: Option<String>,
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn paths(claude: Option<&str>) -> Paths {
+        Paths::from_vars(Some("/home/u".into()), claude.map(OsString::from)).unwrap()
+    }
+
+    #[test]
+    fn defaults_are_generic_and_paths_resolve_from_the_environment() {
+        let c = Config::defaults(&paths(None));
+        assert_eq!(c.projects_root, PathBuf::from("/home/u/Projects"));
+        assert_eq!(c.claude_dir, PathBuf::from("/home/u/.claude"));
+        assert!(c.work_repos.is_empty() && c.instance_accounts.is_empty());
+        assert_eq!(c.default_class, Class::Personal);
+        assert_eq!(c.cli_account, "cli");
+        let c = Config::defaults(&paths(Some("/alt/claude")));
+        assert_eq!(c.claude_dir, PathBuf::from("/alt/claude"));
+    }
+
+    #[test]
+    fn file_values_win_and_tilde_expands() {
+        let text = r#"{"work_repos": ["a"], "projects_root": "~/src", "claude_dir": "/x/.claude",
+                      "provider_paths": {"opencode": "~/bin/opencode"}}"#;
+        let c = Config::parse(text, &paths(Some("/alt/claude"))).unwrap();
+        assert_eq!(c.work_repos, vec!["a".to_owned()]);
+        assert_eq!(c.projects_root, PathBuf::from("/home/u/src"));
+        assert_eq!(c.claude_dir, PathBuf::from("/x/.claude"));
+        assert_eq!(
+            c.provider_paths[&Provider::Opencode],
+            PathBuf::from("/home/u/bin/opencode")
+        );
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected() {
+        let err = Config::parse(r#"{"work_repo": []}"#, &paths(None)).unwrap_err();
+        assert!(err.to_string().contains("work_repo"), "{err}");
+        let tag = r#"{"tags": [{"name": "x", "colour": "red"}]}"#;
+        assert!(Config::parse(tag, &paths(None)).is_err());
+    }
+
+    #[test]
+    fn paths_need_a_home() {
+        assert_eq!(Paths::from_vars(None, None), None);
+        assert_eq!(Paths::from_vars(Some("".into()), None), None);
+        assert_eq!(paths(Some("")).claude_config_dir, None);
+    }
 }

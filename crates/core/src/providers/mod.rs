@@ -1,5 +1,10 @@
-//! The provider layer (spec §3): one `SessionProvider` per coding agent. The engine calls them;
-//! nothing above this layer knows an agent's file formats.
+//! The provider layer (spec §3): one `SessionProvider` per coding agent. The engine owns them and
+//! calls them; nothing above this layer knows an agent's file formats.
+//!
+//! A provider is built from the resolved `Config` (paths, account and class inputs, CLI paths) and
+//! keeps its own incremental state (per-file mtime and size, transcript scan state, desktop-record
+//! cache, a store's last sequence number), so `live` and `index` take `&mut self`. A config reload
+//! rebuilds the providers, which costs one full scan.
 //!
 //! Phase 1 declares the seam only. Phase 2 ports Claude Code (ccsession `reader.py` + `owner.py`,
 //! function names kept); phase 5 fills in opencode and agy from research R1.
@@ -7,27 +12,33 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use crate::model::{Provider, Session};
-use crate::platform::ProcInfo;
+use crate::model::{Config, LiveSession, Provider, Session};
+use crate::platform::{Platform, ProcInfo};
 
 pub mod agy;
 pub mod claude_code;
 pub mod opencode;
 
-/// Where a provider's last `index()` stopped. Opaque to the engine: each provider decides what it
-/// holds (file mtimes and sizes, an event sequence number, a modification-time string).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct IndexCursor(pub String);
+/// How much `index` reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scan {
+    /// Only what changed since the provider's last scan. The first call is always full.
+    Changed,
+    /// Everything, dropping the provider's incremental state (after an archive write, or when the
+    /// engine wants a cold re-read).
+    Full,
+}
 
-/// What changed in a provider's store since a cursor.
+/// What `index` found.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct IndexDelta {
-    /// New or changed sessions.
+    /// `sessions` holds every session the provider knows; anything else the engine holds for this
+    /// provider is gone. Always true for a full scan.
+    pub full: bool,
+    /// New or changed sessions (all of them when `full`).
     pub sessions: Vec<Session>,
-    /// Ids gone from the store since the cursor.
+    /// Ids gone from the store since the last scan (empty when `full`).
     pub removed: Vec<String>,
-    /// Pass back as `since` on the next call.
-    pub cursor: IndexCursor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,8 +70,7 @@ pub struct Owner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumeCmd {
     pub cwd: PathBuf,
-    /// argv. `argv[0]` is the bare program name until phase 2 resolves it to the absolute path
-    /// stored in the config file.
+    /// argv. `argv[0]` is `Config::provider_paths[provider]` when set, else the bare program name.
     pub argv: Vec<String>,
 }
 
@@ -95,15 +105,23 @@ impl From<std::io::Error> for ProviderError {
     }
 }
 
-pub trait SessionProvider: Send + Sync {
+pub trait SessionProvider: Send {
     fn provider(&self) -> Provider;
 
-    /// Sessions with a running process, with live status. `procs` is the engine's process
-    /// snapshot (with start times), which the TUI providers match sessions against (R1).
-    fn live(&self, procs: &[ProcInfo]) -> Result<Vec<Session>, ProviderError>;
+    /// Sessions with a running process, with live status. Called every `LIVE_POLL`.
+    ///
+    /// `platform` answers per-pid questions now (`is_alive`, `start_time`, `open_files`), as
+    /// ccsessiond checks `is_live(pid, procStart)` on every read. `procs` is the engine's process
+    /// table, refreshed on a live-set change or every `PROCS_POLL`, so it may be up to that old:
+    /// use it for matching processes to sessions (argv, cwd), not for liveness.
+    fn live(
+        &mut self,
+        platform: &dyn Platform,
+        procs: &[ProcInfo],
+    ) -> Result<Vec<LiveSession>, ProviderError>;
 
-    /// Sessions changed since `since` (everything when `None`).
-    fn index(&self, since: Option<&IndexCursor>) -> Result<IndexDelta, ProviderError>;
+    /// Sessions changed since the provider's last scan, or all of them (see `Scan`).
+    fn index(&mut self, scan: Scan) -> Result<IndexDelta, ProviderError>;
 
     /// The text of a session's turns. Empty when the id is unknown.
     fn prose(&self, id: &str) -> Result<Vec<ProseEntry>, ProviderError>;
@@ -115,21 +133,39 @@ pub trait SessionProvider: Send + Sync {
     fn resume_cmd(&self, s: &Session) -> Option<ResumeCmd>;
 }
 
-/// Every provider, in display order.
-pub fn all() -> Vec<Box<dyn SessionProvider>> {
+/// Every provider, in display order, built from the resolved config.
+pub fn all(cfg: &Config) -> Vec<Box<dyn SessionProvider>> {
     vec![
-        Box::new(claude_code::ClaudeCode),
-        Box::new(opencode::Opencode),
-        Box::new(agy::Agy),
+        Box::new(claude_code::ClaudeCode::new(cfg)),
+        Box::new(opencode::Opencode::new(cfg)),
+        Box::new(agy::Agy::new(cfg)),
     ]
 }
 
-/// The empty result every stub returns from `index`: nothing changed, cursor kept.
-pub(crate) fn unchanged(since: Option<&IndexCursor>) -> IndexDelta {
-    IndexDelta {
-        cursor: since.cloned().unwrap_or_default(),
-        ..IndexDelta::default()
+/// Incremental-scan bookkeeping the stubs share: the first scan, and every `Scan::Full`, is full.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ScanState {
+    primed: bool,
+}
+
+impl ScanState {
+    /// The stubs' answer: nothing in the store, reported as a full scan when one is due.
+    pub(crate) fn empty_delta(&mut self, scan: Scan) -> IndexDelta {
+        let full = scan == Scan::Full || !self.primed;
+        self.primed = true;
+        IndexDelta {
+            full,
+            ..IndexDelta::default()
+        }
     }
+}
+
+/// argv[0] for `provider`: its configured path, else `default`.
+pub(crate) fn program(cfg: &Config, provider: Provider, default: &str) -> String {
+    cfg.provider_paths
+        .get(&provider)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| default.to_owned())
 }
 
 /// `resume_cmd` for providers whose resume is `<program> <args...>` in the session's cwd.
@@ -144,23 +180,33 @@ pub(crate) fn resume_in_cwd(s: &Session, argv: Vec<String>) -> Option<ResumeCmd>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Paths;
     use crate::model::tests::sample_session;
+    use crate::platform::native;
+
+    fn config() -> Config {
+        Config::defaults(&Paths {
+            home: "/home/u".into(),
+            claude_config_dir: None,
+        })
+    }
 
     #[test]
     fn all_lists_each_provider_once_in_order() {
-        let ids: Vec<Provider> = all().iter().map(|p| p.provider()).collect();
+        let ids: Vec<Provider> = all(&config()).iter().map(|p| p.provider()).collect();
         assert_eq!(ids, Provider::ALL.to_vec());
     }
 
     #[test]
-    fn stubs_return_empty_results() {
+    fn stubs_return_empty_results_and_scan_full_first() {
         let s = sample_session();
-        let cursor = IndexCursor("c1".into());
-        for p in all() {
-            assert!(p.live(&[]).unwrap().is_empty());
-            let delta = p.index(Some(&cursor)).unwrap();
-            assert!(delta.sessions.is_empty() && delta.removed.is_empty());
-            assert_eq!(delta.cursor, cursor);
+        let platform = native();
+        for mut p in all(&config()) {
+            assert!(p.live(&platform, &[]).unwrap().is_empty());
+            let first = p.index(Scan::Changed).unwrap();
+            assert!(first.full && first.sessions.is_empty() && first.removed.is_empty());
+            assert!(!p.index(Scan::Changed).unwrap().full);
+            assert!(p.index(Scan::Full).unwrap().full);
             assert!(p.prose("nope").unwrap().is_empty());
             assert_eq!(p.owner(&s, &[]), None);
         }
@@ -174,7 +220,7 @@ mod tests {
             (Provider::Opencode, vec!["opencode", "-s", "sample-1"]),
             (Provider::Agy, vec!["agy", "--conversation=sample-1"]),
         ];
-        for (p, (id, argv)) in all().iter().zip(cases) {
+        for (p, (id, argv)) in all(&config()).iter().zip(cases) {
             assert_eq!(p.provider(), id);
             s.provider = id;
             let cmd = p.resume_cmd(&s).unwrap();
@@ -182,6 +228,17 @@ mod tests {
             assert_eq!(cmd.argv, argv);
         }
         s.cwd = None;
-        assert!(all().iter().all(|p| p.resume_cmd(&s).is_none()));
+        assert!(all(&config()).iter().all(|p| p.resume_cmd(&s).is_none()));
+    }
+
+    #[test]
+    fn resume_uses_the_configured_cli_path() {
+        let mut cfg = config();
+        cfg.provider_paths
+            .insert(Provider::Opencode, "/opt/bin/opencode".into());
+        let mut s = sample_session();
+        s.provider = Provider::Opencode;
+        let cmd = opencode::Opencode::new(&cfg).resume_cmd(&s).unwrap();
+        assert_eq!(cmd.argv[0], "/opt/bin/opencode");
     }
 }

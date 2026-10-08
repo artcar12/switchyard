@@ -1,31 +1,48 @@
 //! Claude Code: desktop app (every instance) and CLI. Phase 2 ports ccsession `reader.py` and
 //! `owner.py` here, keeping their function names (PORTING.md maps them).
 //!
-//! Sources: live files `~/.claude/sessions/<pid>.json`, transcripts under `~/.claude/projects`,
-//! desktop records `claude-code-sessions/<acct>/<org>/local_<uuid>.json` in each instance's data
-//! dir (macOS `~/Library/Application Support/Claude*`, Linux `${XDG_CONFIG_HOME:-~/.config}/Claude`).
+//! Sources: live files `<claude_dir>/sessions/<pid>.json`, transcripts under
+//! `<claude_dir>/projects`, desktop records `claude-code-sessions/<acct>/<org>/local_<uuid>.json` in
+//! each instance's data dir (macOS `~/Library/Application Support/Claude*`, Linux
+//! `${XDG_CONFIG_HOME:-~/.config}/Claude`).
 
 use super::{
-    IndexCursor, IndexDelta, Owner, ProseEntry, ProviderError, ResumeCmd, SessionProvider,
-    resume_in_cwd, unchanged,
+    IndexDelta, Owner, ProseEntry, ProviderError, ResumeCmd, Scan, ScanState, SessionProvider,
+    program, resume_in_cwd,
 };
-use crate::model::{Provider, Session, SessionKind};
-use crate::platform::ProcInfo;
+use crate::model::{Config, LiveSession, Provider, Session, SessionKind};
+use crate::platform::{Platform, ProcInfo};
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct ClaudeCode;
+#[derive(Debug, Clone)]
+pub struct ClaudeCode {
+    cfg: Config,
+    scan: ScanState,
+}
+
+impl ClaudeCode {
+    pub fn new(cfg: &Config) -> Self {
+        ClaudeCode {
+            cfg: cfg.clone(),
+            scan: ScanState::default(),
+        }
+    }
+}
 
 impl SessionProvider for ClaudeCode {
     fn provider(&self) -> Provider {
         Provider::ClaudeCode
     }
 
-    fn live(&self, _procs: &[ProcInfo]) -> Result<Vec<Session>, ProviderError> {
+    fn live(
+        &mut self,
+        _platform: &dyn Platform,
+        _procs: &[ProcInfo],
+    ) -> Result<Vec<LiveSession>, ProviderError> {
         Ok(Vec::new())
     }
 
-    fn index(&self, since: Option<&IndexCursor>) -> Result<IndexDelta, ProviderError> {
-        Ok(unchanged(since))
+    fn index(&mut self, scan: Scan) -> Result<IndexDelta, ProviderError> {
+        Ok(self.scan.empty_delta(scan))
     }
 
     fn prose(&self, _id: &str) -> Result<Vec<ProseEntry>, ProviderError> {
@@ -41,6 +58,7 @@ impl SessionProvider for ClaudeCode {
         if s.kind != SessionKind::Cli {
             return None;
         }
-        resume_in_cwd(s, vec!["claude".into(), "--resume".into(), s.id.clone()])
+        let claude = program(&self.cfg, Provider::ClaudeCode, "claude");
+        resume_in_cwd(s, vec![claude, "--resume".into(), s.id.clone()])
     }
 }

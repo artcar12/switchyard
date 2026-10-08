@@ -36,9 +36,12 @@ pub struct OkResponse {
 pub struct LiveRow {
     #[serde(flatten)]
     pub session: Session,
+    /// Always present: a live row has a running process.
+    pub status: LiveStatus,
     /// The row hasn't refreshed within `Settings::stale_after_s`.
     pub stale: bool,
-    pub project_key: String,
+    /// See `api::project_key`; null when the session has no project.
+    pub project_key: Option<String>,
     pub meta: Option<UserMeta>,
 }
 
@@ -75,7 +78,10 @@ pub struct LiveResponse {
 pub struct SessionRow {
     #[serde(flatten)]
     pub session: Session,
-    pub project_key: String,
+    /// Live status; null when no process is running.
+    pub status: Option<LiveStatus>,
+    /// See `api::project_key`; null when the session has no project.
+    pub project_key: Option<String>,
     pub meta: Option<UserMeta>,
 }
 
@@ -173,6 +179,7 @@ pub struct Facets {
 
 /// POST /api/meta: set some of a project's or session's meta; omitted fields keep their value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct MetaRequest {
     pub kind: MetaKind,
     #[serde(rename = "ref")]
@@ -197,10 +204,69 @@ pub struct MetaResponse {
     pub meta: UserMeta,
 }
 
-/// POST /api/override: the per-project class flip. `class: null` clears it.
+/// POST /api/override: the per-project class flip. `class` is required (the router rejects a
+/// body without it); an explicit `null` clears the flip.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
 pub struct OverrideRequest {
-    /// Project key.
+    /// Project key (see `api::project_key`).
     pub key: String,
     pub class: Option<Class>,
 }
+
+/// POST /api/sessions/{id}/open. On success `instance` names the desktop instance the session was
+/// routed to (null for a terminal resume) and `launched` says whether a cold app or a terminal had
+/// to be started. Failures come back with status 200 and `ok: false`; the UI shows `error`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+pub enum OpenResponse {
+    Opened {
+        ok: OkTrue,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        instance: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        launched: Option<bool>,
+    },
+    Failed {
+        ok: OkFalse,
+        error: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable)]
+        detail: Option<String>,
+    },
+}
+
+/// The JSON literal `true`, so `OpenResponse` narrows on `ok` in TS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TS)]
+#[ts(type = "true")]
+pub struct OkTrue;
+
+/// The JSON literal `false`, so `OpenResponse` narrows on `ok` in TS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TS)]
+#[ts(type = "false")]
+pub struct OkFalse;
+
+macro_rules! bool_literal {
+    ($t:ident, $v:literal) => {
+        impl Serialize for $t {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_bool($v)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $t {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                if bool::deserialize(d)? == $v {
+                    Ok($t)
+                } else {
+                    Err(serde::de::Error::custom(concat!("expected ", $v)))
+                }
+            }
+        }
+    };
+}
+
+bool_literal!(OkTrue, true);
+bool_literal!(OkFalse, false);
