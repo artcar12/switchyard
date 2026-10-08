@@ -31,6 +31,7 @@ mod tests {
             home: "/h".into(),
             claude_config_dir: None,
             xdg_config_home: None,
+            xdg_data_home: None,
         });
         cfg.work_repos = vec!["garden".into()];
         cfg.account_class.insert("work".into(), Class::Work);

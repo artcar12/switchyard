@@ -196,6 +196,7 @@ mod tests {
             home,
             claude_config_dir: None,
             xdg_config_home: None,
+            xdg_data_home: None,
         })
     }
 
@@ -286,6 +287,7 @@ mod tests {
             home: home.0.clone(),
             claude_config_dir: None,
             xdg_config_home: None,
+            xdg_data_home: None,
         });
         let ids = |args: &[&str]| -> Vec<String> {
             let v: serde_json::Value = serde_json::from_str(&output_with(args, &cfg)).unwrap();

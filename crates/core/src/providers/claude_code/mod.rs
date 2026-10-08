@@ -68,13 +68,15 @@ mod owner;
 // Public (hidden) for the fixture runner, which writes case files as Python's `json.dumps` does.
 #[doc(hidden)]
 pub mod pyjson;
-mod pytext;
+// Shared with the other providers: `clip`, `iso_ms` and `project_of` (one rule for every agent).
+pub(crate) mod pytext;
 mod rows;
 mod transcript;
 
 pub use archive::{ArchiveError, Refused, set_archived};
 use desktop::{Cache, DesktopIndex};
 use live::LiveCache;
+pub(crate) use rows::project_of;
 use rows::{Files, Row};
 use transcript::TranscriptScan;
 
@@ -650,6 +652,7 @@ mod tests {
             home: home.0.clone(),
             claude_config_dir: None,
             xdg_config_home: None,
+            xdg_data_home: None,
         });
         let projects = cfg.claude_dir.join("projects/-p");
         let records = cfg

@@ -89,6 +89,7 @@ fn first_full_index_of_a_synthetic_corpus() {
         home: home.clone(),
         claude_config_dir: None,
         xdg_config_home: None,
+        xdg_data_home: None,
     });
     cfg.claude_dir = home.join(".claude");
     cfg.projects_root = home.join("Projects");

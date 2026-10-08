@@ -1,0 +1,30 @@
+{
+  "opencode_version": "1.18.32",
+  "session": "ses_ee7db46d0ffegweXRGIoJo7jTc",
+  "now_ms": 1791406432000,
+  "captured": "live: the user typed '!sleep 20' in the TUI (no output, so metadata stays unset until completion). Parent user message = synthetic text marker only; assistant message has no step-start, zero tokens, no finish; bash part went straight to running (no pending) and has no metadata until the first output chunk. No permission is asked.",
+  "timing": {
+    "now_ms": "chosen inside the 23 s run",
+    "process.start_ms": "measured: proc_pidinfo start time of the TUI process"
+  },
+  "cases": [
+    {
+      "name": "live: user shell running without metadata is busy, not waiting",
+      "process": {
+        "start_ms": 1791406390179
+      },
+      "expect": {
+        "status": "busy",
+        "detail": "user-shell"
+      }
+    },
+    {
+      "name": "no owning process",
+      "process": null,
+      "expect": {
+        "status": "idle"
+      }
+    }
+  ],
+  "note": "now_ms / process.start_ms are epoch ms; `timing` says which are measured and which approximate or chosen. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
+}

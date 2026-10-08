@@ -1,0 +1,60 @@
+{
+  "opencode_version": "1.18.32",
+  "session": "ses_ee8332ecbffeu076APcF1p0Qhk",
+  "now_ms": 1791400676300,
+  "captured": "live: permission prompt on screen 10 s after the tool part started",
+  "timing": {
+    "now_ms": "measured (snapshot time)",
+    "process.start_ms": "approximate: first opencode.log line of the process's run (process start is at most ~1 s earlier); the two tolerance cases use start = message created + 1.5 s / + 2.5 s"
+  },
+  "cases": [
+    {
+      "name": "live, bash running without state.metadata for >= 1 s",
+      "process": {
+        "start_ms": 1791400627865
+      },
+      "expect": {
+        "status": "waiting",
+        "waiting_for": "permission"
+      }
+    },
+    {
+      "name": "live, same rows 0.5 s after the part started",
+      "process": {
+        "start_ms": 1791400627865
+      },
+      "now_ms": 1791400666700,
+      "expect": {
+        "status": "busy"
+      }
+    },
+    {
+      "name": "stale guard tolerance: process start 1.5 s after the message was created is still the same process",
+      "process": {
+        "start_ms": 1791400662863
+      },
+      "expect": {
+        "status": "waiting",
+        "waiting_for": "permission"
+      }
+    },
+    {
+      "name": "stale guard: process start 2.5 s after the message was created = newer process, turn is dead",
+      "process": {
+        "start_ms": 1791400663863
+      },
+      "expect": {
+        "status": "idle",
+        "outcome": "interrupted"
+      }
+    },
+    {
+      "name": "no owning process",
+      "process": null,
+      "expect": {
+        "status": "idle"
+      }
+    }
+  ],
+  "note": "now_ms / process.start_ms are epoch ms; `timing` says which are measured and which approximate or chosen. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
+}
