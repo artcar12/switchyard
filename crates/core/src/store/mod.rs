@@ -56,7 +56,10 @@ const MIGRATIONS: &[&str] = &[
          PRIMARY KEY (kind, ref)
      ) WITHOUT ROWID;
      CREATE INDEX user_meta_pinned ON user_meta (pinned) WHERE pinned;",
-    // 2: the per-project class flip (phase 6, spec §2 Classification), by project key.
+    // 2: the session index and FTS5 (SY-18.1), which lands first; this placeholder is replaced
+    // by its entry at merge.
+    "",
+    // 3: the per-project class flip (phase 6, spec §2 Classification), by project key.
     "CREATE TABLE IF NOT EXISTS class_override (
          project TEXT PRIMARY KEY,
          class   TEXT NOT NULL CHECK (class IN ('work', 'personal')),

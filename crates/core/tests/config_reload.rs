@@ -107,7 +107,8 @@ struct Rig {
 impl Rig {
     fn new(home: &Path, file: &Path, flips: &Flips, status: &ConfigStatus) -> Rig {
         let mut watch = ConfigWatch::new(file.to_path_buf(), paths(home));
-        let (cfg, error) = watch.load();
+        // As the app's engine supervisor: the file's config, else the last good one.
+        let (cfg, error) = status.starting_config(&mut watch);
         let mut engine = Engine::new(&cfg, NoProcs);
         engine.set_inline_index(true);
         engine.set_machine("box");
@@ -274,4 +275,38 @@ fn a_stored_flip_is_applied_and_survives_a_restart() {
     flips.set(store.class_overrides().unwrap());
     assert!(rig.tick());
     assert_eq!(rig.row().1, Class::Work);
+}
+
+#[test]
+fn an_engine_started_again_over_a_bad_file_uses_the_last_good_config() {
+    let home = Home::new("restart");
+    lay_out(&home.0);
+    let file = home.0.join("data").join(CONFIG_FILE);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, r#"{"work_repos": ["garden"]}"#).unwrap();
+    // The app's handle, kept across engine restarts.
+    let status = ConfigStatus::default();
+    {
+        let mut rig = Rig::new(&home.0, &file, &Flips::default(), &status);
+        assert_eq!(rig.row().1, Class::Work);
+        edit(&file, r#"{"work_repos": "garden"}"#);
+        assert!(rig.tick());
+        assert!(status.error().is_some());
+    } // The engine panicked through and is started again.
+    let rig = Rig::new(&home.0, &file, &Flips::default(), &status);
+    assert_eq!(
+        rig.row().1,
+        Class::Work,
+        "the last good config, not the defaults"
+    );
+    let error = status.error().expect("still reported");
+    assert!(error.contains("`work_repos`: invalid type"), "{error}");
+    assert!(
+        rig.engine.errors().iter().any(|e| e.contains("config")),
+        "{:?}",
+        rig.engine.errors()
+    );
+    // A cold start (a new app) over the same file has no good config yet: the defaults.
+    let rig = Rig::new(&home.0, &file, &Flips::default(), &ConfigStatus::default());
+    assert_eq!(rig.row().1, Class::Personal);
 }

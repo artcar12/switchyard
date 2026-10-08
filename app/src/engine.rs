@@ -137,9 +137,11 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
         .app_data_dir()
         .ok()
         .map(|dir| ConfigWatch::new(dir.join(CONFIG_FILE), paths.clone()));
+    let status = app.try_state::<ConfigStatus>().map(|s| s.inner().clone());
     let (config, config_error, watch) = match watch {
+        // After a restart over a file with problems: the last good config, not the defaults.
         Some(mut w) => {
-            let (c, e) = w.load();
+            let (c, e) = status.clone().unwrap_or_default().starting_config(&mut w);
             (c, e, Some(w))
         }
         None => {
@@ -149,8 +151,8 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
     };
     let mut engine = Engine::new(&config, native());
     engine.set_log(|line| log!("{line}"));
-    if let Some(status) = app.try_state::<ConfigStatus>() {
-        engine.set_config_status(status.inner().clone());
+    if let Some(status) = status {
+        engine.set_config_status(status);
     }
     if let Some(flips) = app.try_state::<Flips>() {
         engine.set_flips(flips.inner().clone());
