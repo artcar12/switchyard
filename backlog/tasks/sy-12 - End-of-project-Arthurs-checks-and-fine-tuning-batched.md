@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 07:19'
+updated_date: '2026-10-08 07:27'
 labels: []
 dependencies: []
 priority: low
@@ -42,4 +42,6 @@ Phase 2 (SY-13 AC4): with both Claude desktop instances running, from the repo r
 Correction to the phase 2 owner pid command above: use this one instead. cargo build --release -p switchyard-cli && target/release/switchyard --once --prime-only --json | python3 -c 'import json,sys,collections as c; s=json.load(sys.stdin); print(c.Counter((r["instance"], r["owner"] is not None and r["owner"].get("pid") is not None) for r in s["sessions"] if r["kind"]!="cli"))'. Look for: each desktop instance's rows counted under True (pid set). Today Claude-personal shows False because it wasn't running.
 
 Phase 3 panel (SY-14.1, 14.2, SY-8, SY-9), Mac and Latitude, real app: both skins render live tiles; the skin menu opens next to its button and switches skin (on GNOME Wayland too); ANIM off and nothing moves (Latitude starts with it off); the knob and wheel turn the right way with natural scrolling; the close button hides the panel and tray > Show panel brings it back; with Overlay on, dragging the header moves the panel and the header buttons still click. Then the spec §5 phase 3 day of use: statuses match what the sessions do, waiting shows within 2 s; then turn on autostart.
+
+Addition to the phase 3 overlay check: after clicking a tile and after dragging the panel's top strip, type a few characters. They must still go to the app you were typing in (Terminal or an editor), not to the panel. S1 only checked activation; this checks keyboard focus.
 <!-- SECTION:NOTES:END -->
