@@ -81,14 +81,17 @@ impl Platform for LinuxPlatform {
         leader(pid)?;
         let dir = match fs::read_dir(proc_path(pid, "fd")) {
             Ok(dir) => dir,
-            // Another user's process: refused, unknown.
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return None,
-            // An exiting process or a zombie has no file table any more, so its fd directory
-            // can't be listed while the process itself still exists: no open files, which is
-            // `Some(empty)` as on macOS. (The state isn't `Z` yet during exit, so don't test it.)
+            // An exiting process or a zombie has dropped its memory and file table, and the
+            // kernel then refuses its fd directory (EACCES) even to its owner. So a refusal on a
+            // process we own means "no open files" (`Some(empty)`, as on macOS); a refusal on
+            // another user's process means unknown. (The state isn't `Z` yet during exit, so it
+            // can't be the test.)
             Err(_) => {
+                use std::os::unix::fs::MetadataExt;
                 stat(pid)?;
-                return Some(vec![]);
+                let owner = fs::metadata(proc_path(pid, "")).ok()?.uid();
+                // SAFETY: geteuid has no preconditions and cannot fail.
+                return (owner == unsafe { libc::geteuid() }).then(Vec::new);
             }
         };
         Some(
