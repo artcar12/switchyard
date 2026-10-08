@@ -10,6 +10,7 @@ pub mod classify;
 pub mod constants;
 pub mod engine;
 pub mod model;
+pub mod open;
 pub mod platform;
 pub mod providers;
 pub mod store;

@@ -297,8 +297,12 @@ pub trait SessionProvider: Send {
         of.iter().map(|s| self.owner(s, procs)).collect()
     }
 
-    /// How to resume a session in a terminal, if it can be resumed there.
-    fn resume_cmd(&self, s: &Session) -> Option<ResumeCmd>;
+    /// How to resume a session in a terminal, if it can be resumed there (spec §3 Resume in a
+    /// terminal; the engine puts it on the session's rows as `Row::resume`). argv[0] may be the
+    /// bare program name: Open resolves it to an absolute path (`open::find`). None by default.
+    fn resume_cmd(&self, _s: &Session) -> Option<ResumeCmd> {
+        None
+    }
 
     /// The file an archive writes for an index row (spec §3 Archive: only Claude desktop
     /// records), if the session can be archived.
@@ -419,6 +423,15 @@ mod tests {
             assert_eq!(cmd.cwd, PathBuf::from("/tmp/switchyard"));
             assert_eq!(cmd.argv, argv);
         }
+        // Claude: an id that would read as an option, and desktop sessions, have none.
+        let claude = claude_code::ClaudeCode::new(&config());
+        s.provider = Provider::ClaudeCode;
+        s.id = "-rf".into();
+        assert_eq!(claude.resume_cmd(&s), None);
+        s.id = "sample-1".into();
+        s.kind = crate::model::SessionKind::Code;
+        assert_eq!(claude.resume_cmd(&s), None);
+        s.kind = crate::model::SessionKind::Cli;
         s.cwd = None;
         assert!(all(&config()).iter().all(|p| p.resume_cmd(&s).is_none()));
     }

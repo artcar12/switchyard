@@ -63,7 +63,7 @@ use crate::constants::{INDEX_POLL, LIVE_POLL, PROCS_POLL};
 use crate::model::{Config, LiveSession, LiveStatus, Provider, Session};
 use crate::platform::{Platform, ProcInfo, host_name};
 use crate::providers::{
-    self, IndexJob, IndexResult, ProviderError, Scan, SessionProvider, panic_message,
+    self, IndexJob, IndexResult, ProviderError, ResumeCmd, Scan, SessionProvider, panic_message,
 };
 
 /// Between process-table reads when a provider finds its live sessions in the table: a new
@@ -106,6 +106,10 @@ pub struct Row {
     /// path on this machine, for the api's archive route only.
     #[serde(skip)]
     pub record: Option<PathBuf>,
+    /// How to resume the session in a terminal (`SessionProvider::resume_cmd`), for the api's
+    /// open route; a live row's from its live session. Not serialised, as `record`.
+    #[serde(skip)]
+    pub resume: Option<ResumeCmd>,
 }
 
 /// What the engine publishes, and what `switchyard --once --json` prints.
@@ -822,23 +826,27 @@ impl Engine {
                 .map(|s| slot.index.get(&s.id).and_then(|r| r.owner.clone()))
                 .collect(),
         };
+        let provider = &slot.provider;
         let records: Vec<Option<PathBuf>> = sessions
             .iter()
-            .map(|s| {
-                let provider = &slot.provider;
-                caught(|| provider.record(s)).ok().flatten()
-            })
+            .map(|s| caught(|| provider.record(s)).ok().flatten())
+            .collect();
+        let resumes: Vec<Option<ResumeCmd>> = sessions
+            .iter()
+            .map(|s| caught(|| provider.resume_cmd(s)).ok().flatten())
             .collect();
         if delta.full {
             changed |= !slot.index.is_empty();
             slot.index.clear();
         }
-        for ((session, owner), record) in sessions.into_iter().zip(owners).zip(records) {
+        let extras = records.into_iter().zip(resumes);
+        for ((session, owner), (record, resume)) in sessions.into_iter().zip(owners).zip(extras) {
             let row = Row {
                 session,
                 status: None,
                 owner,
                 record,
+                resume,
             };
             if slot
                 .index
@@ -1056,6 +1064,7 @@ impl Engine {
                 status: Some(l.status),
                 owner: owner.clone(),
                 record: s.index.get(&l.session.id).and_then(|r| r.record.clone()),
+                resume: caught(|| s.provider.resume_cmd(&l.session)).ok().flatten(),
             })
             .collect();
         // ccsessiond's view: the live read replaces the row with its id.
@@ -1393,8 +1402,12 @@ mod tests {
             drop(st);
             of.iter().map(|s| self.owner(s, procs)).collect()
         }
-        fn resume_cmd(&self, _: &Session) -> Option<ResumeCmd> {
-            None
+        fn resume_cmd(&self, of: &Session) -> Option<ResumeCmd> {
+            // Live rows carry the live pid, index rows none: tells which session it came from.
+            Some(ResumeCmd {
+                cwd: "/w".into(),
+                argv: vec![of.id.clone(), format!("{:?}", of.pid)],
+            })
         }
         fn record(&self, of: &Session) -> Option<PathBuf> {
             Some(format!("/records/{}.json", of.id).into())
@@ -1949,9 +1962,15 @@ mod tests {
         assert_eq!(record(&snap.live[0]).as_deref(), Some("/records/b.json"));
         assert_eq!(snap.live[1].session.id, "z");
         assert_eq!(record(&snap.live[1]), None);
-        // `record` isn't serialised: the snapshot JSON is unchanged.
+        // The resume command comes from the row's own session: the live one for a live row.
+        let argv = |row: &Row| row.resume.clone().unwrap().argv;
+        assert_eq!(argv(&snap.live[0]), ["b", "Some(4242)"]);
+        assert_eq!(argv(&snap.sessions[0]), ["b", "Some(4242)"]);
+        let ended = snap.sessions.iter().find(|r| r.status.is_none()).unwrap();
+        assert_eq!(argv(ended)[1], "None");
+        // `record` and `resume` aren't serialised: the snapshot JSON is unchanged.
         let v = serde_json::to_value(&*snap.sessions[0]).unwrap();
-        assert!(v.get("record").is_none());
+        assert!(v.get("record").is_none() && v.get("resume").is_none());
     }
 
     #[test]

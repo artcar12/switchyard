@@ -173,6 +173,155 @@ impl Config {
     }
 }
 
+impl Config {
+    /// The text a new config file starts with: every key at its default, paths empty (= their
+    /// defaults, resolved at load), so the user sees what can be set.
+    pub fn template() -> String {
+        let mut text =
+            serde_json::to_string_pretty(&Self::unresolved()).unwrap_or_else(|_| "{}".to_owned());
+        text.push('\n');
+        text
+    }
+}
+
+/// Create the config file from `Config::template` if it doesn't exist (and its dir). An existing
+/// file is left as it is.
+pub fn ensure_config_file(file: &Path) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(file)
+    {
+        Ok(mut f) => std::io::Write::write_all(&mut f, Config::template().as_bytes()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// `provider_paths[provider]` in the config file's text, `~/` expanded against `home`. `None`
+/// when the text isn't JSON or doesn't set it.
+pub fn stored_provider_path(text: &str, provider: Provider, home: &Path) -> Option<PathBuf> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let p = v.get("provider_paths")?.get(provider.as_str())?.as_str()?;
+    if p.is_empty() {
+        return None;
+    }
+    Some(match Path::new(p).strip_prefix("~") {
+        Ok(rest) => home.join(rest),
+        Err(_) => PathBuf::from(p),
+    })
+}
+
+/// The config file's top-level keys in the order the file has them, each value as written.
+struct Ordered(Vec<(String, Box<serde_json::value::RawValue>)>);
+
+impl<'de> Deserialize<'de> for Ordered {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Ordered;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut m: A,
+            ) -> Result<Ordered, A::Error> {
+                let mut out = Vec::new();
+                while let Some(kv) = m.next_entry()? {
+                    out.push(kv);
+                }
+                Ok(Ordered(out))
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+/// Set `provider_paths[provider]` to `path` in the config file (spec §3 Finding `claude`: the
+/// found path is stored there), creating the file from the template if it is missing. The other
+/// keys keep their order and their values as written; only the top level is re-indented. The
+/// file is replaced atomically and keeps its mode. A file that isn't a JSON object is left alone
+/// (an error): the user may be in the middle of an edit.
+pub fn store_provider_path(
+    file: &Path,
+    provider: Provider,
+    path: &Path,
+) -> Result<(), ConfigError> {
+    let err = |what: &str, e: &dyn fmt::Display| ConfigError(format!("{what}: {e}"));
+    let path = path
+        .to_str()
+        .ok_or_else(|| ConfigError("the path isn't UTF-8".into()))?;
+    let (text, mode) = match std::fs::read_to_string(file) {
+        Ok(t) => {
+            let mode = std::fs::metadata(file).map(|m| {
+                use std::os::unix::fs::PermissionsExt as _;
+                m.permissions().mode() & 0o7777
+            });
+            (t, mode.ok())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::template(), None),
+        Err(e) => return Err(err("read", &e)),
+    };
+    let Ordered(mut keys) =
+        serde_json::from_str(&text).map_err(|e| err("not a JSON object", &e))?;
+    let mut paths = serde_json::Map::new();
+    let slot = keys.iter().position(|(k, _)| k == "provider_paths");
+    if let Some(i) = slot {
+        match serde_json::from_str::<serde_json::Value>(keys[i].1.get()) {
+            Ok(serde_json::Value::Object(m)) => paths = m,
+            Ok(serde_json::Value::Null) => {}
+            Ok(_) => return Err(ConfigError("provider_paths isn't an object".into())),
+            Err(e) => return Err(err("provider_paths", &e)),
+        }
+    }
+    paths.insert(provider.as_str().to_owned(), path.into());
+    let raw = serde_json::value::to_raw_value(&paths).map_err(|e| err("provider_paths", &e))?;
+    match slot {
+        Some(i) => keys[i].1 = raw,
+        None => keys.push(("provider_paths".to_owned(), raw)),
+    }
+    let mut out = String::from("{\n");
+    for (i, (k, v)) in keys.iter().enumerate() {
+        let key = serde_json::to_string(k).map_err(|e| err("key", &e))?;
+        out.push_str(&format!("  {key}: {}", v.get()));
+        out.push_str(if i + 1 < keys.len() { ",\n" } else { "\n" });
+    }
+    out.push_str("}\n");
+    write_atomically(file, out.as_bytes(), mode.unwrap_or(0o644)).map_err(|e| err("write", &e))
+}
+
+/// Write `bytes` to a temp file beside `file` with `mode`, then rename it over `file`.
+fn write_atomically(file: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = file.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let written = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(mode)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, file)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
 /// The Claude desktop data-dir root for this OS (see `Config::claude_data_root`).
 fn default_claude_data_root(paths: &Paths, linux: bool) -> PathBuf {
     if linux {
@@ -234,6 +383,98 @@ mod tests {
         assert_eq!(paths(Some("")).claude_config_dir, None);
         let p = Paths::from_vars(Some("/h".into()), None, Some("".into())).unwrap();
         assert_eq!(p.xdg_config_home, None);
+    }
+
+    #[test]
+    fn the_template_parses_back_to_the_defaults() {
+        let p = paths(None);
+        let c = Config::parse(&Config::template(), &p).unwrap();
+        assert_eq!(c, Config::defaults(&p));
+        assert!(Config::template().contains("\"provider_paths\": {}"));
+    }
+
+    /// A temp dir, removed on drop.
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(tag: &str) -> Dir {
+            let dir =
+                std::env::temp_dir().join(format!("switchyard-cfg-{}-{tag}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Dir(dir)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_found_path_is_stored_and_the_rest_of_the_file_kept() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = Dir::new("store");
+        let file = dir.0.join("sub").join(CONFIG_FILE);
+        // Missing: created from the template, with the path in it.
+        store_provider_path(&file, Provider::ClaudeCode, Path::new("/opt/claude")).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let c = Config::parse(&text, &paths(None)).unwrap();
+        assert_eq!(
+            c.provider_paths[&Provider::ClaudeCode],
+            PathBuf::from("/opt/claude")
+        );
+        assert_eq!(
+            stored_provider_path(&text, Provider::ClaudeCode, Path::new("/h")),
+            Some(PathBuf::from("/opt/claude"))
+        );
+        // A hand-edited file: key order, nested formatting, other providers and the mode stay.
+        let hand = "{\n    \"work_repos\": [\"b\",\n        \"a\"],\n  \"provider_paths\": {\"agy\": \"~/bin/agy\"},\n  \"cli_account\": \"me\"\n}\n";
+        std::fs::write(&file, hand).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        store_provider_path(&file, Provider::Opencode, Path::new("/x/opencode")).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            text,
+            "{\n  \"work_repos\": [\"b\",\n        \"a\"],\n  \"provider_paths\": {\"agy\":\"~/bin/agy\",\"opencode\":\"/x/opencode\"},\n  \"cli_account\": \"me\"\n}\n"
+        );
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(
+            stored_provider_path(&text, Provider::Agy, Path::new("/h")),
+            Some(PathBuf::from("/h/bin/agy"))
+        );
+        assert_eq!(
+            stored_provider_path(&text, Provider::ClaudeCode, Path::new("/h")),
+            None
+        );
+        // No provider_paths yet: added at the end.
+        std::fs::write(&file, "{\"cli_account\": \"me\"}").unwrap();
+        store_provider_path(&file, Provider::Agy, Path::new("/y/agy")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{\n  \"cli_account\": \"me\",\n  \"provider_paths\": {\"agy\":\"/y/agy\"}\n}\n"
+        );
+        // Mid-edit (not JSON) or not an object: left alone.
+        for broken in ["{\"cli_account\": ", "[1]"] {
+            std::fs::write(&file, broken).unwrap();
+            assert!(store_provider_path(&file, Provider::Agy, Path::new("/y")).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+        }
+        let leftovers = std::fs::read_dir(file.parent().unwrap()).unwrap().count();
+        assert_eq!(leftovers, 1, "no temp files left");
+    }
+
+    #[test]
+    fn ensure_creates_once() {
+        let dir = Dir::new("ensure");
+        let file = dir.0.join("a").join(CONFIG_FILE);
+        ensure_config_file(&file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), Config::template());
+        std::fs::write(&file, "{}").unwrap();
+        ensure_config_file(&file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
     }
 
     #[test]

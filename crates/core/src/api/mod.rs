@@ -12,14 +12,17 @@
 //! - `POST /api/sessions/{id}/archive` writes the session's Claude desktop record
 //!   (`claude_code::set_archived`) and asks the host for an index re-read. Its errors carry
 //!   ccsession's codes (`ApiErrorBody::code`).
+//! - `POST /api/sessions/{id}/open` opens the session where it lives, and `POST /api/config/open`
+//!   the config file, both through the host (`crate::open` decides and runs). Refusals carry an
+//!   error status and a `code` (the table in `crate::open`).
 //! - The project, search and facet routes answer with empty, well-typed bodies until phase 6;
-//!   open, summary and open config are stubs.
+//!   summary is a stub.
 //!
 //! ## Actions that need the app
 //!
 //! Every UI action goes through this one seam; the app has no per-action commands. Actions the
 //! core can't do on its own go through `Host`, which the app implements and passes in `Ctx`: the
-//! index re-read after an archive now; opening a session and the config file in phase 4.
+//! index re-read after an archive, opening a session, opening the config file.
 //!
 //! ## Project keys
 //!
@@ -39,6 +42,7 @@ pub use types::*;
 
 use crate::engine::{Reindex, Row, Snapshot};
 use crate::model::{Class, LiveStatus, MetaKind, Settings, UserMeta};
+use crate::open::{OpenError, Opener};
 use crate::providers::claude_code::{ArchiveError, set_archived};
 use crate::store::{MetaMap, Store};
 
@@ -67,11 +71,32 @@ pub fn project_key(project: Option<&str>) -> Option<String> {
 }
 
 /// The app's side of the api (spec §3): what the core asks the app to do. Every method has a
-/// do-nothing default, so a caller without an app (the CLI, tests) passes `NoHost`. Phase 4 adds
-/// opening a session and opening the config file.
+/// default (do nothing, or refuse with 501 `open_unavailable`), so a caller without an app (the
+/// CLI, tests) passes `NoHost`.
 pub trait Host {
     /// Re-read the session index now, not at the next `INDEX_POLL` (after an archive write).
     fn reindex(&self) {}
+
+    /// Open a session where it lives (`Opener::open`).
+    fn open(&self, _row: &Row) -> Result<OpenResponse, OpenError> {
+        Err(OpenError::unavailable())
+    }
+
+    /// Open the config file in the default editor (`Opener::open_config`).
+    fn open_config(&self) -> Result<(), OpenError> {
+        Err(OpenError::unavailable())
+    }
+}
+
+/// The opener alone is a host that opens (and re-reads nothing).
+impl Host for Opener {
+    fn open(&self, row: &Row) -> Result<OpenResponse, OpenError> {
+        Opener::open(self, row)
+    }
+
+    fn open_config(&self) -> Result<(), OpenError> {
+        Opener::open_config(self)
+    }
 }
 
 /// A host that does nothing.
@@ -250,7 +275,10 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
             },
             _ => not_allowed(&["GET", "PUT"]),
         },
-        "/api/config/open" => only(&method, &["POST"], || ok(&OkResponse { ok: true })),
+        "/api/config/open" => only(&method, &["POST"], || match ctx.host.open_config() {
+            Ok(()) => ok(&OkResponse { ok: true }),
+            Err(e) => refused(&e),
+        }),
         _ => dynamic(ctx, &method, route, body),
     }
 }
@@ -273,15 +301,8 @@ fn dynamic(ctx: &Ctx, method: &str, route: &str, body: Option<&Value>) -> ApiRes
         .strip_prefix("/api/sessions/")
         .and_then(|r| r.strip_suffix("/open"))
         .and_then(segment);
-    if open_id.is_some() {
-        // Opening lands with the app (Platform and the claude-open sidecar); the stub says so.
-        return only(method, &["POST"], || {
-            ok(&OpenResponse::Failed {
-                ok: OkFalse,
-                error: "not implemented yet".to_owned(),
-                detail: None,
-            })
-        });
+    if let Some(id) = open_id {
+        return only(method, &["POST"], || open(ctx, &id));
     }
     let archive_id = route
         .strip_prefix("/api/sessions/")
@@ -336,6 +357,35 @@ fn archive(ctx: &Ctx, id: &str, body: Option<&Value>) -> ApiResponse {
             format!("could not write the desktop record: {e}"),
         ),
     }
+}
+
+/// POST /api/sessions/{id}/open: the session's row (its live row when it has one, else its index
+/// row), opened by the host (`crate::open`: routing, claude-open, the terminal resume). 404
+/// `not_found` without a row; the host's refusals with their status and code.
+fn open(ctx: &Ctx, id: &str) -> ApiResponse {
+    let row = ctx
+        .snapshot
+        .live
+        .iter()
+        .find(|r| r.session.id == id)
+        .or_else(|| {
+            ctx.snapshot
+                .sessions
+                .iter()
+                .map(|r| &**r)
+                .find(|r| r.session.id == id)
+        });
+    let Some(row) = row else {
+        return coded(404, "not_found", format!("no such session: {id}"));
+    };
+    match ctx.host.open(row) {
+        Ok(r) => ok(&r),
+        Err(e) => refused(&e),
+    }
+}
+
+fn refused(e: &OpenError) -> ApiResponse {
+    coded(e.status, e.code, e.detail.clone())
 }
 
 /// A session's meta, if any was set.
@@ -712,6 +762,7 @@ mod tests {
             status,
             owner: None,
             record: None,
+            resume: None,
         }
     }
 
@@ -914,17 +965,23 @@ mod tests {
             };
             let r = call(method, &path, body.as_ref());
             assert!(
-                matches!(r.status, 200 | 404),
+                matches!(r.status, 200 | 404 | 501),
                 "{method} {path}: {} {}",
                 r.status,
                 r.body
             );
+            if r.status == 501 {
+                // Opening the config file needs the app.
+                assert_eq!((*method, path.as_str()), ("POST", "/api/config/open"));
+            }
             if r.status == 404 {
-                // An unknown project, and archiving a session the (empty) snapshot doesn't hold.
+                // An unknown project; archiving or opening a session the (empty) snapshot
+                // doesn't hold.
                 assert!(
                     [
                         ("GET", "/api/projects/some%2Fkey"),
-                        ("POST", "/api/sessions/abc%20def/archive")
+                        ("POST", "/api/sessions/abc%20def/archive"),
+                        ("POST", "/api/sessions/abc%20def/open")
                     ]
                     .contains(&(*method, path.as_str())),
                     "{method} {path}"
@@ -954,27 +1011,98 @@ mod tests {
     }
 
     #[test]
-    fn action_stubs() {
-        let r = call("POST", "/api/sessions/abc/open", None);
-        assert_eq!(
-            r.body,
-            json!({ "ok": false, "error": "not implemented yet" })
-        );
-        assert!(matches!(
-            typed::<OpenResponse>(r),
-            OpenResponse::Failed { .. }
-        ));
-        let opened: OpenResponse =
-            serde_json::from_value(json!({ "ok": true, "instance": null })).unwrap();
-        assert!(matches!(
-            opened,
-            OpenResponse::Opened { instance: None, .. }
-        ));
+    fn action_stubs_and_hostless_opens() {
         assert_eq!(call("GET", "/api/sessions/abc/open", None).status, 405);
         let s: OkResponse = typed(call("POST", "/api/projects/switchyard/summary", None));
         assert!(s.ok);
-        let c: OkResponse = typed(call("POST", "/api/config/open", None));
+        // Without an app: open and open config are refused, a missing session is still 404.
+        let r = call("POST", "/api/config/open", None);
+        assert_eq!(code_of(&r), (501, "open_unavailable"));
+        let snap = Snapshot {
+            at: 1,
+            live: vec![],
+            sessions: Arc::new(vec![Arc::new(row("c", |_| {}, None))]),
+        };
+        let r = api(&Ctx::new(&snap), "POST", "/api/sessions/c/open", None);
+        assert_eq!(code_of(&r), (501, "open_unavailable"));
+        let r = api(&Ctx::new(&snap), "POST", "/api/sessions/x/open", None);
+        assert_eq!(code_of(&r), (404, "not_found"));
+        assert_eq!(r.body["error"], "no such session: x");
+    }
+
+    /// Records the rows it was asked to open; answers with `answer`.
+    struct OpenHost {
+        opened: std::sync::Mutex<Vec<(String, Option<LiveStatus>)>>,
+        answer: Result<OpenResponse, OpenError>,
+        config: Result<(), OpenError>,
+    }
+
+    impl Host for OpenHost {
+        fn open(&self, row: &Row) -> Result<OpenResponse, OpenError> {
+            self.opened
+                .lock()
+                .unwrap()
+                .push((row.session.id.clone(), row.status));
+            self.answer.clone()
+        }
+
+        fn open_config(&self) -> Result<(), OpenError> {
+            self.config.clone()
+        }
+    }
+
+    #[test]
+    fn open_goes_to_the_host_with_the_live_row_and_answers_its_refusals() {
+        let snap = Snapshot {
+            at: 1,
+            live: vec![
+                row("a", |_| {}, Some(LiveStatus::Busy)),
+                row("z", |_| {}, Some(LiveStatus::Idle)),
+            ],
+            sessions: Arc::new(vec![Arc::new(row("a", |_| {}, None))]),
+        };
+        let opened = OpenResponse {
+            ok: true,
+            via: crate::api::OpenVia::Desktop,
+            instance: Some("Claude".into()),
+            launched: Some(false),
+        };
+        let host = OpenHost {
+            opened: Default::default(),
+            answer: Ok(opened.clone()),
+            config: Ok(()),
+        };
+        let ctx = Ctx::new(&snap).with_host(&host);
+        let r: OpenResponse = typed(api(&ctx, "POST", "/api/sessions/a/open", None));
+        assert_eq!(r, opened);
+        // A live-only row opens too.
+        assert_eq!(api(&ctx, "POST", "/api/sessions/z/open", None).status, 200);
+        assert_eq!(
+            *host.opened.lock().unwrap(),
+            [
+                ("a".to_owned(), Some(LiveStatus::Busy)),
+                ("z".to_owned(), Some(LiveStatus::Idle))
+            ]
+        );
+        let body = api(&ctx, "POST", "/api/sessions/a/open", None).body;
+        assert_eq!(
+            body,
+            json!({ "ok": true, "via": "desktop", "instance": "Claude", "launched": false })
+        );
+        let c: OkResponse = typed(api(&ctx, "POST", "/api/config/open", None));
         assert!(c.ok);
+        let refusing = OpenHost {
+            opened: Default::default(),
+            answer: Err(OpenError::new(403, "consent_denied", "denied")),
+            config: Err(OpenError::new(503, "opener_missing", "no xdg-open")),
+        };
+        let ctx = Ctx::new(&snap).with_host(&refusing);
+        let r = api(&ctx, "POST", "/api/sessions/a/open", None);
+        assert_eq!(code_of(&r), (403, "consent_denied"));
+        let e: ApiErrorBody = serde_json::from_value(r.body).unwrap();
+        assert_eq!(e.error, "denied");
+        let r = api(&ctx, "POST", "/api/config/open", None);
+        assert_eq!(code_of(&r), (503, "opener_missing"));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { api, type Cls, type Meta } from './api';
+import { api, ApiError, type Cls, type Meta } from './api';
 import { bump, toast } from './state';
 
 export async function saveMeta(
@@ -28,26 +28,34 @@ export async function reclassify(projectKey: string, cls: Cls | null, quiet = fa
   }
 }
 
-// Open's error codes (spec §3: the claude-open exit codes and the terminal launch).
+// Open's refusal codes with a better wording than the core's message (crates/core open: the
+// claude-open exit codes, the terminal resume). Other codes show the core's message.
 export const OPEN_ERRORS: Record<string, string> = {
-  consent_denied: 'macOS Automation consent was denied for Switchyard.',
+  consent_denied: 'Switchyard may not control Claude: allow it in System Settings › Privacy & Security › Automation.',
   launch_failed: 'The Claude instance did not start in time.',
-  no_owner: "Couldn't tell which Claude instance owns this session.",
+  already_running: "This session is running already; Switchyard can't bring its terminal forward.",
   no_terminal: 'No terminal app was found to resume this session in.',
   not_found: 'This session is no longer on disk.',
 };
+
+/** What to tell the user about a failed open: the code's wording, else the core's message. */
+export function openErrorText(e: unknown): string {
+  const code = e instanceof ApiError ? (e.body as { code?: unknown } | undefined)?.code : undefined;
+  const known = typeof code === 'string' ? OPEN_ERRORS[code] : undefined;
+  return known || (e as Error)?.message || 'Open failed';
+}
 
 /** Desktop sessions open in their Claude instance; CLI sessions resume in a terminal. */
 export async function openSession(s: { id: string }) {
   try {
     const r = await api.open(s.id);
-    if (r.ok) {
+    if (r.via === 'terminal') {
+      toast('Opening in a terminal…');
+    } else {
       const where = r.instance ? ` in ${r.instance}` : '';
       toast(`${r.launched ? 'Launched and opened' : 'Opened'}${where}`);
-    } else {
-      toast(OPEN_ERRORS[r.error] || r.detail || r.error || 'Open failed', true);
     }
   } catch (e) {
-    toast(`Open failed: ${(e as Error).message}`, true);
+    toast(`Open failed: ${openErrorText(e)}`, true);
   }
 }
