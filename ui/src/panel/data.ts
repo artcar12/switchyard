@@ -10,10 +10,15 @@ import {
   applyOverrides, endedFrom, parseFilter, serverPins, settleOverrides, updatePinCache, type Filter, type PinInfo,
   type Tile,
 } from './model';
+import {
+  EMPTY_SYNC, keyedQueue, queueSave, readLanded, readStarted, revertOverride, saveBody, saveFailed, saveLanded,
+  sequence, shownSettings, takeQueued, withOverride, type SettingsSync,
+} from './sync';
 
 export interface PanelData {
   live: LiveResponse | null;
   ended: SessionRow[];
+  /** The stored settings with the panel's unsaved changes on top (sync.ts). */
   settings: Settings | null;
   /** Pins the user changed that the backend doesn't report yet: id → pinned. */
   pinOverrides: Map<string, boolean>;
@@ -64,34 +69,34 @@ export const effectivePins = (d: PanelData) => applyOverrides(serverPins(d.live)
 
 // ---- fetching
 
-let liveSeq = 0;
+const liveSeq = sequence();
 export async function refreshLive() {
-  const mine = ++liveSeq;
+  const mine = liveSeq.next();
   try {
     const live = await api.live();
-    if (mine !== liveSeq) return;
+    if (!liveSeq.current(mine)) return;
     panelStore.set((d) => {
       const pinOverrides = settleOverrides(d.pinOverrides, serverPins(live));
       const next = { ...d, live, error: null, pinOverrides, archiveOverrides: settleArchive(d.archiveOverrides, live, d.ended) };
       return withPinCache(next, d.live?.sessions.map((r) => r.id));
     });
   } catch (e) {
-    if (mine === liveSeq) panelStore.set((d) => ({ ...d, error: (e as Error).message || 'unreachable' }));
+    if (liveSeq.current(mine)) panelStore.set((d) => ({ ...d, error: (e as Error).message || 'unreachable' }));
   }
 }
 
-let endedSeq = 0;
+const endedSeq = sequence();
 /** Sessions with no live process, within the standby window: dormant tiles and offline pins.
  *  Claude desktop Code sessions only (session-tiles' dormant tiles are the Claude app's sidebar);
  *  a pinned CLI session that ended shows from the pin cache. */
 export async function refreshEnded() {
-  const mine = ++endedSeq;
+  const mine = endedSeq.next();
   const q: Record<string, string> = { status: 'ended', kind: 'code', sort: '-last', limit: '1000' };
   const from = endedFrom(filterStore.get(), Date.now());
   if (from !== null) q.from = String(from);
   try {
     const r = await api.sessions(q);
-    if (mine !== endedSeq) return;
+    if (!endedSeq.current(mine)) return;
     const seen = new Set(r.sessions.map((s) => s.id));
     // Pinned sessions that ended before the standby window (or aren't Code sessions) still need
     // their row (title, archive flag) for an offline tile; `pinned=1` asks for them, only when
@@ -100,7 +105,7 @@ export async function refreshEnded() {
     const liveIds = new Set(d0.live?.sessions.map((s) => s.id));
     const missing = [...effectivePins(d0)].some((id) => !liveIds.has(id) && !seen.has(id));
     const p = missing ? await api.sessions({ status: 'ended', pinned: '1', limit: '1000' }).catch(() => null) : null;
-    if (mine !== endedSeq) return;
+    if (!endedSeq.current(mine)) return;
     const ended = [...r.sessions, ...(p?.sessions ?? []).filter((s) => !seen.has(s.id))];
     panelStore.set((d) => ({ ...d, ended, archiveOverrides: settleArchive(d.archiveOverrides, d.live, ended) }));
   } catch {
@@ -108,12 +113,22 @@ export async function refreshEnded() {
   }
 }
 
-let settingsSeq = 0;
+// Settings: the backend's copy with the panel's own unsaved changes on top, so a reload (another
+// window saved) never drops a change still on its way out.
+let sync: SettingsSync = EMPTY_SYNC;
+function setSync(next: SettingsSync) {
+  sync = next;
+  const settings = shownSettings(next);
+  const d = panelStore.get();
+  if (JSON.stringify(settings) !== JSON.stringify(d.settings)) panelStore.set({ ...d, settings });
+}
+
 export async function refreshSettings() {
-  const mine = ++settingsSeq;
+  const { sync: started, token } = readStarted(sync);
+  sync = started;
   try {
     const settings = await api.settings();
-    if (mine === settingsSeq) panelStore.set((d) => ({ ...d, settings }));
+    setSync(readLanded(sync, settings, token));
   } catch {
     /* keep what we have; until the first answer animations stay off */
   }
@@ -166,12 +181,16 @@ export function startPanelData() {
   refreshSettings();
   // After the live answer, which says which sessions are pinned.
   refreshLive().then(() => refreshEnded());
-  transport.onChanged(() => {
+  transport.onChanged((payload) => {
     refreshLive();
-    refreshSlow();
+    // A write from any window (the backend names it) is picked up at once, not on the slow clock:
+    // a settings save in the dashboard, a pin or an archive. The Mac overlay never takes focus,
+    // so this is how it hears of them.
+    const source = (payload as { source?: unknown } | null)?.source;
+    if (source === 'settings') refreshSettings();
+    else if (source === 'meta' || source === 'archive') refreshEnded();
+    else refreshSlow();
   });
-  // Settings saved in the dashboard send no `changed`; pick them up when the panel gets focus.
-  window.addEventListener('focus', () => refreshSettings());
   // A hidden panel may miss nothing (events still arrive), but a shown one should be current at once.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
@@ -195,14 +214,12 @@ export function dismissNotice(id?: number) {
   panelStore.set((d) => (d.notice && (id === undefined || d.notice.id === id) ? { ...d, notice: null } : d));
 }
 
-const withOverride = (m: Map<string, boolean>, id: string, v: boolean | undefined) => {
-  const n = new Map(m);
-  if (v === undefined) n.delete(id);
-  else n.set(id, v);
-  return n;
-};
+// One pin or archive write per session at a time, in click order, so a double-click's requests
+// can't land in the other order: the last click wins.
+const perSession = keyedQueue();
 
-/** Pin or unpin a session (POST /api/meta). Shows at once; reverts if the backend refuses. */
+/** Pin or unpin a session (POST /api/meta), going by the tile's badge (the stored pin with any
+ *  pending change). Shows at once; reverts if the backend refuses. */
 export async function togglePin(t: Tile) {
   const d = panelStore.get();
   const pinned = !effectivePins(d).has(t.id);
@@ -217,10 +234,13 @@ export async function togglePin(t: Tile) {
     return { ...next, pinCache };
   });
   try {
-    await api.setMeta({ kind: 'session', ref: t.id, pinned });
+    await perSession(`pin:${t.id}`, () => api.setMeta({ kind: 'session', ref: t.id, pinned }));
   } catch (e) {
     // Only undo this click's change: a later click on the same tile stands.
-    panelStore.set((p) => (p.pinOverrides.get(t.id) === pinned ? { ...p, pinOverrides: withOverride(p.pinOverrides, t.id, before) } : p));
+    panelStore.set((p) => {
+      const pinOverrides = revertOverride(p.pinOverrides, t.id, pinned, before);
+      return pinOverrides === p.pinOverrides ? p : { ...p, pinOverrides };
+    });
     notify(`Couldn't ${pinned ? 'pin' : 'unpin'} “${t.title}”: ${(e as Error).message}`);
   }
 }
@@ -230,10 +250,13 @@ export async function setArchived(t: Tile, archived: boolean) {
   const before = panelStore.get().archiveOverrides.get(t.id);
   panelStore.set((p) => ({ ...p, archiveOverrides: withOverride(p.archiveOverrides, t.id, archived) }));
   try {
-    const r = await api.archive(t.id, archived);
+    const r = await perSession(`archive:${t.id}`, () => api.archive(t.id, archived));
     if (!r.ok) throw new Error('refused');
   } catch (e) {
-    panelStore.set((p) => (p.archiveOverrides.get(t.id) === archived ? { ...p, archiveOverrides: withOverride(p.archiveOverrides, t.id, before) } : p));
+    panelStore.set((p) => {
+      const archiveOverrides = revertOverride(p.archiveOverrides, t.id, archived, before);
+      return archiveOverrides === p.archiveOverrides ? p : { ...p, archiveOverrides };
+    });
     notify(`Couldn't ${archived ? 'archive' : 'unarchive'} “${t.title}”: ${(e as Error).message}`);
   }
 }
@@ -249,25 +272,37 @@ export async function openTile(t: Tile) {
   }
 }
 
-/** Save some settings (skin, animations). Shows at once; reverts if the backend refuses. The body
- *  is built on a fresh read, not the panel's copy, so a change made elsewhere since (the dashboard's
- *  autostart, overlay or live-status values) isn't written back over. */
-export async function saveSettings(patch: Partial<Settings>) {
-  const shown = panelStore.get().settings;
-  if (!shown) {
+/** Save some settings (skin, animations). Shows at once; reverts if the backend refuses. Saves go
+ *  out one at a time; changes made while one is in flight go together in the next. Each sends only
+ *  the fields the panel changed, on a fresh read taken just before, so a change made elsewhere (the
+ *  dashboard's autostart, overlay or live-status values) isn't written back over. */
+export function saveSettings(patch: Partial<Settings>) {
+  if (!sync.server) {
     notify('Settings are not loaded yet.');
     return;
   }
-  // Any read still in flight is older than this change; its answer is dropped.
-  const mine = ++settingsSeq;
-  panelStore.set((d) => ({ ...d, settings: { ...shown, ...patch } }));
+  setSync(queueSave(sync, patch));
+  void flushSettings();
+}
+
+let flushing = false;
+async function flushSettings() {
+  if (flushing) return;
+  flushing = true;
   try {
-    const fresh = await api.settings();
-    const saved = await api.saveSettings({ ...fresh, ...patch });
-    if (mine === settingsSeq) panelStore.set((d) => ({ ...d, settings: saved }));
-  } catch (e) {
-    if (mine === settingsSeq) panelStore.set((d) => ({ ...d, settings: shown }));
-    notify(`Couldn't save the setting: ${(e as Error).message}`);
+    for (let next = takeQueued(sync); next; next = takeQueued(sync)) {
+      setSync(next.sync);
+      try {
+        const fresh = await api.settings();
+        const saved = await api.saveSettings(saveBody(fresh, next.send));
+        setSync(saveLanded(sync, saved));
+      } catch (e) {
+        setSync(saveFailed(sync));
+        notify(`Couldn't save the setting: ${(e as Error).message}`);
+      }
+    }
+  } finally {
+    flushing = false;
   }
 }
 

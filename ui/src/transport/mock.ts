@@ -87,7 +87,8 @@ export function mockTransport(): Transport {
     for (const id of ['s-idle-pin', 's-pin-offline']) meta.set(id, { pinned: true, done: false, tags: [], note: '', updated: Date.now() });
   }
   const listeners = new Set<(p: unknown) => void>();
-  const changed = () => listeners.forEach((l) => l({ source: 'mock' }));
+  // The source names the write, as the app's `api` command does (settings, meta, archive); "engine" otherwise.
+  const changed = (source = 'engine') => listeners.forEach((l) => l({ source }));
 
   const withMeta = (r: Row): Row => ({ ...r, meta: meta.get(r.id) ?? null });
   const liveRows = (): LiveRow[] => {
@@ -135,7 +136,7 @@ export function mockTransport(): Transport {
     }
     if (method === 'PUT' && p === '/settings') {
       settings = { ...settings, ...(body as Partial<Settings>) };
-      changed();
+      changed('settings');
       return settings;
     }
     if (method === 'POST') {
@@ -146,7 +147,7 @@ export function mockTransport(): Transport {
           pinned: b.pinned ?? prev.pinned, done: b.done ?? prev.done, tags: b.tags ?? prev.tags, note: b.note ?? prev.note, updated: Date.now(),
         };
         if (b.kind === 'session') meta.set(b.ref, m);
-        changed();
+        changed('meta');
         return { ok: true, meta: m } satisfies MetaResponse;
       }
       if (p === '/override') return { ok: true } satisfies OkResponse;
@@ -157,7 +158,7 @@ export function mockTransport(): Transport {
         if (!r) throw new TransportError(404, 'No such session');
         if (r.kind === 'cli') throw new TransportError(422, 'Only Claude desktop sessions can be archived');
         r.archived = !!(body as { archived?: boolean })?.archived;
-        changed();
+        changed('archive');
         return { ok: true } satisfies OkResponse;
       }
       if (/^\/projects\/[^/]+\/summary$/.test(p)) throw new TransportError(501, 'Summaries run in the app, not in the browser preview.');

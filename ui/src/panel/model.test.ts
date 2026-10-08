@@ -96,7 +96,12 @@ describe('pins', () => {
     expect(off.hidden).toBe(1);
     const all = panel({ ...inp, filter: { showPinned: false, showAll: true } });
     expect(ids(all).sort()).toEqual(['p', 'x']);
-    expect(all.tiles.every((t) => !t.pinned)).toBe(true);
+  });
+
+  it('with PINNED off a pinned tile still says pinned (the badge and its click follow the stored pin) but sorts unpinned', () => {
+    const r = panel({ live: [live('w', 'waiting', 1), live('p', 'busy', 1)], pins: new Set(['p']), filter: { showPinned: false, showAll: true } });
+    expect(r.tiles.map((t) => [t.id, t.pinned])).toEqual([['w', false], ['p', true]]);
+    expect(ids(panel({ live: [live('w', 'waiting', 1), live('p', 'busy', 1)], pins: new Set(['p']) }))).toEqual(['p', 'w']);
   });
 
   it('a pinned session with no process becomes an offline tile, titled from its row or the cache', () => {
@@ -250,19 +255,19 @@ describe('clocks and redraws', () => {
   });
 
   it('no tiles and nothing near a cutoff: no timer', () => {
-    expect(nextChangeAt([], { live: [], ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set() })).toBeNull();
+    expect(nextChangeAt([], { live: [], ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), archived: new Map() })).toBeNull();
   });
 
   it('the next minute flip of any clock', () => {
     const rows = [live('a', 'busy', 0.5), live('b', 'waiting', 2.25)];
     const r = panel({ live: rows });
-    expect(nextChangeAt(r.tiles, { live: rows, ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set() })).toBe(NOW + 30_000);
+    expect(nextChangeAt(r.tiles, { live: rows, ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), archived: new Map() })).toBe(NOW + 30_000);
   });
 
   it('an idle session about to cross the standby cutoff', () => {
     const rows = [live('i', 'idle', 59.9)];
     const filter = DEFAULT_FILTER;
-    const at = nextChangeAt([], { live: rows, ended: [], filter, now: NOW, pins: new Set() });
+    const at = nextChangeAt([], { live: rows, ended: [], filter, now: NOW, pins: new Set(), archived: new Map() });
     expect(at).toBe(NOW - 59.9 * MIN + 60 * MIN + 1);
     expect(ids(buildPanel({ live: rows, ended: [], pins: new Set(), archived: new Map(), pinCache: {}, filter, now: at! }))).toEqual([]);
   });
@@ -270,12 +275,51 @@ describe('clocks and redraws', () => {
   it('no cutoff wake-ups where the cutoff decides nothing (WAIT, BUSY, SHOW ALL, pinned)', () => {
     const rows = [live('i', 'idle', 59.9)];
     const at = (f: Partial<Filter>, pins = new Set<string>()) =>
-      nextChangeAt([], { live: rows, ended: [], filter: { ...DEFAULT_FILTER, ...f }, now: NOW, pins });
+      nextChangeAt([], { live: rows, ended: [], filter: { ...DEFAULT_FILTER, ...f }, now: NOW, pins, archived: new Map() });
     expect(at({ status: 'waiting' })).toBeNull();
     expect(at({ status: 'busy' })).toBeNull();
     expect(at({ showAll: true })).toBeNull();
     expect(at({}, new Set(['i']))).toBeNull();
     expect(at({ status: 'idle' })).not.toBeNull();
+  });
+
+  it('archived idle sessions wake nothing; neither does a local archive', () => {
+    const at = (rows: LiveRow[], archived = new Map<string, boolean>()) =>
+      nextChangeAt([], { live: rows, ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), archived });
+    expect(at([live('i', 'idle', 59.9, { archived: true })])).toBeNull();
+    expect(at([live('i', 'idle', 59.9)], new Map([['i', true]]))).toBeNull();
+    expect(at([live('i', 'idle', 59.9, { archived: true })], new Map([['i', false]]))).not.toBeNull();
+  });
+
+  it('a dormant session about to leave the standby window, and the ones that never would', () => {
+    const at = (ended: SessionRow[], over: Partial<Pick<PanelInput, 'live' | 'pins' | 'archived'>> = {}, f: Partial<Filter> = {}) =>
+      nextChangeAt([], { live: [], ended, filter: { ...DEFAULT_FILTER, ...f }, now: NOW, pins: new Set(), archived: new Map(), ...over });
+    const d = dormant('d', 59.5);
+    // DORMANT off still counts it in the strip, so the crossing matters either way.
+    expect(at([d])).toBe(NOW + 0.5 * MIN + 1);
+    expect(at([d], {}, { showDormant: true })).toBe(NOW + 0.5 * MIN + 1);
+    expect(at([d], { pins: new Set(['d']) })).toBeNull();
+    expect(at([d], { archived: new Map([['d', true]]) })).toBeNull();
+    expect(at([dormant('d', 59.5, { archived: true })])).toBeNull();
+    expect(at([d], { live: [live('d', 'busy', 1)] })).toBeNull();
+    expect(at([dormant('n', 0, { last: null, created: null })])).toBeNull();
+    expect(at([dormant('old', 90)])).toBeNull();
+    expect(at([d], {}, { status: 'busy' })).toBeNull();
+    expect(at([d], {}, { showAll: true })).toBeNull();
+  });
+
+  it('no clock, and no clock wake-up, when the start time is unknown', () => {
+    const r = panel({
+      live: [live('l', 'busy', 0, { status_since: null, last: null, started: null })],
+      ended: [dormant('d', 0, { last: null, created: null })],
+      pins: new Set(['gone']),
+      filter: { showDormant: true, standbyStop: STANDBY_STOPS.length - 1 },
+    });
+    expect(r.tiles.map((t) => [t.id, t.status, t.since])).toEqual([['gone', 'offline', null], ['l', 'busy', null], ['d', 'dormant', null]]);
+    expect(nextChangeAt(r.tiles, { live: [], ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), archived: new Map() })).toBeNull();
+    // A dormant row with no time is outside any finite window.
+    expect(r.dormant).toBe(1);
+    expect(panel({ ended: [dormant('d', 0, { last: null, created: null })] }).dormant).toBe(0);
   });
 
   it('a pinned session whose process just went is stamped then, for its offline clock', () => {

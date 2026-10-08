@@ -30,17 +30,16 @@ function Icon({ d }: { d: string }) {
 /** Pin and archive toggles in a tile's top-right corner (session-tiles PinBadge, ArchiveBadge):
  *  shown on hover, and always on pinned or archived tiles. */
 function Badges({ t }: { t: Tile }) {
-  const stop = (f: () => void) => (e: Event) => { e.stopPropagation(); f(); };
   return (
     <div class="badges">
       {t.archivable && (
-        <button class={`bdg arch${t.archived ? ' on' : ''}`} onClick={stop(() => setArchived(t, !t.archived))}
+        <button class={`bdg arch${t.archived ? ' on' : ''}`} onClick={() => setArchived(t, !t.archived)}
           aria-label={t.archived ? 'Unarchive' : 'Archive'}
           title={t.archived ? 'Unarchive this session' : 'Archive this session in Claude (its sidebar shows it after Claude restarts)'}>
           <Icon d={t.archived ? UNDO : BOX} />
         </button>
       )}
-      <button class={`bdg pin${t.pinned ? ' on' : ''}`} onClick={stop(() => togglePin(t))}
+      <button class={`bdg pin${t.pinned ? ' on' : ''}`} onClick={() => togglePin(t)}
         aria-label={t.pinned ? 'Unpin' : 'Pin'}
         title={t.pinned ? 'Unpin: let the filters hide this tile again' : 'Pin: keep this tile on the panel'}>
         <Icon d={PIN} />
@@ -49,17 +48,15 @@ function Badges({ t }: { t: Tile }) {
   );
 }
 
+/** A tile is a list item holding two kinds of control side by side, never one inside the other: a
+ *  transparent button over the whole tile that opens the session, and the badges above it. */
 function TileView({ t, now, starship }: { t: Tile; now: number; starship: boolean }) {
   const cls = `${starship ? 'st' : 'pad'} s-${t.status}${t.pinned ? ' pinned' : ''}${t.archived ? ' archived' : ''}${t.stale ? ' stale' : ''}`;
+  const tip = tooltip(t);
   const badges = <Badges t={t} />;
   return (
-    <div class={cls} style={starship ? ssStyle(t) : djStyle(t)} role="button" tabIndex={0} title={tooltip(t)}
-      onClick={() => openTile(t)}
-      onKeyDown={(e) => {
-        // Keys on the pin or archive badge are theirs, not the tile's.
-        if (e.target !== e.currentTarget) return;
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openTile(t); }
-      }}>
+    <div class={cls} style={starship ? ssStyle(t) : djStyle(t)} role="listitem" title={tip}>
+      <button class="hit" aria-label={tip.split('\n').join('. ')} onClick={() => openTile(t)} />
       {starship ? <SsStation t={t} now={now} badges={badges} /> : <DjPad t={t} now={now} badges={badges} />}
     </div>
   );
@@ -103,7 +100,7 @@ export function Panel() {
 
   // Redraw when the next clock minute flips or a session crosses the standby cutoff; never more
   // than once a second, and not while the panel is hidden (it redraws when shown again).
-  const next = nextChangeAt(result.tiles, { live, ended: d.ended, filter, now, pins });
+  const next = nextChangeAt(result.tiles, { live, ended: d.ended, filter, now, pins, archived: d.archiveOverrides });
   useEffect(() => {
     if (next === null) return;
     const id = window.setTimeout(() => {
@@ -145,7 +142,7 @@ export function Panel() {
             {!d.live && !d.error ? 'Loading…' : result.hidden > 0 ? `${result.hidden} hidden by filters` : 'No active sessions'}
           </div>
         ) : (
-          <div class="grid" aria-label="Live sessions">
+          <div class="grid" role="list" aria-label="Live sessions">
             {result.tiles.map((t) => <TileView key={t.id} t={t} now={now} starship={starship} />)}
           </div>
         )}
