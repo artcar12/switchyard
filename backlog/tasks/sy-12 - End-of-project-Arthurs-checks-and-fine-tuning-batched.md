@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 07:27'
+updated_date: '2026-10-08 08:27'
 labels: []
 dependencies: []
 priority: low
@@ -44,4 +44,6 @@ Correction to the phase 2 owner pid command above: use this one instead. cargo b
 Phase 3 panel (SY-14.1, 14.2, SY-8, SY-9), Mac and Latitude, real app: both skins render live tiles; the skin menu opens next to its button and switches skin (on GNOME Wayland too); ANIM off and nothing moves (Latitude starts with it off); the knob and wheel turn the right way with natural scrolling; the close button hides the panel and tray > Show panel brings it back; with Overlay on, dragging the header moves the panel and the header buttons still click. Then the spec §5 phase 3 day of use: statuses match what the sessions do, waiting shows within 2 s; then turn on autostart.
 
 Addition to the phase 3 overlay check: after clicking a tile and after dragging the panel's top strip, type a few characters. They must still go to the app you were typing in (Terminal or an editor), not to the panel. S1 only checked activation; this checks keyboard focus.
+
+Phase 4 sidecar (SY-15.2), Mac, once: run scripts/setup-signing.sh (creates the PEM key under ~/.local/share/switchyard-build/signing and installs rcodesign 0.29.0 there; no keychain or trust change; a few minutes). After that, npm run tauri build gives a signed bundle with claude-open inside. The S2 TCC run (SY-3, run-arthur.sh) is still the check that matters for consent wording.
 <!-- SECTION:NOTES:END -->
