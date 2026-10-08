@@ -1,0 +1,206 @@
+//! Request and response bodies of the REST-shaped api (spec §3 transport seam). Shaped after what
+//! the UI copied from claude-dash `web/src/api.ts` reads, minus what spec §3 removes (machines,
+//! settings revisions, diagnose, the command queue, tickets).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use ts_rs::TS;
+
+use crate::model::{
+    Class, LiveStatus, MetaKind, Pr, Provider, Session, Topic, TopicItem, UserMeta,
+};
+
+/// What `api(method, path, body)` returns: an HTTP-style status and a JSON body. Error bodies are
+/// `ApiErrorBody`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ApiResponse {
+    pub status: u16,
+    #[ts(type = "unknown")]
+    pub body: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ApiErrorBody {
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OkResponse {
+    pub ok: bool,
+}
+
+/// A live session as the panel and the dashboard's live view show it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct LiveRow {
+    #[serde(flatten)]
+    pub session: Session,
+    /// The row hasn't refreshed within `Settings::stale_after_s`.
+    pub stale: bool,
+    pub project_key: String,
+    pub meta: Option<UserMeta>,
+}
+
+/// An open item from a project's topic, for the Needs-you strip.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OpenItem {
+    #[serde(flatten)]
+    pub item: TopicItem,
+    pub project_key: String,
+}
+
+/// A pinned project or session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Pinned {
+    pub kind: MetaKind,
+    #[serde(rename = "ref")]
+    pub reference: String,
+    #[serde(flatten)]
+    pub meta: UserMeta,
+}
+
+/// GET /api/live
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct LiveResponse {
+    /// Epoch ms when the answer was made.
+    pub now: i64,
+    pub sessions: Vec<LiveRow>,
+    pub open_items: Vec<OpenItem>,
+    pub pinned: Vec<Pinned>,
+}
+
+/// A session in a list (project page, session list, drawer).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionRow {
+    #[serde(flatten)]
+    pub session: Session,
+    pub project_key: String,
+    pub meta: Option<UserMeta>,
+}
+
+/// The newest session of a project, for its card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ProjectLatest {
+    pub id: String,
+    pub title: Option<String>,
+    pub summary: Option<String>,
+    pub last_prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct Project {
+    pub key: String,
+    /// The class after the per-project flip.
+    pub class: Class,
+    /// The per-project flip, if set.
+    #[serde(rename = "override")]
+    pub class_override: Option<Class>,
+    pub project: Option<String>,
+    pub sessions: u32,
+    pub first: Option<i64>,
+    pub last: Option<i64>,
+    /// Session count per account label.
+    pub accounts: BTreeMap<String, u32>,
+    /// Session count per provider.
+    pub providers: BTreeMap<Provider, u32>,
+    pub prs: Vec<Pr>,
+    pub open_prs: u32,
+    /// Live session count per status.
+    pub live: BTreeMap<LiveStatus, u32>,
+    pub latest: Option<ProjectLatest>,
+    pub meta: Option<UserMeta>,
+    pub topic: Option<Topic>,
+}
+
+/// GET /api/projects
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ProjectsResponse {
+    pub projects: Vec<Project>,
+}
+
+/// GET /api/projects/{key}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ProjectDetail {
+    pub project: Project,
+    pub sessions: Vec<SessionRow>,
+}
+
+/// GET /api/sessions
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionsResponse {
+    /// Matching sessions before paging.
+    pub total: u32,
+    pub sessions: Vec<SessionRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ProjectHit {
+    pub key: String,
+    pub class: Class,
+    pub project: Option<String>,
+    pub sessions: u32,
+    pub last: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SessionHit {
+    pub id: String,
+    pub provider: Provider,
+    pub class: Class,
+    pub project: Option<String>,
+    pub title: Option<String>,
+    pub last: Option<i64>,
+    /// FTS5 snippet around the match.
+    pub snippet: String,
+}
+
+/// GET /api/search
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SearchResponse {
+    pub projects: Vec<ProjectHit>,
+    pub sessions: Vec<SessionHit>,
+}
+
+/// GET /api/facets: the values the dashboard's filters offer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Facets {
+    pub accounts: Vec<String>,
+    pub providers: Vec<Provider>,
+    pub projects: Vec<(Class, String)>,
+    pub tags: Vec<String>,
+}
+
+/// POST /api/meta: set some of a project's or session's meta; omitted fields keep their value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MetaRequest {
+    pub kind: MetaKind,
+    #[serde(rename = "ref")]
+    pub reference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub done: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MetaResponse {
+    pub ok: bool,
+    pub meta: UserMeta,
+}
+
+/// POST /api/override: the per-project class flip. `class: null` clears it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct OverrideRequest {
+    /// Project key.
+    pub key: String,
+    pub class: Option<Class>,
+}

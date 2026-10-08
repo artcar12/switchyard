@@ -1,0 +1,17 @@
+[package]
+name = "switchyard-cli"
+description = "The switchyard command: --once --json (diff harness) and doctor."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "switchyard"
+path = "src/main.rs"
+
+[dependencies]
+switchyard-core.workspace = true
+serde_json.workspace = true
+clap.workspace = true
