@@ -26,15 +26,17 @@ pub const PROMPT_FILE: &str = "prompt.txt";
 /// transcript saved (`--no-session-persistence`), so the session text it is given can't make it
 /// act. opencode and agy run in plan mode (agy also `--sandbox`), their most restricted documented
 /// mode, which leaves them their read and web tools (unverified until a first real run; spec §12).
-/// agy runs every summary while its template is set (`summaries::PREFERRED`). Written
-/// from each CLI's `--help`; never run by Switchyard's tests (they run fakes).
+/// agy runs every summary while its template is set (`summaries::PREFERRED`). agy's `-p` takes
+/// the next word as its prompt and reads stdin only when it is last with no value, so it must
+/// stay the final word. Written from each CLI's `--help` and agy's changelog; never run by
+/// Switchyard's tests (they run fakes).
 pub fn default_template(provider: Provider) -> &'static str {
     match provider {
         Provider::ClaudeCode => {
             r#"claude -p --output-format json --tools "" --no-session-persistence --strict-mcp-config"#
         }
         Provider::Opencode => "opencode run --pure --agent plan",
-        Provider::Agy => "agy -p --mode plan --sandbox",
+        Provider::Agy => "agy --mode plan --sandbox -p",
     }
 }
 
@@ -257,8 +259,10 @@ mod tests {
         );
         assert_eq!(
             default_template(Provider::Agy),
-            "agy -p --mode plan --sandbox"
+            "agy --mode plan --sandbox -p"
         );
+        // agy's -p swallows the next word as the prompt; last and valueless, it reads stdin.
+        assert!(default_template(Provider::Agy).ends_with(" -p"));
         for p in Provider::ALL {
             let t = Template::parse(example_template(p)).unwrap();
             assert_eq!(
