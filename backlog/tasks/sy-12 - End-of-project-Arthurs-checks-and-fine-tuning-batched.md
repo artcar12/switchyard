@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 14:04'
+updated_date: '2026-10-08 14:06'
 labels: []
 dependencies: []
 priority: low
@@ -68,4 +68,6 @@ Arthur's decisions, 2026-10-08: D1 keep (a live CLI tile answers already_running
 M2 passed. 2026-10-08, M2 (Arthur, Mac, release build, both Claude desktop instances running): live desktop rows 11 of 11 have owner pid and data_dir set; 10 resolve to the default-dir instance and 1 to the --user-data-dir instance, matching the claude processes' ppid chains (10 and 1). Counts only, from switchyard --once --json.
 
 M3 passed (Arthur, Mac, release build): both skins render live tiles, skin menu opens by its button and switches, ANIM off stops motion, knob and wheel turn the right way with natural scrolling, close hides and tray > Show panel restores. Closes SY-14.1 AC3.
+
+M4 passed (Arthur, Mac, release build): overlay non-activating on top-bar click, drag and tile click; keystrokes go to the frontmost app; panel stays on top; Overlay off restores the titled window. Closes SY-14.3 AC1.
 <!-- SECTION:NOTES:END -->
