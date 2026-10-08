@@ -16,7 +16,7 @@ bash scripts/renderer.sh default
 bash scripts/run.sh --label render
 ```
 Look:
-- Panel: 5 tiles animating ("deck"). Click it, press `s` for "starship", `a` toggles animation. The log shows `[panel] probe ... => OK` about 5 s after it opens.
+- Panel: 5 tiles animating in the DJ Deck skin (the real S1 port). Click the title (SESSION DECK) to cycle DJ Deck → Starship → both → blank. The log shows `[panel] probe ... => OK` about 5 s after it opens.
 - Dashboard: claude-dash on mock data. Click Work, a project, Sessions; Ctrl+K search.
 - Top bar: tray icon with a "2" beside it. Click it to get the menu; "Waiting count +1" should make it 3.
 - Anything broken (blank window, missing fonts, glitches, jank)? Note it.
