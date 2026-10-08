@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 12:57'
+updated_date: '2026-10-08 14:02'
 labels: []
 dependencies: []
 priority: low
@@ -64,4 +64,6 @@ Phase 7 summaries (SY-19.1), Mac: on one project's page tick Summaries, click Re
 Phase 2 leftover (SY-13 AC4 / SY-13.4 AC3): with both Mac Claude instances open, I run the owner count again (counts only) — just leave both open once and tell me.
 
 Arthur's decisions, 2026-10-08: D1 keep (a live CLI tile answers already_running); D2 add opencode and agy default summary templates (done: plan mode, agy also --sandbox); agy is the default summary provider, running every summary while its template is set (done: summaries::PREFERRED); D3 keep the last good config across restarts; D4 no changes to the spec §12 defaults.
+
+M2 passed. 2026-10-08, M2 (Arthur, Mac, release build, both Claude desktop instances running): live desktop rows 11 of 11 have owner pid and data_dir set; 10 resolve to the default-dir instance and 1 to the --user-data-dir instance, matching the claude processes' ppid chains (10 and 1). Counts only, from switchyard --once --json.
 <!-- SECTION:NOTES:END -->

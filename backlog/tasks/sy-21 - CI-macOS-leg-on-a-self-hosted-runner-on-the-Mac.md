@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-10-08 13:38'
-updated_date: '2026-10-08 13:41'
+updated_date: '2026-10-08 13:54'
 labels:
   - ci
 dependencies: []
@@ -42,4 +42,6 @@ SY-20 moved the macOS leg to manual runs to save GitHub Free minutes, so PRs sto
 
 <!-- SECTION:NOTES:BEGIN -->
 Checked before install: tests run the opener against a FakeSpawner (no Terminal windows or Apple Events); data paths come from HOME/XDG env, so the private HOME isolates Claude/opencode data; scripts/tauri.sh signs only when $HOME/.local/share/switchyard-build/signing/key.pem exists, absent in the runner HOME. First PR run: dtolnay/rust-toolchain installed rustup under the runner HOME; no ~/.rustup in the real HOME.
+
+PR run 37786252486: macos job on mac-switchyard Succeeded in 12m40s (ubuntu billing-blocked). Review (fresh context) findings, verified and applied: (1) SwiftPM ignored HOME and rewrote the real ~/Library/Caches/org.swift.swiftpm manifest cache at 13:47Z; osascript confirmed NSHomeDirectory ignores HOME but honours CFFIXED_USER_HOME, now in .env. Docs now say the private HOME redirects defaults and is not a boundary (same uid; tests read the live process table). (2) A github-hosted manual run is separate from, not instead of, the queued self-hosted job, and is cold (rust-cache key has arch; Mac is x86_64): documented. (3) Per-PR macOS is x86_64 only: documented. .path dropped /usr/local/bin (Homebrew on Intel: brew cargo, agy, opencode); scripts need only /usr/bin tools. (4) .path starts with the runner HOME .cargo/bin and rust-cache cache-bin false, so rustup persists instead of curl|sh each job. (5) Sleep mid-job fails the job: documented. (6) macOS job named by runner.
 <!-- SECTION:NOTES:END -->
