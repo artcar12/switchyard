@@ -1,11 +1,11 @@
 ---
 id: SY-2
 title: 'S1: Mac overlay panel in Tauri (NSPanel + CSS skin CPU)'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-07 18:58'
-updated_date: '2026-10-08 04:02'
+updated_date: '2026-10-08 04:13'
 labels:
   - phase-0
   - spike
@@ -45,4 +45,12 @@ Spike (spec §6 S1). Can a Tauri 2 window behave like today's session-tiles pane
 Two independent reviews; verified findings fixed (worktree commit 50faed6, integrated): tools now built by run.sh build, full-window validity gate with 3 probes, 3 reps per row, open -n attribution, Tauri launch-activation fix, verdict.py with real Space/occlusion/layer checks. First-pass CPU (single samples, older build): both skins 7.99%, Starship 6.52%, DJ Deck 0.08%: target missed; cause unproven. AC1 and AC2/AC4 wait on Arthur: run.sh check, measure-all.sh with the screen unlocked.
 
 Quick check 2026-10-08 (current build, one 60 s sample each, VALID): both skins + 5 tiles 0.08% (app+WebKit helpers); Session Tiles 0.65%; WindowServer 47.5% vs 45.7% on a loaded machine (~+1.7 pt, noisy). AC2 met; AC4 not applicable since the target is met. Full measure-all.sh not run (Arthur chose the quick check). AC1 still waits on run.sh check.
+
+run.sh check 2026-10-08 (Arthur): tile click left Terminal frontmost; panel stayed above Finder (probe: layer 3, 0 occluders). Title-text click at t=53.2 s activated the app (frontmost S1Overlay ~1.9 s): carried to phase 3 via spec §12. Spaces/full screen waived by Arthur (doesn't use Spaces).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+tauri-nspanel 2.1.0 gives a non-activating, always-on-top panel matching Session Tiles' FloatingPanel (level 3, mask 0x8089); Tauri needs activate_ignoring_other_apps(false) and the Accessory policy before run(). CPU with both skins and 5 tiles: 0.08% (Session Tiles 0.65%; render work in WindowServer, ~+1.7 pt, noisy). AC1 left unchecked: tile clicks don't activate, but a click in the native title-bar strip does; the fix is phase 3 work (spec §12). Spaces waived. Evidence: spikes/REPORT.md S1.
+<!-- SECTION:FINAL_SUMMARY:END -->

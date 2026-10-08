@@ -8,7 +8,7 @@ Machine for the Mac items: Intel Mac (i9-9980HK, x86_64), macOS 26.7.1, Rust 1.9
 
 | Item | Result | Waiting on |
 |---|---|---|
-| S1 Mac overlay | tauri-nspanel 2.1.0 works; properties match FloatingPanel. **CPU target met on the quick check**: both skins 0.08% (Session Tiles 0.65%; target ≤ 3%); render cost sits in WindowServer, ~+1.7 points, noisy. First pass (older build) was 7.99%. A Tauri launch-activation trap was found and fixed. | Arthur: `run.sh check` (3 min) |
+| S1 Mac overlay | tauri-nspanel 2.1.0 works; properties match FloatingPanel. **CPU target met on the quick check**: both skins 0.08% (Session Tiles 0.65%; target ≤ 3%); render cost sits in WindowServer, ~+1.7 points, noisy. First pass (older build) was 7.99%. A Tauri launch-activation trap was found and fixed. Window check: tile click doesn't activate, stays on top; **a title-text click activated the app** (phase 3 fix). | Done (Spaces waived) |
 | S2 TCC consent | Signed build spawns the sidecar as its own responsible process; probe says an open will prompt (-1744). The A/B rebuild keeps the same DR. **codesign can't use a self-signed identity without a security-setting change; rcodesign works.** The sidecar needs its own plist identity, or it carries Session Tiles'. | Arthur: `run-arthur.sh` (10 min, both Claude instances open): prompt wording, rebuild re-prompt, `tauri dev` |
 | S3 Linux WebKitGTK | Latitude: both skins and the dashboard render on the default renderer; the tray icon, its count label and its menu work. **Animated skins cost 17–22% of one core** (still mode 0.23%, dashboard 0.57%). Native Wayland ignores move, on-top and centre (resize works); XWayland honours all four. A native GTK skin menu works from a worker thread, not from inside a WebKit signal. | Nothing; SY-4 done |
 | R1 opencode / agy formats | Done. Both have meaningful `live()`, `index()`, `prose()`, `resume_cmd()`; `owner()` folds into `live()`. 16 fixtures, 42/42 checker cases pass. opencode non-bash waiting needs a decision. | Decision (opencode waiting) |
@@ -23,7 +23,7 @@ Machine for the Mac items: Intel Mac (i9-9980HK, x86_64), macOS 26.7.1, Rust 1.9
 
 ## S1: Mac overlay panel in Tauri (SY-2)
 
-**Status: criterion 2 MET on the quick check (2026-10-08); criterion 1 needs Arthur's `run.sh check`.** With both skins animating, 5 tiles and the new chase, the panel processes cost **0.08%** (one 60 s sample, VALID: every animation probed running and advancing). Session Tiles on the same Mac: 0.65%. The render work sits in WindowServer, which was 47.5% with the panel and Session Tiles both up vs 45.7% with Session Tiles alone: a ~1.7-point difference on a loaded machine (load avg 16 → 7), so read it as "small", not as a measurement. The first-pass 7.99% (older build, `step-end` chase) no longer reproduces. See "Quick check" below.
+**Status: criterion 2 MET on the quick check (2026-10-08). Criterion 1 mostly met (`run.sh check`, 2026-10-08): a tile click leaves the frontmost app frontmost, and the panel stays above other windows. One defect: clicking the title text activated the app. Spaces and full screen were waived by Arthur, who doesn't use Spaces.** With both skins animating, 5 tiles and the new chase, the panel processes cost **0.08%** (one 60 s sample, VALID: every animation probed running and advancing). Session Tiles on the same Mac: 0.65%. The render work sits in WindowServer, which was 47.5% with the panel and Session Tiles both up vs 45.7% with Session Tiles alone: a ~1.7-point difference on a loaded machine (load avg 16 → 7), so read it as "small", not as a measurement. The first-pass 7.99% (older build, `step-end` chase) no longer reproduces. See "Quick check" below.
 
 **Premise correction.** claude-dash `web/` has no DJ Deck or Starship CSS; the skins exist only in Swift (session-tiles `Skins/DJDeckSkin.swift`, `StarshipSkin.swift`, `LayerEffects.swift`). Both were ported to CSS (`ui/skins.css`) with the same colours, periods, lows, easing and wall-clock phase alignment. Fidelity changes after review (unmeasured):
 - one blur mapping (CSS blur = 2 × shadowRadius) for pad, LED and station glows;
@@ -65,6 +65,20 @@ Machine for the Mac items: Intel Mac (i9-9980HK, x86_64), macOS 26.7.1, Rust 1.9
   - no click made while the app was inactive;
   - fewer than 2 Space checks;
   - no full-screen check (required).
+
+### Criterion 1: Arthur's `run.sh check` (2026-10-08)
+
+Verdict script: FAIL, on one event; the Space and full-screen CHECK lines are waived (Arthur doesn't use Spaces). Log: `target/s1.log` (not kept).
+
+| Step | Result |
+|---|---|
+| Tile click (t = 12.8 s) | Panel became key; **frontmost stayed Terminal** (menu bar unchanged). Pass. (Step 1 used Terminal rather than Finder as the other app; same test.) |
+| Overlap probe (Finder dragged over it) | Panel at layer 3, 0 occluders, 10 windows under it. Pass; Arthur saw it stay on top. |
+| **Title-text click (t = 53.2 s, skin cycle)** | **`didActivateApplication` for S1 itself: frontmost became S1Overlay for ~1.9 s** until Arthur clicked back to Terminal. Fail. |
+| Spaces, full screen | Not exercised; waived. |
+
+- The title text sits in the native title-bar strip (`Titled` + `FullSizeContentView`, style mask 0x8089, the same as Session Tiles' FloatingPanel). A mouse-down in the title-bar area evidently activates the app even on a non-activating panel; a click in the content area (the tile) does not.
+- Phase 3 must fix this: make the title strip content rather than title bar (no `Titled` in the mask, or a title-bar height of 0 with the strip drawn in the page), or handle the mouse-down in the title-bar view without activation. Then repeat the title click. Whether Session Tiles behaves the same was not checked.
 
 ### Criterion 2: quick check (2026-10-08, current build, single 60 s samples)
 
