@@ -1,0 +1,244 @@
+//! The provider layer (spec §3): one `SessionProvider` per coding agent. The engine owns them and
+//! calls them; nothing above this layer knows an agent's file formats.
+//!
+//! A provider is built from the resolved `Config` (paths, account and class inputs, CLI paths) and
+//! keeps its own incremental state (per-file mtime and size, transcript scan state, desktop-record
+//! cache, a store's last sequence number), so `live` and `index` take `&mut self`. A config reload
+//! rebuilds the providers, which costs one full scan.
+//!
+//! Phase 1 declares the seam only. Phase 2 ports Claude Code (ccsession `reader.py` + `owner.py`,
+//! function names kept); phase 5 fills in opencode and agy from research R1.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use crate::model::{Config, LiveSession, Provider, Session};
+use crate::platform::{Platform, ProcInfo};
+
+pub mod agy;
+pub mod claude_code;
+pub mod opencode;
+
+/// How much `index` reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scan {
+    /// Only what changed since the provider's last scan. The first call is always full.
+    Changed,
+    /// Everything, dropping the provider's incremental state (after an archive write, or when the
+    /// engine wants a cold re-read).
+    Full,
+}
+
+/// What `index` found.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct IndexDelta {
+    /// `sessions` holds every session the provider knows; anything else the engine holds for this
+    /// provider is gone. Always true for a full scan.
+    pub full: bool,
+    /// New or changed sessions (all of them when `full`).
+    pub sessions: Vec<Session>,
+    /// Ids gone from the store since the last scan (empty when `full`).
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProseRole {
+    User,
+    Assistant,
+}
+
+/// One turn's text, for summaries and search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProseEntry {
+    pub role: ProseRole,
+    pub text: String,
+    /// Epoch ms, when known.
+    pub at: Option<i64>,
+}
+
+/// The app instance that owns a session (Claude desktop: which account's process to route Open
+/// to). opencode and agy fold the owning pid into `live()` instead (R1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Owner {
+    /// The owning app's main process.
+    pub pid: u32,
+    /// Its data dir (Claude desktop: `--user-data-dir`, or the default dir when absent).
+    pub data_dir: Option<PathBuf>,
+}
+
+/// The command that resumes a CLI session in a terminal (spec §3 Resume in a terminal).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeCmd {
+    pub cwd: PathBuf,
+    /// argv. `argv[0]` is `Config::provider_paths[provider]` when set, else the bare program name.
+    pub argv: Vec<String>,
+}
+
+#[derive(Debug)]
+pub enum ProviderError {
+    Io(std::io::Error),
+    /// A store or file the provider could read but not understand.
+    Format(String),
+}
+
+impl fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ProviderError::Io(e) => write!(f, "i/o error: {e}"),
+            ProviderError::Format(m) => write!(f, "unexpected format: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for ProviderError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ProviderError::Io(e) => Some(e),
+            ProviderError::Format(_) => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for ProviderError {
+    fn from(e: std::io::Error) -> Self {
+        ProviderError::Io(e)
+    }
+}
+
+pub trait SessionProvider: Send {
+    fn provider(&self) -> Provider;
+
+    /// Sessions with a running process, with live status. Called every `LIVE_POLL`.
+    ///
+    /// `platform` answers per-pid questions now (`is_alive`, `start_time`, `open_files`), as
+    /// ccsessiond checks `is_live(pid, procStart)` on every read. `procs` is the engine's process
+    /// table, refreshed on a live-set change or every `PROCS_POLL`, so it may be up to that old:
+    /// use it for matching processes to sessions (argv, cwd), not for liveness.
+    fn live(
+        &mut self,
+        platform: &dyn Platform,
+        procs: &[ProcInfo],
+    ) -> Result<Vec<LiveSession>, ProviderError>;
+
+    /// Sessions changed since the provider's last scan, or all of them (see `Scan`).
+    fn index(&mut self, scan: Scan) -> Result<IndexDelta, ProviderError>;
+
+    /// The text of a session's turns. Empty when the id is unknown.
+    fn prose(&self, id: &str) -> Result<Vec<ProseEntry>, ProviderError>;
+
+    /// The app instance that owns a session, if this provider routes Open through one.
+    fn owner(&self, of: &Session, procs: &[ProcInfo]) -> Option<Owner>;
+
+    /// How to resume a session in a terminal, if it can be resumed there.
+    fn resume_cmd(&self, s: &Session) -> Option<ResumeCmd>;
+}
+
+/// Every provider, in display order, built from the resolved config.
+pub fn all(cfg: &Config) -> Vec<Box<dyn SessionProvider>> {
+    vec![
+        Box::new(claude_code::ClaudeCode::new(cfg)),
+        Box::new(opencode::Opencode::new(cfg)),
+        Box::new(agy::Agy::new(cfg)),
+    ]
+}
+
+/// Incremental-scan bookkeeping the stubs share: the first scan, and every `Scan::Full`, is full.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ScanState {
+    primed: bool,
+}
+
+impl ScanState {
+    /// The stubs' answer: nothing in the store, reported as a full scan when one is due.
+    pub(crate) fn empty_delta(&mut self, scan: Scan) -> IndexDelta {
+        let full = scan == Scan::Full || !self.primed;
+        self.primed = true;
+        IndexDelta {
+            full,
+            ..IndexDelta::default()
+        }
+    }
+}
+
+/// argv[0] for `provider`: its configured path, else `default`.
+pub(crate) fn program(cfg: &Config, provider: Provider, default: &str) -> String {
+    cfg.provider_paths
+        .get(&provider)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| default.to_owned())
+}
+
+/// `resume_cmd` for providers whose resume is `<program> <args...>` in the session's cwd.
+pub(crate) fn resume_in_cwd(s: &Session, argv: Vec<String>) -> Option<ResumeCmd> {
+    let cwd = s.cwd.as_deref().filter(|c| !c.is_empty())?;
+    Some(ResumeCmd {
+        cwd: PathBuf::from(cwd),
+        argv,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Paths;
+    use crate::model::tests::sample_session;
+    use crate::platform::native;
+
+    fn config() -> Config {
+        Config::defaults(&Paths {
+            home: "/home/u".into(),
+            claude_config_dir: None,
+        })
+    }
+
+    #[test]
+    fn all_lists_each_provider_once_in_order() {
+        let ids: Vec<Provider> = all(&config()).iter().map(|p| p.provider()).collect();
+        assert_eq!(ids, Provider::ALL.to_vec());
+    }
+
+    #[test]
+    fn stubs_return_empty_results_and_scan_full_first() {
+        let s = sample_session();
+        let platform = native();
+        for mut p in all(&config()) {
+            assert!(p.live(&platform, &[]).unwrap().is_empty());
+            let first = p.index(Scan::Changed).unwrap();
+            assert!(first.full && first.sessions.is_empty() && first.removed.is_empty());
+            assert!(!p.index(Scan::Changed).unwrap().full);
+            assert!(p.index(Scan::Full).unwrap().full);
+            assert!(p.prose("nope").unwrap().is_empty());
+            assert_eq!(p.owner(&s, &[]), None);
+        }
+    }
+
+    #[test]
+    fn resume_commands_follow_r1() {
+        let mut s = sample_session();
+        let cases = [
+            (Provider::ClaudeCode, vec!["claude", "--resume", "sample-1"]),
+            (Provider::Opencode, vec!["opencode", "-s", "sample-1"]),
+            (Provider::Agy, vec!["agy", "--conversation=sample-1"]),
+        ];
+        for (p, (id, argv)) in all(&config()).iter().zip(cases) {
+            assert_eq!(p.provider(), id);
+            s.provider = id;
+            let cmd = p.resume_cmd(&s).unwrap();
+            assert_eq!(cmd.cwd, PathBuf::from("/tmp/switchyard"));
+            assert_eq!(cmd.argv, argv);
+        }
+        s.cwd = None;
+        assert!(all(&config()).iter().all(|p| p.resume_cmd(&s).is_none()));
+    }
+
+    #[test]
+    fn resume_uses_the_configured_cli_path() {
+        let mut cfg = config();
+        cfg.provider_paths
+            .insert(Provider::Opencode, "/opt/bin/opencode".into());
+        let mut s = sample_session();
+        s.provider = Provider::Opencode;
+        let cmd = opencode::Opencode::new(&cfg).resume_cmd(&s).unwrap();
+        assert_eq!(cmd.argv[0], "/opt/bin/opencode");
+    }
+}
