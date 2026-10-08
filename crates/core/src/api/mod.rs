@@ -1382,6 +1382,9 @@ mod tests {
             let r: MetaResponse = typed(api(&ctx, "POST", "/api/meta", Some(&done)));
             assert!(r.meta.pinned && r.meta.done);
             assert_eq!(r.meta.tags, ["x"]);
+            // Pinned a moment later, so the pin order doesn't come down to the kind tiebreak
+            // (`pinned_at` is in milliseconds).
+            std::thread::sleep(std::time::Duration::from_millis(5));
             let project = json!({ "kind": "project", "ref": "switchyard", "pinned": true });
             assert_eq!(api(&ctx, "POST", "/api/meta", Some(&project)).status, 200);
         }
