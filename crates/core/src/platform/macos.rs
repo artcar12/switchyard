@@ -1,7 +1,8 @@
-//! macOS: sysctl `kinfo_proc` (pid, ppid, start time, zombie state; readable for every process,
-//! as `ps` uses it), `KERN_PROCARGS2` (argv), `proc_pidpath` (exe), `proc_pidinfo`
+//! macOS: sysctl `kinfo_proc` (pid, ppid, start time, zombie state, `p_comm`; readable for every
+//! process, as `ps` uses it), `KERN_PROCARGS2` (argv), `proc_pidpath` (exe), `proc_pidinfo`
 //! `PROC_PIDVNODEPATHINFO` (cwd) and `PROC_PIDLISTFDS` + `proc_pidfdinfo`
-//! `PROC_PIDFDVNODEPATHINFO` (open files).
+//! `PROC_PIDFDVNODEPATHINFO` (open files). Measured 2026-10-08 over ~1170 processes: one
+//! `KERN_PROC_ALL` 0.5 ms; argv for all 9.9 ms, exe 5.1 ms, cwd 3.0 ms (hence `AGENT_NAMES`).
 //!
 //! argv, cwd and open files are same-user only (measured 2026-10-08: `PROC_PIDTBSDINFO` and
 //! `PROC_PIDVNODEPATHINFO` refused 349 of 1173 processes, all owned by root or `_` service
@@ -16,7 +17,10 @@ use std::path::PathBuf;
 use std::ptr;
 use std::sync::OnceLock;
 
-use super::{Platform, ProcInfo, ProcPath, ProcStart, c_pid, pid_alive, trim_trailing_empty};
+use super::{
+    Glance, Platform, ProcInfo, ProcPath, ProcStart, argv_names_agent, c_pid, pid_alive,
+    trim_trailing_empty, wanted,
+};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MacPlatform;
@@ -31,20 +35,35 @@ impl Platform for MacPlatform {
     }
 
     fn process_table(&self) -> Option<Vec<ProcInfo>> {
-        let mut rows: Vec<ProcInfo> = all_kinfo()?
-            .into_iter()
-            .filter(|k| k.pid != 0) // kernel_task: no argv, exe or cwd, and never a session
-            .map(|k| ProcInfo {
+        let mut all = all_kinfo()?;
+        all.retain(|k| k.pid != 0); // kernel_task: no argv, exe or cwd, and never a session
+        all.sort_unstable_by_key(|k| k.pid);
+        all.dedup_by_key(|k| k.pid);
+        let glances: Vec<Glance> = all
+            .iter()
+            .map(|k| Glance {
+                pid: k.pid,
+                start: k.start_us,
+                name: k.name().to_vec(),
+            })
+            .collect();
+        let wanted = wanted(glances, |i| {
+            arguments(all[i])
+                .filter(|a| !a.is_empty())
+                .map(|a| argv_names_agent(&a))
+        });
+        let rows = all
+            .iter()
+            .zip(wanted)
+            .map(|(k, agent)| ProcInfo {
                 pid: k.pid,
                 ppid: k.ppid,
                 start: Some(k.start),
-                args: arguments(k).unwrap_or_default(),
-                exe: exe(k.pid),
-                cwd: cwd(k.pid),
+                args: agent.then(|| arguments(*k)).flatten().unwrap_or_default(),
+                exe: agent.then(|| exe(k.pid)).flatten(),
+                cwd: agent.then(|| cwd(k.pid)).flatten(),
             })
             .collect();
-        rows.sort_unstable_by_key(|r| r.pid);
-        rows.dedup_by_key(|r| r.pid);
         Some(rows)
     }
 
@@ -92,6 +111,8 @@ const KP_STARTTIME_SEC: usize = 0; // kp_proc.p_un.p_starttime.tv_sec: i64
 const KP_STARTTIME_USEC: usize = 8; // kp_proc.p_un.p_starttime.tv_usec: i32
 const KP_STAT: usize = 36; // kp_proc.p_stat: char (SZOMB = 5)
 const KP_PID: usize = 40; // kp_proc.p_pid: i32
+const KP_COMM: usize = 243; // kp_proc.p_comm: char[MAXCOMLEN + 1], NUL-terminated
+const COMM_LEN: usize = 17;
 const KP_PPID: usize = 560; // kp_eproc.e_ppid: i32
 
 #[derive(Debug, Clone, Copy)]
@@ -100,6 +121,17 @@ struct Kinfo {
     ppid: u32,
     zombie: bool,
     start: ProcStart,
+    /// `p_starttime` in µs, the process's identity with its pid.
+    start_us: u64,
+    /// `p_comm`: the executable file's name (after symlinks), at most 16 bytes.
+    comm: [u8; COMM_LEN],
+}
+
+impl Kinfo {
+    fn name(&self) -> &[u8] {
+        let end = self.comm.iter().position(|&c| c == 0).unwrap_or(COMM_LEN);
+        &self.comm[..end]
+    }
 }
 
 fn parse_kinfo(b: &[u8]) -> Option<Kinfo> {
@@ -115,6 +147,8 @@ fn parse_kinfo(b: &[u8]) -> Option<Kinfo> {
             epoch_ms: Some(sec * 1000 + usec / 1000),
             ticks: None,
         },
+        start_us: u64::try_from(sec * 1_000_000 + usec).unwrap_or_default(),
+        comm: b.get(KP_COMM..KP_COMM + COMM_LEN)?.try_into().ok()?,
     })
 }
 
@@ -393,6 +427,10 @@ mod tests {
             let b = bsdinfo(pid);
             assert_eq!(k.pid, b.pbi_pid);
             assert_eq!(k.ppid, b.pbi_ppid);
+            // p_comm: the executable's file name, truncated to MAXCOMLEN (16) bytes.
+            let exe = exe(pid).unwrap().path;
+            let file = exe.file_name().unwrap().as_encoded_bytes();
+            assert_eq!(k.name(), &file[..file.len().min(16)]);
             assert!(!k.zombie);
             let ms = b.pbi_start_tvsec as i64 * 1000 + b.pbi_start_tvusec as i64 / 1000;
             assert_eq!(k.start.epoch_ms, Some(ms));

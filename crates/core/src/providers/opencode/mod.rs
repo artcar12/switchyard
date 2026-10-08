@@ -591,3 +591,25 @@ impl SessionProvider for Opencode {
         resume_in_cwd(s, self.resume_argv(s)?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::native;
+    use crate::platform::testing::{Fakes, cheap_and_full};
+
+    /// SY-17: the session processes found in the process table as read (argv and cwd only for
+    /// agents) are the ones a full read gives, for this machine's processes plus fake opencode
+    /// processes (one by its file name, one by argv[0] only).
+    #[test]
+    fn candidates_from_the_process_table_match_a_full_read() {
+        let fakes = Fakes::spawn();
+        let (cheap, full) = cheap_and_full();
+        let summary = Path::new("/nonexistent/switchyard-summaries");
+        let p = native();
+        let found = candidates(&p, &cheap, summary);
+        assert_eq!(found, candidates(&p, &full, summary));
+        let pids = fakes.pids();
+        assert_eq!(found.iter().filter(|c| pids.contains(&c.pid)).count(), 2);
+    }
+}
