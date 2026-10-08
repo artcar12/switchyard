@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 14:15'
+updated_date: '2026-10-08 14:21'
 labels: []
 dependencies: []
 priority: low
@@ -78,4 +78,6 @@ S0 and M1 passed (Arthur, Mac). Closes SY-11.3 AC2; SY-11 AC2/AC3 need L1.
 M6 passed. 2026-10-08, Arthur's M6 on the Mac (release build, signed claude-open inside): a desktop tile from each Claude instance opened the right account's window on that session. No Automation prompt wording was reported.
 
 M7 passed. 2026-10-08, Arthur's M7 on the Mac (release build): Open on an ended Claude CLI session in the dashboard opened Terminal in its cwd running claude --resume. Note: the panel shows live sessions only, so ended sessions are resumed from the dashboard (checklist wording corrected).
+
+M8 dropped: on the Mac .command opens in Terminal, which runs the script at once, so the 2 min stall can't be produced; the stall hint is covered by core and ui/src/opening.test.ts tests and isn't in spec §5. M9 and M10 passed (Arthur, Mac): opencode and agy tiles show busy, waiting, idle and ended, and resume works from the dashboard. Closes SY-16.1 AC2 and SY-16.2 AC3.
 <!-- SECTION:NOTES:END -->
