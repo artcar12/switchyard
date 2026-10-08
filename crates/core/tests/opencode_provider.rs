@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -262,12 +263,14 @@ impl Drop for Tmp {
     }
 }
 
-/// A `sleep 60` child in `cwd`, killed and reaped on drop.
+/// A `sleep 60` child in `cwd` run as `opencode` (argv[0]), so the process table reads its cwd
+/// (`platform::AGENT_NAMES`); killed and reaped on drop.
 struct Sleeper(Child);
 
 impl Sleeper {
     fn spawn(cwd: &Path) -> Sleeper {
         let child = Command::new("sleep")
+            .arg0("opencode")
             .arg("60")
             .current_dir(cwd)
             .stdin(Stdio::null())

@@ -358,4 +358,43 @@ mod tests {
         assert_eq!(resolve(d, None, &procs, d), Some(100));
         assert_eq!(resolve("/h/.config/Claude-gone", None, &procs, d), None);
     }
+
+    /// SY-17: owner resolution on the process table as read (argv only for agents) is the same
+    /// as on a full read, for this machine's processes plus fake desktop mains.
+    #[test]
+    fn owners_from_the_process_table_match_a_full_read() {
+        use crate::platform::testing::{Fakes, cheap_and_full};
+        let fakes = Fakes::spawn();
+        let (cheap, full) = cheap_and_full();
+        let flat = |procs: &[ProcInfo]| -> Vec<(u32, u32, Option<String>)> {
+            table(procs, D)
+                .into_iter()
+                .map(|(pid, p)| (pid, p.ppid, p.main_of))
+                .collect()
+        };
+        assert_eq!(flat(&cheap), flat(&full));
+        let (a, b) = (OwnerTable::new(&cheap, D), OwnerTable::new(&full, D));
+        assert_eq!(a.instances, b.instances);
+        assert!(
+            a.instances.contains_key(D),
+            "the fake mains aren't instances"
+        );
+        let mains: Vec<u32> = a
+            .table
+            .iter()
+            .filter(|(_, p)| p.main_of.is_some())
+            .map(|(pid, _)| *pid)
+            .collect();
+        // macOS: the copy, `sleep` run as its path, and `sh … <its path>`; Linux: the copy and
+        // its symlink (`sh`'s readable executable keeps it from being a main there).
+        let want = if cfg!(target_os = "linux") { 2 } else { 3 };
+        let fake_mains = fakes.pids().iter().filter(|p| mains.contains(p)).count();
+        assert_eq!(fake_mains, want);
+        let dirs: Vec<&String> = a.instances.keys().collect();
+        for pid in cheap.iter().map(|r| Some(r.pid)).chain([None]) {
+            for d in &dirs {
+                assert_eq!(a.resolve(d, pid), b.resolve(d, pid));
+            }
+        }
+    }
 }
