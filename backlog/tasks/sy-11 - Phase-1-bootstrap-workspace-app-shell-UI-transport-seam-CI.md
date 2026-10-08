@@ -4,7 +4,7 @@ title: 'Phase 1: bootstrap (workspace, app shell, UI, transport seam, CI)'
 status: In Progress
 assignee: []
 created_date: '2026-10-08 03:44'
-updated_date: '2026-10-08 03:44'
+updated_date: '2026-10-08 04:24'
 labels:
   - phase-1
 dependencies: []
@@ -26,3 +26,9 @@ Spec §5 phase 1. Arthur gave the go on 2026-10-08 after approving the phase 0 r
 - [ ] #2 The app opens an empty panel window and an empty dashboard window, and a tray icon with a menu (show panel, open dashboard, quit), on macOS and on Ubuntu 24.04
 - [ ] #3 Arthur check: launch on the Mac and the Latitude; two windows appear and the tray icon shows
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+UI gap for phase 2: OpenItem carries only project_key; add project name and class so the dashboard's Needs-you strip can show them (UI shows the key, no class chip, for now).
+<!-- SECTION:NOTES:END -->
