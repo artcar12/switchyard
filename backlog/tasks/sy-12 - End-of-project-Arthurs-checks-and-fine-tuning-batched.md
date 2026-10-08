@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 16:52'
+updated_date: '2026-10-08 17:07'
 labels: []
 dependencies: []
 priority: low
@@ -92,4 +92,6 @@ M14 (Start at login, log out and in) deferred by Arthur on 2026-10-08. Phase 8 s
 S2 run done 2026-10-08: SY-3 AC1/3/4 met. Signed-prompt wording not captured (AC2), so that waits on Arthur. Automation grants left on his Mac: Switchyard S2 -> Claude, Terminal -> Claude.
 
 2026-10-08: C1 (opencode/agy phase-0 test sessions and agy trustedWorkspaces entries) and C2 (leftover Terminal window, iTerm instance) done by Arthur. SY-3 and SY-1 closed.
+
+Phase 8 step 1 done 2026-10-08 (Mac): Arthur waived M14 for this step (M14 itself stays open). scripts/cutover/mac-remove-old.sh --apply stopped com.github.artcar12.ccsessiond and com.github.artcar12.ccdash-uplink and moved both plists to ~/Library/LaunchAgents.switchyard-cutover/; nothing deleted. Switchyard (release build in /Applications) was running throughout. The run exited 1: ccdash-uplink still showed loaded right after bootout; a recheck seconds later showed both loaded=no and no old processes. The script now waits up to 5 s for bootout before its final check. Undo: move both plists back to ~/Library/LaunchAgents/ and run launchctl bootstrap gui/$(id -u) <plist> for each.
 <!-- SECTION:NOTES:END -->

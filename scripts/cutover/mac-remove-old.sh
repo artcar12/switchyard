@@ -55,6 +55,16 @@ for l in "${LABELS[@]}"; do
   fi
 done
 
+# bootout can return before launchd has removed the service; give it up to 5 s.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  pending=0
+  for l in "${LABELS[@]}"; do
+    launchctl print "$DOMAIN/$l" >/dev/null 2>&1 && pending=1
+  done
+  [ "$pending" -eq 0 ] && break
+  sleep 0.5
+done
+
 echo
 echo "after:"
 state
