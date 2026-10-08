@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-08 04:25'
-updated_date: '2026-10-08 07:17'
+updated_date: '2026-10-08 12:34'
 labels: []
 dependencies: []
 priority: high
@@ -30,6 +30,8 @@ Spec §5 phase 2 and §4. Port ccsession v0.5.1 (~/Projects/ccsession: reader.py
 
 <!-- SECTION:NOTES:BEGIN -->
 AC4: first snapshot 0.77 s cold (met); owner pid for both Mac instances pending, since Claude-personal wasn't running. Moved to SY-12.
+
+2026-10-08, after phase 7 (377fa90), Mac, release build: 'switchyard --once --prime-only' wall time 1.94, 1.71, 1.87 s (file cache warm, so not a true cold start; target <= 2 s, little margin). Live Claude rows: 6 of 6 have an owner, all from the one Claude instance running at the time; the second instance wasn't running, so 'both instances' stays for SY-12.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
