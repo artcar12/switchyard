@@ -1,0 +1,17 @@
+{
+  "name": "switchyard",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Build entry point (spec §7): npm ci && npm run tauri build. The UI is its own package in ui/.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "postinstall": "npm ci --prefix ui --no-audit --no-fund",
+    "tauri": "TAURI_APP_PATH=app TAURI_FRONTEND_PATH=ui tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.1"
+  }
+}
