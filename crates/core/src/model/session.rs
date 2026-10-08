@@ -96,6 +96,12 @@ pub struct Session {
     pub machine: String,
     /// Account label: the desktop instance's account, or the CLI account label.
     pub account: String,
+    /// Claude desktop instance: the name of the data dir holding the session's record
+    /// (`Claude`, `Claude-personal`); null without a desktop record (ccsession `instance`).
+    pub instance: Option<String>,
+    /// Claude desktop account id: the record's account folder; null without a desktop record
+    /// (ccsession `account`).
+    pub account_id: Option<String>,
     pub kind: SessionKind,
     pub class: Class,
     /// Repo name, with `.claude/worktrees/<x>` folded into its repo.

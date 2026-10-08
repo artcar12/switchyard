@@ -1,6 +1,6 @@
 //! The Claude reader fixtures (tests/fixtures/claude, spec §4 item 1) are all present, parse, and
-//! have the shape their README describes. This checks the files only; running them through the
-//! Claude provider comes with the port (SY-13.3).
+//! have the shape their README describes. This checks the files only; claude_reader.rs runs them
+//! through the Claude provider.
 //!
 //! The scrub check uses generic patterns only. Literal names (employer, usernames) never go in
 //! code: put them, one per line, in scripts/fixtures/scrub-deny.txt (git-ignored) or in the

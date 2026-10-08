@@ -60,8 +60,9 @@ pub struct ProseEntry {
 /// to). opencode and agy fold the owning pid into `live()` instead (R1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Owner {
-    /// The owning app's main process.
-    pub pid: u32,
+    /// The owning app's main process; `None` when that instance isn't running (Open then starts
+    /// it from `data_dir`), as ccsession's `owner.pid` null.
+    pub pid: Option<u32>,
     /// Its data dir (Claude desktop: `--user-data-dir`, or the default dir when absent).
     pub data_dir: Option<PathBuf>,
 }
@@ -188,6 +189,7 @@ mod tests {
         Config::defaults(&Paths {
             home: "/home/u".into(),
             claude_config_dir: None,
+            xdg_config_home: None,
         })
     }
 

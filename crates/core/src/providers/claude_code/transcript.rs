@@ -1,0 +1,661 @@
+//! Transcripts (`<claude_dir>/projects/*/*.jsonl`): ccsession `TranscriptScan` and its helpers
+//! (`_text`, `api_error`, `notifications`, `outcome_of`), read incrementally.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use super::pyjson::{self, Json, get, get_str, get_truthy};
+use super::pytext::{iso_ms_json, strip};
+use crate::model::Outcome;
+
+/// A user entry that starts with this is an interrupt (also "... for tool use]").
+pub(crate) const INTERRUPTED: &str = "[Request interrupted by user";
+
+/// The tool names that run a subagent (`Task` is the older name).
+const AGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
+
+/// ccsession `_text`: string content as is, else the text blocks joined by newlines.
+pub(crate) fn text_of(content: Option<&Json>) -> String {
+    match content {
+        Some(Json::Str(s)) => s.clone(),
+        Some(Json::Arr(blocks)) => blocks
+            .iter()
+            .filter(|b| b.is_obj() && get_str(Some(b), "type") == Some("text"))
+            // Python's join would raise on a non-string text; such a block reads as empty here.
+            .map(|b| get_str(Some(b), "text").unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// The error facts of an API error entry.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ApiError {
+    pub kind: Option<String>,
+    pub api_status: Option<u16>,
+    pub resets_at: Option<i64>,
+    pub at: Option<i64>,
+}
+
+/// ccsession `api_error`: the facts of an `isApiErrorMessage` entry, else `None`.
+pub(crate) fn api_error(e: &Json) -> Option<ApiError> {
+    if !get_truthy(Some(e), "isApiErrorMessage") {
+        return None;
+    }
+    let quota = get(Some(e), "quotaLimits").filter(|q| q.is_obj());
+    let resets_at = match get(quota, "resetsAt") {
+        // isinstance(resets, (int, float)) and resets > 0: a bool is an int to Python.
+        Some(Json::Bool(true)) => Some(1000),
+        Some(Json::Int(i)) if *i > 0 => i.checked_mul(1000),
+        Some(Json::Float(f)) if *f > 0.0 && (f * 1000.0).is_finite() => {
+            let ms = (f * 1000.0).trunc();
+            (ms < 9.2e18).then_some(ms as i64)
+        }
+        _ => None,
+    };
+    let api_status = match get(Some(e), "apiErrorStatus") {
+        Some(Json::Int(s)) if (100..=599).contains(s) => u16::try_from(*s).ok(),
+        _ => None,
+    };
+    Some(ApiError {
+        kind: get_str(Some(e), "error").map(str::to_owned),
+        api_status,
+        resets_at,
+        at: iso_ms_json(get(Some(e), "timestamp")),
+    })
+}
+
+/// `<task-notification>.*?</task-notification>` (dot matches newlines), every match.
+fn notification_blocks(text: &str) -> Vec<&str> {
+    const OPEN: &str = "<task-notification>";
+    const CLOSE: &str = "</task-notification>";
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(o) = text[i..].find(OPEN) {
+        let start = i + o;
+        let Some(c) = text[start + OPEN.len()..].find(CLOSE) else {
+            break;
+        };
+        let end = start + OPEN.len() + c + CLOSE.len();
+        out.push(&text[start..end]);
+        i = end;
+    }
+    out
+}
+
+/// ccsession `notifications`: the notification blocks a main-thread entry carries.
+fn notifications(e: &Json) -> Vec<String> {
+    let t = get_str(Some(e), "type");
+    let text: Option<String> = match t {
+        Some("queue-operation") if get_str(Some(e), "operation") == Some("enqueue") => {
+            get_str(Some(e), "content").map(str::to_owned)
+        }
+        Some("user") => Some(text_of(get(message(e), "content"))),
+        Some("attachment") => {
+            let att = get(Some(e), "attachment").filter(|a| a.truthy());
+            if get_str(att, "type") == Some("queued_command") {
+                get_str(att, "prompt").map(str::to_owned)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    text.map(|t| {
+        notification_blocks(&t)
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// `e.get("message") or {}` (a non-object message reads as empty).
+fn message(e: &Json) -> Option<&Json> {
+    get(Some(e), "message").filter(|m| m.is_obj())
+}
+
+/// `<status>([a-z_]+)</status>`, first match.
+fn task_status(block: &str) -> Option<&str> {
+    let mut i = 0;
+    while let Some(o) = block[i..].find("<status>") {
+        let s = i + o + "<status>".len();
+        let n = block[s..]
+            .bytes()
+            .take_while(|b| b.is_ascii_lowercase() || *b == b'_')
+            .count();
+        if n > 0 && block[s + n..].starts_with("</status>") {
+            return Some(&block[s..s + n]);
+        }
+        i += o + 1;
+    }
+    None
+}
+
+/// `<task-id>([^<]+)</task-id>`, every match.
+fn task_ids(block: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(o) = block[i..].find("<task-id>") {
+        let s = i + o + "<task-id>".len();
+        let n = block[s..].find('<').unwrap_or(block.len() - s);
+        if n > 0 && block[s + n..].starts_with("</task-id>") {
+            out.push(&block[s..s + n]);
+            i = s + n + "</task-id>".len();
+        } else {
+            i += o + 1;
+        }
+    }
+    out
+}
+
+/// ccsession `outcome_of`: (outcome, error facts, error is the newest entry).
+fn outcome_of(
+    err: Option<&ApiError>,
+    err_at: Option<u64>,
+    interrupt_at: Option<u64>,
+    newest_at: Option<u64>,
+) -> (Outcome, Option<ApiError>, bool) {
+    if let Some(err) = err
+        && (interrupt_at.is_none() || err_at > interrupt_at)
+    {
+        return (Outcome::Error, Some(err.clone()), err_at == newest_at);
+    }
+    if interrupt_at.is_some() {
+        return (Outcome::Interrupted, None, false);
+    }
+    (Outcome::Ok, None, false)
+}
+
+/// `_first_copy` keys: an entry's uuid, or a notification block (Python hashes the block; the
+/// text itself is the same key without hash collisions).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Seen {
+    Uuid(String),
+    Block(String),
+}
+
+/// A pending tool call: Agent/Task/TaskStop, until its result.
+#[derive(Debug, Clone)]
+struct Call {
+    tool: String,
+    launched: Option<i64>,
+    task: Option<String>,
+}
+
+/// What a scan knows about a transcript (ccsession `TranscriptScan.facts()`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Facts {
+    pub id: String,
+    pub cwd: Option<String>,
+    pub branch: Option<String>,
+    pub title: Option<String>,
+    pub first_prompt: Option<String>,
+    pub last_prompt: Option<String>,
+    pub last_reply: Option<String>,
+    pub created: Option<i64>,
+    pub last: Option<i64>,
+    pub turns: u32,
+    /// Repo name -> count, in first-mention order.
+    pub mentions: Vec<(String, u32)>,
+    pub outcome: Outcome,
+    pub error: Option<ApiError>,
+    pub error_newest: bool,
+    /// Launch ms of each subagent still running.
+    pub agents: Vec<Option<i64>>,
+    pub agents_done_at: Option<i64>,
+    pub path: Option<PathBuf>,
+}
+
+impl Facts {
+    /// The facts of a session with no transcript (a desktop record alone).
+    pub(crate) fn bare(id: &str, turns: u32) -> Facts {
+        Facts {
+            id: id.to_owned(),
+            cwd: None,
+            branch: None,
+            title: None,
+            first_prompt: None,
+            last_prompt: None,
+            last_reply: None,
+            created: None,
+            last: None,
+            turns,
+            mentions: Vec::new(),
+            outcome: Outcome::Ok,
+            error: None,
+            error_newest: false,
+            agents: Vec::new(),
+            agents_done_at: None,
+            path: None,
+        }
+    }
+}
+
+/// ccsession `TranscriptScan`: a resumable pass over one transcript. `read` picks up at the byte
+/// offset where the last read stopped; a partial last line waits for the next read.
+#[derive(Debug, Clone)]
+pub(crate) struct TranscriptScan {
+    path: PathBuf,
+    /// `projects_root` without trailing slashes, then `/`: the mentions prefix.
+    root: String,
+    offset: u64,
+    n: u64,
+    ino: Option<u64>,
+    first: Option<String>,
+    last_user: Option<String>,
+    last_asst: Option<String>,
+    title: Option<String>,
+    cwd: Option<String>,
+    branch: Option<String>,
+    /// First and last truthy timestamps, as read (only strings parse).
+    t0: Option<Json>,
+    t1: Option<Json>,
+    turns: u32,
+    mentions: Vec<(String, u32)>,
+    mention_ix: HashMap<String, usize>,
+    err: Option<ApiError>,
+    err_at: Option<u64>,
+    interrupt_at: Option<u64>,
+    newest_at: Option<u64>,
+    calls: HashMap<String, Call>,
+    /// Background agent id -> launch ms, until a final notification.
+    agents: HashMap<String, Option<i64>>,
+    agents_done_at: Option<i64>,
+    /// Task id -> ms of a final notification for an agent not (yet) started.
+    ended: HashMap<String, Option<i64>>,
+    seen: HashSet<Seen>,
+    /// Lines that weren't a JSON object (partial lines left for the next read aren't counted).
+    pub bad_lines: u64,
+}
+
+impl TranscriptScan {
+    pub(crate) fn new(path: &Path, projects_root: &str) -> TranscriptScan {
+        TranscriptScan {
+            path: path.to_path_buf(),
+            root: format!("{}/", projects_root.trim_end_matches('/')),
+            offset: 0,
+            n: 0,
+            ino: None,
+            first: None,
+            last_user: None,
+            last_asst: None,
+            title: None,
+            cwd: None,
+            branch: None,
+            t0: None,
+            t1: None,
+            turns: 0,
+            mentions: Vec::new(),
+            mention_ix: HashMap::new(),
+            err: None,
+            err_at: None,
+            interrupt_at: None,
+            newest_at: None,
+            calls: HashMap::new(),
+            agents: HashMap::new(),
+            agents_done_at: None,
+            ended: HashMap::new(),
+            seen: HashSet::new(),
+            bad_lines: 0,
+        }
+    }
+
+    /// The file was replaced (new inode) or truncated since the last read: start over.
+    pub(crate) fn stale(&self, ino: u64, size: u64) -> bool {
+        self.ino.is_some_and(|i| i != ino || size < self.offset)
+    }
+
+    /// Reads from where the last read stopped. `final_read` also reads a partial last line.
+    pub(crate) fn read(&mut self, final_read: bool) -> std::io::Result<()> {
+        let mut f = File::open(&self.path)?;
+        self.ino = Some(f.metadata()?.ino());
+        f.seek(SeekFrom::Start(self.offset))?;
+        let mut r = BufReader::new(f);
+        let mut raw = Vec::new();
+        loop {
+            raw.clear();
+            if r.read_until(b'\n', &mut raw)? == 0 {
+                break;
+            }
+            if raw.last() != Some(&b'\n') && !final_read {
+                break;
+            }
+            self.offset += raw.len() as u64;
+            let line = String::from_utf8_lossy(&raw);
+            self.feed(&line);
+        }
+        Ok(())
+    }
+
+    fn feed(&mut self, line: &str) {
+        let n = self.n;
+        self.n += 1;
+        let Ok(e) = pyjson::loads(line) else {
+            self.bad_lines += 1;
+            return;
+        };
+        if !e.is_obj() {
+            self.bad_lines += 1;
+            return;
+        }
+        let t = get_str(Some(&e), "type");
+        match t {
+            Some("custom-title") => {
+                if let Some(c) = get_str(Some(&e), "customTitle").filter(|c| !c.is_empty()) {
+                    self.title = Some(c.to_owned());
+                }
+            }
+            Some("ai-title") if self.title.as_deref().is_none_or(str::is_empty) => {
+                self.title = get_str(Some(&e), "aiTitle").map(str::to_owned);
+            }
+            Some("summary") if self.title.as_deref().is_none_or(str::is_empty) => {
+                self.title = get_str(Some(&e), "summary").map(str::to_owned);
+            }
+            _ => {}
+        }
+        let ts = get(Some(&e), "timestamp").filter(|v| v.truthy()).cloned();
+        if let Some(ts) = &ts {
+            if self.t0.is_none() {
+                self.t0 = Some(ts.clone());
+            }
+            self.t1 = Some(ts.clone());
+        }
+        if self.cwd.as_deref().is_none_or(str::is_empty) {
+            // `self.cwd or e.get("cwd")`. A non-string cwd would make ccsession raise later; it
+            // reads as missing here.
+            self.cwd = get_str(Some(&e), "cwd").map(str::to_owned);
+        }
+        if let Some(gb) = get_str(Some(&e), "gitBranch").filter(|b| !b.is_empty() && *b != "HEAD") {
+            self.branch = Some(gb.to_owned());
+        }
+        if get_truthy(Some(&e), "isSidechain") {
+            return;
+        }
+        if line.contains("<task-notification>") {
+            self.notified(&e);
+        }
+        if get_truthy(Some(&e), "isMeta") {
+            return;
+        }
+        let msg = message(&e);
+        match t {
+            Some("user") => {
+                self.agent_result(&e, get(msg, "content"));
+                self.newest_at = Some(n);
+                let txt = text_of(get(msg, "content"));
+                let txt = strip(&txt);
+                if txt.starts_with(INTERRUPTED) {
+                    self.interrupt_at = Some(n);
+                } else if !txt.is_empty() && !txt.starts_with('<') {
+                    self.turns += 1;
+                    if self.first.is_none() {
+                        self.first = Some(txt.to_owned());
+                    }
+                    self.last_user = Some(txt.to_owned());
+                    self.interrupt_at = None;
+                }
+            }
+            Some("assistant") => {
+                self.newest_at = Some(n);
+                self.err = api_error(&e);
+                self.err_at = Some(n);
+                if self.err.is_some() {
+                    return;
+                }
+                let content = get(msg, "content");
+                let txt = text_of(content);
+                let txt = strip(&txt);
+                if !txt.is_empty() {
+                    self.last_asst = Some(txt.to_owned());
+                }
+                if let Some(Json::Arr(blocks)) = content {
+                    for b in blocks {
+                        if !(b.is_obj() && get_str(Some(b), "type") == Some("tool_use")) {
+                            continue;
+                        }
+                        let input = get(Some(b), "input").cloned().unwrap_or(Json::Obj(vec![]));
+                        self.count_mentions(&pyjson::dumps(&input));
+                        let Some(name) = get_str(Some(b), "name")
+                            .filter(|n| AGENT_TOOLS.contains(n) || *n == "TaskStop")
+                        else {
+                            continue;
+                        };
+                        if !get_truthy(Some(b), "id") || !self.first_copy_uuid(&e) {
+                            continue;
+                        }
+                        // ccsession keys calls by any truthy id; only a string id can match a
+                        // tool_result's tool_use_id here.
+                        if let Some(id) = get_str(Some(b), "id") {
+                            let inp = input.is_obj().then_some(&input);
+                            let task = get(inp, "task_id")
+                                .filter(|v| v.truthy())
+                                .or_else(|| get(inp, "shell_id"))
+                                .and_then(Json::as_str)
+                                .map(str::to_owned);
+                            self.calls.insert(
+                                id.to_owned(),
+                                Call {
+                                    tool: name.to_owned(),
+                                    launched: iso_ms_json(ts.as_ref()),
+                                    task,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `root_rx.findall(text)`: `<root>/([A-Za-z0-9._-]+)`, non-overlapping, left to right.
+    fn count_mentions(&mut self, text: &str) {
+        let mut i = 0;
+        while let Some(o) = text[i..].find(self.root.as_str()) {
+            let s = i + o + self.root.len();
+            let n = text[s..]
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                .count();
+            if n == 0 {
+                i += o + 1;
+                continue;
+            }
+            let hit = &text[s..s + n];
+            match self.mention_ix.get(hit) {
+                Some(&j) => self.mentions[j].1 += 1,
+                None => {
+                    self.mention_ix.insert(hit.to_owned(), self.mentions.len());
+                    self.mentions.push((hit.to_owned(), 1));
+                }
+            }
+            i = s + n;
+        }
+    }
+
+    /// `_first_copy(e)`: false for an entry whose uuid was already read; true without a uuid.
+    fn first_copy_uuid(&mut self, e: &Json) -> bool {
+        let key = match get(Some(e), "uuid") {
+            None | Some(Json::Null) => return true,
+            Some(Json::Str(s)) => s.clone(),
+            Some(other) => pyjson::dumps(other),
+        };
+        self.seen.insert(Seen::Uuid(key))
+    }
+
+    /// ccsession `_agent_result`: subagent launches and stops from tool results.
+    fn agent_result(&mut self, e: &Json, content: Option<&Json>) {
+        let Some(Json::Arr(blocks)) = content else {
+            return;
+        };
+        let tur = get(Some(e), "toolUseResult").filter(|t| t.is_obj());
+        let at = iso_ms_json(get(Some(e), "timestamp"));
+        for b in blocks {
+            if !(b.is_obj() && get_str(Some(b), "type") == Some("tool_result")) {
+                continue;
+            }
+            let call = get_str(Some(b), "tool_use_id").and_then(|id| self.calls.remove(id));
+            let Some(call) = call else { continue };
+            if AGENT_TOOLS.contains(&call.tool.as_str()) {
+                match get_str(tur, "agentId") {
+                    Some(agent) if get_str(tur, "status") == Some("async_launched") => {
+                        let launched = call.launched.filter(|&ms| ms != 0).or(at);
+                        self.start(agent, launched);
+                    }
+                    _ => self.agents_done_at = at.filter(|&a| a != 0).or(self.agents_done_at),
+                }
+            } else if call.tool == "TaskStop" && !get_truthy(Some(b), "is_error") {
+                // `self.agents.pop(task, None)` is tested for truth: a launch ms of None or 0
+                // stops the agent without moving agents_done_at.
+                let popped = call.task.as_deref().and_then(|t| self.agents.remove(t));
+                if popped.flatten().is_some_and(|ms| ms != 0) {
+                    self.agents_done_at = at.filter(|&a| a != 0).or(self.agents_done_at);
+                }
+            }
+        }
+        if let Some(agent) = get_str(tur, "resumedAgentId")
+            && self.first_copy_uuid(e)
+        {
+            self.start(agent, at);
+        }
+    }
+
+    /// ccsession `_notified`: a background agent stops at its first final notification.
+    fn notified(&mut self, e: &Json) {
+        for block in notifications(e) {
+            let first = self.seen.insert(Seen::Block(block.clone()));
+            let status = task_status(&block);
+            if !first || status.is_none_or(|s| s == "running") {
+                continue;
+            }
+            let at = iso_ms_json(get(Some(e), "timestamp"));
+            for task in task_ids(&block) {
+                let task = strip(task);
+                // `pop(...) is not None`: an agent stored with a launch ms of None counts as
+                // not started.
+                match self.agents.remove(task) {
+                    Some(Some(_)) => {
+                        self.agents_done_at = at.filter(|&a| a != 0).or(self.agents_done_at)
+                    }
+                    _ => {
+                        self.ended.insert(task.to_owned(), at);
+                    }
+                }
+            }
+        }
+    }
+
+    /// ccsession `_start`: a background agent starts, unless its notification came first.
+    fn start(&mut self, agent: &str, launched: Option<i64>) {
+        if let Some(ended) = self.ended.remove(agent) {
+            self.agents_done_at = [self.agents_done_at, ended]
+                .into_iter()
+                .flatten()
+                .filter(|&ms| ms != 0)
+                .max();
+        } else {
+            self.agents.insert(agent.to_owned(), launched);
+        }
+    }
+
+    /// ccsession `running_agents`, values only: foreground Agent calls without a result and
+    /// background agents without a final notification.
+    fn running_agents(&self) -> Vec<Option<i64>> {
+        let mut out: Vec<Option<i64>> = self
+            .calls
+            .iter()
+            .filter(|(id, c)| {
+                AGENT_TOOLS.contains(&c.tool.as_str()) && !self.agents.contains_key(*id)
+            })
+            .map(|(_, c)| c.launched)
+            .collect();
+        out.extend(self.agents.values().copied());
+        out
+    }
+
+    pub(crate) fn facts(&self) -> Facts {
+        let (outcome, error, error_newest) = outcome_of(
+            self.err.as_ref(),
+            self.err_at,
+            self.interrupt_at,
+            self.newest_at,
+        );
+        Facts {
+            id: stem(&self.path),
+            cwd: self.cwd.clone(),
+            branch: self.branch.clone(),
+            title: self.title.clone(),
+            first_prompt: self.first.clone(),
+            last_prompt: self.last_user.clone(),
+            last_reply: self.last_asst.clone(),
+            created: iso_ms_json(self.t0.as_ref()),
+            last: iso_ms_json(self.t1.as_ref()),
+            turns: self.turns,
+            mentions: self.mentions.clone(),
+            outcome,
+            error,
+            error_newest,
+            agents: self.running_agents(),
+            agents_done_at: self.agents_done_at,
+            path: Some(self.path.clone()),
+        }
+    }
+}
+
+/// `os.path.splitext(os.path.basename(p))[0]`.
+pub(crate) fn stem(p: &Path) -> String {
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // splitext ignores leading dots: ".x" has no extension.
+    let lead = name.len() - name.trim_start_matches('.').len();
+    match name[lead..].rfind('.') {
+        Some(i) => name[..lead + i].to_owned(),
+        None => name,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regex_ports() {
+        let b = "<task-notification><task-id> a1 </task-id><task-id></task-id><task-id>b<x</task-id>\
+                 <status>Done</status><status>completed</status><task-id>c2</task-id></task-notification>";
+        assert_eq!(task_ids(b), vec![" a1 ", "c2"]);
+        assert_eq!(task_status(b), Some("completed"));
+        let t = "x<task-notification>1</task-notification><task-notification>2\n</task-notification>\
+                 <task-notification>open";
+        assert_eq!(
+            notification_blocks(t),
+            vec![
+                "<task-notification>1</task-notification>",
+                "<task-notification>2\n</task-notification>"
+            ]
+        );
+    }
+
+    #[test]
+    fn mentions_follow_findall() {
+        let mut s = TranscriptScan::new(Path::new("/x/s.jsonl"), "/r/P/");
+        s.count_mentions(r#"{"a": "/r/P/toys/x /r/P/ /r/P/garden/y /r/P/toys", "b": "/r/P/.."}"#);
+        assert_eq!(
+            s.mentions,
+            vec![("toys".into(), 2), ("garden".into(), 1), ("..".into(), 1)]
+        );
+    }
+
+    #[test]
+    fn stem_is_splitext() {
+        assert_eq!(stem(Path::new("/a/b.c.jsonl")), "b.c");
+        assert_eq!(stem(Path::new("/a/.x")), ".x");
+        assert_eq!(stem(Path::new("/a/x")), "x");
+    }
+}

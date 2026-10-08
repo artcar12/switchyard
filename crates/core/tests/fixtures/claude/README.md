@@ -14,8 +14,13 @@ schema/       session.v1.json, copied from ccsession ($id changed to a neutral u
 ```
 
 `crates/core/tests/claude_fixtures.rs` checks that the files are all here, parse, have the shape
-below, use only the known placeholders and pass the scrub check. Running the cases through the
-Rust provider comes with the port (SY-13.3).
+below, use only the known placeholders and pass the scrub check. `crates/core/tests/claude_reader.rs`
+runs every case (and the steps, and the divergences) through the Rust provider.
+
+The one value the Rust runner normalises: a clipped prompt, reply or title with the case home in
+it. The expectation was clipped with the generator's home, whose length differs from the runner's,
+so the cut falls elsewhere; the runner checks the same text up to the shorter cut and its own value
+clipped at the field's length (`mentions-attribution`, `s-mention-sidechain.last_reply`).
 
 ## Reader case format
 

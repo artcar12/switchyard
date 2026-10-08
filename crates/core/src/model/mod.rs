@@ -26,6 +26,8 @@ pub(crate) mod tests {
             provider: Provider::ClaudeCode,
             machine: "host".into(),
             account: "cli".into(),
+            instance: None,
+            account_id: None,
             kind: SessionKind::Cli,
             class: Class::Personal,
             project: Some("switchyard".into()),
