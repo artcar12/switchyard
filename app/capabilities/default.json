@@ -1,12 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Both windows: listen for and unlisten from the `changed` event. The panel's close button hides its window (window hide) and its header drags it (data-tauri-drag-region needs start-dragging). The app's own `api` command needs no permission (the app defines no command ACL); nothing else from Tauri's JS API is used.",
+  "description": "Both windows: listen for and unlisten from the `changed` event. The app's own `api` command needs no permission (the app defines no command ACL); nothing else from Tauri's JS API is used.",
   "windows": ["dashboard", "panel"],
-  "permissions": [
-    "core:event:allow-listen",
-    "core:event:allow-unlisten",
-    "core:window:allow-hide",
-    "core:window:allow-start-dragging"
-  ]
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

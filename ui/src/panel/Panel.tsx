@@ -2,6 +2,9 @@
 // control strip, pins, dormant, archive and a close button. Data and actions are in data.ts, the
 // rules in model.ts, the skins in skins.tsx and the strip in Strip.tsx.
 //
+// Each skin's header is the window's drag strip (data-tauri-drag-region="deep": anywhere in it but
+// its buttons): with Overlay on (macOS) the panel has no native title bar, so the page moves it.
+//
 // Cost: nothing here polls. The panel redraws when data arrives (`changed`), when a control moves,
 // and when a clock's minute flips or a session crosses the standby cutoff (one timer, set to that
 // moment; none at all when no tile shows a clock). With animations off every CSS animation stops.

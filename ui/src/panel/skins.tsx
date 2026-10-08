@@ -72,9 +72,9 @@ export function DjHeader({ tiles, close }: { tiles: Tile[]; close: ComponentChil
     return <div class={`ctr${count ? ' on' : ''}`} style={{ '--c': c }}><span class={`led${b.cls}`} style={b.style} />{label} {count}</div>;
   };
   return (
-    <div class="hdr" data-tauri-drag-region>
-      <span class="title" data-tauri-drag-region>SESSION DECK</span>
-      <span class="sp" data-tauri-drag-region />
+    <div class="hdr" data-tauri-drag-region="deep">
+      <span class="title">SESSION DECK</span>
+      <span class="sp" />
       {ctr('CUE', s.waiting, DJ.waiting, true)}{ctr('IDLE', s.idle, DJ.idle)}{ctr('LIVE', s.busy, DJ.busy)}
       {close}
     </div>
@@ -133,17 +133,17 @@ export function SsHeader({ tiles, close }: { tiles: Tile[]; close: ComponentChil
   const s = summary(tiles);
   const b = blink(true, 20, .5);
   return (
-    <div class="hdr" data-tauri-drag-region>
-      <div class="hrow" data-tauri-drag-region>
-        <span class="a" data-tauri-drag-region>◢ SESSION CONTROL</span>
-        <span class="b" data-tauri-drag-region>// {s.online} ONLINE</span>
-        <span class="sp" data-tauri-drag-region />
+    <div class="hdr" data-tauri-drag-region="deep">
+      <div class="hrow">
+        <span class="a">◢ SESSION CONTROL</span>
+        <span class="b">// {s.online} ONLINE</span>
+        <span class="sp" />
         {s.waiting
           ? <span class={`alert${b.cls}`} style={b.style}>▲ RED ALERT · {s.waiting} WAITING</span>
           : <span class="ok">● ALL SYSTEMS NOMINAL</span>}
         {close}
       </div>
-      <div class="ruler" data-tauri-drag-region />
+      <div class="ruler" />
     </div>
   );
 }

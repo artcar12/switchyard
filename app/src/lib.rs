@@ -9,15 +9,17 @@
 //! The engine runs on its own thread (`engine`) from `setup` on; the `api` command answers from
 //! its latest snapshot, and the thread emits `changed` when a snapshot's rows change.
 //!
-//! macOS activation: phase 1 stays a Regular app (Dock icon, app menu, Cmd-Tab), because the
-//! dashboard is an ordinary window and the panel isn't the non-activating overlay yet (phase 3).
-//! Launch still doesn't steal focus: `activate_ignoring_other_apps(false)` stops tao from forcing
-//! the app frontmost before `setup`, so a login-item or background launch stays behind the
-//! frontmost app, while a launch from Finder or the Dock is brought forward by LaunchServices.
+//! macOS activation: a Regular app (Dock icon, app menu, Cmd-Tab), because the dashboard is an
+//! ordinary window. With the Overlay setting on, the panel is a non-activating NSPanel (`overlay`),
+//! whose clicks don't activate the app whatever the policy. Launch doesn't steal focus either:
+//! `activate_ignoring_other_apps(false)` stops tao from forcing the app frontmost before `setup`,
+//! so a login-item or background launch stays behind the frontmost app, while a launch from
+//! Finder or the Dock is brought forward by LaunchServices.
 
 mod autostart;
 pub mod engine;
 pub mod log;
+mod overlay;
 mod tray;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -60,6 +62,7 @@ async fn api<R: Runtime>(
         .unwrap_or_default();
     let mut res = switchyard_core::api::api(&snapshot, &method, &path, body.as_ref());
     autostart::patch_settings(&app, &method, &path, &mut res);
+    overlay::follow_settings(&app, &path, &res);
     if API_CALLS.fetch_add(1, Ordering::Relaxed) < LOGGED_API_CALLS {
         log!(
             "[api] {}: {method} {path} -> {}",
@@ -87,8 +90,13 @@ pub fn emit_changed<R: Runtime>(app: &AppHandle<R>, source: &str) {
     }
 }
 
-/// Show, unminimise and focus a window.
+/// Show, unminimise and focus a window. The overlay panel is only brought to the front: focusing
+/// it would activate the app.
 pub fn show_window<R: Runtime>(app: &AppHandle<R>, label: &str) {
+    #[cfg(target_os = "macos")]
+    if label == PANEL && overlay::show(app) {
+        return;
+    }
     let Some(w) = app.get_webview_window(label) else {
         log!("[window] {label}: not found");
         return;
@@ -122,7 +130,9 @@ pub fn run() {
         log!("[single-instance] no DBUS_SESSION_BUS_ADDRESS: running without single instance");
     }
     #[cfg(target_os = "macos")]
-    let builder = builder.activate_ignoring_other_apps(false);
+    let builder = builder
+        .activate_ignoring_other_apps(false)
+        .plugin(tauri_nspanel::init());
 
     let app = builder
         .plugin(tauri_plugin_autostart::init(
@@ -174,19 +184,17 @@ pub fn run() {
                 let found = app.get_webview_window(label).is_some();
                 log!("[window] {label}: created={found}");
             }
-            // Always on top on macOS only; on Linux the panel is a normal window (spec §2).
-            #[cfg(target_os = "macos")]
-            if let Some(panel) = app.get_webview_window(PANEL)
-                && let Err(e) = panel.set_always_on_top(true)
-            {
-                log!("[window] {PANEL}: always on top failed: {e}");
-            }
             let handle = app.handle();
+            // The Overlay setting as stored (macOS; spec §2); later changes arrive through the api
+            // command's settings answers.
+            let settings =
+                switchyard_core::api::api(&Default::default(), "GET", "/api/settings", None);
+            overlay::follow_settings(handle, "/api/settings", &settings);
             match tray::build(handle) {
                 Ok(()) => log!("[tray] built"),
                 Err(e) => log!("[tray] build failed: {e}"),
             }
-            set_waiting_count(handle, 0);
+            tray::show_waiting(handle, 0);
             // The engine thread logs the api self-check after its prime.
             engine::start(handle);
             Ok(())
