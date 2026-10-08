@@ -52,14 +52,24 @@ function TileView({ t, now, starship }: { t: Tile; now: number; starship: boolea
   return (
     <div class={cls} style={starship ? ssStyle(t) : djStyle(t)} role="button" tabIndex={0} title={tooltip(t)}
       onClick={() => openTile(t)}
-      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openTile(t); } }}>
+      onKeyDown={(e) => {
+        // Keys on the pin or archive badge are theirs, not the tile's.
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openTile(t); }
+      }}>
       {starship ? <SsStation t={t} now={now} badges={badges} /> : <DjPad t={t} now={now} badges={badges} />}
     </div>
   );
 }
 
 function Banner({ text, onClick, kind }: { text: string; onClick?: () => void; kind: 'err' | 'warn' }) {
-  return <div class={`banner ${kind}`} role={kind === 'err' ? 'alert' : 'status'} onClick={onClick}>{text}</div>;
+  return (
+    <div class={`banner ${kind}`} role={kind === 'err' ? 'alert' : 'status'} onClick={onClick} tabIndex={onClick ? 0 : undefined}
+      title={onClick ? 'Dismiss' : undefined}
+      onKeyDown={onClick && ((e) => { if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') { e.preventDefault(); onClick(); } })}>
+      {text}
+    </div>
+  );
 }
 
 /** Every loop is put on one clock (S1's wall-clock alignment, LayerClock.alignedBeginTime), so
@@ -90,7 +100,7 @@ export function Panel() {
 
   // Redraw when the next clock minute flips or a session crosses the standby cutoff; never more
   // than once a second, and not while the panel is hidden (it redraws when shown again).
-  const next = nextChangeAt(result.tiles, { live, ended: d.ended, filter, now });
+  const next = nextChangeAt(result.tiles, { live, ended: d.ended, filter, now, pins });
   useEffect(() => {
     if (next === null) return;
     const id = window.setTimeout(() => {
@@ -132,7 +142,7 @@ export function Panel() {
             {!d.live && !d.error ? 'Loading…' : result.hidden > 0 ? `${result.hidden} hidden by filters` : 'No active sessions'}
           </div>
         ) : (
-          <div class="grid" aria-label="Live sessions" data-tauri-drag-region>
+          <div class="grid" aria-label="Live sessions">
             {result.tiles.map((t) => <TileView key={t.id} t={t} now={now} starship={starship} />)}
           </div>
         )}

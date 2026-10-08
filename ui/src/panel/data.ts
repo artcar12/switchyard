@@ -73,7 +73,7 @@ export async function refreshLive() {
     panelStore.set((d) => {
       const pinOverrides = settleOverrides(d.pinOverrides, serverPins(live));
       const next = { ...d, live, error: null, pinOverrides, archiveOverrides: settleArchive(d.archiveOverrides, live, d.ended) };
-      return withPinCache(next);
+      return withPinCache(next, d.live?.sessions.map((r) => r.id));
     });
   } catch (e) {
     if (mine === liveSeq) panelStore.set((d) => ({ ...d, error: (e as Error).message || 'unreachable' }));
@@ -90,16 +90,17 @@ export async function refreshEnded() {
   const from = endedFrom(filterStore.get(), Date.now());
   if (from !== null) q.from = String(from);
   try {
-    // Pinned sessions that ended before the standby window still need their row (title, archive
-    // flag) for an offline tile; `pinned=1` asks for them, whatever their kind or age.
-    const [r, p] = await Promise.all([
-      api.sessions(q),
-      effectivePins(panelStore.get()).size
-        ? api.sessions({ status: 'ended', pinned: '1', limit: '1000' }).catch(() => null)
-        : null,
-    ]);
+    const r = await api.sessions(q);
     if (mine !== endedSeq) return;
     const seen = new Set(r.sessions.map((s) => s.id));
+    // Pinned sessions that ended before the standby window (or aren't Code sessions) still need
+    // their row (title, archive flag) for an offline tile; `pinned=1` asks for them, only when
+    // one is missing.
+    const d0 = panelStore.get();
+    const liveIds = new Set(d0.live?.sessions.map((s) => s.id));
+    const missing = [...effectivePins(d0)].some((id) => !liveIds.has(id) && !seen.has(id));
+    const p = missing ? await api.sessions({ status: 'ended', pinned: '1', limit: '1000' }).catch(() => null) : null;
+    if (mine !== endedSeq) return;
     const ended = [...r.sessions, ...(p?.sessions ?? []).filter((s) => !seen.has(s.id))];
     panelStore.set((d) => ({ ...d, ended, archiveOverrides: settleArchive(d.archiveOverrides, d.live, ended) }));
   } catch {
@@ -134,8 +135,8 @@ function settleArchive(o: Map<string, boolean>, live: LiveResponse | null, ended
   return out ?? o;
 }
 
-function withPinCache(d: PanelData): PanelData {
-  const cache = updatePinCache(d.pinCache, effectivePins(d), d.live?.sessions ?? [], Date.now());
+function withPinCache(d: PanelData, wasLive: string[] = []): PanelData {
+  const cache = updatePinCache(d.pinCache, effectivePins(d), d.live?.sessions ?? [], Date.now(), wasLive);
   if (cache === d.pinCache) return d;
   write(PINS_KEY, JSON.stringify(cache));
   return { ...d, pinCache: cache };
@@ -169,6 +170,8 @@ export function startPanelData() {
     refreshLive();
     refreshSlow();
   });
+  // Settings saved in the dashboard send no `changed`; pick them up when the panel gets focus.
+  window.addEventListener('focus', () => refreshSettings());
   // A hidden panel may miss nothing (events still arrive), but a shown one should be current at once.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
@@ -216,7 +219,8 @@ export async function togglePin(t: Tile) {
   try {
     await api.setMeta({ kind: 'session', ref: t.id, pinned });
   } catch (e) {
-    panelStore.set((p) => ({ ...p, pinOverrides: withOverride(p.pinOverrides, t.id, before) }));
+    // Only undo this click's change: a later click on the same tile stands.
+    panelStore.set((p) => (p.pinOverrides.get(t.id) === pinned ? { ...p, pinOverrides: withOverride(p.pinOverrides, t.id, before) } : p));
     notify(`Couldn't ${pinned ? 'pin' : 'unpin'} “${t.title}”: ${(e as Error).message}`);
   }
 }
@@ -229,7 +233,7 @@ export async function setArchived(t: Tile, archived: boolean) {
     const r = await api.archive(t.id, archived);
     if (!r.ok) throw new Error('refused');
   } catch (e) {
-    panelStore.set((p) => ({ ...p, archiveOverrides: withOverride(p.archiveOverrides, t.id, before) }));
+    panelStore.set((p) => (p.archiveOverrides.get(t.id) === archived ? { ...p, archiveOverrides: withOverride(p.archiveOverrides, t.id, before) } : p));
     notify(`Couldn't ${archived ? 'archive' : 'unarchive'} “${t.title}”: ${(e as Error).message}`);
   }
 }
@@ -245,20 +249,24 @@ export async function openTile(t: Tile) {
   }
 }
 
-/** Save some settings (skin, animations). Shows at once; reverts if the backend refuses. */
+/** Save some settings (skin, animations). Shows at once; reverts if the backend refuses. The body
+ *  is built on a fresh read, not the panel's copy, so a change made elsewhere since (the dashboard's
+ *  autostart, overlay or live-status values) isn't written back over. */
 export async function saveSettings(patch: Partial<Settings>) {
-  const before = panelStore.get().settings;
-  if (!before) {
+  const shown = panelStore.get().settings;
+  if (!shown) {
     notify('Settings are not loaded yet.');
     return;
   }
-  const body = { ...before, ...patch };
-  panelStore.set((d) => ({ ...d, settings: body }));
+  // Any read still in flight is older than this change; its answer is dropped.
+  const mine = ++settingsSeq;
+  panelStore.set((d) => ({ ...d, settings: { ...shown, ...patch } }));
   try {
-    const saved = await api.saveSettings(body);
-    panelStore.set((d) => ({ ...d, settings: saved }));
+    const fresh = await api.settings();
+    const saved = await api.saveSettings({ ...fresh, ...patch });
+    if (mine === settingsSeq) panelStore.set((d) => ({ ...d, settings: saved }));
   } catch (e) {
-    panelStore.set((d) => ({ ...d, settings: before }));
+    if (mine === settingsSeq) panelStore.set((d) => ({ ...d, settings: shown }));
     notify(`Couldn't save the setting: ${(e as Error).message}`);
   }
 }

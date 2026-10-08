@@ -361,12 +361,22 @@ export function buildPanel(inp: PanelInput): PanelResult {
   return { tiles, hidden: live.length - shown.length, dormant: eligible.length };
 }
 
-/** The pin cache brought up to date: pinned sessions seen live are stamped now; unpinned ones are
+/** The pin cache brought up to date: pinned sessions seen live are stamped now, and so are pinned
+ *  sessions that were live in the previous snapshot (`wasLive`) and aren't any more, so an offline
+ *  tile counts from when its process went (session-tiles PinStore.update); unpinned ones are
  *  dropped. Returns the same object when nothing changed, so the caller only writes on a change. */
-export function updatePinCache(cache: Record<string, PinInfo>, pins: Set<string>, live: LiveRow[], now: number): Record<string, PinInfo> {
+export function updatePinCache(
+  cache: Record<string, PinInfo>, pins: Set<string>, live: LiveRow[], now: number, wasLive: Iterable<string> = [],
+): Record<string, PinInfo> {
   let out: Record<string, PinInfo> | null = null;
   const edit = () => (out ??= { ...cache });
   for (const id of Object.keys(cache)) if (!pins.has(id)) delete edit()[id];
+  const liveIds = new Set(live.map((r) => r.id));
+  for (const id of wasLive) {
+    if (pins.has(id) && !liveIds.has(id) && cache[id] && cache[id].lastSeen !== now) {
+      edit()[id] = { ...cache[id], lastSeen: now };
+    }
+  }
   for (const r of live) {
     if (!pins.has(r.id)) continue;
     const prev = cache[r.id];
@@ -390,7 +400,7 @@ export function clock(since: number, now: number): string {
 /** When the panel next looks different with no new data: the next minute flip of any tile's clock,
  *  or an idle or dormant session crossing the standby cutoff. null when nothing will change (no
  *  tiles, nothing near a cutoff), so no timer runs at all. */
-export function nextChangeAt(tiles: Tile[], inp: Pick<PanelInput, 'live' | 'ended' | 'filter' | 'now'>): number | null {
+export function nextChangeAt(tiles: Tile[], inp: Pick<PanelInput, 'live' | 'ended' | 'filter' | 'now' | 'pins'>): number | null {
   const { now, filter: f } = inp;
   let next = Infinity;
   for (const t of tiles) {
@@ -398,9 +408,10 @@ export function nextChangeAt(tiles: Tile[], inp: Pick<PanelInput, 'live' | 'ende
     next = Math.min(next, t.since + (Math.floor(elapsed / 60_000) + 1) * 60_000);
   }
   const cutoff = standbyCutoffMs(f);
-  if (cutoff !== null && !f.showAll) {
+  // Only where the cutoff decides anything: ANY or IDLE, not SHOW ALL, and not for pinned tiles.
+  if (cutoff !== null && standbyLive(f)) {
     for (const r of inp.live) {
-      if (r.status !== 'idle') continue;
+      if (r.status !== 'idle' || (f.showPinned && inp.pins.has(r.id))) continue;
       const at = liveSince(r, now) + cutoff + 1;
       if (at > now) next = Math.min(next, at);
     }

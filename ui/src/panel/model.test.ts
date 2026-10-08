@@ -250,21 +250,39 @@ describe('clocks and redraws', () => {
   });
 
   it('no tiles and nothing near a cutoff: no timer', () => {
-    expect(nextChangeAt([], { live: [], ended: [], filter: DEFAULT_FILTER, now: NOW })).toBeNull();
+    expect(nextChangeAt([], { live: [], ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set() })).toBeNull();
   });
 
   it('the next minute flip of any clock', () => {
     const rows = [live('a', 'busy', 0.5), live('b', 'waiting', 2.25)];
     const r = panel({ live: rows });
-    expect(nextChangeAt(r.tiles, { live: rows, ended: [], filter: DEFAULT_FILTER, now: NOW })).toBe(NOW + 30_000);
+    expect(nextChangeAt(r.tiles, { live: rows, ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set() })).toBe(NOW + 30_000);
   });
 
   it('an idle session about to cross the standby cutoff', () => {
     const rows = [live('i', 'idle', 59.9)];
     const filter = DEFAULT_FILTER;
-    const at = nextChangeAt([], { live: rows, ended: [], filter, now: NOW });
+    const at = nextChangeAt([], { live: rows, ended: [], filter, now: NOW, pins: new Set() });
     expect(at).toBe(NOW - 59.9 * MIN + 60 * MIN + 1);
     expect(ids(buildPanel({ live: rows, ended: [], pins: new Set(), archived: new Map(), pinCache: {}, filter, now: at! }))).toEqual([]);
+  });
+
+  it('no cutoff wake-ups where the cutoff decides nothing (WAIT, BUSY, SHOW ALL, pinned)', () => {
+    const rows = [live('i', 'idle', 59.9)];
+    const at = (f: Partial<Filter>, pins = new Set<string>()) =>
+      nextChangeAt([], { live: rows, ended: [], filter: { ...DEFAULT_FILTER, ...f }, now: NOW, pins });
+    expect(at({ status: 'waiting' })).toBeNull();
+    expect(at({ status: 'busy' })).toBeNull();
+    expect(at({ showAll: true })).toBeNull();
+    expect(at({}, new Set(['i']))).toBeNull();
+    expect(at({ status: 'idle' })).not.toBeNull();
+  });
+
+  it('a pinned session whose process just went is stamped then, for its offline clock', () => {
+    const cache = { p: { title: 'T', project: 'P', lastSeen: NOW - 180 * MIN } };
+    const c = updatePinCache(cache, new Set(['p']), [], NOW, ['p']);
+    expect(c.p.lastSeen).toBe(NOW);
+    expect(updatePinCache(cache, new Set(['p']), [], NOW, [])).toBe(cache);
   });
 
   it('header counts', () => {

@@ -41,13 +41,17 @@ function Sw({ on, label, onToggle }: { on: boolean; label: string; onToggle: () 
   return <button class={`sw${on ? ' on' : ''}`} role="switch" aria-checked={on} aria-label={label} onClick={onToggle} />;
 }
 
-/** Whole steps from wheel motion: trackpads send pixels, mice send lines (session-tiles PointerSurface). */
+/** Whole steps from wheel motion, +1 for finger or wheel up whatever the natural-scrolling setting
+ *  (session-tiles PointerSurface). A mouse notch (lines, or a big pixel jump) is one step; trackpad
+ *  pixels add up, 16 px a step. */
 function useWheelSteps(step: (n: number) => void) {
   const acc = useRef(0);
   return (e: WheelEvent) => {
     e.preventDefault();
-    const d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? -e.deltaY : e.deltaX;
-    acc.current += e.deltaMode === 0 ? d / 16 : d;
+    let d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? -e.deltaY : e.deltaX;
+    // WebKit on macOS reports natural scrolling here, as AppKit's isDirectionInvertedFromDevice.
+    if ((e as WheelEvent & { webkitDirectionInvertedFromDevice?: boolean }).webkitDirectionInvertedFromDevice) d = -d;
+    acc.current += e.deltaMode !== 0 || Math.abs(d) >= 40 ? Math.sign(d) : d / 16;
     let n = 0;
     while (acc.current >= 1) { acc.current -= 1; n += 1; }
     while (acc.current <= -1) { acc.current += 1; n -= 1; }

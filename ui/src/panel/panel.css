@@ -60,8 +60,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 @keyframes lvl { from { transform: scaleY(.25) } to { transform: scaleY(1) } }
 
 /* Animations off (the ANIM switch; Linux default, SY-9) stops every animation in the panel: S1's
-   still mode, the 0.23% row in S3. The OS's reduce-motion setting does the same, as in session-tiles. */
-.still *, .still *::before, .still *::after { animation: none !important; }
+   still mode, the 0.23% row in S3; hover and press transitions go too. The OS's reduce-motion setting does the same, as in session-tiles. */
+.still *, .still *::before, .still *::after { animation: none !important; transition: none !important; }
 .still .chase i { opacity: .3; } /* LEDChaseView without animation: every segment at 0.3 */
 @media (prefers-reduced-motion: reduce) {
   .shell *, .shell *::before, .shell *::after { animation: none !important; }
