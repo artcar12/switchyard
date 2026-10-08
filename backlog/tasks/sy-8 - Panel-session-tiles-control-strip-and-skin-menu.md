@@ -1,11 +1,11 @@
 ---
 id: SY-8
 title: 'Panel: session-tiles control strip and skin menu'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-08 01:57'
-updated_date: '2026-10-08 07:19'
+updated_date: '2026-10-08 07:51'
 labels:
   - phase-3
   - panel
@@ -24,11 +24,11 @@ Arthur wants the panel to keep session-tiles' look for its controls: a bottom st
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The panel shows the bottom control strip in both skins, styled per skin
-- [ ] #2 The skin button opens a menu listing the skins with the current one checked; choosing one switches skin without reopening the panel
+- [x] #1 The panel shows the bottom control strip in both skins, styled per skin
+- [x] #2 The skin button opens a menu listing the skins with the current one checked; choosing one switches skin without reopening the panel
 - [ ] #3 The menu opens next to the button and works on macOS and on GNOME Wayland
-- [ ] #4 Switches, knob and slider drive the pinned, dormant, status and standby filters
-- [ ] #5 An animation switch in the strip turns every skin animation off and on; off costs about what the still mode measured in S3
+- [x] #4 Switches, knob and slider drive the pinned, dormant, status and standby filters
+- [x] #5 An animation switch in the strip turns every skin animation off and on; off costs about what the still mode measured in S3
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -41,4 +41,12 @@ Worktree subagent (panel UI): tiles from the snapshot, both skins from the S1 po
 
 <!-- SECTION:NOTES:BEGIN -->
 Merged 1db18b7/d0263ab (9180319): panel logic in ui/src/panel/model.ts with 34 vitest tests (npm test, CI step 'UI tests' on both OSes); skins in skins.tsx from the S1 CSS; HTML skin menu (S3: native GTK popup from a WebKit handler hangs and is offset on Wayland); filters persist in localStorage; no polling (one timeout to the next minute flip or standby cutoff, none while hidden). Checked in a browser against the mock. Persistence of settings/pins and archive wait for SY-14.5/14.6.
+
+AC3 (menu on GNOME Wayland) is Arthur's check in SY-12.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Bottom control strip as in session-tiles with an HTML skin menu and an animation switch, driving the panel filters; tested in vitest and in the browser. GNOME Wayland check in SY-12.
+<!-- SECTION:FINAL_SUMMARY:END -->
