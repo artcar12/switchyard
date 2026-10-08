@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-10-08 03:41'
-updated_date: '2026-10-08 06:46'
+updated_date: '2026-10-08 07:19'
 labels:
   - phase-3
   - panel
@@ -43,4 +43,6 @@ Worktree subagent (panel UI): tiles from the snapshot, both skins from the S1 po
 
 <!-- SECTION:NOTES:BEGIN -->
 Lighter-effects work is SY-10.
+
+Merged 1db18b7/d0263ab (9180319): panel logic in ui/src/panel/model.ts with 34 vitest tests (npm test, CI step 'UI tests' on both OSes); skins in skins.tsx from the S1 CSS; HTML skin menu (S3: native GTK popup from a WebKit handler hangs and is offset on Wayland); filters persist in localStorage; no polling (one timeout to the next minute flip or standby cutoff, none while hidden). Checked in a browser against the mock. Persistence of settings/pins and archive wait for SY-14.5/14.6.
 <!-- SECTION:NOTES:END -->

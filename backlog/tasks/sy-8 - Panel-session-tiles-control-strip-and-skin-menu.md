@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-10-08 01:57'
-updated_date: '2026-10-08 06:46'
+updated_date: '2026-10-08 07:19'
 labels:
   - phase-3
   - panel
@@ -36,3 +36,9 @@ Arthur wants the panel to keep session-tiles' look for its controls: a bottom st
 <!-- SECTION:PLAN:BEGIN -->
 Worktree subagent (panel UI): tiles from the snapshot, both skins from the S1 port, control strip and skin menu, animation switch (Linux default off), panel-state unit tests in CI
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Merged 1db18b7/d0263ab (9180319): panel logic in ui/src/panel/model.ts with 34 vitest tests (npm test, CI step 'UI tests' on both OSes); skins in skins.tsx from the S1 CSS; HTML skin menu (S3: native GTK popup from a WebKit handler hangs and is offset on Wayland); filters persist in localStorage; no polling (one timeout to the next minute flip or standby cutoff, none while hidden). Checked in a browser against the mock. Persistence of settings/pins and archive wait for SY-14.5/14.6.
+<!-- SECTION:NOTES:END -->
