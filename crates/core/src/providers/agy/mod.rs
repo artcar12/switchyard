@@ -37,8 +37,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::claude_code::{clip, project_of};
 use super::{
-    IndexDelta, IndexJob, IndexResult, Owner, ProseEntry, ProseRole, ProseSource, ProviderError,
-    ResumeCmd, Scan, SessionProvider, program, resume_in_cwd,
+    IndexDelta, IndexJob, IndexResult, LiveSince, Owner, ProseEntry, ProseRole, ProseSource,
+    ProviderError, ResumeCmd, Scan, SessionProvider, program, resume_in_cwd,
 };
 use crate::classify::base_class;
 use crate::constants::{PROMPT_CLIP, TITLE_CLIP};
@@ -488,6 +488,18 @@ fn now_ms() -> i64 {
 impl SessionProvider for Agy {
     fn provider(&self) -> Provider {
         Provider::Agy
+    }
+
+    fn live_since(&self) -> LiveSince {
+        let since = self.since.iter();
+        since
+            .map(|(id, &(st, at))| (id.clone(), (st, None, at)))
+            .collect()
+    }
+
+    fn adopt_live_since(&mut self, since: LiveSince) {
+        let since = since.into_iter();
+        self.since = since.map(|(id, (st, _, at))| (id, (st, at))).collect();
     }
 
     /// The conversations open in an agy process, with their status (see the module docs).

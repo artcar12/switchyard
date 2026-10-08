@@ -10,4 +10,9 @@ export type LiveResponse = {
 /**
  * Epoch ms when the answer was made.
  */
-now: number, sessions: Array<LiveRow>, open_items: Array<OpenItem>, pinned: Array<Pinned>, };
+now: number, sessions: Array<LiveRow>, open_items: Array<OpenItem>, pinned: Array<Pinned>, 
+/**
+ * The config file's problems, while it has any: the last config that checked out stays in
+ * use (the defaults when the app started with them). Absent when it has none.
+ */
+config_error?: string, };

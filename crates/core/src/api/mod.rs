@@ -9,6 +9,10 @@
 //! - `/api/settings` and `/api/meta` read and write the store. Without one (the CLI, or a DB that
 //!   couldn't be opened) settings are the defaults, writes are validated and echoed but not kept,
 //!   and no session has meta.
+//! - `POST /api/override` stores a project's class flip (`null` clears it) and hands the whole
+//!   set to the host (`Host::class_flips_changed`), whose engine applies it at its next tick.
+//!   `/api/live` carries the config file's problems (`Host::config_error`) while an edit isn't
+//!   applied.
 //! - `POST /api/sessions/{id}/archive` writes the session's Claude desktop record
 //!   (`claude_code::set_archived`) and asks the host for an index re-read. Its errors carry
 //!   ccsession's codes (`ApiErrorBody::code`).
@@ -51,8 +55,9 @@ use serde_json::Value;
 pub use session::{PROSE_MAX_CHARS, PROSE_MAX_TURNS, PROSE_TURN_CLIP};
 pub use types::*;
 
+use crate::classify::ClassFlips;
 use crate::engine::{Reindex, Row, Snapshot};
-use crate::model::{Class, LiveStatus, MetaKind, Settings, UserMeta};
+use crate::model::{Class, Config, LiveStatus, MetaKind, Settings, UserMeta};
 use crate::open::{OpenError, Opener};
 use crate::providers::claude_code::{ArchiveError, set_archived};
 use crate::store::{MetaMap, Store};
@@ -104,6 +109,26 @@ pub trait Host {
     /// (`Opener::open_state`).
     fn open_state(&self, _token: &str) -> Result<OpenState, OpenError> {
         Err(OpenError::unavailable())
+    }
+
+    /// The per-project flips changed (`POST /api/override` stored one): `flips` is the whole set,
+    /// for the engine to apply (`engine::Flips`).
+    fn class_flips_changed(&self, _flips: ClassFlips) {}
+
+    /// One flip was stored (`None`: cleared) but the whole set couldn't be read back: the engine
+    /// applies this change to the set it has (`engine::Flips::change`).
+    fn class_flip_stored(&self, _key: &str, _class: Option<Class>) {}
+
+    /// Why the config file wasn't applied, if it wasn't (`engine::ConfigStatus`).
+    fn config_error(&self) -> Option<String> {
+        None
+    }
+
+    /// The config the engine classifies with (`engine::ConfigStatus::current`), so the answers
+    /// can apply a flip just stored or cleared before the engine's next tick. Without it they
+    /// fall back on the rows' class (a cleared flip shows at that tick).
+    fn class_config(&self) -> Option<Config> {
+        None
     }
 }
 
@@ -200,6 +225,7 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
                 row.meta = session_meta(&meta, &row.session.id);
             }
             r.pinned = pinned(ctx);
+            r.config_error = ctx.host.config_error();
             ok(&r)
         }),
         "/api/projects" => only(&method, &["GET"], || {
@@ -270,6 +296,23 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
             };
             if req.key.is_empty() {
                 return error(400, "key must not be empty");
+            }
+            // No store: accepted, not kept (as settings and meta). The write, the read back and
+            // the hand-over are one step, so two overrides at once can't hand over an old set.
+            static OVERRIDES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            if let Some(store) = ctx.store {
+                let _one_at_a_time = OVERRIDES.lock().unwrap_or_else(|p| p.into_inner());
+                if let Err(e) = store.set_class_override(&req.key, req.class, now_ms()) {
+                    return store_failed(store, "override", &e);
+                }
+                match store.class_overrides() {
+                    Ok(flips) => ctx.host.class_flips_changed(flips),
+                    // Stored: the engine gets this change on the set it has.
+                    Err(e) => {
+                        store.log(&format!("[store] overrides: read failed: {e}"));
+                        ctx.host.class_flip_stored(&req.key, req.class);
+                    }
+                }
             }
             ok(&OkResponse { ok: true })
         }),
@@ -502,6 +545,7 @@ fn live(snapshot: &Snapshot, now: i64, settings: &Settings) -> LiveResponse {
         sessions,
         open_items: Vec::new(),
         pinned: Vec::new(),
+        config_error: None,
     }
 }
 
@@ -1263,6 +1307,167 @@ mod tests {
 
     fn with_store<'a>(snap: &'a Snapshot, store: &'a Store) -> Ctx<'a> {
         Ctx::new(snap).with_store(Some(store))
+    }
+
+    /// A host that records the flips it is handed and reports a config error.
+    #[derive(Default)]
+    struct FlipHost(
+        std::sync::Mutex<Vec<ClassFlips>>,
+        std::sync::Mutex<Vec<(String, Option<Class>)>>,
+    );
+
+    impl Host for FlipHost {
+        fn class_flips_changed(&self, flips: ClassFlips) {
+            self.0.lock().unwrap().push(flips);
+        }
+
+        fn class_flip_stored(&self, key: &str, class: Option<Class>) {
+            self.1.lock().unwrap().push((key.to_owned(), class));
+        }
+
+        fn config_error(&self) -> Option<String> {
+            Some("unknown key `work_repo`".into())
+        }
+    }
+
+    #[test]
+    fn an_override_is_stored_and_handed_to_the_host() {
+        let dir = Dir::new("override");
+        let path = dir.0.join(crate::store::DB_FILE);
+        let snap = Snapshot::empty();
+        let host = FlipHost::default();
+        {
+            let store = Store::open(&path).unwrap();
+            let ctx = with_store(&snap, &store).with_host(&host);
+            for body in [
+                json!({ "key": "garden", "class": "work" }),
+                json!({ "key": "toys", "class": "personal" }),
+                json!({ "key": "toys", "class": null }),
+            ] {
+                assert_eq!(api(&ctx, "POST", "/api/override", Some(&body)).status, 200);
+            }
+        }
+        let handed = host.0.lock().unwrap().clone();
+        assert_eq!(handed.len(), 3);
+        assert_eq!(
+            handed[1],
+            ClassFlips::from([
+                ("garden".to_owned(), Class::Work),
+                ("toys".to_owned(), Class::Personal)
+            ])
+        );
+        assert_eq!(
+            handed[2],
+            ClassFlips::from([("garden".to_owned(), Class::Work)])
+        );
+        // After a restart: still there.
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.class_override("garden").unwrap(), Some(Class::Work));
+        assert_eq!(store.class_override("toys").unwrap(), None);
+        // The config error rides on /api/live; absent without one.
+        let ctx = with_store(&snap, &store).with_host(&host);
+        let live = api(&ctx, "GET", "/api/live", None);
+        assert_eq!(live.body["config_error"], "unknown key `work_repo`");
+        let live = api(&with_store(&snap, &store), "GET", "/api/live", None);
+        assert!(live.body.get("config_error").is_none(), "{}", live.body);
+        // Stored but not read back (a row the read can't take): the change alone is handed over.
+        unreadable_flip(&path);
+        let body = json!({ "key": "toys", "class": "work" });
+        let ctx = with_store(&snap, &store).with_host(&host);
+        assert_eq!(api(&ctx, "POST", "/api/override", Some(&body)).status, 200);
+        assert_eq!(host.0.lock().unwrap().len(), 3, "no set read back");
+        assert_eq!(
+            *host.1.lock().unwrap(),
+            [("toys".to_owned(), Some(Class::Work))]
+        );
+    }
+
+    /// A row in the flip table whose class is a blob, not text, through a second connection: the store's
+    /// reads of the table fail, its writes don't.
+    fn unreadable_flip(db: &std::path::Path) {
+        let conn = rusqlite::Connection::open(db).unwrap();
+        conn.execute_batch(
+            "PRAGMA ignore_check_constraints = ON;
+             INSERT INTO class_override (project, class, updated) VALUES ('odd', X'01', 0);",
+        )
+        .unwrap();
+    }
+
+    /// A host whose engine classifies with `0`.
+    struct ConfigHost(Config);
+
+    impl Host for ConfigHost {
+        fn class_config(&self) -> Option<Config> {
+            Some(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn a_flip_set_or_cleared_shows_before_the_engines_next_tick() {
+        let dir = Dir::new("flipnow");
+        let store = Store::open(&dir.0.join(crate::store::DB_FILE)).unwrap();
+        // The engine flipped garden to work at its last tick; the flip has since been cleared.
+        let garden = |s: &mut Session| {
+            s.project = Some("garden".into());
+            s.class = Class::Work;
+        };
+        let snap = Snapshot {
+            at: now_ms(),
+            live: Vec::new(),
+            sessions: Arc::new(vec![Arc::new(row("g1", garden, None))]),
+        };
+        let mut cfg = Config::defaults(&crate::model::Paths {
+            home: "/h".into(),
+            claude_config_dir: None,
+            xdg_config_home: None,
+            xdg_data_home: None,
+        });
+        let host = ConfigHost(cfg.clone());
+        let classes = |host: &dyn Host| {
+            let ctx = with_store(&snap, &store).with_host(host);
+            let list = api(&ctx, "GET", "/api/projects", None).body;
+            let one = api(&ctx, "GET", "/api/projects/garden", None).body;
+            let session = api(&ctx, "GET", "/api/sessions/g1?prose=0", None).body;
+            [
+                list["projects"][0]["class"].clone(),
+                list["projects"][0]["override"].clone(),
+                one["project"]["class"].clone(),
+                one["sessions"][0]["class"].clone(),
+                session["session"]["class"].clone(),
+                session["override"].clone(),
+            ]
+        };
+        // Cleared: the base rule (garden isn't a work repo), not the row's stale class.
+        let (p, none) = (json!("personal"), Value::Null);
+        assert_eq!(
+            classes(&host),
+            [p.clone(), none.clone(), p.clone(), p.clone(), p, none]
+        );
+        // Without the engine's config: the row's class.
+        assert_eq!(classes(&NoHost)[0], "work");
+        // Set to personal while the base rule says work: the flip.
+        cfg.work_repos = vec!["garden".into()];
+        store
+            .set_class_override("garden", Some(Class::Personal), 1)
+            .unwrap();
+        let got = classes(&ConfigHost(cfg.clone()));
+        assert_eq!(got[0], "personal");
+        assert_eq!(got[1], "personal");
+        assert_eq!(got[4], "personal");
+        // The flips can't be read: the engine's class (the row's), not the base rule.
+        unreadable_flip(&dir.0.join(crate::store::DB_FILE));
+        let got = classes(&ConfigHost(cfg));
+        assert_eq!(
+            got,
+            [
+                json!("work"),
+                Value::Null,
+                json!("work"),
+                json!("work"),
+                json!("work"),
+                Value::Null
+            ]
+        );
     }
 
     #[test]

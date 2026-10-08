@@ -1,0 +1,73 @@
+{
+  "body": {
+    "override": "work",
+    "prose": [],
+    "prose_error": null,
+    "prose_omitted": 0,
+    "session": {
+      "account": "personal",
+      "account_id": null,
+      "api_status": null,
+      "archived": false,
+      "branch": "main",
+      "class": "work",
+      "created": 1772352000000,
+      "cwd": "/home/dev/Projects/garden-planner",
+      "dormant": false,
+      "entrypoint": null,
+      "error_kind": null,
+      "first_prompt": null,
+      "host_session_id": null,
+      "id": "s-tidy",
+      "instance": null,
+      "kind": "cli",
+      "last": 1772353800000,
+      "last_prompt": null,
+      "last_reply": null,
+      "machine": "devbox",
+      "meta": {
+        "done": false,
+        "note": "",
+        "pinned": true,
+        "tags": [
+          "docs"
+        ],
+        "updated": 1772358900000
+      },
+      "needs_action_text": null,
+      "needs_user": null,
+      "outcome": "ok",
+      "pid": null,
+      "project": "garden-planner",
+      "project_key": "garden-planner",
+      "project_source": "cwd",
+      "provider": "opencode",
+      "prs": [
+        {
+          "branch": "feature-12",
+          "number": 12,
+          "repo": "dev/garden-planner",
+          "state": "open",
+          "url": "https://example.invalid/garden-planner/pull/12"
+        },
+        {
+          "branch": "feature-9",
+          "number": 9,
+          "repo": "dev/garden-planner",
+          "state": "merged",
+          "url": "https://example.invalid/garden-planner/pull/9"
+        }
+      ],
+      "resets_at": null,
+      "started": null,
+      "status": null,
+      "status_since": null,
+      "summary": "Rewrote the setup section.",
+      "title": "Tidy the README",
+      "turns": 4,
+      "waiting_for": null
+    }
+  },
+  "request": "GET /api/sessions/s-tidy",
+  "status": 200
+}

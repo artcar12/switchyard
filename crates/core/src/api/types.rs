@@ -77,6 +77,11 @@ pub struct LiveResponse {
     pub sessions: Vec<LiveRow>,
     pub open_items: Vec<OpenItem>,
     pub pinned: Vec<Pinned>,
+    /// The config file's problems, while it has any: the last config that checked out stays in
+    /// use (the defaults when the app started with them). Absent when it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub config_error: Option<String>,
 }
 
 /// A session in a list (project page, session list, drawer).

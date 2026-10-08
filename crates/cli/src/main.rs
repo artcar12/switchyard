@@ -5,19 +5,25 @@
 //!   that doesn't finish within the engine's index timeout (a hung mount) is an error.
 //!   `--prime-only` prints the engine's quick first snapshot instead (`Engine::prime`: the live
 //!   sessions, every desktop record and the live sessions' transcripts, as ccsessiond's `prime`).
-//! - `switchyard doctor`: what each provider reads and skips. The config file check and each
-//!   provider's CLI Test come with the config file (phase 6).
+//! - `switchyard doctor`: checks the config file (spec §3 Config file: `config.json` in the app
+//!   data dir, or `--config <file>`) and names each problem, then what each provider reads and
+//!   skips, over the file's config (the defaults when it has problems or is missing). It exits
+//!   1 when the file has problems; a provider failure is reported and doesn't change the exit
+//!   code. Each provider's CLI Test comes later.
 //!
-//! Both read with the default config (spec §3 Config file; `~/.claude`, `~/Projects`, the Claude
-//! desktop data dirs) until the config file is read.
+//! `--once` reads with the default config (spec §3 Config file; `~/.claude`, `~/Projects`, the
+//! Claude desktop data dirs): it is the oracle diff harness, which compares with ccsessiond.
 
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use switchyard_core::engine::{Engine, Snapshot};
-use switchyard_core::model::{Config, Paths};
+use switchyard_core::model::{
+    CONFIG_FILE, Config, Paths, app_data_dir, dev_app_data_dir, read_config,
+};
 use switchyard_core::platform::{Platform, native};
 use switchyard_core::providers::agy::Agy;
 use switchyard_core::providers::claude_code::ClaudeCode;
@@ -51,8 +57,13 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Check what each provider reads and skips.
-    Doctor,
+    /// Check the config file, and what each provider reads and skips.
+    Doctor {
+        /// The config file to check (default: config.json in the app's data dir, and in the dev
+        /// build's when there is one).
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -61,9 +72,12 @@ fn main() -> ExitCode {
         eprintln!("switchyard: HOME is not set");
         return ExitCode::FAILURE;
     };
-    let cfg = Config::defaults(&paths);
     let mut out = io::stdout().lock();
-    exit_code(run(&cli, &cfg, &mut out).and_then(|()| out.flush()))
+    match run(&cli, &paths, &mut out).and_then(|ok| out.flush().map(|()| ok)) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => exit_code(Err(e)),
+    }
 }
 
 /// A reader that stops early (`switchyard --once --json | head -1`) closes the pipe; Rust ignores
@@ -79,10 +93,25 @@ fn exit_code(result: io::Result<()>) -> ExitCode {
     }
 }
 
-fn run(cli: &Cli, cfg: &Config, out: &mut impl Write) -> io::Result<()> {
+/// Run the command. Ok(false): it ran, and found problems (doctor).
+fn run(cli: &Cli, paths: &Paths, out: &mut impl Write) -> io::Result<bool> {
     match &cli.command {
-        Some(Command::Doctor) => doctor(cfg, out),
+        Some(Command::Doctor { config }) => {
+            let files = match config {
+                Some(file) => vec![file.clone()],
+                None => {
+                    let dev = dev_app_data_dir(paths).join(CONFIG_FILE);
+                    let dev = dev.exists().then_some(dev);
+                    [Some(app_data_dir(paths).join(CONFIG_FILE)), dev]
+                        .into_iter()
+                        .flatten()
+                        .collect()
+                }
+            };
+            doctor(&files, paths, out)
+        }
         None if cli.once => {
+            let cfg = &Config::defaults(paths);
             let mut engine = Engine::new(cfg, native());
             let primed = engine.prime(Instant::now());
             let indexed = if cli.prime_only {
@@ -108,10 +137,10 @@ fn run(cli: &Cli, cfg: &Config, out: &mut impl Write) -> io::Result<()> {
             } else {
                 engine.snapshot()
             };
-            once(&snapshot, cli.json, out)
+            once(&snapshot, cli.json, out).map(|()| true)
         }
         // Unreachable through the parser (arg_required_else_help), kept for completeness.
-        None => Ok(()),
+        None => Ok(true),
     }
 }
 
@@ -129,10 +158,73 @@ fn once(snapshot: &Snapshot, json: bool, out: &mut impl Write) -> io::Result<()>
     }
 }
 
-/// Counts only: what each provider found and what it skipped.
-fn doctor(cfg: &Config, out: &mut impl Write) -> io::Result<()> {
+/// Each config file's problems, then counts only: what each provider found and what it skipped,
+/// read with the first file that exists (the release app's, else the dev build's; the defaults
+/// when it has problems or none does), named. False when a config file has problems.
+fn doctor(files: &[PathBuf], paths: &Paths, out: &mut impl Write) -> io::Result<bool> {
     writeln!(out, "switchyard {}", switchyard_core::VERSION)?;
-    writeln!(out, "config: defaults (the config file comes in phase 6)")?;
+    let mut all_ok = true;
+    let mut used: Option<(&PathBuf, Config, bool)> = None;
+    for file in files {
+        let (cfg, ok) = check_file(file, paths, out)?;
+        all_ok &= ok;
+        let there = std::fs::symlink_metadata(file).is_ok();
+        if there && used.is_none() {
+            used = Some((file, cfg, ok));
+        }
+    }
+    let cfg = match used {
+        Some((file, cfg, true)) => {
+            writeln!(out, "providers: read with {}", file.display())?;
+            cfg
+        }
+        Some((file, cfg, false)) => {
+            writeln!(
+                out,
+                "providers: read with the defaults ({} has problems)",
+                file.display()
+            )?;
+            cfg
+        }
+        None => {
+            writeln!(out, "providers: read with the defaults (no config file)")?;
+            Config::defaults(paths)
+        }
+    };
+    providers(&cfg, out)?;
+    Ok(all_ok)
+}
+
+/// Print the config file's check: "ok", "not found" (the defaults) or each problem on its own
+/// line. The config to go on with (the defaults when it has problems), and whether it had none.
+fn check_file(file: &Path, paths: &Paths, out: &mut impl Write) -> io::Result<(Config, bool)> {
+    let shown = file.display();
+    if !file.exists() && std::fs::symlink_metadata(file).is_err() {
+        writeln!(out, "config: {shown}: not found; using the defaults")?;
+        return Ok((Config::defaults(paths), true));
+    }
+    match read_config(file, paths) {
+        Ok(cfg) => {
+            writeln!(out, "config: {shown}: ok")?;
+            Ok((cfg, true))
+        }
+        Err(problems) => {
+            let n = problems.len();
+            let s = if n == 1 { "" } else { "s" };
+            writeln!(
+                out,
+                "config: {shown}: {n} problem{s}; the checks below use the defaults"
+            )?;
+            for p in problems {
+                writeln!(out, "  - {p}")?;
+            }
+            Ok((Config::defaults(paths), false))
+        }
+    }
+}
+
+/// Counts only: what each provider found and what it skipped.
+fn providers(cfg: &Config, out: &mut impl Write) -> io::Result<()> {
     let platform = native();
     let procs = platform.process_table();
     writeln!(
@@ -201,25 +293,33 @@ mod tests {
         Cli::try_parse_from(std::iter::once("switchyard").chain(args.iter().copied()))
     }
 
-    /// The defaults over a home with nothing in it.
-    fn empty_config() -> Config {
-        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-home");
-        Config::defaults(&Paths {
-            home,
+    fn paths_at(home: &Path) -> Paths {
+        Paths {
+            home: home.to_path_buf(),
             claude_config_dir: None,
             xdg_config_home: None,
             xdg_data_home: None,
-        })
+        }
+    }
+
+    /// A home with nothing in it.
+    fn empty_home() -> Paths {
+        paths_at(&Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-home"))
     }
 
     fn output(args: &[&str]) -> String {
-        output_with(args, &empty_config())
+        output_with(args, &empty_home())
     }
 
-    fn output_with(args: &[&str], cfg: &Config) -> String {
+    fn output_with(args: &[&str], paths: &Paths) -> String {
+        run_with(args, paths).0
+    }
+
+    /// The output, and whether the command found no problems.
+    fn run_with(args: &[&str], paths: &Paths) -> (String, bool) {
         let mut buf = Vec::new();
-        run(&parse(args).unwrap(), cfg, &mut buf).unwrap();
-        String::from_utf8(buf).unwrap()
+        let ok = run(&parse(args).unwrap(), paths, &mut buf).unwrap();
+        (String::from_utf8(buf).unwrap(), ok)
     }
 
     /// A temp home, removed on drop.
@@ -232,8 +332,8 @@ mod tests {
     }
 
     /// A home with one CLI transcript and nothing live.
-    fn home_with_a_transcript() -> Home {
-        let dir = std::env::temp_dir().join(format!("switchyard-cli-{}", std::process::id()));
+    fn home_with_a_transcript(tag: &str) -> Home {
+        let dir = std::env::temp_dir().join(format!("switchyard-cli-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let projects = dir.join(".claude/projects/-p");
         std::fs::create_dir_all(&projects).unwrap();
@@ -260,7 +360,11 @@ mod tests {
         assert!(parse(&["--prime-only"]).is_err());
         assert!(matches!(
             parse(&["doctor"]).unwrap().command,
-            Some(Command::Doctor)
+            Some(Command::Doctor { config: None })
+        ));
+        assert!(matches!(
+            parse(&["doctor", "--config", "/x/c.json"]).unwrap().command,
+            Some(Command::Doctor { config: Some(p) }) if p == Path::new("/x/c.json")
         ));
     }
 
@@ -294,15 +398,10 @@ mod tests {
 
     #[test]
     fn once_waits_for_the_full_index_and_prime_only_does_not() {
-        let home = home_with_a_transcript();
-        let cfg = Config::defaults(&Paths {
-            home: home.0.clone(),
-            claude_config_dir: None,
-            xdg_config_home: None,
-            xdg_data_home: None,
-        });
+        let home = home_with_a_transcript("once");
+        let paths = paths_at(&home.0);
         let ids = |args: &[&str]| -> Vec<String> {
-            let v: serde_json::Value = serde_json::from_str(&output_with(args, &cfg)).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&output_with(args, &paths)).unwrap();
             v["sessions"]
                 .as_array()
                 .unwrap()
@@ -358,5 +457,79 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn doctor_names_each_config_problem_and_fails() {
+        let home = home_with_a_transcript("doctor");
+        let paths = paths_at(&home.0);
+        // Missing: the defaults, no problem.
+        let (text, ok) = run_with(&["doctor"], &paths);
+        assert!(ok);
+        let default_file = app_data_dir(&paths).join(CONFIG_FILE);
+        assert!(
+            text.contains(&format!(
+                "config: {}: not found; using the defaults",
+                default_file.display()
+            )),
+            "{text}"
+        );
+        let file = home.0.join("config.json");
+        let file_arg = file.to_str().unwrap();
+        std::fs::write(&file, r#"{"work_repos": ["garden"]}"#).unwrap();
+        let (text, ok) = run_with(&["doctor", "--config", file_arg], &paths);
+        assert!(ok, "{text}");
+        assert!(text.contains(&format!("config: {file_arg}: ok")), "{text}");
+        assert!(text.contains("provider claude_code: 1 sessions"), "{text}");
+        // Two problems: each on its own line, and a failing exit.
+        std::fs::write(
+            &file,
+            r#"{"work_repo": ["garden"], "default_class": "wrk"}"#,
+        )
+        .unwrap();
+        let (text, ok) = run_with(&["doctor", "--config", file_arg], &paths);
+        assert!(!ok);
+        assert!(
+            text.contains(&format!(
+                "config: {file_arg}: 2 problems; the checks below use the defaults\n  \
+                 - unknown key `work_repo` (did you mean `work_repos`?)\n  \
+                 - `default_class`: unknown variant `wrk`, expected `work` or `personal`\n"
+            )),
+            "{text}"
+        );
+        // The provider checks still run.
+        assert!(text.contains("provider claude_code: 1 sessions"), "{text}");
+        // A dev build's config file is checked too when it exists, and fails the run.
+        let dev = dev_app_data_dir(&paths).join(CONFIG_FILE);
+        std::fs::create_dir_all(dev.parent().unwrap()).unwrap();
+        std::fs::write(&dev, "{").unwrap();
+        let (text, ok) = run_with(&["doctor"], &paths);
+        assert!(!ok);
+        assert!(
+            text.contains(&format!(
+                "config: {}: not found; using the defaults",
+                default_file.display()
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("config: {}: 1 problem;", dev.display())),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!(
+                "providers: read with the defaults ({} has problems)",
+                dev.display()
+            )),
+            "{text}"
+        );
+        // Only the dev file, and it checks out: the providers read with it.
+        std::fs::write(&dev, r#"{"work_repos": ["garden"]}"#).unwrap();
+        let (text, ok) = run_with(&["doctor"], &paths);
+        assert!(ok, "{text}");
+        assert!(
+            text.contains(&format!("providers: read with {}", dev.display())),
+            "{text}"
+        );
     }
 }

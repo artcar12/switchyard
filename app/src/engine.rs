@@ -21,8 +21,12 @@
 //!   (ccsessiond polled the same way as a service, never napped); the activity keeps it on time
 //!   and doesn't keep the Mac awake.
 //!
-//! Config: the defaults (`~/.claude`, `~/Projects`, the Claude desktop data dirs) until the
-//! config file is read (phase 6).
+//! Config: `config.json` in the app data dir (spec §3 Config file), read at each engine start
+//! and watched from then on (`Engine::watch_config`): an edit applies at the engine's next
+//! poll; an edit with problems keeps the previous config, and the problems go to the log and,
+//! through the managed `ConfigStatus`, to `/api/live`. Without a data dir, the defaults. The
+//! per-project flips come from the managed `Flips`, which `setup` fills from the store and the
+//! api's override route updates; both handles outlive an engine restart.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicBool;
@@ -30,8 +34,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use switchyard_core::api::Ctx;
-use switchyard_core::engine::{Engine, Reindex, Snapshot};
-use switchyard_core::model::{Config, Paths};
+use switchyard_core::engine::{ConfigStatus, Engine, Flips, Reindex, Snapshot};
+use switchyard_core::model::{CONFIG_FILE, Config, ConfigWatch, Paths};
 use switchyard_core::platform::native;
 use switchyard_core::providers::panic_message;
 use tauri::{AppHandle, Manager, Runtime};
@@ -134,8 +138,35 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
         publish(Some(app), &Arc::default(), false);
         return Stop::Never;
     };
-    let mut engine = Engine::new(&Config::defaults(&paths), native());
+    let watch = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| ConfigWatch::new(dir.join(CONFIG_FILE), paths.clone()));
+    let status = app.try_state::<ConfigStatus>().map(|s| s.inner().clone());
+    let (config, config_error, watch) = match watch {
+        // After a restart over a file with problems: the last good config, not the defaults.
+        Some(mut w) => {
+            let (c, e) = status.clone().unwrap_or_default().starting_config(&mut w);
+            (c, e, Some(w))
+        }
+        None => {
+            log!("[engine] no app data dir: the default config, no config file");
+            (Config::defaults(&paths), None, None)
+        }
+    };
+    let mut engine = Engine::new(&config, native());
     engine.set_log(|line| log!("{line}"));
+    if let Some(status) = status {
+        engine.set_config_status(status);
+    }
+    if let Some(flips) = app.try_state::<Flips>() {
+        engine.set_flips(flips.inner().clone());
+    }
+    if let Some(w) = watch {
+        log!("[engine] config file: {}", w.file().display());
+        engine.watch_config(w, config_error);
+    }
     // The api's archive route asks for an index re-read through the managed handle, which
     // outlives an engine restart.
     if let Some(r) = app.try_state::<Reindex>() {
