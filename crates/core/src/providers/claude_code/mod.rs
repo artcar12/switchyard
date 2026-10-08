@@ -17,6 +17,7 @@
 //! | `json.loads`, `json.dumps` | `pyjson` |
 //! | `owner.main_data_dir`, `instances`, `main_ancestor`, `resolve` | `owner` |
 //! | `daemon.prose` | `ClaudeCode::prose` |
+//! | `daemon.set_archived`, `ARCHIVED_FLAG`, `Refused` | `archive` |
 //!
 //! Deliberate differences from ccsession:
 //! - `needs_user` comes from `postTurnSummary.needs_action` (current records write the action
@@ -60,6 +61,7 @@ use crate::model::{
 };
 use crate::platform::{Platform, ProcInfo};
 
+mod archive;
 mod desktop;
 mod live;
 mod owner;
@@ -70,6 +72,7 @@ mod pytext;
 mod rows;
 mod transcript;
 
+pub use archive::{ArchiveError, Refused, set_archived};
 use desktop::{Cache, DesktopIndex};
 use live::LiveCache;
 use rows::{Files, Row};
@@ -558,6 +561,12 @@ impl SessionProvider for ClaudeCode {
         }
         let claude = program(&self.cfg, Provider::ClaudeCode, "claude");
         resume_in_cwd(s, vec![claude, "--resume".into(), s.id.clone()])
+    }
+
+    /// ccsession's `_record`: the desktop record whose `cliSessionId` is the session's id (code
+    /// and Cowork alike); CLI sessions have none.
+    fn record(&self, of: &Session) -> Option<PathBuf> {
+        self.desktop.get(&of.id).map(|m| m.path.clone())
     }
 }
 

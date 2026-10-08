@@ -1,9 +1,9 @@
 //! Start at login (Settings `autostart`, spec §7; off by default).
 //!
-//! Settings aren't stored yet, so the login item itself is the source of truth: the app overwrites
-//! `autostart` in the answers to GET /api/settings and PUT /api/settings with the real state, and a
-//! PUT changes the login item only when its value differs from that state. An unrelated settings
-//! save therefore can't flip it. Debug builds (`tauri dev`, `cargo run`) never write; they log what
+//! The login item itself is the source of truth, not the stored setting (the login item can be
+//! changed outside the app): the app overwrites `autostart` in the answers to GET /api/settings and
+//! PUT /api/settings with the real state, and a PUT changes the login item only when its value
+//! differs from that state. An unrelated settings save therefore can't flip it. Debug builds (`tauri dev`, `cargo run`) never write; they log what
 //! they would have done, so a dev build can't register itself as a login item.
 
 use serde_json::Value;

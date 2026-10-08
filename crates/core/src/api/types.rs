@@ -23,7 +23,13 @@ pub struct ApiResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ApiErrorBody {
+    /// What went wrong, for people.
     pub error: String,
+    /// What went wrong, for code: set by routes whose refusals the UI tells apart (archive, with
+    /// ccsession's codes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub code: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -205,7 +211,7 @@ pub struct MetaResponse {
 }
 
 /// POST /api/sessions/{id}/archive: set or clear a Claude desktop record's archive flag (spec §3
-/// Archive). Answered with `OkResponse`.
+/// Archive). Answered with `OkResponse`; refusals carry a `code` (see `api::archive`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
 pub struct ArchiveRequest {

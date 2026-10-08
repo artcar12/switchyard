@@ -1,16 +1,25 @@
-//! The REST-shaped api behind the UI's transport seam (spec §3): `api(method, path, body)`. The
-//! Tauri `api` command forwards to it over IPC; a v2 HTTP server could forward to it too.
+//! The REST-shaped api behind the UI's transport seam (spec §3): `api(ctx, method, path, body)`.
+//! The Tauri `api` command forwards to it over IPC; a v2 HTTP server could forward to it too.
 //!
-//! `/api/live` and `/api/sessions` answer from the engine's snapshot (`engine::Snapshot`), which the
-//! caller passes in. The other routes answer with empty, well-typed bodies until the store lands
-//! (phase 6): writes are validated and echoed but not stored; actions (open, summary, open config)
-//! are stubs. Settings are the defaults until the store keeps them, and no session has meta yet.
+//! `ctx` (`Ctx`) is what a request is answered from and acts through: the engine's snapshot, the
+//! store and the host.
+//!
+//! - `/api/live` and `/api/sessions` answer from the snapshot (`engine::Snapshot`), with each
+//!   session's meta and the pinned list from the store.
+//! - `/api/settings` and `/api/meta` read and write the store. Without one (the CLI, or a DB that
+//!   couldn't be opened) settings are the defaults, writes are validated and echoed but not kept,
+//!   and no session has meta.
+//! - `POST /api/sessions/{id}/archive` writes the session's Claude desktop record
+//!   (`claude_code::set_archived`) and asks the host for an index re-read. Its errors carry
+//!   ccsession's codes (`ApiErrorBody::code`).
+//! - The project, search and facet routes answer with empty, well-typed bodies until phase 6;
+//!   open, summary and open config are stubs.
 //!
 //! ## Actions that need the app
 //!
 //! Every UI action goes through this one seam; the app has no per-action commands. Actions the
-//! core can't do on its own (open a session, open the config file) will be served through a host
-//! trait the app implements and passes into `api()` (phase 4). Until then those routes are stubs.
+//! core can't do on its own go through `Host`, which the app implements and passes in `Ctx`: the
+//! index re-read after an archive now; opening a session and the config file in phase 4.
 //!
 //! ## Project keys
 //!
@@ -28,8 +37,10 @@ use serde_json::Value;
 
 pub use types::*;
 
-use crate::engine::{Row, Snapshot};
-use crate::model::{Class, LiveStatus, Settings, UserMeta};
+use crate::engine::{Reindex, Row, Snapshot};
+use crate::model::{Class, LiveStatus, MetaKind, Settings, UserMeta};
+use crate::providers::claude_code::{ArchiveError, set_archived};
+use crate::store::{MetaMap, Store};
 
 /// Every route the api answers, as (method, path). `{key}` is a URL-encoded project key and
 /// `{id}` a URL-encoded session id.
@@ -55,9 +66,76 @@ pub fn project_key(project: Option<&str>) -> Option<String> {
     project.filter(|p| !p.is_empty()).map(str::to_owned)
 }
 
-/// Answer one request from `snapshot` (the engine's current one). `path` may carry a query
-/// string; `body` is the parsed JSON body, if any.
-pub fn api(snapshot: &Snapshot, method: &str, path: &str, body: Option<&Value>) -> ApiResponse {
+/// The app's side of the api (spec §3): what the core asks the app to do. Every method has a
+/// do-nothing default, so a caller without an app (the CLI, tests) passes `NoHost`. Phase 4 adds
+/// opening a session and opening the config file.
+pub trait Host {
+    /// Re-read the session index now, not at the next `INDEX_POLL` (after an archive write).
+    fn reindex(&self) {}
+}
+
+/// A host that does nothing.
+pub struct NoHost;
+
+impl Host for NoHost {}
+
+/// The engine's own handle is a host that can only re-read the index.
+impl Host for Reindex {
+    fn reindex(&self) {
+        self.request();
+    }
+}
+
+/// What a request is answered from and acts through.
+#[derive(Clone, Copy)]
+pub struct Ctx<'a> {
+    /// The engine's current snapshot.
+    pub snapshot: &'a Snapshot,
+    /// Settings and user meta; `None` without a DB.
+    pub store: Option<&'a Store>,
+    pub host: &'a dyn Host,
+}
+
+impl<'a> Ctx<'a> {
+    /// `snapshot` with no store and no host.
+    pub fn new(snapshot: &'a Snapshot) -> Ctx<'a> {
+        Ctx {
+            snapshot,
+            store: None,
+            host: &NoHost,
+        }
+    }
+
+    pub fn with_store(self, store: Option<&'a Store>) -> Ctx<'a> {
+        Ctx { store, ..self }
+    }
+
+    pub fn with_host(self, host: &'a dyn Host) -> Ctx<'a> {
+        Ctx { host, ..self }
+    }
+
+    /// The stored settings, else the defaults (a read error is logged by the store).
+    fn settings(&self) -> Settings {
+        self.store
+            .map(Store::settings_or_default)
+            .unwrap_or_default()
+    }
+
+    /// Every meta entry; none without a store or when it can't be read (logged).
+    fn all_meta(&self) -> MetaMap {
+        let Some(store) = self.store else {
+            return MetaMap::new();
+        };
+        store.all_meta().unwrap_or_else(|e| {
+            store.log_once(&format!("[store] meta: {e}; answering without it"));
+            MetaMap::new()
+        })
+    }
+}
+
+/// Answer one request. `path` may carry a query string; `body` is the parsed JSON body, if any.
+pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResponse {
+    let snapshot = ctx.snapshot;
     let method = method.to_ascii_uppercase();
     let (route, query) = path.split_once('?').unwrap_or((path, ""));
     let route = if route.len() > 1 {
@@ -68,7 +146,13 @@ pub fn api(snapshot: &Snapshot, method: &str, path: &str, body: Option<&Value>) 
 
     match route {
         "/api/live" => only(&method, &["GET"], || {
-            ok(&live(snapshot, now_ms(), &Settings::default()))
+            let mut r = live(snapshot, now_ms(), &ctx.settings());
+            let meta = ctx.all_meta();
+            for row in &mut r.sessions {
+                row.meta = session_meta(&meta, &row.session.id);
+            }
+            r.pinned = pinned(ctx);
+            ok(&r)
         }),
         "/api/projects" => only(&method, &["GET"], || {
             if let Some(c) = query_param(query, "class")
@@ -80,7 +164,7 @@ pub fn api(snapshot: &Snapshot, method: &str, path: &str, body: Option<&Value>) 
                 projects: Vec::new(),
             })
         }),
-        "/api/sessions" => only(&method, &["GET"], || match sessions(snapshot, query) {
+        "/api/sessions" => only(&method, &["GET"], || match sessions(ctx, query) {
             Ok(r) => ok(&r),
             Err(e) => e,
         }),
@@ -106,17 +190,36 @@ pub fn api(snapshot: &Snapshot, method: &str, path: &str, body: Option<&Value>) 
             if req.reference.is_empty() {
                 return error(400, "ref must not be empty");
             }
-            let base = UserMeta::default();
-            ok(&MetaResponse {
-                ok: true,
-                meta: UserMeta {
-                    pinned: req.pinned.unwrap_or(base.pinned),
-                    done: req.done.unwrap_or(base.done),
-                    tags: req.tags.unwrap_or(base.tags),
-                    note: req.note.unwrap_or(base.note),
-                    updated: Some(now_ms()),
-                },
-            })
+            let change = |m: &mut UserMeta| {
+                if let Some(v) = req.pinned {
+                    m.pinned = v;
+                }
+                if let Some(v) = req.done {
+                    m.done = v;
+                }
+                if let Some(v) = req.tags.clone() {
+                    m.tags = v;
+                }
+                if let Some(v) = req.note.clone() {
+                    m.note = v;
+                }
+            };
+            let meta = match ctx.store {
+                Some(store) => {
+                    match store.update_meta(req.kind, &req.reference, now_ms(), change) {
+                        Ok(m) => m,
+                        Err(e) => return store_failed(store, "meta", &e),
+                    }
+                }
+                // No store: the request over empty meta, not kept.
+                None => {
+                    let mut m = UserMeta::default();
+                    change(&mut m);
+                    m.updated = Some(now_ms());
+                    m
+                }
+            };
+            ok(&MetaResponse { ok: true, meta })
         }),
         "/api/override" => only(&method, &["POST"], || {
             // `class` must be given; serde alone would read a missing Option as null (= clear).
@@ -133,10 +236,14 @@ pub fn api(snapshot: &Snapshot, method: &str, path: &str, body: Option<&Value>) 
             ok(&OkResponse { ok: true })
         }),
         "/api/settings" => match method.as_str() {
-            "GET" => ok(&Settings::default()),
+            "GET" => ok(&ctx.settings()),
             "PUT" => match parse::<Settings>(body) {
                 Ok(s) => match s.validate() {
-                    Ok(()) => ok(&s),
+                    Ok(()) => match ctx.store.map(|st| (st, st.put_settings(&s))) {
+                        Some((st, Err(e))) => store_failed(st, "settings", &e),
+                        // Stored, or (no store) echoed.
+                        _ => ok(&s),
+                    },
                     Err(m) => error(400, m),
                 },
                 Err(e) => e,
@@ -144,12 +251,12 @@ pub fn api(snapshot: &Snapshot, method: &str, path: &str, body: Option<&Value>) 
             _ => not_allowed(&["GET", "PUT"]),
         },
         "/api/config/open" => only(&method, &["POST"], || ok(&OkResponse { ok: true })),
-        _ => dynamic(&method, route, body),
+        _ => dynamic(ctx, &method, route, body),
     }
 }
 
 /// Routes with a key or id in the path. Keys and ids are single URL-encoded segments.
-fn dynamic(method: &str, route: &str, body: Option<&Value>) -> ApiResponse {
+fn dynamic(ctx: &Ctx, method: &str, route: &str, body: Option<&Value>) -> ApiResponse {
     let segment = |s: &str| (!s.is_empty() && !s.contains('/')).then(|| percent_decode(s, false));
     if let Some(rest) = route.strip_prefix("/api/projects/") {
         if rest.strip_suffix("/summary").and_then(segment).is_some() {
@@ -180,15 +287,87 @@ fn dynamic(method: &str, route: &str, body: Option<&Value>) -> ApiResponse {
         .strip_prefix("/api/sessions/")
         .and_then(|r| r.strip_suffix("/archive"))
         .and_then(segment);
-    if archive_id.is_some() {
-        // Archiving lands in phase 4 (set_archived on the desktop record); the stub validates the
-        // body and accepts it.
-        return only(method, &["POST"], || match parse::<ArchiveRequest>(body) {
-            Ok(_) => ok(&OkResponse { ok: true }),
-            Err(e) => e,
-        });
+    if let Some(id) = archive_id {
+        return only(method, &["POST"], || archive(ctx, &id, body));
     }
     error(404, format!("no such route: {route}"))
+}
+
+/// POST /api/sessions/{id}/archive, as ccsessiond's `_archive`: the session's index row by id,
+/// its desktop record, `set_archived`, then an index re-read (also when the flag was already
+/// set). Refusals answer with ccsession's status and code:
+///
+/// | status | code | when |
+/// |---|---|---|
+/// | 400 | `bad_request` | the body isn't `{archived: true\|false}` |
+/// | 404 | `not_found` | no session row with that id (a live session with no index row too) |
+/// | 409 | `not_desktop` | the session has no Claude desktop record |
+/// | 409 | `not_single_flag` | the record doesn't hold exactly one `isArchived` flag |
+/// | 409 | `unreadable_record` | the record, flag swapped, isn't valid JSON |
+/// | 404 | `record_gone` | the record no longer exists |
+/// | 500 | `archive_failed` | reading or writing the record failed otherwise (ccsessiond had no answer) |
+fn archive(ctx: &Ctx, id: &str, body: Option<&Value>) -> ApiResponse {
+    let req: ArchiveRequest = match parse(body) {
+        Ok(r) => r,
+        Err(e) => return with_code(e, "bad_request"),
+    };
+    let mut rows = ctx.snapshot.sessions.iter().filter(|r| r.session.id == id);
+    let Some(first) = rows.next() else {
+        return coded(404, "not_found", format!("no such session: {id}"));
+    };
+    let Some(record) = std::iter::once(first)
+        .chain(rows)
+        .find_map(|r| r.record.as_deref())
+    else {
+        return coded(409, "not_desktop", "only desktop sessions can be archived");
+    };
+    match set_archived(record, req.archived) {
+        Ok(_) => {
+            ctx.host.reindex();
+            ok(&OkResponse { ok: true })
+        }
+        Err(ArchiveError::Refused(r)) => coded(r.status, r.code, r.detail),
+        Err(ArchiveError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            coded(404, "record_gone", "the desktop record no longer exists")
+        }
+        Err(ArchiveError::Io(e)) => coded(
+            500,
+            "archive_failed",
+            format!("could not write the desktop record: {e}"),
+        ),
+    }
+}
+
+/// A session's meta, if any was set.
+fn session_meta(meta: &MetaMap, id: &str) -> Option<UserMeta> {
+    meta.get(&(MetaKind::Session, id.to_owned())).cloned()
+}
+
+/// The pinned projects and sessions; none without a store or when it can't be read (logged).
+fn pinned(ctx: &Ctx) -> Vec<Pinned> {
+    let Some(store) = ctx.store else {
+        return Vec::new();
+    };
+    match store.pinned() {
+        Ok(p) => p
+            .into_iter()
+            .map(|(kind, reference, meta)| Pinned {
+                kind,
+                reference,
+                meta,
+            })
+            .collect(),
+        Err(e) => {
+            store.log_once(&format!("[store] pinned: {e}; answering without them"));
+            Vec::new()
+        }
+    }
+}
+
+/// A store write that failed: logged, and answered 500.
+fn store_failed(store: &Store, what: &str, e: &crate::store::StoreError) -> ApiResponse {
+    store.log(&format!("[store] {what}: write failed: {e}"));
+    error(500, format!("could not save the {what}: {e}"))
 }
 
 /// GET /api/live: the snapshot's live rows in claude-dash's order: waiting first, longest-waiting
@@ -239,14 +418,14 @@ fn live(snapshot: &Snapshot, now: i64, settings: &Settings) -> LiveResponse {
 ///
 /// - `account`, `project`, `kind`: equal (`-` matches null); `class`; `status` (a live status, or
 ///   `ended` for no live process); `outcome`; `archived` `0`/`1`; `from`/`to` bound `last`
-///   (epoch ms); `tag` and `pinned=1` match nothing until sessions have meta (phase 6).
+///   (epoch ms); `tag` (one of the session's tags) and `pinned=1` from the session's meta.
 /// - `q`: every word must appear in the title, prompts, reply or summary, case-insensitively (the
 ///   store's full-text search replaces this in phase 6).
 /// - `sort`: `last` (default `-last`), `created`, `turns`, `project`, `title` or `account`, `-` for
 ///   descending; nulls last either way; ties keep the snapshot's order (newest `last` first).
 /// - `limit` (default 100, at most 1000) and `offset` page the result; `total` counts before
 ///   paging.
-fn sessions(snapshot: &Snapshot, query: &str) -> Result<SessionsResponse, ApiResponse> {
+fn sessions(ctx: &Ctx, query: &str) -> Result<SessionsResponse, ApiResponse> {
     let param = |k: &str| query_param(query, k).filter(|v| !v.is_empty());
     let int = |k: &str| -> Result<Option<i64>, ApiResponse> {
         param(k)
@@ -285,7 +464,9 @@ fn sessions(snapshot: &Snapshot, query: &str) -> Result<SessionsResponse, ApiRes
                 .collect()
         })
         .unwrap_or_default();
-    let meta_filter = param("tag").is_some() || param("pinned").as_deref() == Some("1");
+    let tag = param("tag");
+    let pinned_only = param("pinned").as_deref() == Some("1");
+    let meta = ctx.all_meta();
 
     let matches = |r: &Row| {
         let s = &r.session;
@@ -309,7 +490,11 @@ fn sessions(snapshot: &Snapshot, query: &str) -> Result<SessionsResponse, ApiRes
             .to_lowercase();
             words.iter().all(|w| hay.contains(w.as_str()))
         };
-        !meta_filter
+        let m = meta.get(&(MetaKind::Session, s.id.clone()));
+        (!pinned_only || m.is_some_and(|m| m.pinned))
+            && tag
+                .as_deref()
+                .is_none_or(|t| m.is_some_and(|m| m.tags.iter().any(|x| x == t)))
             && eq(&account, Some(&s.account))
             && eq(&project, s.project.as_deref())
             && eq(&kind, Some(&wire_name(&s.kind)))
@@ -327,7 +512,8 @@ fn sessions(snapshot: &Snapshot, query: &str) -> Result<SessionsResponse, ApiRes
             && to.is_none_or(|t| s.last.is_some_and(|l| l <= t))
             && (words.is_empty() || found())
     };
-    let mut rows: Vec<&Row> = snapshot
+    let mut rows: Vec<&Row> = ctx
+        .snapshot
         .sessions
         .iter()
         .map(|r| &**r)
@@ -374,7 +560,7 @@ fn sessions(snapshot: &Snapshot, query: &str) -> Result<SessionsResponse, ApiRes
             session: r.session.clone(),
             status: r.status,
             project_key: project_key(r.session.project.as_deref()),
-            meta: None,
+            meta: session_meta(&meta, &r.session.id),
         })
         .collect();
     Ok(SessionsResponse { total, sessions })
@@ -425,11 +611,24 @@ fn ok<T: Serialize>(body: &T) -> ApiResponse {
 fn error(status: u16, message: impl Into<String>) -> ApiResponse {
     let body = ApiErrorBody {
         error: message.into(),
+        code: None,
     };
     ApiResponse {
         status,
         body: serde_json::to_value(body).unwrap_or(Value::Null),
     }
+}
+
+/// An error with a machine-readable code (ccsession's `error`) next to the message.
+fn coded(status: u16, code: &str, message: impl Into<String>) -> ApiResponse {
+    with_code(error(status, message), code)
+}
+
+fn with_code(mut res: ApiResponse, code: &str) -> ApiResponse {
+    if let Some(body) = res.body.as_object_mut() {
+        body.insert("code".into(), Value::String(code.to_owned()));
+    }
+    res
 }
 
 fn parse<T: DeserializeOwned>(body: Option<&Value>) -> Result<T, ApiResponse> {
@@ -495,7 +694,7 @@ mod tests {
 
     /// A request against the empty snapshot.
     fn call(method: &str, path: &str, body: Option<&Value>) -> ApiResponse {
-        api(&Snapshot::empty(), method, path, body)
+        api(&Ctx::new(&Snapshot::empty()), method, path, body)
     }
 
     fn get(path: &str) -> ApiResponse {
@@ -512,6 +711,7 @@ mod tests {
             session: s,
             status,
             owner: None,
+            record: None,
         }
     }
 
@@ -546,7 +746,7 @@ mod tests {
         assert_eq!(r.sessions[0].project_key.as_deref(), Some("switchyard"));
         assert!(live(&snap, 10_000 + 90_001, &Settings::default()).sessions[0].stale);
         // Through the router.
-        let body = api(&snap, "GET", "/api/live", None).body;
+        let body = api(&Ctx::new(&snap), "GET", "/api/live", None).body;
         assert_eq!(body["sessions"].as_array().unwrap().len(), 7);
         assert_eq!(body["sessions"][0]["status"], "waiting");
         assert_eq!(body["sessions"][0]["machine"], "host");
@@ -602,7 +802,12 @@ mod tests {
     }
 
     fn list(snap: &Snapshot, query: &str) -> Vec<String> {
-        let r: SessionsResponse = typed(api(snap, "GET", &format!("/api/sessions?{query}"), None));
+        let r: SessionsResponse = typed(api(
+            &Ctx::new(snap),
+            "GET",
+            &format!("/api/sessions?{query}"),
+            None,
+        ));
         ids(&r.sessions, |r| &r.session.id)
     }
 
@@ -635,14 +840,29 @@ mod tests {
         assert_eq!(list(&snap, "q=parser+refactor"), ["d"]);
         assert!(list(&snap, "pinned=1").is_empty());
         assert!(list(&snap, "tag=x").is_empty());
-        let r: SessionsResponse = typed(api(&snap, "GET", "/api/sessions?limit=2&offset=1", None));
+        let r: SessionsResponse = typed(api(
+            &Ctx::new(&snap),
+            "GET",
+            "/api/sessions?limit=2&offset=1",
+            None,
+        ));
         assert_eq!(r.total, 4);
         assert_eq!(ids(&r.sessions, |r| &r.session.id), ["b", "d"]);
         assert_eq!(r.sessions[0].status, None);
-        let a: SessionsResponse = typed(api(&snap, "GET", "/api/sessions?status=busy", None));
+        let a: SessionsResponse = typed(api(
+            &Ctx::new(&snap),
+            "GET",
+            "/api/sessions?status=busy",
+            None,
+        ));
         assert_eq!(a.sessions[0].status, Some(LiveStatus::Busy));
         for bad in ["limit=x", "offset=1.5", "from=yesterday", "class=other"] {
-            let r = api(&snap, "GET", &format!("/api/sessions?{bad}"), None);
+            let r = api(
+                &Ctx::new(&snap),
+                "GET",
+                &format!("/api/sessions?{bad}"),
+                None,
+            );
             assert_eq!(r.status, 400, "{bad}");
         }
     }
@@ -700,9 +920,14 @@ mod tests {
                 r.body
             );
             if r.status == 404 {
-                assert_eq!(
-                    (*method, path.as_str()),
-                    ("GET", "/api/projects/some%2Fkey")
+                // An unknown project, and archiving a session the (empty) snapshot doesn't hold.
+                assert!(
+                    [
+                        ("GET", "/api/projects/some%2Fkey"),
+                        ("POST", "/api/sessions/abc%20def/archive")
+                    ]
+                    .contains(&(*method, path.as_str())),
+                    "{method} {path}"
                 );
             }
         }
@@ -750,17 +975,6 @@ mod tests {
         assert!(s.ok);
         let c: OkResponse = typed(call("POST", "/api/config/open", None));
         assert!(c.ok);
-        let archive =
-            |body: Option<Value>| call("POST", "/api/sessions/abc/archive", body.as_ref());
-        let a: OkResponse = typed(archive(Some(json!({ "archived": false }))));
-        assert!(a.ok);
-        assert_eq!(archive(None).status, 400);
-        assert_eq!(archive(Some(json!({}))).status, 400);
-        assert_eq!(
-            archive(Some(json!({ "archived": true, "x": 1 }))).status,
-            400
-        );
-        assert_eq!(call("GET", "/api/sessions/abc/archive", None).status, 405);
     }
 
     #[test]
@@ -815,6 +1029,239 @@ mod tests {
         assert!(r.ok && r.meta.pinned && !r.meta.done);
         assert_eq!(r.meta.tags, vec!["a".to_owned()]);
         assert!(r.meta.updated.is_some());
+    }
+
+    /// A temp dir, removed on drop.
+    struct Dir(std::path::PathBuf);
+
+    impl Dir {
+        fn new(tag: &str) -> Dir {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "switchyard-api-{}-{}-{tag}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Dir(dir)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn with_store<'a>(snap: &'a Snapshot, store: &'a Store) -> Ctx<'a> {
+        Ctx::new(snap).with_store(Some(store))
+    }
+
+    #[test]
+    fn settings_and_meta_persist_across_a_restart() {
+        let dir = Dir::new("persist");
+        let path = dir.0.join(crate::store::DB_FILE);
+        let snap = Snapshot {
+            at: now_ms(),
+            live: vec![row("a", |_| {}, Some(LiveStatus::Idle))],
+            sessions: Arc::new(vec![
+                Arc::new(row("a", |_| {}, Some(LiveStatus::Idle))),
+                Arc::new(row("b", |_| {}, None)),
+            ]),
+        };
+        let mut changed = serde_json::to_value(Settings::default()).unwrap();
+        changed["skin"] = "starship".into();
+        changed["overlay"] = true.into();
+        changed["stale_after_s"] = 600.into();
+        {
+            let store = Store::open(&path).unwrap();
+            let ctx = with_store(&snap, &store);
+            assert_eq!(
+                api(&ctx, "PUT", "/api/settings", Some(&changed)).status,
+                200
+            );
+            let pin = json!({ "kind": "session", "ref": "a", "pinned": true, "tags": ["x"] });
+            let r: MetaResponse = typed(api(&ctx, "POST", "/api/meta", Some(&pin)));
+            assert!(r.meta.pinned);
+            // Omitted fields keep their value.
+            let done = json!({ "kind": "session", "ref": "a", "done": true });
+            let r: MetaResponse = typed(api(&ctx, "POST", "/api/meta", Some(&done)));
+            assert!(r.meta.pinned && r.meta.done);
+            assert_eq!(r.meta.tags, ["x"]);
+            let project = json!({ "kind": "project", "ref": "switchyard", "pinned": true });
+            assert_eq!(api(&ctx, "POST", "/api/meta", Some(&project)).status, 200);
+        }
+        // The app restarted: a new store over the same file.
+        let store = Store::open(&path).unwrap();
+        let ctx = with_store(&snap, &store);
+        let got = api(&ctx, "GET", "/api/settings", None);
+        assert_eq!(got.body, changed);
+        let live: LiveResponse = typed(api(&ctx, "GET", "/api/live", None));
+        let pins: Vec<(MetaKind, &str)> = live
+            .pinned
+            .iter()
+            .map(|p| (p.kind, p.reference.as_str()))
+            .collect();
+        assert_eq!(
+            pins,
+            [(MetaKind::Session, "a"), (MetaKind::Project, "switchyard")]
+        );
+        let meta = live.sessions[0].meta.as_ref().unwrap();
+        assert!(meta.pinned && meta.done);
+        let list: SessionsResponse = typed(api(&ctx, "GET", "/api/sessions", None));
+        let metas: Vec<bool> = list.sessions.iter().map(|r| r.meta.is_some()).collect();
+        assert_eq!(metas, [true, false]);
+        let only = |q: &str| -> Vec<String> {
+            let r: SessionsResponse = typed(api(&ctx, "GET", &format!("/api/sessions?{q}"), None));
+            ids(&r.sessions, |r| &r.session.id)
+        };
+        assert_eq!(only("pinned=1"), ["a"]);
+        assert_eq!(only("tag=x"), ["a"]);
+        assert!(only("tag=y").is_empty());
+        assert_eq!(only("pinned=0").len(), 2);
+    }
+
+    #[test]
+    fn live_staleness_follows_the_stored_threshold() {
+        let store = Store::open_in_memory().unwrap();
+        let snap = Snapshot {
+            at: now_ms() - 120_000,
+            live: vec![row("a", |_| {}, Some(LiveStatus::Busy))],
+            sessions: Arc::new(vec![]),
+        };
+        let ctx = with_store(&snap, &store);
+        let stale =
+            |ctx: &Ctx| api(ctx, "GET", "/api/live", None).body["sessions"][0]["stale"].clone();
+        assert_eq!(stale(&ctx), true, "default 90 s");
+        let mut s = serde_json::to_value(Settings::default()).unwrap();
+        s["stale_after_s"] = 300.into();
+        assert_eq!(api(&ctx, "PUT", "/api/settings", Some(&s)).status, 200);
+        assert_eq!(stale(&ctx), false);
+        // An invalid PUT stores nothing.
+        s["stale_after_s"] = 1.into();
+        assert_eq!(api(&ctx, "PUT", "/api/settings", Some(&s)).status, 400);
+        assert_eq!(store.settings().unwrap().stale_after_s, 300);
+    }
+
+    /// Counts the index re-reads it was asked for.
+    #[derive(Default)]
+    struct CountingHost(std::sync::atomic::AtomicUsize);
+
+    impl Host for CountingHost {
+        fn reindex(&self) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    impl CountingHost {
+        fn count(&self) -> usize {
+            self.0.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    /// A snapshot with a desktop session "d" (its record at `record`), a CLI session "c" (no
+    /// record), and a live session "z" with no index row.
+    fn archive_snapshot(record: &std::path::Path) -> Snapshot {
+        let mut d = row("d", |s| s.kind = SessionKind::Code, None);
+        d.record = Some(record.to_path_buf());
+        Snapshot {
+            at: 1,
+            live: vec![row("z", |_| {}, Some(LiveStatus::Busy))],
+            sessions: Arc::new(vec![Arc::new(d), Arc::new(row("c", |_| {}, None))]),
+        }
+    }
+
+    fn code_of(r: &ApiResponse) -> (u16, &str) {
+        (r.status, r.body["code"].as_str().unwrap_or("(none)"))
+    }
+
+    #[test]
+    fn archive_flips_the_desktop_record_and_asks_for_a_reindex() {
+        let dir = Dir::new("archive");
+        let record = dir.0.join("local_d.json");
+        let text = "{\"sessionId\": \"local_d\", \"cliSessionId\": \"d\", \"isArchived\": false}";
+        std::fs::write(&record, text).unwrap();
+        let snap = archive_snapshot(&record);
+        let host = CountingHost::default();
+        let ctx = Ctx::new(&snap).with_host(&host);
+        let post = |id: &str, body: Value| {
+            api(
+                &ctx,
+                "POST",
+                &format!("/api/sessions/{id}/archive"),
+                Some(&body),
+            )
+        };
+        let r: OkResponse = typed(post("d", json!({ "archived": true })));
+        assert!(r.ok);
+        assert_eq!(
+            std::fs::read_to_string(&record).unwrap(),
+            text.replace("false", "true")
+        );
+        assert_eq!(host.count(), 1);
+        // Already set: no write, still a re-read (as ccsessiond's `refresh(force_index=True)`).
+        assert_eq!(post("d", json!({ "archived": true })).status, 200);
+        assert_eq!(host.count(), 2);
+        assert_eq!(post("d", json!({ "archived": false })).status, 200);
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), text);
+        assert_eq!(host.count(), 3);
+        assert_eq!(
+            api(&ctx, "GET", "/api/sessions/d/archive", None).status,
+            405
+        );
+    }
+
+    #[test]
+    fn archive_refusals_carry_ccsessions_status_and_code() {
+        let dir = Dir::new("refusals");
+        let record = dir.0.join("local_d.json");
+        let snap = archive_snapshot(&record);
+        let host = CountingHost::default();
+        let ctx = Ctx::new(&snap).with_host(&host);
+        let post = |id: &str, body: Option<Value>| {
+            api(
+                &ctx,
+                "POST",
+                &format!("/api/sessions/{id}/archive"),
+                body.as_ref(),
+            )
+        };
+        let flag = Some(json!({ "archived": true }));
+        for bad in [
+            None,
+            Some(json!({})),
+            Some(json!({ "archived": "yes" })),
+            Some(json!({ "archived": true, "x": 1 })),
+        ] {
+            assert_eq!(code_of(&post("d", bad)), (400, "bad_request"));
+        }
+        assert_eq!(code_of(&post("nope", flag.clone())), (404, "not_found"));
+        let r = post("z", flag.clone());
+        assert_eq!(code_of(&r), (404, "not_found"), "live only, no index row");
+        assert_eq!(r.body["error"], "no such session: z");
+        assert_eq!(code_of(&post("c", flag.clone())), (409, "not_desktop"));
+        assert_eq!(code_of(&post("d", flag.clone())), (404, "record_gone"));
+        let two = "{\"isArchived\": false, \"x\": {\"isArchived\": false}}";
+        std::fs::write(&record, two).unwrap();
+        let r = post("d", flag.clone());
+        assert_eq!(code_of(&r), (409, "not_single_flag"));
+        assert_eq!(r.body["error"], "2 isArchived flags in the record");
+        let broken = "{\"isArchived\": false,";
+        std::fs::write(&record, broken).unwrap();
+        assert_eq!(
+            code_of(&post("d", flag.clone())),
+            (409, "unreadable_record")
+        );
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), broken);
+        // A dir where the record should be: neither missing nor a file.
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        assert_eq!(code_of(&post("d", flag)), (500, "archive_failed"));
+        assert_eq!(host.count(), 0, "no re-read after a refusal");
+        let e: ApiErrorBody = serde_json::from_value(post("c", None).body).unwrap();
+        assert_eq!(e.code.as_deref(), Some("bad_request"));
     }
 
     #[test]

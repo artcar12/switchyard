@@ -1,3 +1,686 @@
-//! Local storage (spec §3 Store), phase 2: rusqlite `bundled` with FTS5, tokenizer
-//! `unicode61 tokenchars '-_'`, one DB per machine in the app data dir. Holds the session index,
-//! user meta (pins, tags, notes, done marks), per-project flips, topics and settings.
+//! Local storage (spec §3 Store): rusqlite `bundled`, one DB per machine (`DB_FILE` in the app
+//! data dir). Phase 3 keeps the settings and the user meta (pins, done marks, tags, notes); phase 6
+//! adds the session index, FTS5 (tokenizer `unicode61 tokenchars '-_'`), per-project flips and
+//! topics to the same DB through a new `MIGRATIONS` entry.
+//!
+//! - **Schema version**: the `schema_version` table holds one row, the number of `MIGRATIONS`
+//!   applied. `open` applies the missing ones in one transaction; a DB from a newer Switchyard
+//!   (a higher version) is refused rather than written.
+//! - **Settings**: one row per field, the value as JSON, read over `Settings::default()`. A field
+//!   that is missing (added after the DB was written), unknown (dropped since) or no longer valid
+//!   keeps its default, and the bad ones are logged, so one bad value can't reset the others.
+//! - **User meta**: one row per (kind, ref); `tags` is a JSON array. A row is kept once written,
+//!   also when every field is back to its default. `pinned_at` is when it was last pinned (null
+//!   while unpinned), so other edits don't reorder the pins.
+//!
+//! The connection sits behind a mutex, so a `Store` can be shared between threads (the app's
+//! command handlers). Errors are returned; the callers log them and fall back to the defaults
+//! (`settings_or_default`), so a missing or unreadable DB never stops the app. Problems found on
+//! reads are logged once per distinct line (`log_once`): the live view reads on every refresh.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Map, Value};
+
+use crate::model::{MetaKind, Settings, UserMeta};
+
+/// The DB's file name in the app data dir.
+pub const DB_FILE: &str = "switchyard.db";
+
+/// The schema, one entry per version: entry `n` takes a DB from version `n` to `n + 1`.
+const MIGRATIONS: &[&str] = &[
+    // 1: settings and user meta (phase 3).
+    "CREATE TABLE settings (
+         key   TEXT PRIMARY KEY,
+         value TEXT NOT NULL
+     ) WITHOUT ROWID;
+     CREATE TABLE user_meta (
+         kind    TEXT NOT NULL CHECK (kind IN ('project', 'session')),
+         ref     TEXT NOT NULL,
+         pinned  INTEGER NOT NULL DEFAULT 0,
+         done    INTEGER NOT NULL DEFAULT 0,
+         tags    TEXT NOT NULL DEFAULT '[]',
+         note    TEXT NOT NULL DEFAULT '',
+         updated INTEGER,
+         pinned_at INTEGER,
+         PRIMARY KEY (kind, ref)
+     ) WITHOUT ROWID;
+     CREATE INDEX user_meta_pinned ON user_meta (pinned) WHERE pinned;",
+];
+
+/// The schema version this build writes.
+pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+
+/// How long a write waits for another connection's lock before failing.
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[derive(Debug)]
+pub enum StoreError {
+    Sqlite(rusqlite::Error),
+    Io(std::io::Error),
+    /// The DB was written by a newer Switchyard.
+    Newer {
+        found: i64,
+        known: i64,
+    },
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StoreError::Sqlite(e) => write!(f, "sqlite: {e}"),
+            StoreError::Io(e) => write!(f, "i/o error: {e}"),
+            StoreError::Newer { found, known } => write!(
+                f,
+                "schema version {found} is newer than this build's {known}; not touching it"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            StoreError::Sqlite(e) => Some(e),
+            StoreError::Io(e) => Some(e),
+            StoreError::Newer { .. } => None,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(e: rusqlite::Error) -> Self {
+        StoreError::Sqlite(e)
+    }
+}
+
+impl From<std::io::Error> for StoreError {
+    fn from(e: std::io::Error) -> Self {
+        StoreError::Io(e)
+    }
+}
+
+/// Every meta entry, by (kind, ref).
+pub type MetaMap = HashMap<(MetaKind, String), UserMeta>;
+
+/// How many distinct lines `log_once` remembers before it starts afresh.
+const LOGGED_ONCE_MAX: usize = 256;
+
+/// Where `set_log` sends its lines.
+type LogSink = Box<dyn Fn(&str) + Send + Sync>;
+
+pub struct Store {
+    conn: Mutex<Connection>,
+    /// The DB file; `None` in memory.
+    path: Option<PathBuf>,
+    log: Option<LogSink>,
+    /// Lines `log_once` has logged.
+    logged: Mutex<HashSet<String>>,
+}
+
+impl fmt::Debug for Store {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Store").field("path", &self.path).finish()
+    }
+}
+
+impl Store {
+    /// Open (or create) the DB at `path`, creating its directory, and bring the schema up to
+    /// `SCHEMA_VERSION`.
+    pub fn open(path: &Path) -> Result<Store, StoreError> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let store = Store::from_conn(Connection::open(path)?, Some(path.to_path_buf()))?;
+        Ok(store)
+    }
+
+    /// A DB in memory (tests, and a caller with nowhere to keep one).
+    pub fn open_in_memory() -> Result<Store, StoreError> {
+        Store::from_conn(Connection::open_in_memory()?, None)
+    }
+
+    fn from_conn(conn: Connection, path: Option<PathBuf>) -> Result<Store, StoreError> {
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        let mut store = Store {
+            conn: Mutex::new(conn),
+            path,
+            log: None,
+            logged: Mutex::new(HashSet::new()),
+        };
+        store.migrate()?;
+        Ok(store)
+    }
+
+    /// Where problems are reported, one line each (default: nowhere).
+    pub fn set_log(&mut self, log: impl Fn(&str) + Send + Sync + 'static) {
+        self.log = Some(Box::new(log));
+    }
+
+    /// The DB file; `None` in memory.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Report a line to the log set with `set_log` (the api reports store errors here too).
+    pub fn log(&self, line: &str) {
+        if let Some(log) = &self.log {
+            log(line);
+        }
+    }
+
+    /// `log`, unless this exact line was logged before (problems found on reads, which repeat on
+    /// every request until fixed).
+    pub fn log_once(&self, line: &str) {
+        {
+            let mut seen = self.logged.lock().unwrap_or_else(|p| p.into_inner());
+            if seen.len() >= LOGGED_ONCE_MAX {
+                seen.clear();
+            }
+            if !seen.insert(line.to_owned()) {
+                return;
+            }
+        }
+        self.log(line);
+    }
+
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        // A panic while holding the lock leaves the connection usable: every write is one
+        // statement or one transaction.
+        self.conn.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The schema version the DB is at.
+    pub fn schema_version(&self) -> Result<i64, StoreError> {
+        Ok(version(&self.conn())?)
+    }
+
+    fn migrate(&mut self) -> Result<(), StoreError> {
+        let conn = self.conn.get_mut().unwrap_or_else(|p| p.into_inner());
+        let tx = conn.transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);")?;
+        let found = version(&tx)?;
+        if found > SCHEMA_VERSION {
+            return Err(StoreError::Newer {
+                found,
+                known: SCHEMA_VERSION,
+            });
+        }
+        let from = usize::try_from(found).unwrap_or(0);
+        for sql in &MIGRATIONS[from..] {
+            tx.execute_batch(sql)?;
+        }
+        if found != SCHEMA_VERSION {
+            tx.execute("DELETE FROM schema_version", [])?;
+            tx.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                [SCHEMA_VERSION],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The stored settings over the defaults (see the module docs). Defaults when none are
+    /// stored.
+    pub fn settings(&self) -> Result<Settings, StoreError> {
+        let stored: Vec<(String, String)> = {
+            let conn = self.conn();
+            let mut st = conn.prepare("SELECT key, value FROM settings ORDER BY key")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?
+        };
+        let mut current = settings_object(&Settings::default());
+        for (key, text) in stored {
+            if !current.contains_key(&key) {
+                self.log_once(&format!("[store] settings: unknown field {key:?} ignored"));
+                continue;
+            }
+            let value = match serde_json::from_str::<Value>(&text) {
+                Ok(v) => v,
+                Err(e) => {
+                    self.log_once(&format!(
+                        "[store] settings: {key} unreadable ({e}); default kept"
+                    ));
+                    continue;
+                }
+            };
+            let mut next = current.clone();
+            next.insert(key.clone(), value);
+            match serde_json::from_value::<Settings>(Value::Object(next.clone())) {
+                Ok(s) if s.validate().is_ok() => current = next,
+                Ok(s) => {
+                    let e = s.validate().err().unwrap_or_default();
+                    self.log_once(&format!("[store] settings: {e}; default kept"));
+                }
+                Err(e) => {
+                    self.log_once(&format!(
+                        "[store] settings: {key} invalid ({e}); default kept"
+                    ));
+                }
+            }
+        }
+        // Every field was checked on its own above; the whole is one of those checked objects.
+        Ok(serde_json::from_value(Value::Object(current)).unwrap_or_default())
+    }
+
+    /// `settings`, or the defaults (logged) when the DB can't be read.
+    pub fn settings_or_default(&self) -> Settings {
+        self.settings().unwrap_or_else(|e| {
+            self.log_once(&format!("[store] settings: {e}; using the defaults"));
+            Settings::default()
+        })
+    }
+
+    /// Replace the stored settings with `s` (every field).
+    pub fn put_settings(&self, s: &Settings) -> Result<(), StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM settings", [])?;
+        for (key, value) in settings_object(s) {
+            tx.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                params![key, value.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// One project's or session's meta; `None` when nothing was ever set.
+    pub fn meta(&self, kind: MetaKind, reference: &str) -> Result<Option<UserMeta>, StoreError> {
+        let conn = self.conn();
+        Ok(conn
+            .query_row(
+                "SELECT pinned, done, tags, note, updated FROM user_meta WHERE kind = ?1 AND ref = ?2",
+                params![kind_name(kind), reference],
+                meta_row,
+            )
+            .optional()?)
+    }
+
+    /// Change one project's or session's meta with `change` (read, changed and written in one
+    /// transaction), stamped `updated = now`. Returns the new meta.
+    pub fn update_meta(
+        &self,
+        kind: MetaKind,
+        reference: &str,
+        now: i64,
+        change: impl FnOnce(&mut UserMeta),
+    ) -> Result<UserMeta, StoreError> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let mut meta = tx
+            .query_row(
+                "SELECT pinned, done, tags, note, updated FROM user_meta WHERE kind = ?1 AND ref = ?2",
+                params![kind_name(kind), reference],
+                meta_row,
+            )
+            .optional()?
+            .unwrap_or_default();
+        change(&mut meta);
+        meta.updated = Some(now);
+        let tags = serde_json::to_string(&meta.tags).unwrap_or_else(|_| "[]".to_owned());
+        // `pinned_at`: now when newly pinned, kept while pinned, null when unpinned.
+        tx.execute(
+            "INSERT INTO user_meta (kind, ref, pinned, done, tags, note, updated, pinned_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, CASE WHEN ?3 THEN ?7 END)
+             ON CONFLICT (kind, ref) DO UPDATE SET pinned = excluded.pinned, done = excluded.done,
+                 tags = excluded.tags, note = excluded.note, updated = excluded.updated,
+                 pinned_at = CASE
+                     WHEN NOT excluded.pinned THEN NULL
+                     WHEN user_meta.pinned THEN user_meta.pinned_at
+                     ELSE excluded.pinned_at
+                 END",
+            params![
+                kind_name(kind),
+                reference,
+                meta.pinned,
+                meta.done,
+                tags,
+                meta.note,
+                meta.updated
+            ],
+        )?;
+        tx.commit()?;
+        Ok(meta)
+    }
+
+    /// Every meta entry.
+    pub fn all_meta(&self) -> Result<MetaMap, StoreError> {
+        Ok(self
+            .meta_rows("SELECT kind, ref, pinned, done, tags, note, updated FROM user_meta")?
+            .into_iter()
+            .map(|(kind, reference, meta)| ((kind, reference), meta))
+            .collect())
+    }
+
+    /// The pinned projects and sessions, longest pinned first (then by kind and ref).
+    pub fn pinned(&self) -> Result<Vec<(MetaKind, String, UserMeta)>, StoreError> {
+        self.meta_rows(
+            "SELECT kind, ref, pinned, done, tags, note, updated FROM user_meta WHERE pinned
+             ORDER BY pinned_at, kind, ref",
+        )
+    }
+
+    fn meta_rows(&self, sql: &str) -> Result<Vec<(MetaKind, String, UserMeta)>, StoreError> {
+        let rows: Vec<(String, String, UserMeta)> = {
+            let conn = self.conn();
+            let mut st = conn.prepare(sql)?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, meta_at(r, 2)?)))?
+                .collect::<Result<_, _>>()?
+        };
+        // The CHECK constraint keeps `kind` to the two names.
+        Ok(rows
+            .into_iter()
+            .filter_map(|(k, reference, meta)| Some((parse_kind(&k)?, reference, meta)))
+            .collect())
+    }
+}
+
+fn version(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+        [],
+        |r| r.get(0),
+    )
+}
+
+fn settings_object(s: &Settings) -> Map<String, Value> {
+    match serde_json::to_value(s) {
+        Ok(Value::Object(m)) => m,
+        _ => Map::new(),
+    }
+}
+
+fn meta_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserMeta> {
+    meta_at(r, 0)
+}
+
+/// The meta in columns `at..at + 5`: pinned, done, tags, note, updated.
+fn meta_at(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<UserMeta> {
+    Ok(UserMeta {
+        pinned: r.get(at)?,
+        done: r.get(at + 1)?,
+        tags: tags_of(&r.get::<_, String>(at + 2)?),
+        note: r.get(at + 3)?,
+        updated: r.get(at + 4)?,
+    })
+}
+
+/// A stored tag list; one that doesn't parse reads as no tags.
+fn tags_of(text: &str) -> Vec<String> {
+    serde_json::from_str(text).unwrap_or_default()
+}
+
+fn kind_name(kind: MetaKind) -> &'static str {
+    match kind {
+        MetaKind::Project => "project",
+        MetaKind::Session => "session",
+    }
+}
+
+fn parse_kind(name: &str) -> Option<MetaKind> {
+    match name {
+        "project" => Some(MetaKind::Project),
+        "session" => Some(MetaKind::Session),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::model::Skin;
+
+    /// A temp dir, removed on drop.
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(tag: &str) -> Dir {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "switchyard-store-{}-{}-{tag}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            Dir(dir)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn logged(store: &mut Store) -> Arc<Mutex<Vec<String>>> {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&lines);
+        store.set_log(move |l| sink.lock().unwrap().push(l.to_owned()));
+        lines
+    }
+
+    #[test]
+    fn settings_and_pins_survive_a_reopen() {
+        let dir = Dir::new("reopen");
+        let path = dir.0.join("nested").join(DB_FILE);
+        let changed = Settings {
+            skin: Skin::Starship,
+            overlay: true,
+            animations: false,
+            stale_after_s: 120,
+            ..Settings::default()
+        };
+        {
+            let store = Store::open(&path).unwrap();
+            assert_eq!(store.settings().unwrap(), Settings::default());
+            store.put_settings(&changed).unwrap();
+            store
+                .update_meta(MetaKind::Session, "s1", 5, |m| m.pinned = true)
+                .unwrap();
+            store
+                .update_meta(MetaKind::Project, "garden", 6, |m| {
+                    m.tags = vec!["a".into()];
+                    m.note = "n".into();
+                })
+                .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(store.settings().unwrap(), changed);
+        let s1 = store.meta(MetaKind::Session, "s1").unwrap().unwrap();
+        assert!(s1.pinned && !s1.done);
+        assert_eq!(s1.updated, Some(5));
+        let pins = store.pinned().unwrap();
+        assert_eq!(pins.len(), 1);
+        assert_eq!((pins[0].0, pins[0].1.as_str()), (MetaKind::Session, "s1"));
+        let all = store.all_meta().unwrap();
+        let garden = &all[&(MetaKind::Project, "garden".to_owned())];
+        assert_eq!(
+            (garden.tags.clone(), garden.note.as_str()),
+            (vec!["a".to_owned()], "n")
+        );
+        assert_eq!(store.meta(MetaKind::Session, "nope").unwrap(), None);
+    }
+
+    #[test]
+    fn update_meta_changes_only_what_it_is_given() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .update_meta(MetaKind::Session, "s", 1, |m| {
+                m.pinned = true;
+                m.tags = vec!["x".into()];
+            })
+            .unwrap();
+        let m = store
+            .update_meta(MetaKind::Session, "s", 2, |m| m.done = true)
+            .unwrap();
+        assert!(m.pinned && m.done);
+        assert_eq!(m.tags, vec!["x".to_owned()]);
+        assert_eq!(m.updated, Some(2));
+        // Unpinned: off the pinned list, the rest kept.
+        store
+            .update_meta(MetaKind::Session, "s", 3, |m| m.pinned = false)
+            .unwrap();
+        assert!(store.pinned().unwrap().is_empty());
+        assert!(store.meta(MetaKind::Session, "s").unwrap().unwrap().done);
+        // Same ref, other kind: its own entry.
+        assert_eq!(store.meta(MetaKind::Project, "s").unwrap(), None);
+    }
+
+    #[test]
+    fn pinned_lists_the_longest_pinned_first() {
+        let store = Store::open_in_memory().unwrap();
+        for (r, at) in [("b", 30), ("a", 20), ("c", 10)] {
+            store
+                .update_meta(MetaKind::Session, r, at, |m| m.pinned = true)
+                .unwrap();
+        }
+        let refs = || -> Vec<String> { store.pinned().unwrap().into_iter().map(|p| p.1).collect() };
+        assert_eq!(refs(), ["c", "a", "b"]);
+        // Other edits, and pinning again, keep the order.
+        store
+            .update_meta(MetaKind::Session, "c", 40, |m| m.done = true)
+            .unwrap();
+        store
+            .update_meta(MetaKind::Session, "a", 50, |m| m.pinned = true)
+            .unwrap();
+        assert_eq!(refs(), ["c", "a", "b"]);
+        // Unpinned and pinned again: last.
+        store
+            .update_meta(MetaKind::Session, "c", 60, |m| m.pinned = false)
+            .unwrap();
+        store
+            .update_meta(MetaKind::Session, "c", 70, |m| m.pinned = true)
+            .unwrap();
+        assert_eq!(refs(), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn bad_stored_settings_keep_their_defaults_and_are_logged() {
+        let mut store = Store::open_in_memory().unwrap();
+        let lines = logged(&mut store);
+        {
+            let conn = store.conn();
+            for (k, v) in [
+                ("skin", "\"starship\""),
+                ("overlay", "not json"),
+                ("stale_after_s", "1"),
+                ("animations", "\"yes\""),
+                ("refresh_s", "5"),
+            ] {
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+                    params![k, v],
+                )
+                .unwrap();
+            }
+        }
+        let s = store.settings().unwrap();
+        assert_eq!(
+            s,
+            Settings {
+                skin: Skin::Starship,
+                ..Settings::default()
+            }
+        );
+        let text = lines.lock().unwrap().join("\n");
+        for word in ["overlay", "stale_after_s", "animations", "refresh_s"] {
+            assert!(text.contains(word), "{word} not logged: {text}");
+        }
+        // Read again: the same problems aren't logged again.
+        let n = lines.lock().unwrap().len();
+        assert_eq!(store.settings().unwrap().skin, Skin::Starship);
+        assert_eq!(lines.lock().unwrap().len(), n);
+    }
+
+    #[test]
+    fn an_unreadable_db_is_an_error_not_a_panic() {
+        let dir = Dir::new("garbage");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join(DB_FILE);
+        std::fs::write(
+            &path,
+            b"this is not a sqlite database, just text that is long enough",
+        )
+        .unwrap();
+        let e = Store::open(&path).unwrap_err();
+        assert!(matches!(e, StoreError::Sqlite(_)), "{e}");
+        // A path that can't be a DB (its parent is a file).
+        let e = Store::open(&path.join(DB_FILE)).unwrap_err();
+        assert!(matches!(e, StoreError::Io(_)), "{e}");
+    }
+
+    #[test]
+    fn a_failing_read_falls_back_to_the_defaults_and_is_logged() {
+        let mut store = Store::open_in_memory().unwrap();
+        let lines = logged(&mut store);
+        store
+            .put_settings(&Settings {
+                overlay: true,
+                ..Settings::default()
+            })
+            .unwrap();
+        store.conn().execute_batch("DROP TABLE settings").unwrap();
+        assert_eq!(store.settings_or_default(), Settings::default());
+        assert!(lines.lock().unwrap()[0].contains("using the defaults"));
+    }
+
+    #[test]
+    fn a_newer_schema_is_refused_and_left_alone() {
+        let dir = Dir::new("newer");
+        let path = dir.0.join(DB_FILE);
+        drop(Store::open(&path).unwrap());
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute("UPDATE schema_version SET version = 99", [])
+                .unwrap();
+        }
+        let e = Store::open(&path).unwrap_err();
+        assert!(matches!(e, StoreError::Newer { found: 99, .. }), "{e}");
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(version(&conn).unwrap(), 99);
+    }
+
+    #[test]
+    fn migrating_twice_changes_nothing() {
+        let dir = Dir::new("twice");
+        let path = dir.0.join(DB_FILE);
+        drop(Store::open(&path).unwrap());
+        let store = Store::open(&path).unwrap();
+        let rows: i64 = store
+            .conn()
+            .query_row("SELECT COUNT(*) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!((rows, store.schema_version().unwrap()), (1, SCHEMA_VERSION));
+    }
+
+    #[test]
+    fn the_bundled_sqlite_has_fts5_with_the_planned_tokenizer() {
+        // Phase 6's search table; checked now so a build without FTS5 fails early.
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        conn.execute_batch(
+            "CREATE VIRTUAL TABLE temp.probe USING fts5(text, tokenize = \"unicode61 tokenchars '-_'\");
+             INSERT INTO temp.probe (text) VALUES ('fix the switch-yard parser_v2');",
+        )
+        .unwrap();
+        let hits: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM temp.probe WHERE probe MATCH '\"switch-yard\"'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hits, 1);
+    }
+}

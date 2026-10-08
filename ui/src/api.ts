@@ -41,9 +41,10 @@ export const api = {
   setOverride: (key: string, cls: Cls | null) => t.request<OkResponse>('POST', '/api/override', { key, class: cls } satisfies OverrideRequest),
   settings: () => t.request<Settings>('GET', '/api/settings'),
   saveSettings: (s: Settings) => t.request<Settings>('PUT', '/api/settings', s),
-  // Actions; the core answers them with stubs until their phase wires them up.
+  // Actions; open, summarize and openConfig are stubs in the core until their phase wires them up.
   open: (id: string) => t.request<OpenResponse>('POST', `/api/sessions/${enc(id)}/open`),
-  /** Sets or clears a Claude desktop record's archive flag (spec §3 Archive). */
+  /** Sets or clears a Claude desktop session's archive flag. A refusal throws an ApiError whose
+   *  body is an ApiErrorBody with ccsession's `code` (not_desktop, not_single_flag, ...). */
   archive: (id: string, archived: boolean) =>
     t.request<OkResponse>('POST', `/api/sessions/${enc(id)}/archive`, { archived } satisfies ArchiveRequest),
   /** Project page Re-run: make a fresh summary through the configured CLI provider. */

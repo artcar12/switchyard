@@ -11,41 +11,53 @@
 //! Overlay off: the window is turned back into Tauri's own window class with the style mask, level
 //! and Spaces behaviour it had: a normal window.
 //!
-//! The setting is applied at launch and whenever an answer to GET or PUT /api/settings carries it
-//! (`follow_settings`, called from the `api` command), so a change in Settings applies at once.
+//! The setting is applied at launch and after every successful PUT /api/settings
+//! (`follow_settings`, called from the `api` command). Either way the value is read from the
+//! store on the main thread, just before it is applied, so answers that finish out of order can't
+//! leave the panel in a state the store doesn't hold, and a GET never changes anything.
 
-use serde_json::Value;
 use switchyard_core::api::ApiResponse;
-use tauri::{AppHandle, Runtime};
+use switchyard_core::store::Store;
+use tauri::{AppHandle, Manager, Runtime};
 
-/// The `overlay` value in a successful answer to /api/settings; `None` for any other answer.
-fn overlay_in(path: &str, res: &ApiResponse) -> Option<bool> {
+/// Whether this answer stored new settings.
+fn saved_settings(method: &str, path: &str, res: &ApiResponse) -> bool {
     let route = path.split('?').next().unwrap_or(path);
-    if res.status != 200 || route.trim_end_matches('/') != "/api/settings" {
-        return None;
-    }
-    res.body.get("overlay").and_then(Value::as_bool)
+    res.status == 200 && method == "PUT" && route.trim_end_matches('/') == "/api/settings"
 }
 
-/// Apply the overlay setting carried by a settings answer. Other answers pass through.
-pub fn follow_settings<R: Runtime>(app: &AppHandle<R>, path: &str, res: &ApiResponse) {
-    if let Some(on) = overlay_in(path, res) {
-        set(app, on);
+/// After a settings save, apply the stored Overlay setting. Other answers pass through.
+pub fn follow_settings<R: Runtime>(
+    app: &AppHandle<R>,
+    method: &str,
+    path: &str,
+    res: &ApiResponse,
+) {
+    if saved_settings(method, path, res) {
+        sync(app);
     }
 }
 
-/// Turn the overlay on or off (a no-op when it already is). Any thread.
+/// The Overlay setting as stored; off without a store.
+fn stored<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<Store>()
+        .is_some_and(|s| s.settings_or_default().overlay)
+}
+
+/// Make the panel match the stored setting (a no-op when it already does). Any thread.
 #[cfg(target_os = "macos")]
-pub fn set<R: Runtime>(app: &AppHandle<R>, on: bool) {
+pub fn sync<R: Runtime>(app: &AppHandle<R>) {
     let handle = app.clone();
-    if let Err(e) = app.run_on_main_thread(move || mac::apply(&handle, on)) {
-        crate::log!("[overlay] {on}: not applied: {e}");
+    if let Err(e) = app.run_on_main_thread(move || mac::apply(&handle, stored(&handle))) {
+        crate::log!("[overlay] not applied: {e}");
     }
 }
 
 /// Linux: the panel is a normal window (spec §2).
 #[cfg(not(target_os = "macos"))]
-pub fn set<R: Runtime>(_app: &AppHandle<R>, _on: bool) {}
+pub fn sync<R: Runtime>(app: &AppHandle<R>) {
+    let _ = stored(app);
+}
 
 /// Show the panel without activating the app, if it is the overlay. False when it isn't (the
 /// caller shows it as a normal window).
@@ -236,7 +248,7 @@ mod mac {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
 
@@ -245,20 +257,19 @@ mod tests {
     }
 
     #[test]
-    fn overlay_comes_from_a_settings_answer_only() {
-        let on = answer(200, json!({ "skin": "dj_deck", "overlay": true }));
-        let off = answer(200, json!({ "overlay": false }));
-        assert_eq!(overlay_in("/api/settings", &on), Some(true));
-        assert_eq!(overlay_in("/api/settings/", &off), Some(false));
-        assert_eq!(overlay_in("/api/settings?x=1", &on), Some(true));
-        // A failed write, another route, or no overlay field: nothing to apply.
-        assert_eq!(overlay_in("/api/settings", &answer(400, json!({}))), None);
-        let rejected = answer(400, json!({ "overlay": true }));
-        assert_eq!(overlay_in("/api/settings", &rejected), None);
-        assert_eq!(overlay_in("/api/live", &on), None);
-        assert_eq!(overlay_in("/api/settingsx", &on), None);
-        assert_eq!(overlay_in("/api/settings", &answer(200, json!({}))), None);
-        let not_bool = answer(200, json!({ "overlay": "yes" }));
-        assert_eq!(overlay_in("/api/settings", &not_bool), None);
+    fn only_a_successful_settings_save_applies_the_overlay() {
+        let ok = answer(200, json!({ "overlay": true }));
+        assert!(saved_settings("PUT", "/api/settings", &ok));
+        assert!(saved_settings("PUT", "/api/settings/", &ok));
+        assert!(saved_settings("PUT", "/api/settings?x=1", &ok));
+        // A read (its value may be older than a save in flight), a failed save, another route.
+        assert!(!saved_settings("GET", "/api/settings", &ok));
+        assert!(!saved_settings(
+            "PUT",
+            "/api/settings",
+            &answer(400, json!({}))
+        ));
+        assert!(!saved_settings("PUT", "/api/settingsx", &ok));
+        assert!(!saved_settings("POST", "/api/meta", &ok));
     }
 }

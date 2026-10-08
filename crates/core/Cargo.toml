@@ -11,6 +11,7 @@ publish.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ts-rs.workspace = true
+rusqlite.workspace = true
 
 # Process info for platform/ (kill, sysctl, proc_pidinfo, sysconf). No heavier crate needed.
 libc = "0.2"

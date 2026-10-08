@@ -299,6 +299,12 @@ pub trait SessionProvider: Send {
 
     /// How to resume a session in a terminal, if it can be resumed there.
     fn resume_cmd(&self, s: &Session) -> Option<ResumeCmd>;
+
+    /// The file an archive writes for an index row (spec §3 Archive: only Claude desktop
+    /// records), if the session can be archived.
+    fn record(&self, _of: &Session) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Every provider, in display order, built from the resolved config.
