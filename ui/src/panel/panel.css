@@ -1,0 +1,6 @@
+/* Panel shell only; skins (DJ Deck, Starship) come in phase 3. */
+#panel { height: 100%; }
+.pn-shell { display: flex; flex-direction: column; height: 100%; }
+.pn-bar { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; flex: none; border-bottom: 1px solid var(--line); background: var(--panel); }
+.pn-title { font-family: var(--mono); font-size: 13px; font-weight: 600; }
+.pn-tiles { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; padding: 10px; align-content: start; }

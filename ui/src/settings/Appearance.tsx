@@ -1,0 +1,51 @@
+// Appearance: the panel's skin and (macOS) overlay mode, stored by the backend; the dashboard's
+// light/dark theme, kept in the app's local storage.
+import type { Skin } from '../api';
+import { Switch } from '../components/ui';
+import { setTheme, themeStore, useStore, type Theme } from '../state';
+import { Field, Loading, SaveBar, SectionHead } from './parts';
+import { edit, settingsStore, value } from './store';
+
+const SKINS: [Skin, string][] = [['dj_deck', 'DJ Deck'], ['starship', 'Starship']];
+const KEYS = ['skin', 'overlay'] as const;
+const LABELS = { skin: 'Skin', overlay: 'Overlay' };
+
+export function Appearance() {
+  const st = useStore(settingsStore);
+  const theme = useStore(themeStore);
+  const v = value(st);
+  return (
+    <>
+      <section class="panel sec" aria-labelledby="sec-panel">
+        <SectionHead id="sec-panel" title="Panel" desc="How the live panel looks and sits on screen." />
+        {!v ? <Loading /> : (
+          <div class="sec-body">
+            <Field label="Skin">
+              <div class="seg" role="group" aria-label="Skin">
+                {SKINS.map(([k, l]) => <button key={k} aria-pressed={v.skin === k} onClick={() => edit('skin', k)}>{l}</button>)}
+              </div>
+            </Field>
+            <Field label="Overlay" hint="macOS: the panel floats above other windows on every Space and doesn't take focus. Linux shows a normal window.">
+              <Switch on={v.overlay} onToggle={() => edit('overlay', !v.overlay)} label={v.overlay ? 'On' : 'Off'} />
+            </Field>
+          </div>
+        )}
+        <SaveBar keys={[...KEYS]} labels={LABELS} />
+      </section>
+
+      <section class="panel sec" aria-labelledby="sec-theme">
+        <SectionHead id="sec-theme" title="Theme" desc="Light or dark for the dashboard and the panel." />
+        <div class="sec-body">
+          <div class="field">
+            <div class="seg" role="group" aria-label="Theme">
+              {(['system', 'light', 'dark'] as Theme[]).map((t) => (
+                <button key={t} aria-pressed={theme === t} onClick={() => setTheme(t)}>{t[0].toUpperCase() + t.slice(1)}</button>
+              ))}
+            </div>
+            <span class="faint xsmall">System follows this device's light or dark setting.</span>
+          </div>
+        </div>
+      </section>
+    </>
+  );
+}

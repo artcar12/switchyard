@@ -1,0 +1,226 @@
+import { useEffect, useState } from 'preact/hooks';
+import { api, ApiError, type Project, type SessionRow, type Topic } from '../api';
+import { saveMeta } from '../actions';
+import { Empty, PrChip, Skel, Star, StatusPill, TagEditor } from '../components/ui';
+import { ClsToggle } from '../components/session';
+import { ago, clock, dayLabel, dateTime, tokens, toMs } from '../format';
+import { href } from '../router';
+import { bump, dataVersion, drawerStore, liveStore, toast, useStore } from '../state';
+
+export function ProjectDetail({ pkey }: { pkey: string }) {
+  const ver = useStore(dataVersion);
+  useStore(liveStore);
+  const [data, setData] = useState<{ project: Project; sessions: SessionRow[] } | null>(null);
+  const [err, setErr] = useState<{ status: number; msg: string } | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [running, setRunning] = useState(false);
+  const [runErr, setRunErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    let off = false;
+    api.project(pkey).then((r) => { if (!off) { setData(r); setErr(null); } })
+      .catch((e) => !off && setErr({ status: e instanceof ApiError ? e.status : 0, msg: e.message }));
+    return () => { off = true; };
+  }, [pkey, ver]);
+
+  const p = data?.project;
+
+  if (err) {
+    return (
+      <div class="page narrow">
+        <Empty title={err.status === 404 ? 'No such project' : "Couldn't load the project"}>
+          <span class="d">{err.msg}</span>
+          <a class="btn" href={href('projects', pkey.split(':')[0])}>Back to projects</a>
+        </Empty>
+      </div>
+    );
+  }
+  if (!data || !p) {
+    return (
+      <div class="page">
+        <Skel w={240} h={22} />
+        <div class="proj-grid"><div class="panel" style="padding:16px;display:flex;flex-direction:column;gap:10px"><Skel w="90%" /><Skel w="70%" /><Skel w="80%" /></div><div class="panel" style="height:200px" /></div>
+      </div>
+    );
+  }
+
+  const meta = p.meta || { pinned: false, done: false, tags: [], note: '' };
+  const topic = p.topic;
+  const noteVal = note ?? meta.note;
+  const liveById = new Map((liveStore.get().data?.sessions || []).map((s) => [s.id, s]));
+
+  const rerun = async () => {
+    setRunning(true);
+    setRunErr(null);
+    try {
+      await api.summarize(p.key);
+      bump();
+      toast('Summary updated');
+    } catch (e) {
+      setRunErr((e as Error).message || 'failed');
+      toast(`Re-run failed: ${(e as Error).message}`, true);
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  // Timeline grouped by day, newest first.
+  const days: [string, SessionRow[]][] = [];
+  for (const s of data.sessions) {
+    const label = s.last ? dayLabel(s.last) : 'No date';
+    const last = days[days.length - 1];
+    if (last && last[0] === label) last[1].push(s);
+    else days.push([label, [s]]);
+  }
+  const branches = new Map<string, number>();
+  for (const s of data.sessions) if (s.branch) branches.set(s.branch, (branches.get(s.branch) || 0) + 1);
+
+  return (
+    <div class="page">
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <a class="linkish desk-only" href={href('projects', p.class)}>‹ {p.class === 'work' ? 'Work' : 'Personal'} projects</a>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px">
+          <h1 style="font-size:22px;overflow-wrap:anywhere">{p.project || '(no project)'}</h1>
+          <ClsToggle pkey={p.key} cls={p.class} override={p.override} big />
+          {meta.done && <span class="pill ended">done</span>}
+          <Star on={meta.pinned} onToggle={() => saveMeta('project', p.key, { pinned: !meta.pinned }, true)} />
+          <span style="flex:1" />
+          <button class={`btn${meta.done ? '' : ' primary'}`} onClick={() => saveMeta('project', p.key, { done: !meta.done })}>
+            {meta.done ? 'Reopen' : 'Mark done'}
+          </button>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px" class="small muted">
+          <span>{p.sessions} sessions</span>
+          <span>first {dateTime(p.first)}</span>
+          <span>last {ago(p.last)}</span>
+          <span class="mono">{Object.entries(p.accounts || {}).map(([a, n]) => `${a} (${n})`).join(', ')}</span>
+          <TagEditor tags={meta.tags} onChange={(tags) => saveMeta('project', p.key, { tags }, true)} />
+        </div>
+      </div>
+
+      <div class="proj-grid">
+        <div style="display:flex;flex-direction:column;gap:18px;min-width:0">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Summary</h2>
+              <span class="faint xsmall">
+                {topic ? `summarised ${ago(topic.updated)}${topic.tokens ? ' · ' + tokens(topic.tokens) : ''}` : 'no summary yet'}
+              </span>
+              <span style="flex:1" />
+              {runErr && <span class="xsmall outcome-err">Last re-run: {runErr}</span>}
+              <button class="btn sm" onClick={rerun} disabled={running}>{running ? 'Running…' : 'Re-run'}</button>
+            </div>
+            <div style="padding:14px 16px;display:flex;flex-direction:column;gap:14px">
+              {topic ? <TopicBody t={topic} /> : (
+                <span class="muted small">{p.latest?.summary || 'No summary has been made for this project yet.'}</span>
+              )}
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head"><h2>Timeline</h2><span class="faint xsmall">{data.sessions.length} sessions</span></div>
+            <div style="padding:0 16px 10px">
+              {days.map(([label, rows]) => (
+                <div key={label} class="timeline-day">
+                  <div class="eyebrow">{label}</div>
+                  {rows.map((s) => {
+                    const lv = liveById.get(s.id);
+                    const st = lv ? (lv.stale ? 'stale' : lv.status) : s.status;
+                    return (
+                      <div key={s.id} class="tl-item">
+                        <div class="tl-rail"><span class={`d ${st || ''}`} /><span class="l" /></div>
+                        <div class="tl-body" role="button" tabIndex={0} onClick={() => drawerStore.set(s)} onKeyDown={(e) => e.key === 'Enter' && drawerStore.set(s)}>
+                          <span class="tt">{s.title || '(untitled)'}</span>
+                          {st && <StatusPill status={st} sm />}
+                          {s.meta?.pinned && <span aria-label="Pinned">★</span>}
+                          {(s.prs || []).slice(0, 2).map((pr, i) => <PrChip key={i} pr={pr} />)}
+                          <div class="meta">
+                            <span>{s.last ? clock(s.last) : '—'}</span>
+                            {s.account && <span>{s.account}</span>}
+                            {s.branch && <span>{s.branch}</span>}
+                            {s.turns != null && <span>{s.turns} turns</span>}
+                            {(s.meta?.tags || []).map((t) => <span key={t}>#{t}</span>)}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+
+        <aside style="display:flex;flex-direction:column;gap:14px;min-width:0">
+          <section class="panel">
+            <div class="panel-head"><h2>Notes</h2></div>
+            <div style="padding:12px;display:flex;flex-direction:column;gap:8px">
+              <textarea class="input" rows={5} value={noteVal} placeholder="Notes for this project" onInput={(e) => setNote((e.target as HTMLTextAreaElement).value)} />
+              <div style="display:flex;gap:8px;align-items:center">
+                <span class="faint xsmall">{meta.updated ? `saved ${ago(meta.updated)}` : ''}</span>
+                <span style="flex:1" />
+                <button class="btn sm" disabled={noteVal === meta.note} onClick={async () => { if (await saveMeta('project', p.key, { note: noteVal })) setNote(null); }}>Save</button>
+              </div>
+            </div>
+          </section>
+          <section class="panel">
+            <div class="panel-head"><h2>Branches</h2></div>
+            <div style="padding:12px;display:flex;flex-direction:column;gap:6px">
+              {branches.size ? [...branches.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([b, n]) => (
+                <div key={b} style="display:flex;gap:8px;align-items:center" class="small">
+                  <span class="mono" style="flex:1;min-width:0;overflow-wrap:anywhere">{b}</span><span class="faint">{n}</span>
+                </div>
+              )) : <span class="faint small">None</span>}
+            </div>
+          </section>
+          {p.prs.length > 0 && (
+            <section class="panel">
+              <div class="panel-head"><h2>Pull requests</h2></div>
+              <div style="padding:12px;display:flex;flex-wrap:wrap;gap:6px">{p.prs.map((pr, i) => <PrChip key={i} pr={pr} />)}</div>
+            </section>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function TopicBody({ t }: { t: Topic }) {
+  return (
+    <>
+      {t.summary && <p class="text-block sum" style="margin:0">{t.summary}</p>}
+      {!!t.highlights?.length && (
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <span class="eyebrow">Highlights</span>
+          <ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px">{t.highlights.map((h, i) => <li key={i}>{h}</li>)}</ul>
+        </div>
+      )}
+      {!!t.open_items?.length && (
+        <div style="display:flex;flex-direction:column;gap:4px">
+          <span class="eyebrow">Open items</span>
+          {t.open_items.map((it, i) => (
+            <div key={i} class={`open-item${it.kind === 'decision' ? ' mine' : ''}`}>
+              <span class="box" aria-hidden="true" />
+              <span style="flex:1 1 240px">{it.text}</span>
+              {it.kind === 'decision' && <span class="reason decision">decision</span>}
+              {it.waiting_on && <span class="faint xsmall">waiting on {it.waiting_on}</span>}
+              {toMs(it.since) && <span class="faint xsmall">since {ago(toMs(it.since))}</span>}
+            </div>
+          ))}
+        </div>
+      )}
+      {!!t.decisions?.length && (
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <span class="eyebrow">Decisions</span>
+          <ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px">
+            {t.decisions.map((d, i) => {
+              const text = typeof d === 'string' ? d : d.text || d.t || '';
+              const when = typeof d === 'string' ? null : toMs(d.date ?? null);
+              return <li key={i}>{text}{when && <span class="faint xsmall"> · {dateTime(when)}</span>}</li>;
+            })}
+          </ul>
+        </div>
+      )}
+    </>
+  );
+}
