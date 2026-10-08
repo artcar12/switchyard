@@ -1,0 +1,408 @@
+{
+  "rule": "A working dir under <projects_root>/<repo>/.claude/worktrees/<name>/... belongs to <repo> (project_source cwd), whether it comes from the transcript, the desktop record or the live file. The record's cwd wins over the transcript's. The Projects root itself and paths outside it have no project.",
+  "config": {
+    "app_dirs": [
+      "{{HOME}}/Library/Application Support/Claude"
+    ]
+  },
+  "dirs": [
+    "Projects/garden",
+    "Projects/toys"
+  ],
+  "files": {
+    ".claude/projects/-p/s-wt-cli.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "fix the path helper"
+        },
+        "cwd": "{{HOME}}/Projects/garden/.claude/worktrees/brave-x/src",
+        "gitBranch": "claude/brave-x"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden/.claude/worktrees/brave-x/src"
+      }
+    ],
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_w1.json": {
+      "sessionId": "local_w1",
+      "cliSessionId": "s-wt-desk",
+      "cwd": "{{HOME}}/Projects/toys/.claude/worktrees/calm-fern",
+      "title": "Worktree desktop session",
+      "createdAt": 1790856000000,
+      "lastActivityAt": 1790856060000
+    },
+    ".claude/projects/-p/s-wt-desk.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "sort the shelf"
+        },
+        "cwd": "{{HOME}}/Projects/toys/.claude/worktrees/calm-fern",
+        "gitBranch": "claude/calm-fern"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/toys/.claude/worktrees/calm-fern"
+      }
+    ],
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_w2.json": {
+      "sessionId": "local_w2",
+      "cliSessionId": "s-wt-mismatch",
+      "cwd": "{{HOME}}/Projects/toys/.claude/worktrees/odd-a",
+      "title": "Record and transcript disagree"
+    },
+    ".claude/projects/-p/s-wt-mismatch.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "which cwd wins"
+        },
+        "cwd": "{{HOME}}/Projects/garden/.claude/worktrees/odd-b",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden/.claude/worktrees/odd-b"
+      }
+    ],
+    ".claude/projects/-p/s-wt-bare.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "worktree dir with nothing after it"
+        },
+        "cwd": "{{HOME}}/Projects/garden/.claude/worktrees/",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden/.claude/worktrees/"
+      }
+    ],
+    ".claude/projects/-p/s-root.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "at the Projects root"
+        },
+        "cwd": "{{HOME}}/Projects",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects"
+      }
+    ],
+    ".claude/projects/-p/s-outside.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "outside the Projects root"
+        },
+        "cwd": "{{HOME}}/elsewhere/garden/.claude/worktrees/x",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/elsewhere/garden/.claude/worktrees/x"
+      }
+    ],
+    ".claude/sessions/1.json": {
+      "pid": "{{PID}}",
+      "sessionId": "s-wt-live",
+      "cwd": "{{HOME}}/Projects/toys/.claude/worktrees/zen-x",
+      "status": "busy",
+      "entrypoint": "cli",
+      "startedAt": 1790856000000,
+      "statusUpdatedAt": 1790856030000
+    }
+  },
+  "expect": {
+    "live": {
+      "s-wt-live": {
+        "id": "s-wt-live",
+        "host_session_id": null,
+        "pid": "{{PID}}",
+        "cwd": "{{HOME}}/Projects/toys/.claude/worktrees/zen-x",
+        "title": null,
+        "status": "busy",
+        "waiting_for": null,
+        "entrypoint": "cli",
+        "started": 1790856000000,
+        "status_since": 1790856030000,
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "owner": null,
+        "project": "toys",
+        "archived": false,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      }
+    },
+    "sessions": {
+      "s-outside": {
+        "id": "s-outside",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": null,
+        "project_source": "none",
+        "cwd": "{{HOME}}/elsewhere/garden/.claude/worktrees/x",
+        "branch": "main",
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "outside the Projects root",
+        "last_prompt": "outside the Projects root",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-root": {
+        "id": "s-root",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": null,
+        "project_source": "none",
+        "cwd": "{{HOME}}/Projects",
+        "branch": "main",
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "at the Projects root",
+        "last_prompt": "at the Projects root",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-wt-bare": {
+        "id": "s-wt-bare",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden/.claude/worktrees/",
+        "branch": "main",
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "worktree dir with nothing after it",
+        "last_prompt": "worktree dir with nothing after it",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-wt-cli": {
+        "id": "s-wt-cli",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden/.claude/worktrees/brave-x/src",
+        "branch": "claude/brave-x",
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "fix the path helper",
+        "last_prompt": "fix the path helper",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-wt-desk": {
+        "id": "s-wt-desk",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "toys",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/toys/.claude/worktrees/calm-fern",
+        "branch": "claude/calm-fern",
+        "title": "Worktree desktop session",
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "sort the shelf",
+        "last_prompt": "sort the shelf",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_w1",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-wt-mismatch": {
+        "id": "s-wt-mismatch",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "toys",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/toys/.claude/worktrees/odd-a",
+        "branch": "main",
+        "title": "Record and transcript disagree",
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "which cwd wins",
+        "last_prompt": "which cwd wins",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_w2",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      }
+    }
+  }
+}

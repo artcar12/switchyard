@@ -1,0 +1,650 @@
+{
+  "rule": "The index reads a transcript incrementally (TranscriptScan, resumed at the byte offset where the last read stopped; a partial last line waits for the next read). TranscriptScan.stale(): a file replaced (new inode) or truncated (size below the offset) since the last read is read again from the start. A file rewritten in place to at least the old offset is not stale: the read resumes at the old offset, mid-file. A transcript whose [int(mtime), size] signature is unchanged is not read at all. steps run in order against one incremental index (scan_index with files and scans kept between calls, primed once on files); each step's stale is TranscriptScan.stale() just before that step's scan, and its expect.sessions is the rows that scan returned (changed transcripts only).",
+  "dirs": [
+    "Projects/garden"
+  ],
+  "files": {
+    ".claude/projects/-p/s-grow.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "first ask"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "first reply"
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:02:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "second ask"
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:03:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "second reply"
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    ".claude/projects/-p/s-still.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "untouched"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ]
+  },
+  "expect": {
+    "live": {},
+    "sessions": {
+      "s-grow": {
+        "id": "s-grow",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "first ask",
+        "last_prompt": "second ask",
+        "last_reply": "second reply",
+        "created": 1790856000000,
+        "last": 1790856180000,
+        "turns": 2,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-still": {
+        "id": "s-still",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "untouched",
+        "last_prompt": "untouched",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      }
+    }
+  },
+  "steps": [
+    {
+      "do": "append",
+      "path": ".claude/projects/-p/s-grow.jsonl",
+      "content": "{\"type\": \"user\", \"ti",
+      "stale": {
+        ".claude/projects/-p/s-grow.jsonl": false
+      },
+      "expect": {
+        "sessions": {
+          "s-grow": {
+            "id": "s-grow",
+            "instance": null,
+            "account": null,
+            "kind": "cli",
+            "project": "garden",
+            "project_source": "cwd",
+            "cwd": "{{HOME}}/Projects/garden",
+            "branch": "main",
+            "title": null,
+            "summary": null,
+            "needs_user": null,
+            "first_prompt": "first ask",
+            "last_prompt": "second ask",
+            "last_reply": "second reply",
+            "created": 1790856000000,
+            "last": 1790856180000,
+            "turns": 2,
+            "archived": false,
+            "prs": [],
+            "host_session_id": null,
+            "owner": null,
+            "status": null,
+            "status_since": null,
+            "dormant": false,
+            "outcome": "ok",
+            "error_kind": null,
+            "api_status": null,
+            "resets_at": null
+          }
+        }
+      }
+    },
+    {
+      "do": "append",
+      "path": ".claude/projects/-p/s-grow.jsonl",
+      "content": "mestamp\": \"2026-10-01T12:04:00.000Z\", \"message\": {\"role\": \"user\", \"content\": \"third ask\"}}\n",
+      "stale": {
+        ".claude/projects/-p/s-grow.jsonl": false
+      },
+      "expect": {
+        "sessions": {
+          "s-grow": {
+            "id": "s-grow",
+            "instance": null,
+            "account": null,
+            "kind": "cli",
+            "project": "garden",
+            "project_source": "cwd",
+            "cwd": "{{HOME}}/Projects/garden",
+            "branch": "main",
+            "title": null,
+            "summary": null,
+            "needs_user": null,
+            "first_prompt": "first ask",
+            "last_prompt": "third ask",
+            "last_reply": "second reply",
+            "created": 1790856000000,
+            "last": 1790856240000,
+            "turns": 3,
+            "archived": false,
+            "prs": [],
+            "host_session_id": null,
+            "owner": null,
+            "status": null,
+            "status_since": null,
+            "dormant": false,
+            "outcome": "ok",
+            "error_kind": null,
+            "api_status": null,
+            "resets_at": null
+          }
+        }
+      }
+    },
+    {
+      "do": "rewrite",
+      "path": ".claude/projects/-p/s-grow.jsonl",
+      "content": [
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:05:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "fresh start"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "assistant",
+          "timestamp": "2026-10-01T12:06:00.000Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "fresh reply"
+              }
+            ]
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        }
+      ],
+      "stale": {
+        ".claude/projects/-p/s-grow.jsonl": true
+      },
+      "expect": {
+        "sessions": {
+          "s-grow": {
+            "id": "s-grow",
+            "instance": null,
+            "account": null,
+            "kind": "cli",
+            "project": "garden",
+            "project_source": "cwd",
+            "cwd": "{{HOME}}/Projects/garden",
+            "branch": null,
+            "title": null,
+            "summary": null,
+            "needs_user": null,
+            "first_prompt": "fresh start",
+            "last_prompt": "fresh start",
+            "last_reply": "fresh reply",
+            "created": 1790856300000,
+            "last": 1790856360000,
+            "turns": 1,
+            "archived": false,
+            "prs": [],
+            "host_session_id": null,
+            "owner": null,
+            "status": null,
+            "status_since": null,
+            "dormant": false,
+            "outcome": "ok",
+            "error_kind": null,
+            "api_status": null,
+            "resets_at": null
+          }
+        }
+      }
+    },
+    {
+      "do": "replace",
+      "path": ".claude/projects/-p/s-grow.jsonl",
+      "content": [
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:10:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "replaced one"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:11:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "replaced two"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:12:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "replaced three"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "assistant",
+          "timestamp": "2026-10-01T12:20:00.000Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "replaced reply"
+              }
+            ]
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        }
+      ],
+      "stale": {
+        ".claude/projects/-p/s-grow.jsonl": true
+      },
+      "expect": {
+        "sessions": {
+          "s-grow": {
+            "id": "s-grow",
+            "instance": null,
+            "account": null,
+            "kind": "cli",
+            "project": "garden",
+            "project_source": "cwd",
+            "cwd": "{{HOME}}/Projects/garden",
+            "branch": null,
+            "title": null,
+            "summary": null,
+            "needs_user": null,
+            "first_prompt": "replaced one",
+            "last_prompt": "replaced three",
+            "last_reply": "replaced reply",
+            "created": 1790856600000,
+            "last": 1790857200000,
+            "turns": 3,
+            "archived": false,
+            "prs": [],
+            "host_session_id": null,
+            "owner": null,
+            "status": null,
+            "status_since": null,
+            "dormant": false,
+            "outcome": "ok",
+            "error_kind": null,
+            "api_status": null,
+            "resets_at": null
+          }
+        }
+      }
+    },
+    {
+      "do": "append",
+      "path": ".claude/projects/-p/s-grow.jsonl",
+      "content": [
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:21:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "after replace"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        }
+      ],
+      "stale": {
+        ".claude/projects/-p/s-grow.jsonl": false
+      },
+      "expect": {
+        "sessions": {
+          "s-grow": {
+            "id": "s-grow",
+            "instance": null,
+            "account": null,
+            "kind": "cli",
+            "project": "garden",
+            "project_source": "cwd",
+            "cwd": "{{HOME}}/Projects/garden",
+            "branch": null,
+            "title": null,
+            "summary": null,
+            "needs_user": null,
+            "first_prompt": "replaced one",
+            "last_prompt": "after replace",
+            "last_reply": "replaced reply",
+            "created": 1790856600000,
+            "last": 1790857260000,
+            "turns": 4,
+            "archived": false,
+            "prs": [],
+            "host_session_id": null,
+            "owner": null,
+            "status": null,
+            "status_since": null,
+            "dormant": false,
+            "outcome": "ok",
+            "error_kind": null,
+            "api_status": null,
+            "resets_at": null
+          }
+        }
+      }
+    },
+    {
+      "do": "rewrite",
+      "path": ".claude/projects/-p/s-grow.jsonl",
+      "content": [
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:10:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "REPLACED ONE"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:11:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "REPLACED TWO"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:12:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "REPLACED THREE"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "assistant",
+          "timestamp": "2026-10-01T12:20:00.000Z",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "REPLACED REPLY"
+              }
+            ]
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:21:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "AFTER REPLACE"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        }
+      ],
+      "keep_mtime": true,
+      "stale": {
+        ".claude/projects/-p/s-grow.jsonl": false
+      },
+      "expect": {
+        "sessions": {}
+      }
+    },
+    {
+      "do": "rewrite",
+      "path": ".claude/projects/-p/s-grow.jsonl",
+      "content": [
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:30:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "rewritten in place 00"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:31:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "rewritten in place 01"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:32:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "rewritten in place 02"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:33:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "rewritten in place 03"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:34:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "rewritten in place 04"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:35:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "rewritten in place 05"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:36:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "rewritten in place 06"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:37:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "rewritten in place 07"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:38:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "rewritten in place 08"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:39:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "rewritten in place 09"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:40:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "rewritten in place 10"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        },
+        {
+          "type": "user",
+          "timestamp": "2026-10-01T12:41:00.000Z",
+          "message": {
+            "role": "user",
+            "content": "rewritten in place 11"
+          },
+          "cwd": "{{HOME}}/Projects/garden"
+        }
+      ],
+      "stale": {
+        ".claude/projects/-p/s-grow.jsonl": false
+      },
+      "expect": {
+        "sessions": {
+          "s-grow": {
+            "id": "s-grow",
+            "instance": null,
+            "account": null,
+            "kind": "cli",
+            "project": "garden",
+            "project_source": "cwd",
+            "cwd": "{{HOME}}/Projects/garden",
+            "branch": null,
+            "title": null,
+            "summary": null,
+            "needs_user": null,
+            "first_prompt": "replaced one",
+            "last_prompt": "rewritten in place 11",
+            "last_reply": "replaced reply",
+            "created": 1790856600000,
+            "last": 1790858460000,
+            "turns": 11,
+            "archived": false,
+            "prs": [],
+            "host_session_id": null,
+            "owner": null,
+            "status": null,
+            "status_since": null,
+            "dormant": false,
+            "outcome": "ok",
+            "error_kind": null,
+            "api_status": null,
+            "resets_at": null
+          }
+        }
+      }
+    }
+  ]
+}

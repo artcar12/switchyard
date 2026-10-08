@@ -1,0 +1,62 @@
+{
+  "rule": "needs_user comes from the desktop record's postTurnSummary.needs_action when that key is present, else from postTurnSummary.needs_user.",
+  "divergence": "Hand-written, not produced by ccsession. Current desktop records write postTurnSummary.needs_action (spec §12, R2); ccsession v0.5.1 reads only needs_user, so it gives null for s-action-only and true for s-both. Switchyard reads needs_action with needs_user as the fallback.",
+  "config": {
+    "app_dirs": [
+      "{{HOME}}/Library/Application Support/Claude"
+    ]
+  },
+  "dirs": [
+    "Projects/garden"
+  ],
+  "files": {
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_n1.json": {
+      "sessionId": "local_n1",
+      "cliSessionId": "s-action-only",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "needs_action only",
+      "postTurnSummary": {
+        "status_detail": "Waiting for a review",
+        "needs_action": true
+      }
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_n2.json": {
+      "sessionId": "local_n2",
+      "cliSessionId": "s-both",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Both keys",
+      "postTurnSummary": {
+        "status_detail": "Done",
+        "needs_action": false,
+        "needs_user": true
+      }
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_n3.json": {
+      "sessionId": "local_n3",
+      "cliSessionId": "s-user-only",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "needs_user only",
+      "postTurnSummary": {
+        "status_detail": "Asked a question",
+        "needs_user": true
+      }
+    }
+  },
+  "expect": {
+    "live": {},
+    "sessions": {
+      "s-action-only": {
+        "summary": "Waiting for a review",
+        "needs_user": true
+      },
+      "s-both": {
+        "summary": "Done",
+        "needs_user": false
+      },
+      "s-user-only": {
+        "summary": "Asked a question",
+        "needs_user": true
+      }
+    }
+  }
+}

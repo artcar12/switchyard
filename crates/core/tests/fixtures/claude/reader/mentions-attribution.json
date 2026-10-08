@@ -1,0 +1,1129 @@
+{
+  "rule": "A session whose working dir gives no project (the Projects root, or outside it) is attributed to the repo its main-thread tool_use inputs mention most (<projects_root>/<name>, name [A-Za-z0-9._-]+, counted per occurrence in the JSON of each input), if <projects_root>/<name> is a dir and has at least min_path_mentions (3) mentions: project_source mentions. A tie goes to the repo mentioned first. A direct cwd wins. Mentions in sidechain entries, isMeta entries, API-error entries and reply text don't count. Quirk: <projects_root>/.. matches the name pattern and is a dir, so it can be the project.",
+  "dirs": [
+    "Projects/garden",
+    "Projects/toys"
+  ],
+  "files": {
+    ".claude/projects/-p/s-mention-3.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "look around"
+        },
+        "cwd": "{{HOME}}/Projects"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reading."
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_00",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f0.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_01",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f1.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_02",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f2.ts"
+              }
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects"
+      }
+    ],
+    ".claude/projects/-p/s-mention-2.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "look around"
+        },
+        "cwd": "{{HOME}}/Projects"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reading."
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_00",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f0.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_01",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f1.ts"
+              }
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects"
+      }
+    ],
+    ".claude/projects/-p/s-mention-most.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "look around"
+        },
+        "cwd": "{{HOME}}"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reading."
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_00",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/garden/g0.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_01",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/garden/g1.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_02",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/garden/g2.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_03",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/garden/g3.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_04",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f0.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_05",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f1.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_06",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f2.ts"
+              }
+            }
+          ]
+        },
+        "cwd": "{{HOME}}"
+      }
+    ],
+    ".claude/projects/-p/s-mention-no-dir.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "look around"
+        },
+        "cwd": "{{HOME}}/Projects"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reading."
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_00",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/ghost/h0.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_01",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/ghost/h1.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_02",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/ghost/h2.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_03",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/ghost/h3.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_04",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/ghost/h4.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_05",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f0.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_06",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f1.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_07",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f2.ts"
+              }
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects"
+      }
+    ],
+    ".claude/projects/-p/s-mention-cwd-wins.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "look around"
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reading."
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_00",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f0.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_01",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f1.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_02",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f2.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_03",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f3.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_04",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f4.ts"
+              }
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    ".claude/projects/-p/s-mention-sidechain.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "look around"
+        },
+        "cwd": "{{HOME}}/Projects"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reading."
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_00",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f0.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_01",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f1.ts"
+              }
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:02:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "toolu_10",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f0.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_11",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f1.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_12",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f2.ts"
+              }
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects",
+        "isSidechain": true
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:03:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "I looked at {{HOME}}/Projects/toys/a.ts, {{HOME}}/Projects/toys/b.ts and {{HOME}}/Projects/toys/c.ts."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects"
+      }
+    ],
+    ".claude/projects/-p/s-mention-one-input.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "count lines"
+        },
+        "cwd": "{{HOME}}/Projects"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "toolu_20",
+              "name": "Bash",
+              "input": {
+                "command": "wc -l {{HOME}}/Projects/toys/a.ts {{HOME}}/Projects/toys/b.ts {{HOME}}/Projects/toys/c.ts"
+              }
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects"
+      }
+    ],
+    ".claude/projects/-p/s-mention-tie-garden-first.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "look around"
+        },
+        "cwd": "{{HOME}}/Projects"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reading."
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_00",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/garden/g0.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_01",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/garden/g1.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_02",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/garden/g2.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_03",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f0.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_04",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f1.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_05",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f2.ts"
+              }
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects"
+      }
+    ],
+    ".claude/projects/-p/s-mention-tie-toys-first.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "look around"
+        },
+        "cwd": "{{HOME}}/Projects"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reading."
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_00",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f0.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_01",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f1.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_02",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f2.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_03",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/garden/g0.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_04",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/garden/g1.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_05",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/garden/g2.ts"
+              }
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects"
+      }
+    ],
+    ".claude/projects/-p/s-mention-dotdot.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "look around"
+        },
+        "cwd": "{{HOME}}/Projects"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reading."
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_00",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/../outside/u0.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_01",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/../outside/u1.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_02",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/../outside/u2.ts"
+              }
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects"
+      }
+    ],
+    ".claude/projects/-p/s-mention-api-error.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "look around"
+        },
+        "cwd": "{{HOME}}/Projects"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reading."
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_00",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f0.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_01",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f1.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_02",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f2.ts"
+              }
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects",
+        "isApiErrorMessage": true,
+        "error": "rate_limit",
+        "apiErrorStatus": 429
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:04:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Recovered."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects"
+      }
+    ],
+    ".claude/projects/-p/s-mention-meta.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "look around"
+        },
+        "cwd": "{{HOME}}/Projects"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Reading."
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_00",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f0.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_01",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f1.ts"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_02",
+              "name": "Read",
+              "input": {
+                "file_path": "{{HOME}}/Projects/toys/f2.ts"
+              }
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects",
+        "isMeta": true
+      }
+    ]
+  },
+  "expect": {
+    "live": {},
+    "sessions": {
+      "s-mention-2": {
+        "id": "s-mention-2",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": null,
+        "project_source": "none",
+        "cwd": "{{HOME}}/Projects",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "look around",
+        "last_prompt": "look around",
+        "last_reply": "Reading.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-mention-3": {
+        "id": "s-mention-3",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "toys",
+        "project_source": "mentions",
+        "cwd": "{{HOME}}/Projects",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "look around",
+        "last_prompt": "look around",
+        "last_reply": "Reading.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-mention-api-error": {
+        "id": "s-mention-api-error",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": null,
+        "project_source": "none",
+        "cwd": "{{HOME}}/Projects",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "look around",
+        "last_prompt": "look around",
+        "last_reply": "Recovered.",
+        "created": 1790856000000,
+        "last": 1790856240000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-mention-cwd-wins": {
+        "id": "s-mention-cwd-wins",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "look around",
+        "last_prompt": "look around",
+        "last_reply": "Reading.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-mention-dotdot": {
+        "id": "s-mention-dotdot",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "..",
+        "project_source": "mentions",
+        "cwd": "{{HOME}}/Projects",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "look around",
+        "last_prompt": "look around",
+        "last_reply": "Reading.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-mention-meta": {
+        "id": "s-mention-meta",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": null,
+        "project_source": "none",
+        "cwd": "{{HOME}}/Projects",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "look around",
+        "last_prompt": "look around",
+        "last_reply": "",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-mention-most": {
+        "id": "s-mention-most",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "mentions",
+        "cwd": "{{HOME}}",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "look around",
+        "last_prompt": "look around",
+        "last_reply": "Reading.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-mention-no-dir": {
+        "id": "s-mention-no-dir",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "toys",
+        "project_source": "mentions",
+        "cwd": "{{HOME}}/Projects",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "look around",
+        "last_prompt": "look around",
+        "last_reply": "Reading.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-mention-one-input": {
+        "id": "s-mention-one-input",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "toys",
+        "project_source": "mentions",
+        "cwd": "{{HOME}}/Projects",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "count lines",
+        "last_prompt": "count lines",
+        "last_reply": "",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-mention-sidechain": {
+        "id": "s-mention-sidechain",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": null,
+        "project_source": "none",
+        "cwd": "{{HOME}}/Projects",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "look around",
+        "last_prompt": "look around",
+        "last_reply": "I looked at {{HOME}}/Projects/toys/a.ts, {{HOME}}/Projects/toys/b.ts and {{HOME}}/Projects/toys/c.t…",
+        "created": 1790856000000,
+        "last": 1790856180000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-mention-tie-garden-first": {
+        "id": "s-mention-tie-garden-first",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "mentions",
+        "cwd": "{{HOME}}/Projects",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "look around",
+        "last_prompt": "look around",
+        "last_reply": "Reading.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-mention-tie-toys-first": {
+        "id": "s-mention-tie-toys-first",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "toys",
+        "project_source": "mentions",
+        "cwd": "{{HOME}}/Projects",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "look around",
+        "last_prompt": "look around",
+        "last_reply": "Reading.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      }
+    }
+  }
+}
