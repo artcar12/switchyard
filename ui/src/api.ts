@@ -3,7 +3,7 @@
 import { transport } from './transport';
 import type {
   ArchiveRequest, Class, Facets, LiveResponse, LiveRow, LiveStatus, MetaRequest, MetaResponse, OkResponse, OpenResponse,
-  OverrideRequest, ProjectDetail, ProjectsResponse, SearchResponse, SessionRow, SessionsResponse, Settings,
+  OpenStatus, OverrideRequest, ProjectDetail, ProjectsResponse, SearchResponse, SessionRow, SessionsResponse, Settings,
 } from './types/generated';
 
 // Wire types are generated from the core (types/generated, do not edit); re-exported here so views
@@ -45,6 +45,9 @@ export const api = {
   /** Opens a session where it lives. A refusal throws an ApiError whose body is an ApiErrorBody
    *  with a `code` (not_openable, consent_denied, agent_not_found, ...). */
   open: (id: string) => t.request<OpenResponse>('POST', `/api/sessions/${enc(id)}/open`),
+  /** How a terminal resume is getting on, by the `pending` token its open answered with
+   *  (opening.ts). An unknown token throws an ApiError with status 404. */
+  openState: (token: string) => t.request<OpenStatus>('GET', `/api/opens/${enc(token)}`).then((r) => r.state),
   /** Sets or clears a Claude desktop session's archive flag. A refusal throws an ApiError whose
    *  body is an ApiErrorBody with ccsession's `code` (not_desktop, not_single_flag, ...). */
   archive: (id: string, archived: boolean) =>

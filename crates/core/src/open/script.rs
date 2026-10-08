@@ -11,6 +11,7 @@ use std::os::unix::fs::{
     DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt,
 };
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// Why a script can't be built.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,11 +107,17 @@ pub fn file_part(id: &str) -> String {
     if s.is_empty() { "session".into() } else { s }
 }
 
+/// A resume script this old never ran: its terminal didn't start (R3's slowest start, a cold
+/// iTerm behind a first-run dialog, took about 111 s). Each write removes such scripts first.
+pub const STALE_SCRIPT: Duration = Duration::from_secs(10 * 60);
+
 /// Write `body` as `<dir>/resume-<id>.<ext>`, mode 0700, never over an existing file (a counter is
 /// added on a clash). `dir` is made 0700 if missing; an existing one must be a real directory of
-/// this user's (not a symlink), and is set to 0700.
+/// this user's (not a symlink), and is set to 0700. Scripts there older than `STALE_SCRIPT` are
+/// removed first, so ones that never ran don't pile up (and don't use up the 100 names).
 pub fn write_script(dir: &Path, id: &str, ext: &str, body: &[u8]) -> io::Result<PathBuf> {
     private_dir(dir)?;
+    remove_stale(dir, SystemTime::now());
     let stem = format!("resume-{}", file_part(id));
     for n in 0..100 {
         let name = match n {
@@ -142,6 +149,33 @@ pub fn write_script(dir: &Path, id: &str, ext: &str, body: &[u8]) -> io::Result<
         io::ErrorKind::AlreadyExists,
         "100 resume scripts for this session are waiting to run",
     ))
+}
+
+/// Remove this user's resume scripts (`resume-*` regular files) in `dir` last modified
+/// `STALE_SCRIPT` or more before `now`. Failures are ignored: a script left behind only costs a
+/// name.
+fn remove_stale(dir: &Path, now: SystemTime) {
+    // SAFETY: geteuid has no preconditions and can't fail.
+    let me = unsafe { libc::geteuid() };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().as_bytes().starts_with(b"resume-") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let stale = meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age >= STALE_SCRIPT);
+        if meta.is_file() && meta.uid() == me && stale {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Make `dir` (0700) or check the one there: a directory, not a symlink, owned by this user.
@@ -331,6 +365,45 @@ mod tests {
                 .contains("switchyard: cannot cd to /nonexistent/sy dir (press Return)")
         );
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn scripts_that_never_ran_are_removed_after_ten_minutes() {
+        let dir = Dir::new("stale");
+        let scripts = dir.0.join("switchyard");
+        let age = |p: &Path, secs: u64| {
+            let t = SystemTime::now() - Duration::from_secs(secs);
+            fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        };
+        // 100 waiting scripts for one session: no name is left.
+        for _ in 0..100 {
+            write_script(&scripts, "s", "sh", b"x").unwrap();
+        }
+        let e = write_script(&scripts, "s", "sh", b"x").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        // Once they are stale, the next write clears them and takes the first name again.
+        for entry in fs::read_dir(&scripts).unwrap() {
+            age(&entry.unwrap().path(), STALE_SCRIPT.as_secs() + 1);
+        }
+        // A recent script of another session, and a file that isn't a script, stay.
+        let fresh = write_script(&scripts, "other", "sh", b"y").unwrap();
+        age(&fresh, STALE_SCRIPT.as_secs() - 60);
+        let other = scripts.join("notes.txt");
+        fs::write(&other, "z").unwrap();
+        age(&other, STALE_SCRIPT.as_secs() * 2);
+        let p = write_script(&scripts, "s", "sh", b"x").unwrap();
+        assert_eq!(p.file_name().unwrap(), "resume-s.sh");
+        let mut left: Vec<_> = fs::read_dir(&scripts)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["notes.txt", "resume-other.sh", "resume-s.sh"]);
     }
 
     #[test]

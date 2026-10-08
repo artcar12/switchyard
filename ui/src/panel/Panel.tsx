@@ -5,7 +5,7 @@
 // Each skin's header is the window's drag strip (data-tauri-drag-region="deep": anywhere in it but
 // its buttons): with Overlay on (macOS) the panel has no native title bar, so the page moves it.
 //
-// Cost: nothing here polls. The panel redraws when data arrives (`changed`), when a control moves,
+// Cost: nothing here polls (data.ts asks after a terminal resume only while one waits). The panel redraws when data arrives (`changed`), when a control moves,
 // and when a clock's minute flips or a session crosses the standby cutoff (one timer, set to that
 // moment; none at all when no tile shows a clock). With animations off every CSS animation stops.
 import type { ComponentChildren } from 'preact';
@@ -50,14 +50,15 @@ function Badges({ t }: { t: Tile }) {
 
 /** A tile is a list item holding two kinds of control side by side, never one inside the other: a
  *  transparent button over the whole tile that opens the session, and the badges above it. */
-function TileView({ t, now, starship }: { t: Tile; now: number; starship: boolean }) {
-  const cls = `${starship ? 'st' : 'pad'} s-${t.status}${t.pinned ? ' pinned' : ''}${t.archived ? ' archived' : ''}${t.stale ? ' stale' : ''}`;
-  const tip = tooltip(t);
+function TileView({ t, now, starship, opening }: { t: Tile; now: number; starship: boolean; opening: boolean }) {
+  const cls = `${starship ? 'st' : 'pad'} s-${t.status}${t.pinned ? ' pinned' : ''}${t.archived ? ' archived' : ''}${t.stale ? ' stale' : ''}${opening ? ' opening' : ''}`;
+  const tip = opening ? `Opening in a terminal…\n${tooltip(t)}` : tooltip(t);
   const badges = <Badges t={t} />;
   return (
-    <div class={cls} style={starship ? ssStyle(t) : djStyle(t)} role="listitem" title={tip}>
+    <div class={cls} style={starship ? ssStyle(t) : djStyle(t)} role="listitem" title={tip} aria-busy={opening || undefined}>
       <button class="hit" aria-label={tip.split('\n').join('. ')} onClick={() => openTile(t)} />
       {starship ? <SsStation t={t} now={now} badges={badges} /> : <DjPad t={t} now={now} badges={badges} />}
+      {opening && <span class="opening-tag" aria-hidden="true">Opening…</span>}
     </div>
   );
 }
@@ -143,7 +144,7 @@ export function Panel() {
           </div>
         ) : (
           <div class="grid" role="list" aria-label="Live sessions">
-            {result.tiles.map((t) => <TileView key={t.id} t={t} now={now} starship={starship} />)}
+            {result.tiles.map((t) => <TileView key={t.id} t={t} now={now} starship={starship} opening={d.opening.has(t.id)} />)}
           </div>
         )}
       </section>

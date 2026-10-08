@@ -3,8 +3,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt as _;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -166,23 +168,31 @@ impl Spawner for SystemSpawner {
     }
 }
 
-/// A new temp file, already unlinked: only the open handles reach it.
+/// A new temp file, already unlinked: only the open handles reach it. `mkstemp` picks an
+/// unpredictable name and creates it exclusively (0600), trying other names on a clash, so
+/// another user of a shared temp dir can neither guess the name in advance nor block it.
 fn unlinked_file() -> io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let path = std::env::temp_dir().join(format!(
-        ".switchyard-stderr-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)?;
-    std::fs::remove_file(&path)?;
+    use std::os::fd::FromRawFd as _;
+    use std::os::unix::ffi::OsStrExt as _;
+    let template = std::env::temp_dir().join(".switchyard-stderr-XXXXXXXXXX");
+    let mut buf = template.as_os_str().as_bytes().to_vec();
+    if buf.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the temp dir's path holds a NUL byte",
+        ));
+    }
+    buf.push(0);
+    // SAFETY: `buf` is a writable NUL-terminated template ending in X's, as mkstemp requires; it
+    // only rewrites the X's in place.
+    let fd = unsafe { libc::mkstemp(buf.as_mut_ptr().cast()) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: mkstemp returned a new descriptor that nothing else owns.
+    let f = unsafe { std::fs::File::from_raw_fd(fd) };
+    buf.pop();
+    std::fs::remove_file(std::ffi::OsStr::from_bytes(&buf))?;
     Ok(f)
 }
 
@@ -207,51 +217,91 @@ fn reap(mut child: Child) {
     drop(spawned);
 }
 
-/// A pipe read to its end on its own thread, keeping the first `OUTPUT_CAP` bytes.
+/// How often a drain thread looks at its stop flag while the pipe has nothing to read.
+const DRAIN_POLL_MS: libc::c_int = 20;
+
+/// A pipe read on its own thread, keeping the first `OUTPUT_CAP` bytes, until it closes or the
+/// `Drain` is collected or dropped. A grandchild that inherited the pipe (a daemon a login
+/// profile starts) may hold it open for as long as it runs; the thread doesn't wait for that: it
+/// stops, and closes its end, once the run is over.
 struct Drain {
-    buf: Arc<Mutex<(Vec<u8>, bool)>>,
+    shared: Arc<DrainState>,
 }
 
-fn drain(pipe: Option<impl Read + Send + 'static>) -> Drain {
-    let buf = Arc::new(Mutex::new((Vec::new(), pipe.is_none())));
-    if let Some(mut pipe) = pipe {
-        let shared = Arc::clone(&buf);
-        let spawned = std::thread::Builder::new()
-            .name("switchyard-pipe".into())
-            .spawn(move || {
-                let mut chunk = [0u8; 8192];
-                loop {
-                    match pipe.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            let mut b = shared.lock().unwrap_or_else(|p| p.into_inner());
-                            let room = OUTPUT_CAP.saturating_sub(b.0.len());
-                            b.0.extend_from_slice(&chunk[..n.min(room)]);
-                        }
+#[derive(Default)]
+struct DrainState {
+    /// What was read, and whether the reading is over (the pipe closed, failed, or was stopped).
+    buf: Mutex<(Vec<u8>, bool)>,
+    stop: AtomicBool,
+}
+
+fn drain<P: Read + AsRawFd + Send + 'static>(pipe: Option<P>) -> Drain {
+    let shared = Arc::new(DrainState::default());
+    let Some(mut pipe) = pipe else {
+        shared.buf.lock().unwrap_or_else(|p| p.into_inner()).1 = true;
+        return Drain { shared };
+    };
+    let state = Arc::clone(&shared);
+    let spawned = std::thread::Builder::new()
+        .name("switchyard-pipe".into())
+        .spawn(move || {
+            let mut chunk = [0u8; 8192];
+            while !state.stop.load(Ordering::Relaxed) {
+                let mut fds = libc::pollfd {
+                    fd: pipe.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: one valid pollfd, for a descriptor this thread owns.
+                let ready = unsafe { libc::poll(&mut fds, 1, DRAIN_POLL_MS) };
+                if ready < 0 {
+                    if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    // poll itself failed: stop rather than risk a read that blocks.
+                    break;
+                }
+                if ready == 0 {
+                    continue;
+                }
+                // Readable, closed (POLLHUP) or failed: the read says which, without blocking.
+                match pipe.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let mut b = state.buf.lock().unwrap_or_else(|p| p.into_inner());
+                        let room = OUTPUT_CAP.saturating_sub(b.0.len());
+                        b.0.extend_from_slice(&chunk[..n.min(room)]);
                     }
                 }
-                shared.lock().unwrap_or_else(|p| p.into_inner()).1 = true;
-            });
-        if spawned.is_err() {
-            buf.lock().unwrap_or_else(|p| p.into_inner()).1 = true;
-        }
+            }
+            state.buf.lock().unwrap_or_else(|p| p.into_inner()).1 = true;
+            // `pipe` is dropped here: the read end closes.
+        });
+    if spawned.is_err() {
+        shared.buf.lock().unwrap_or_else(|p| p.into_inner()).1 = true;
     }
-    Drain { buf }
+    Drain { shared }
 }
 
 impl Drain {
-    /// What was read, once the pipe closed or `DRAIN_GRACE` passed.
+    /// What was read, once the pipe closed or `DRAIN_GRACE` passed; the thread then stops.
     fn collect(self) -> Vec<u8> {
         let deadline = Instant::now() + DRAIN_GRACE;
         loop {
             {
-                let b = self.buf.lock().unwrap_or_else(|p| p.into_inner());
+                let b = self.shared.buf.lock().unwrap_or_else(|p| p.into_inner());
                 if b.1 || Instant::now() >= deadline {
                     return b.0.clone();
                 }
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+impl Drop for Drain {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -356,6 +406,55 @@ mod tests {
             "grandchild {pid} survived"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A daemon a login profile starts may inherit stdout and run for days: the reading thread
+    /// stops once the program exited (after `DRAIN_GRACE`) and closes its end, so the daemon's
+    /// next write fails instead of being read by a thread that never ends.
+    #[test]
+    fn the_reader_stops_and_closes_the_pipe_after_the_program_exits() {
+        let dir = std::env::temp_dir().join(format!("switchyard-drain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mark = dir.join("epipe");
+        let script = format!(
+            "trap '' PIPE; (sleep 3; echo late || touch '{}') & printf early; exit 0",
+            mark.display()
+        );
+        let t = Instant::now();
+        let r = SystemSpawner
+            .run(&sh(&script), Duration::from_secs(10), OnTimeout::Kill)
+            .unwrap();
+        assert!(
+            t.elapsed() < Duration::from_millis(2500),
+            "{:?}",
+            t.elapsed()
+        );
+        let Ran::Exited { stdout, code, .. } = r else {
+            panic!("{r:?}")
+        };
+        assert_eq!((code, stdout), (Some(0), b"early".to_vec()));
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !mark.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(mark.exists(), "the late write still had a reader");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_stderr_file_is_private_and_unlinked() {
+        use std::io::{Seek as _, Write as _};
+        use std::os::unix::fs::MetadataExt as _;
+        let mut a = unlinked_file().unwrap();
+        let b = unlinked_file().unwrap();
+        let (ma, mb) = (a.metadata().unwrap(), b.metadata().unwrap());
+        assert_eq!((ma.nlink(), mb.nlink()), (0, 0));
+        assert_eq!(ma.mode() & 0o777, 0o600);
+        assert_ne!(ma.ino(), mb.ino());
+        a.write_all(b"no app").unwrap();
+        a.seek(io::SeekFrom::End(0)).unwrap();
+        assert_eq!(read_back(&mut a), b"no app");
     }
 
     #[test]

@@ -14,14 +14,15 @@
 //!   (R3, `script`), its argv[0] the agent's absolute path (`find`), opened in the default
 //!   terminal: macOS `open <script>.command`; Linux the first of `xdg-terminal-exec <script>`,
 //!   `x-terminal-emulator -e <script>`, `gnome-terminal -- <script>` on PATH. A CLI session that is
-//!   running already isn't resumed a second time.
+//!   running already isn't resumed a second time. The answer carries a `pending` token;
+//!   `open_state` says, by its script, whether the terminal has run the resume yet (SY-15.3).
 //!
 //! Refusals carry an HTTP status and a code, as ccsessiond's (`OPEN_ERRORS` for claude-open's
 //! exit codes):
 //!
 //! | status | code | when |
 //! |---|---|---|
-//! | 404 | `not_found` | no session with that id (the api) |
+//! | 404 | `not_found` | no session with that id (the api); `open_state`: a token not handed out |
 //! | 409 | `not_openable` | no owner or host session id, a Cowork session, nothing to resume; claude-open exit 3 |
 //! | 409 | `already_running` | a CLI session whose process is running, or that Switchyard resumed moments ago |
 //! | 403 | `consent_denied` | claude-open exit 4: Automation consent refused |
@@ -48,11 +49,12 @@ pub mod spawn;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::api::{OpenResponse, OpenVia};
+use crate::api::{OpenResponse, OpenState, OpenVia};
 use crate::engine::Row;
 use crate::model::{
     Provider, SessionKind, ensure_config_file, store_provider_path, stored_provider_path,
@@ -238,6 +240,11 @@ pub struct Opener {
     found: Mutex<HashMap<Provider, PathBuf>>,
     /// Resumes started (or in flight: no script yet), by session.
     resumed: Mutex<HashMap<(Provider, String), Resumed>>,
+    /// Resumes handed out as `OpenResponse::pending` tokens, by token, for `open_state`; kept
+    /// for `STALE_SCRIPT`.
+    pending: Mutex<HashMap<String, Resumed>>,
+    /// The last token handed out.
+    tokens: AtomicU64,
     log: Box<dyn Fn(&str) + Send + Sync>,
 }
 
@@ -266,6 +273,8 @@ impl Opener {
             script_dir,
             found: Mutex::default(),
             resumed: Mutex::default(),
+            pending: Mutex::default(),
+            tokens: AtomicU64::new(0),
             log: Box::new(|_| {}),
         }
     }
@@ -382,6 +391,7 @@ impl Opener {
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
             ),
+            pending: None,
         })
     }
 
@@ -426,6 +436,7 @@ impl Opener {
             via: OpenVia::Desktop,
             instance,
             launched: None,
+            pending: None,
         })
     }
 
@@ -522,10 +533,16 @@ impl Opener {
         let r = self.resume_once(provider, id, resume);
         let mut recent = self.resumed.lock().unwrap_or_else(|p| p.into_inner());
         match r {
-            Ok((answer, script)) => {
-                if let Some(entry) = recent.get_mut(&key) {
-                    entry.script = Some(script);
-                }
+            Ok((mut answer, script)) => {
+                let at = match recent.get_mut(&key) {
+                    Some(entry) => {
+                        entry.script = Some(script.clone());
+                        entry.at
+                    }
+                    None => Instant::now(),
+                };
+                drop(recent);
+                answer.pending = Some(self.track(at, script));
                 Ok(answer)
             }
             Err(e) => {
@@ -533,6 +550,35 @@ impl Opener {
                 Err(e)
             }
         }
+    }
+
+    /// A new `OpenResponse::pending` token for the resume started at `at` with `script`. Tokens
+    /// older than `STALE_SCRIPT` are forgotten (the script, if it never ran, is removed then).
+    fn track(&self, at: Instant, script: PathBuf) -> String {
+        let token = (self.tokens.fetch_add(1, Ordering::Relaxed) + 1).to_string();
+        let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        let now = Instant::now();
+        pending.retain(|_, r| now.saturating_duration_since(r.at) < script::STALE_SCRIPT);
+        pending.insert(
+            token.clone(),
+            Resumed {
+                at,
+                script: Some(script),
+            },
+        );
+        token
+    }
+
+    /// How the resume `token` names is getting on (SY-15.3): `Started` once its script is gone
+    /// (the terminal ran it; it deletes itself first), `Stalled` when it still waits after
+    /// `RESUME_START_LIMIT`, else `Waiting`. 404 `not_found` for a token this opener didn't hand
+    /// out, or has forgotten.
+    pub fn open_state(&self, token: &str) -> Result<OpenState, OpenError> {
+        let pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+        let r = pending
+            .get(token)
+            .ok_or_else(|| OpenError::new(404, "not_found", "no such open"))?;
+        Ok(r.state(Instant::now()))
     }
 
     fn resume_once(
@@ -600,6 +646,8 @@ impl Opener {
                 via: OpenVia::Terminal,
                 instance: None,
                 launched: Some(true),
+                // Set by `resume`, which tracks the script.
+                pending: None,
             },
             path,
         ))
@@ -660,8 +708,23 @@ impl Resumed {
     /// Whether a new resume of the same session may start.
     fn settled(&self, now: Instant) -> bool {
         let age = now.saturating_duration_since(self.at);
-        let waiting = self.script.as_ref().is_some_and(|s| s.exists());
-        age >= RESUME_SETTLE && !(waiting && age < RESUME_START_LIMIT)
+        age >= RESUME_SETTLE && !(self.waiting() && age < RESUME_START_LIMIT)
+    }
+
+    /// Whether its script still waits for a terminal.
+    fn waiting(&self) -> bool {
+        self.script.as_ref().is_some_and(|s| s.exists())
+    }
+
+    /// `Opener::open_state`.
+    fn state(&self, now: Instant) -> OpenState {
+        if !self.waiting() {
+            OpenState::Started
+        } else if now.saturating_duration_since(self.at) >= RESUME_START_LIMIT {
+            OpenState::Stalled
+        } else {
+            OpenState::Waiting
+        }
     }
 }
 

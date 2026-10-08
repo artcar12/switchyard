@@ -72,6 +72,12 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .pad, .st { cursor: pointer; }
 .pad.archived, .st.archived { opacity: .45; } /* archived tiles only show under SHOW ALL */
 .pad.stale, .st.stale { opacity: .55; }
+/* A CLI resume waiting for its terminal (SY-15.3): dashed outline and a tag until the script ran. */
+.pad.opening, .st.opening { outline: 1.5px dashed rgb(255 255 255 / .6); outline-offset: -2px; }
+.opening .hit { cursor: progress; }
+.opening-tag { position: absolute; right: 4px; bottom: 4px; z-index: 2; pointer-events: none; font-size: 9px; font-weight: 700;
+               letter-spacing: .04em; text-transform: uppercase; color: #fff; background: rgb(0 0 0 / .6); padding: 1px 4px;
+               border-radius: 3px; }
 /* The open button covers the tile (above its layers and text, below the badges). */
 .hit { position: absolute; inset: 0; z-index: 1; border-radius: inherit; }
 .badges { position: absolute; top: 0; right: 0; display: flex; z-index: 2; }

@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
-use switchyard_core::api::{ApiResponse, Ctx, Host, OpenResponse};
+use switchyard_core::api::{ApiResponse, Ctx, Host, OpenResponse, OpenState};
 use switchyard_core::engine::{Reindex, Row};
 use switchyard_core::model::{CONFIG_FILE, Paths};
 use switchyard_core::open::{FindEnv, OpenError, Opener, Os, SystemSpawner, script_dir};
@@ -137,6 +137,12 @@ impl Host for AppHost<'_> {
         self.opener
             .ok_or_else(OpenError::unavailable)?
             .open_config()
+    }
+
+    fn open_state(&self, token: &str) -> Result<OpenState, OpenError> {
+        self.opener
+            .ok_or_else(OpenError::unavailable)?
+            .open_state(token)
     }
 }
 
