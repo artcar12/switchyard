@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use super::pyjson::{self, Json, get, get_str, get_text, get_truthy};
@@ -115,6 +116,10 @@ pub(crate) fn data_dirs(cfg: &Config) -> Vec<PathBuf> {
 /// record without `cliSessionId`).
 pub(crate) type Cache = HashMap<PathBuf, (Sig, Option<(String, Meta)>)>;
 
+/// Records whose read panicked: the signature they had then and the panic's message. Each is
+/// skipped until its signature changes.
+pub(crate) type Faults = HashMap<PathBuf, (Sig, String)>;
+
 /// `<base>/<sub>/*/*/local_*.json`, with the account folder of each. Dirs that couldn't be listed
 /// go to `failed`.
 fn records(base: &Path, sub: &str, failed: &mut Vec<PathBuf>) -> Vec<(String, PathBuf)> {
@@ -152,9 +157,11 @@ pub(crate) struct DesktopFailures {
 /// Unlike ccsession, a record that fails to parse (half written) keeps its last good entry, and
 /// the records under a dir that can't be listed, or a record that can't be stat'ed, keep their
 /// cached entries: a passing failure doesn't turn a desktop session into a CLI one for a scan.
+/// A record whose read panics is in `faults` and keeps its cached entry until it changes.
 pub(crate) fn read_desktop_index(
     dirs: &[PathBuf],
     cache: &mut Cache,
+    faults: &mut Faults,
     failures: &mut DesktopFailures,
 ) -> DesktopIndex {
     let mut idx = DesktopIndex::default();
@@ -185,32 +192,57 @@ pub(crate) fn read_desktop_index(
                         continue;
                     }
                 };
+                // A FIFO, socket or device named like a record is not one (reading one could
+                // block).
+                if !md.is_file() {
+                    continue;
+                }
                 used.insert(f.clone());
                 let s = sig(&md);
                 if cache.get(&f).is_some_and(|(hit, _)| *hit == s) {
                     cached(&mut idx, cache);
                     continue;
                 }
-                let j = crate::providers::read_regular(&f)
-                    .ok()
-                    .and_then(|b| String::from_utf8(b).ok())
-                    .and_then(|t| pyjson::loads(&t).ok())
-                    .filter(Json::is_obj);
-                let Some(j) = j else {
+                if faults.get(&f).is_some_and(|(at, _)| *at == s) {
+                    // Its read panicked at this signature: as it was, until it changes.
+                    cached(&mut idx, cache);
+                    continue;
+                }
+                let read = catch_unwind(AssertUnwindSafe(|| {
+                    let j = crate::providers::read_stated(&f)
+                        .ok()
+                        .and_then(|b| String::from_utf8(b).ok())
+                        .and_then(|t| pyjson::loads(&t).ok())
+                        .filter(Json::is_obj)?;
+                    // A non-string id would key ccsession's index; it can't name a session here.
+                    let entry = get_text(Some(&j), "cliSessionId").map(|cli| {
+                        let meta = meta_of(&j, kind, &instance, &account, &base_s, &f, s.0);
+                        (cli.to_owned(), meta)
+                    });
+                    Some(entry)
+                }));
+                let read = match read {
+                    Ok(read) => {
+                        faults.remove(&f);
+                        read
+                    }
+                    Err(p) => {
+                        faults.insert(f.clone(), (s, crate::providers::panic_message(&*p)));
+                        cached(&mut idx, cache);
+                        continue;
+                    }
+                };
+                let Some(entry) = read else {
                     // The cache keeps its old signature, so the record is read again next scan.
                     failures.records.push(f.clone());
                     cached(&mut idx, cache);
                     continue;
                 };
                 failures.parsed += 1;
-                let Some(cli) = get_text(Some(&j), "cliSessionId") else {
-                    // A non-string id would key ccsession's index; it can't name a session here.
-                    cache.insert(f, (s, None));
-                    continue;
-                };
-                let meta = meta_of(&j, kind, &instance, &account, &base_s, &f, s.0);
-                idx.insert(cli.to_owned(), meta.clone());
-                cache.insert(f, (s, Some((cli.to_owned(), meta))));
+                if let Some((cli, meta)) = &entry {
+                    idx.insert(cli.clone(), meta.clone());
+                }
+                cache.insert(f, (s, entry));
             }
         }
     }
@@ -228,6 +260,7 @@ pub(crate) fn read_desktop_index(
         used.insert(p);
     }
     cache.retain(|p, _| used.contains(p));
+    faults.retain(|p, _| used.contains(p));
     failures.unreadable.extend(failed);
     idx
 }

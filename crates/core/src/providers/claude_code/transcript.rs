@@ -349,9 +349,10 @@ impl TranscriptScan {
         self.ino.is_some_and(|i| i != ino || size < self.offset)
     }
 
-    /// Reads from where the last read stopped. `final_read` also reads a partial last line.
+    /// Reads from where the last read stopped. `final_read` also reads a partial last line. The
+    /// caller has stat'ed the file as a regular file (`open_stated`).
     pub(crate) fn read(&mut self, final_read: bool) -> std::io::Result<()> {
-        let mut f = crate::providers::open_regular(&self.path)?;
+        let mut f = crate::providers::open_stated(&self.path)?;
         self.ino = Some(f.metadata()?.ino());
         f.seek(SeekFrom::Start(self.offset))?;
         let mut r = BufReader::new(f);

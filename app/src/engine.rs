@@ -87,7 +87,9 @@ fn supervise<R: Runtime>(app: &AppHandle<R>) {
     let mut pause = Duration::from_secs(1);
     loop {
         let started = Instant::now();
-        match catch_unwind(AssertUnwindSafe(|| run(app))) {
+        let stopped = catch_unwind(AssertUnwindSafe(|| run(app)));
+        let ran = started.elapsed();
+        match stopped {
             Ok(Stop::Never) => return,
             Ok(Stop::Returned) => log!("[engine] loop ended; restarting in {} s", pause.as_secs()),
             Err(p) => log!(
@@ -97,8 +99,9 @@ fn supervise<R: Runtime>(app: &AppHandle<R>) {
             ),
         }
         std::thread::sleep(pause);
-        // A run that lasted a while resets the pause.
-        pause = if started.elapsed() > RESTART_MAX {
+        // A run that lasted a while (the run alone, not the pause before the next) resets the
+        // pause.
+        pause = if ran > RESTART_MAX {
             Duration::from_secs(1)
         } else {
             (pause * 2).min(RESTART_MAX)

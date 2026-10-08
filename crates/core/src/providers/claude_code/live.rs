@@ -132,7 +132,15 @@ pub(crate) fn read_live(
     cache.retain(|p, _| paths.contains(p));
     let mut out = Vec::new();
     for path in paths {
-        let fresh = crate::providers::read_regular(&path)
+        let read = crate::providers::read_regular(&path);
+        // Gone since the listing (the read's stat says so), or not a regular file (a FIFO would
+        // block): nothing to keep.
+        let gone = match &read {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => failures.unreadable.is_empty(),
+            Err(e) => crate::providers::not_regular(e),
+            Ok(_) => false,
+        };
+        let fresh = read
             .ok()
             .and_then(|b| String::from_utf8(b).ok())
             .and_then(|t| pyjson::loads(&t).ok())
@@ -143,8 +151,7 @@ pub(crate) fn read_live(
                 &cache[&path]
             }
             None => {
-                // Gone since the listing: nothing to keep.
-                if !path.exists() && failures.unreadable.is_empty() {
+                if gone {
                     cache.remove(&path);
                     continue;
                 }

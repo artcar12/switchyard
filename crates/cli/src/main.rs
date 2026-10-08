@@ -88,10 +88,19 @@ fn run(cli: &Cli, cfg: &Config, out: &mut impl Write) -> io::Result<()> {
             } else {
                 engine.index_now(Instant::now())
             };
-            for e in engine.errors() {
+            let errors = engine.errors();
+            for e in &errors {
                 eprintln!("switchyard: {e}");
             }
-            indexed.map_err(io::Error::other)?;
+            if let Err(e) = indexed {
+                // The engine's errors already say why (a timeout is one of them).
+                let e = if errors.is_empty() {
+                    e
+                } else {
+                    "no snapshot: the index scan didn't finish".to_owned()
+                };
+                return Err(io::Error::other(e));
+            }
             let snapshot = if cli.prime_only {
                 primed
             } else {
@@ -191,9 +200,34 @@ mod tests {
     }
 
     fn output(args: &[&str]) -> String {
+        output_with(args, &empty_config())
+    }
+
+    fn output_with(args: &[&str], cfg: &Config) -> String {
         let mut buf = Vec::new();
-        run(&parse(args).unwrap(), &empty_config(), &mut buf).unwrap();
+        run(&parse(args).unwrap(), cfg, &mut buf).unwrap();
         String::from_utf8(buf).unwrap()
+    }
+
+    /// A temp home, removed on drop.
+    struct Home(std::path::PathBuf);
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A home with one CLI transcript and nothing live.
+    fn home_with_a_transcript() -> Home {
+        let dir = std::env::temp_dir().join(format!("switchyard-cli-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let projects = dir.join(".claude/projects/-p");
+        std::fs::create_dir_all(&projects).unwrap();
+        let line = "{\"type\": \"user\", \"timestamp\": \"2026-10-01T12:00:00.000Z\", \
+                    \"message\": {\"role\": \"user\", \"content\": \"hello\"}}\n";
+        std::fs::write(projects.join("s-indexed.jsonl"), line).unwrap();
+        Home(dir)
     }
 
     #[test]
@@ -243,6 +277,28 @@ mod tests {
         assert_eq!(v["sessions"], serde_json::json!([]));
         assert_eq!(output(&["--once"]), "0 live, 0 sessions\n");
         assert_eq!(output(&["--once", "--prime-only"]), "0 live, 0 sessions\n");
+    }
+
+    #[test]
+    fn once_waits_for_the_full_index_and_prime_only_does_not() {
+        let home = home_with_a_transcript();
+        let cfg = Config::defaults(&Paths {
+            home: home.0.clone(),
+            claude_config_dir: None,
+            xdg_config_home: None,
+        });
+        let ids = |args: &[&str]| -> Vec<String> {
+            let v: serde_json::Value = serde_json::from_str(&output_with(args, &cfg)).unwrap();
+            v["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(ids(&["--once", "--json"]), ["s-indexed"]);
+        // The prime reads only the live sessions' transcripts, and nothing is live.
+        assert!(ids(&["--once", "--json", "--prime-only"]).is_empty());
     }
 
     #[test]

@@ -25,8 +25,10 @@
 //! `ProviderError::Panicked`), a failing provider keeps its index rows, and its live rows are
 //! dropped once its live reads have failed for `LIVE_GRACE`, so they never look current. An index
 //! job that panics pauses that provider's scans, `INDEX_BACKOFF_MIN` doubling up to
-//! `INDEX_BACKOFF_MAX`. Errors and panics go to the log set with `set_log` when they start,
-//! change and clear (a repeating panic at its 1st, 2nd, 4th, 8th, ... time).
+//! `INDEX_BACKOFF_MAX`; files a provider skips after a panic reading them are reported
+//! (`SessionProvider::index_faults`). Errors and panics go to the log set with `set_log` when
+//! they start, change and clear (a repeating panic at its 1st, 2nd, 4th, 8th, ... time). A
+//! caught panic reaches the panic hook (stderr) only the first time at its place in the code.
 //!
 //! Owners are resolved in batches (`SessionProvider::owners`) against one process table: changed
 //! index rows after a scan, every row when the table changes, live rows that are new or whose
@@ -43,11 +45,12 @@
 //! (null when not live) and its `owner`. The per-project class flip lands with the store (phase 6);
 //! until then `class` is the provider's base rule.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -222,6 +225,7 @@ impl Engine {
         platform: impl Platform + 'static,
         providers: Vec<Box<dyn SessionProvider>>,
     ) -> Engine {
+        quiet_caught_panics();
         let fast = providers.iter().any(|p| p.live_needs_procs());
         Engine {
             platform: Box::new(platform),
@@ -399,7 +403,7 @@ impl Engine {
                 Some(next) if next > now => {
                     std::thread::sleep((next - now).min(LIVE_POLL));
                 }
-                _ => match catch_unwind(AssertUnwindSafe(|| self.tick(now))) {
+                _ => match caught(|| self.tick(now)) {
                     Ok(changed) => {
                         self.clear((ENGINE, "tick"));
                         publish(&self.snapshot, changed);
@@ -452,15 +456,26 @@ impl Engine {
         }
     }
 
-    /// Re-read the process table. True when it changed. A failed read keeps the previous table.
+    /// Re-read the process table. True when it changed. A failed (or panicking) read keeps the
+    /// previous table.
     fn read_procs(&mut self, now: Instant) -> bool {
         self.last_procs = Some(now);
-        match self.platform.process_table() {
-            Some(t) if t != self.procs => {
+        let platform = self.platform.as_ref();
+        let key = (ENGINE, "process table");
+        match guarded(|| Ok(platform.process_table())) {
+            Ok(Some(t)) if t != self.procs => {
+                self.clear(key);
                 self.procs = t;
                 true
             }
-            _ => false,
+            Ok(_) => {
+                self.clear(key);
+                false
+            }
+            Err(e) => {
+                self.fail(key, &e, true);
+                false
+            }
         }
     }
 
@@ -473,7 +488,7 @@ impl Engine {
                 continue;
             }
             let provider = &mut slot.provider;
-            match catch_unwind(AssertUnwindSafe(|| provider.index_job(scan))) {
+            match caught(|| provider.index_job(scan)) {
                 Ok(job) => jobs.push((i, job)),
                 Err(p) => self.index_failed(i, ProviderError::Panicked(panic_message(&*p)), now),
             }
@@ -481,45 +496,51 @@ impl Engine {
         jobs
     }
 
-    /// Hand a scan to the index thread. `Some(changed)` when it ran here instead (no thread).
+    /// Hand a scan to the index thread, starting one if there is none (a thread that stopped is
+    /// replaced). `Some(changed)` when it ran here instead: only when no thread can be started,
+    /// and reported. Such a scan has no timeout (nothing could watch it), but without threads
+    /// there are no rows at all otherwise; each later scan tries the thread again.
     fn start_index(&mut self, scan: Scan, now: Instant) -> Option<bool> {
-        let jobs = self.jobs(scan, now);
+        let mut jobs = self.jobs(scan, now);
         if jobs.is_empty() {
             self.last_index = Some(now);
             return Some(false);
         }
-        if self.worker.is_none() {
-            match (self.spawn)() {
-                Ok(w) => {
-                    self.worker = Some(w);
-                    self.clear((ENGINE, "index thread"));
+        let key = (ENGINE, "index thread");
+        // A thread that took no jobs (it stopped) is replaced once.
+        for _ in 0..2 {
+            if self.worker.is_none() {
+                match (self.spawn)() {
+                    Ok(w) => self.worker = Some(w),
+                    Err(e) => {
+                        let text = format!("can't start, scanning in place: {e}");
+                        self.fail_text(key, text, false, true);
+                        return Some(self.apply_results(run_jobs(jobs), now));
+                    }
                 }
-                Err(e) => {
-                    let text = format!("can't start, scanning in place: {e}");
-                    self.fail_text((ENGINE, "index thread"), text, false, true);
-                    return Some(self.apply_results(run_jobs(jobs), now));
+            }
+            let sent = match &self.worker {
+                Some(w) => w.jobs.send(jobs).map_err(|mpsc::SendError(jobs)| jobs),
+                None => Err(jobs),
+            };
+            match sent {
+                Ok(()) => {
+                    self.clear(key);
+                    self.pending = Some(Pending {
+                        started: now,
+                        late: false,
+                    });
+                    return None;
+                }
+                Err(back) => {
+                    jobs = back;
+                    self.worker = None;
                 }
             }
         }
-        let sent = match &self.worker {
-            Some(w) => w.jobs.send(jobs).map_err(|mpsc::SendError(jobs)| jobs),
-            None => Err(jobs),
-        };
-        match sent {
-            Ok(()) => {
-                self.pending = Some(Pending {
-                    started: now,
-                    late: false,
-                });
-                None
-            }
-            Err(jobs) => {
-                self.worker = None;
-                let text = "stopped; scanning in place".to_owned();
-                self.fail_text((ENGINE, "index thread"), text, false, true);
-                Some(self.apply_results(run_jobs(jobs), now))
-            }
-        }
+        let text = "stopped as soon as started; scanning in place".to_owned();
+        self.fail_text(key, text, false, true);
+        Some(self.apply_results(run_jobs(jobs), now))
     }
 
     /// Merge the running scan if it finished. `Some(changed)` when it did.
@@ -654,6 +675,7 @@ impl Engine {
                 Ok(d) => {
                     self.slots[i].backoff = None;
                     self.clear((self.slots[i].name, "index"));
+                    self.index_faults(i);
                     changed |= self.merge_index(i, d);
                 }
                 Err(e) => self.index_failed(i, e, now),
@@ -663,14 +685,37 @@ impl Engine {
         changed
     }
 
+    /// Report the files a provider's scans skip after a panic (`index_faults`), logged when
+    /// the list changes.
+    fn index_faults(&mut self, i: usize) {
+        let provider = &self.slots[i].provider;
+        let key = (self.slots[i].name, "index files");
+        match guarded(|| Ok(provider.index_faults())) {
+            Ok(faults) if faults.is_empty() => self.clear(key),
+            Ok(faults) => {
+                let text = format!("skipped until changed: {}", faults.join("; "));
+                self.fail_text(key, text, false, true);
+            }
+            Err(e) => self.fail(key, &e, true),
+        }
+    }
+
     fn merge_index(&mut self, i: usize, delta: providers::IndexDelta) -> bool {
         let mut changed = false;
         let mut sessions = delta.sessions;
         for s in &mut sessions {
             s.machine.clone_from(&self.machine);
         }
-        let owners = self.owners_of(i, &sessions.iter().collect::<Vec<_>>());
+        let resolved = self.owners_of(i, &sessions.iter().collect::<Vec<_>>());
         let slot = &mut self.slots[i];
+        // Unresolved (`owners` panicked): the owner the row had, if any.
+        let owners: Vec<Option<SessionOwner>> = match resolved {
+            Some(owners) => owners,
+            None => sessions
+                .iter()
+                .map(|s| slot.index.get(&s.id).and_then(|r| r.owner.clone()))
+                .collect(),
+        };
         if delta.full {
             changed |= !slot.index.is_empty();
             slot.index.clear();
@@ -755,7 +800,8 @@ impl Engine {
     }
 
     /// A provider's new live rows. Owners are resolved only for rows that are new or whose
-    /// pid, instance or record changed; the others keep theirs. True when anything changed.
+    /// pid, instance or record changed; the others keep theirs (as do all of them, by id, when
+    /// `owners` panics). True when anything changed.
     fn set_live(&mut self, i: usize, rows: Vec<LiveSession>) -> bool {
         let old = &self.slots[i].live;
         if old.len() == rows.len() && old.iter().zip(&rows).all(|((o, _), n)| o == n) {
@@ -775,57 +821,96 @@ impl Engine {
             .filter(|(_, k)| k.is_none())
             .map(|(l, _)| &l.session)
             .collect();
-        let mut fresh = self.owners_of(i, &need).into_iter();
-        let owners: Vec<Option<SessionOwner>> = kept
-            .into_iter()
-            .map(|k| k.unwrap_or_else(|| fresh.next().flatten()))
+        let mut fresh = self.owners_of(i, &need).map(Vec::into_iter);
+        let old = &self.slots[i].live;
+        let owners: Vec<Option<SessionOwner>> = rows
+            .iter()
+            .zip(kept)
+            .map(|(n, k)| {
+                k.unwrap_or_else(|| match &mut fresh {
+                    Some(fresh) => fresh.next().flatten(),
+                    None => old
+                        .iter()
+                        .find(|(o, _)| o.session.id == n.session.id)
+                        .and_then(|(_, owner)| owner.clone()),
+                })
+            })
             .collect();
         self.slots[i].live = rows.into_iter().zip(owners).collect();
         true
     }
 
     /// The owners of `sessions` of slot `i`, one per session, against the current process table.
-    fn owners_of(&mut self, i: usize, sessions: &[&Session]) -> Vec<Option<SessionOwner>> {
-        let (out, e) = owners_of(&self.slots[i], &self.procs, sessions);
+    /// `None` when the provider panicked: the caller keeps the owners it had.
+    fn owners_of(&mut self, i: usize, sessions: &[&Session]) -> Option<Vec<Option<SessionOwner>>> {
         let key = (self.slots[i].name, "owners");
-        match e {
-            Some(e) => self.fail(key, &e, true),
-            None if !sessions.is_empty() => self.clear(key),
-            None => {}
+        match owners_of(&self.slots[i], &self.procs, sessions) {
+            Ok(out) => {
+                if !sessions.is_empty() {
+                    self.clear(key);
+                }
+                Some(out)
+            }
+            Err(e) => {
+                self.fail(key, &e, true);
+                None
+            }
         }
-        out
     }
 
-    /// Every owner again, against the current process table. True when one changed.
+    /// Every owner again, against the current process table. True when one changed. A provider
+    /// whose `owners` panics keeps the owners its rows had.
     fn resolve_owners(&mut self) -> bool {
         let mut changed = false;
         let mut failed = Vec::new();
+        let mut ok = Vec::new();
         for slot in &mut self.slots {
-            let (index, e1) = {
+            let index = {
                 let s: Vec<&Session> = slot.index.values().map(|r| &r.session).collect();
                 owners_of(slot, &self.procs, &s)
             };
-            let (live, e2) = {
+            let live = {
                 let s: Vec<&Session> = slot.live.iter().map(|(l, _)| &l.session).collect();
                 owners_of(slot, &self.procs, &s)
             };
-            if let Some(e) = e1.or(e2) {
-                failed.push(((slot.name, "owners"), e));
-            }
+            let key = (slot.name, "owners");
+            let (index, live) = match (index, live) {
+                (Err(e), live) => {
+                    failed.push((key, e));
+                    (None, live.ok())
+                }
+                (index, Err(e)) => {
+                    failed.push((key, e));
+                    (index.ok(), None)
+                }
+                (Ok(index), Ok(live)) => {
+                    if !slot.index.is_empty() || !slot.live.is_empty() {
+                        ok.push(key);
+                    }
+                    (Some(index), Some(live))
+                }
+            };
             // `values_mut` visits the rows in the order `values` did: nothing changed between.
-            for (row, new) in slot.index.values_mut().zip(index) {
-                if row.owner != new {
-                    Arc::make_mut(row).owner = new;
-                    changed = true;
-                    self.base_dirty = true;
+            if let Some(index) = index {
+                for (row, new) in slot.index.values_mut().zip(index) {
+                    if row.owner != new {
+                        Arc::make_mut(row).owner = new;
+                        changed = true;
+                        self.base_dirty = true;
+                    }
                 }
             }
-            for ((_, old), new) in slot.live.iter_mut().zip(live) {
-                if *old != new {
-                    *old = new;
-                    changed = true;
+            if let Some(live) = live {
+                for ((_, old), new) in slot.live.iter_mut().zip(live) {
+                    if *old != new {
+                        *old = new;
+                        changed = true;
+                    }
                 }
             }
+        }
+        for key in ok {
+            self.clear(key);
         }
         for (key, e) in failed {
             self.fail(key, &e, true);
@@ -927,21 +1012,59 @@ fn owner_key(s: &Session) -> (&str, Option<u32>, Option<&str>, Option<&str>, Opt
     )
 }
 
+thread_local! {
+    /// How many `caught` calls this thread is inside.
+    static CATCHING: Cell<u32> = const { Cell::new(0) };
+}
+
+/// `catch_unwind`, for a panic the engine reports itself. The panic hook (`quiet_caught_panics`)
+/// prints such a panic only the first time at its place in the code.
+fn caught<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
+    let _ = CATCHING.try_with(|n| n.set(n.get() + 1));
+    let out = catch_unwind(AssertUnwindSafe(f));
+    let _ = CATCHING.try_with(|n| n.set(n.get().saturating_sub(1)));
+    out
+}
+
+/// Wrap the panic hook, once per process: a panic inside `caught` goes to the previous hook (the
+/// default prints it to stderr) only the first time at its place in the code, since the engine
+/// logs it (a panic in a `live()` read would print twice a second). Every other panic is printed
+/// as before.
+fn quiet_caught_panics() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let inside = CATCHING.try_with(Cell::get).unwrap_or(0) > 0;
+            let place = info
+                .location()
+                .map(|l| (l.file().to_owned(), l.line(), l.column()));
+            if !inside || first_at(place) {
+                previous(info);
+            }
+        }));
+    });
+}
+
+/// Whether a caught panic is the first at its place (file, line, column). Unknown places always
+/// are; past `CAUGHT_PLACES` places, none is.
+fn first_at(place: Option<(String, u32, u32)>) -> bool {
+    const CAUGHT_PLACES: usize = 256;
+    static SEEN: Mutex<BTreeSet<(String, u32, u32)>> = Mutex::new(BTreeSet::new());
+    let Some(place) = place else { return true };
+    let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
+    seen.len() < CAUGHT_PLACES && seen.insert(place)
+}
+
 /// A provider call with its panic caught as `ProviderError::Panicked`.
 fn guarded<T>(f: impl FnOnce() -> Result<T, ProviderError>) -> Result<T, ProviderError> {
-    catch_unwind(AssertUnwindSafe(f))
-        .unwrap_or_else(|p| Err(ProviderError::Panicked(panic_message(&*p))))
+    caught(f).unwrap_or_else(|p| Err(ProviderError::Panicked(panic_message(&*p))))
 }
 
 /// Run each job, catching a panic as its message so one provider can't take the others down.
 fn run_jobs(jobs: Jobs) -> JobResults {
     jobs.into_iter()
-        .map(|(i, job)| {
-            (
-                i,
-                catch_unwind(AssertUnwindSafe(job)).map_err(|p| panic_message(&*p)),
-            )
-        })
+        .map(|(i, job)| (i, caught(job).map_err(|p| panic_message(&*p))))
         .collect()
 }
 
@@ -949,24 +1072,17 @@ fn due(last: Option<Instant>, every: Duration, now: Instant) -> bool {
     last.is_none_or(|t| now.saturating_duration_since(t) >= every)
 }
 
-/// The owners of `sessions`, one per session, against one process table; all null (and the
-/// error) when the provider panicked.
+/// The owners of `sessions`, one per session, against one process table; the error when the
+/// provider panicked.
 fn owners_of(
     slot: &Slot,
     procs: &[ProcInfo],
     sessions: &[&Session],
-) -> (Vec<Option<SessionOwner>>, Option<ProviderError>) {
+) -> Result<Vec<Option<SessionOwner>>, ProviderError> {
     if sessions.is_empty() {
-        return (Vec::new(), None);
+        return Ok(Vec::new());
     }
-    let (owners, e) = match catch_unwind(AssertUnwindSafe(|| slot.provider.owners(sessions, procs)))
-    {
-        Ok(o) => (o, None),
-        Err(p) => (
-            Vec::new(),
-            Some(ProviderError::Panicked(panic_message(&*p))),
-        ),
-    };
+    let owners = guarded(|| Ok(slot.provider.owners(sessions, procs)))?;
     let mut out: Vec<Option<SessionOwner>> = owners
         .into_iter()
         .map(|o| {
@@ -978,7 +1094,7 @@ fn owners_of(
         })
         .collect();
     out.resize(sessions.len(), None);
-    (out, e)
+    Ok(out)
 }
 
 fn now_ms() -> i64 {
@@ -1005,6 +1121,8 @@ mod tests {
     struct PlatState {
         table: Mutex<Option<Vec<ProcInfo>>>,
         reads: AtomicUsize,
+        /// Reads panic while set.
+        panics: AtomicBool,
     }
 
     struct FakePlatform(Arc<PlatState>);
@@ -1018,6 +1136,9 @@ mod tests {
         }
         fn process_table(&self) -> Option<Vec<ProcInfo>> {
             self.0.reads.fetch_add(1, Ordering::Relaxed);
+            if self.0.panics.load(Ordering::Relaxed) {
+                panic!("table blew up");
+            }
             self.0.table.lock().unwrap().clone()
         }
         fn parent_pid(&self, _: u32) -> Option<u32> {
@@ -1074,7 +1195,11 @@ mod tests {
         gate: Option<Arc<Gate>>,
         index_calls: Vec<Scan>,
         live_calls: usize,
+        /// The process table the last live read was given.
+        live_procs: Vec<ProcInfo>,
         owner_batches: usize,
+        /// `owners` panics while set.
+        owners_panics: bool,
     }
 
     struct FakeProvider(Arc<Mutex<ProvState>>);
@@ -1090,10 +1215,11 @@ mod tests {
         fn live(
             &mut self,
             _: &dyn Platform,
-            _: &[ProcInfo],
+            procs: &[ProcInfo],
         ) -> Result<Vec<LiveSession>, ProviderError> {
             let mut st = self.0.lock().unwrap();
             st.live_calls += 1;
+            st.live_procs = procs.to_vec();
             if st.live_panics {
                 drop(st);
                 panic!("live blew up");
@@ -1138,7 +1264,13 @@ mod tests {
             })
         }
         fn owners(&self, of: &[&Session], procs: &[ProcInfo]) -> Vec<Option<Owner>> {
-            self.0.lock().unwrap().owner_batches += 1;
+            let mut st = self.0.lock().unwrap();
+            st.owner_batches += 1;
+            if st.owners_panics {
+                drop(st);
+                panic!("owners blew up");
+            }
+            drop(st);
             of.iter().map(|s| self.owner(s, procs)).collect()
         }
         fn resume_cmd(&self, _: &Session) -> Option<ResumeCmd> {
@@ -1379,6 +1511,11 @@ mod tests {
         r.tick(2000);
         assert_eq!(r.reads(), 2);
         assert_eq!(r.engine.procs(), &[proc(5), proc(7)]);
+        assert_eq!(
+            r.prov().live_procs,
+            [proc(5), proc(7)],
+            "the live read got it"
+        );
         r.tick(4000);
         assert_eq!(r.reads(), 3);
     }
@@ -1700,6 +1837,88 @@ mod tests {
             r.logged().last().unwrap(),
             "[engine] opencode live: ok again"
         );
+    }
+
+    #[test]
+    fn a_panicking_owners_keeps_the_owners_the_rows_had() {
+        let mut r = Rig::new();
+        r.prov().live = vec![live("a", LiveStatus::Idle)];
+        r.engine.prime(r.t0);
+        r.tick(0);
+        assert!(r.owner_pids().iter().all(|p| *p == Some(7)));
+        r.prov().owners_panics = true;
+        // A new table: nothing resolves, every row keeps its owner.
+        *r.plat.table.lock().unwrap() = Some(vec![proc(3)]);
+        r.tick(10_000);
+        assert!(r.owner_pids().iter().all(|p| *p == Some(7)));
+        assert_eq!(
+            r.engine.errors(),
+            ["opencode owners: panicked: owners blew up"]
+        );
+        // So do a changed index row and a live row with a new pid.
+        r.prov().next_delta = delta(false, vec![session("b", 4)], &[]);
+        r.prov().live[0].session.pid = Some(4243);
+        assert!(r.tick(12_000));
+        assert!(r.owner_pids().iter().all(|p| *p == Some(7)));
+        // Fixed: the next table resolves every row and clears the error.
+        r.prov().owners_panics = false;
+        *r.plat.table.lock().unwrap() = Some(vec![proc(5)]);
+        assert!(r.tick(20_000));
+        assert!(r.owner_pids().iter().all(|p| *p == Some(5)));
+        assert!(r.engine.errors().is_empty(), "{:?}", r.engine.errors());
+        assert_eq!(
+            r.logged(),
+            [
+                "[engine] opencode owners: panicked: owners blew up (panic 1)",
+                "[engine] opencode owners: panicked: owners blew up (panic 2)",
+                "[engine] opencode owners: ok again",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_panicking_process_table_read_keeps_the_previous_table() {
+        let mut r = Rig::new();
+        r.plat.panics.store(true, Ordering::Relaxed);
+        let snap = r.engine.prime(r.t0);
+        assert_eq!(snap.sessions.len(), 3, "primed all the same");
+        assert!(r.engine.procs().is_empty());
+        assert_eq!(
+            r.engine.errors(),
+            ["engine process table: panicked: table blew up"]
+        );
+        r.plat.panics.store(false, Ordering::Relaxed);
+        assert!(r.tick(10_000));
+        assert_eq!(r.engine.procs(), &[proc(7)]);
+        assert!(r.owner_pids().iter().all(|p| *p == Some(7)));
+        assert!(r.engine.errors().is_empty(), "{:?}", r.engine.errors());
+    }
+
+    #[test]
+    fn a_stopped_index_thread_is_replaced_not_scanned_in_place() {
+        let mut r = Rig::new();
+        r.engine.set_inline_index(false);
+        r.engine.prime(r.t0);
+        // The thread is gone: it takes no more jobs.
+        let (jobs, inbox) = mpsc::channel();
+        drop(inbox);
+        let (_outbox, results) = mpsc::channel();
+        r.engine.worker = Some(Worker { jobs, results });
+        r.prov().next_delta = delta(false, vec![session("d", 4)], &[]);
+        r.tick(0);
+        assert!(r.engine.indexing(), "handed to a new thread");
+        r.until_merged(1);
+        assert!(r.ids().contains(&"d".to_owned()));
+        assert!(r.engine.errors().is_empty(), "{:?}", r.engine.errors());
+    }
+
+    #[test]
+    fn a_caught_panic_is_printed_once_per_place() {
+        let at = |line| Some(("engine-test-place.rs".to_owned(), line, 1));
+        assert!(first_at(at(1)));
+        assert!(!first_at(at(1)));
+        assert!(first_at(at(2)));
+        assert!(first_at(None));
     }
 
     #[test]

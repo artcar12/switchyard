@@ -143,9 +143,20 @@ pub fn panic_message(payload: &(dyn Any + Send)) -> String {
 }
 
 /// Open a file for reading only if it is a regular file: a FIFO, socket or device would block a
-/// read (or never end), so it is refused with `InvalidInput`. The open itself doesn't block
-/// (`O_NONBLOCK`, which changes nothing for a regular file's reads).
+/// read (or never end), so it is refused with `InvalidInput` (`not_regular`). It is stat'ed first,
+/// following symlinks as the open does, so nothing else is ever opened: opening a FIFO releases a
+/// writer blocked in its own open, and opening a device runs the device's open.
 pub(crate) fn open_regular(path: &Path) -> std::io::Result<fs::File> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(not_regular_error());
+    }
+    open_stated(path)
+}
+
+/// `open_regular` for a path the caller has just stat'ed (`fs::metadata`) as a regular file. The
+/// open doesn't block (`O_NONBLOCK`, which changes nothing for a regular file's reads), and the
+/// open file is checked again in case the path was replaced since the stat.
+pub(crate) fn open_stated(path: &Path) -> std::io::Result<fs::File> {
     let f = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -153,17 +164,32 @@ pub(crate) fn open_regular(path: &Path) -> std::io::Result<fs::File> {
     if f.metadata()?.is_file() {
         Ok(f)
     } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ))
+        Err(not_regular_error())
     }
+}
+
+fn not_regular_error() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file")
+}
+
+/// Whether `open_regular` refused a file for not being a regular file.
+pub(crate) fn not_regular(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::InvalidInput
 }
 
 /// `fs::read` through `open_regular`.
 pub(crate) fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
+    read_all(open_regular(path)?)
+}
+
+/// `fs::read` through `open_stated`.
+pub(crate) fn read_stated(path: &Path) -> std::io::Result<Vec<u8>> {
+    read_all(open_stated(path)?)
+}
+
+fn read_all(mut f: fs::File) -> std::io::Result<Vec<u8>> {
     let mut out = Vec::new();
-    open_regular(path)?.read_to_end(&mut out)?;
+    f.read_to_end(&mut out)?;
     Ok(out)
 }
 
@@ -214,6 +240,12 @@ pub trait SessionProvider: Send {
 
     /// Merge a finished `index_job`'s result back and say what changed (as `index`).
     fn apply_index(&mut self, result: IndexResult) -> Result<IndexDelta, ProviderError>;
+
+    /// Files the index scans skip because reading them panicked, as "<path>: <panic>", each until
+    /// it changes. The rest of the index goes on without them.
+    fn index_faults(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     /// The text of a session's turns. Empty when the id is unknown.
     fn prose(&self, id: &str) -> Result<Vec<ProseEntry>, ProviderError>;
@@ -328,6 +360,37 @@ mod tests {
         }
         s.cwd = None;
         assert!(all(&config()).iter().all(|p| p.resume_cmd(&s).is_none()));
+    }
+
+    #[test]
+    fn open_regular_never_opens_a_fifo() {
+        let dir = std::env::temp_dir().join(format!("switchyard-fifo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("f.json");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success(), "mkfifo");
+        let link = dir.join("link.json");
+        std::os::unix::fs::symlink(&fifo, &link).unwrap();
+        // A writer blocks in its open until a reader opens the FIFO.
+        let w = fifo.clone();
+        let writer = std::thread::spawn(move || fs::OpenOptions::new().write(true).open(w));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        for p in [&fifo, &link] {
+            assert!(not_regular(&open_regular(p).unwrap_err()));
+            assert!(not_regular(&read_regular(p).unwrap_err()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!writer.is_finished(), "the FIFO was opened");
+        // Release the writer.
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap();
+        writer.join().unwrap().unwrap();
+        drop(reader);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

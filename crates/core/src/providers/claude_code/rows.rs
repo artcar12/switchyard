@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use super::desktop::{DesktopIndex, Meta};
@@ -211,6 +212,10 @@ pub(crate) enum FileSig {
 
 pub(crate) type Files = HashMap<FileKey, FileSig>;
 
+/// Transcripts whose read panicked: the signature they had then and the panic's message. Each is
+/// skipped until its signature changes.
+pub(crate) type Faults = HashMap<PathBuf, (FileSig, String)>;
+
 /// Counts from one index scan.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ScanCounts {
@@ -268,18 +273,22 @@ fn unreadable(e: &std::io::Error) -> bool {
 ///
 /// Unlike ccsession, a transcript under a dir that can't be listed, or one that can't be stat'ed
 /// or read, keeps its previous signature (and so its row and scan state) instead of dropping out
-/// of the index for a scan.
+/// of the index for a scan. A transcript whose read panics is in `faults` and keeps what the
+/// index had from it until its signature changes; the scan goes on with the others.
 pub(crate) fn scan_index(
     claude_dir: &Path,
     projects_root: &str,
     desktop: &DesktopIndex,
     files: &Files,
     scans: &mut HashMap<PathBuf, TranscriptScan>,
+    faults: &mut Faults,
     only: Option<&HashSet<String>>,
 ) -> ScanResult {
     let mut out = ScanResult::default();
     let mut have: HashSet<String> = HashSet::new();
     let mut failed = Vec::new();
+    // Faulted transcripts this scan skipped or saw panic.
+    let mut faulted: HashSet<PathBuf> = HashSet::new();
     let skipped = |p: &Path| only.is_some_and(|o| !o.contains(&stem(p)));
     let paths = transcript_paths(claude_dir, desktop, &mut failed);
     for p in paths {
@@ -319,6 +328,13 @@ pub(crate) fn scan_index(
             out.files.insert(key, sig);
             continue;
         }
+        if faults.get(&p).is_some_and(|(at, _)| *at == sig) {
+            // Its read panicked at this signature: as it was, until it changes.
+            faulted.insert(p.clone());
+            have.remove(&sid);
+            keep(&mut out, &mut have);
+            continue;
+        }
         let resume = scans
             .get(&p)
             .is_some_and(|ts| !ts.stale(md.ino(), md.size()));
@@ -330,30 +346,52 @@ pub(crate) fn scan_index(
             // A replaced scan stays until the new one has read the file.
             TranscriptScan::new(&p, projects_root)
         };
-        if let Err(e) = ts.read(false) {
-            if resume {
-                // Lines read before the error stay read.
-                scans.insert(p.clone(), ts);
-            }
-            if unreadable(&e) {
-                out.counts.unreadable.push(p.clone());
-                keep(&mut out, &mut have);
-            } else {
+        let read = catch_unwind(AssertUnwindSafe(|| {
+            ts.read(false)?;
+            let facts = ts.facts();
+            Ok((facts.turns != 0 || meta.is_some())
+                .then(|| build_session(&facts, meta, projects_root)))
+        }));
+        let read: std::io::Result<Option<Row>> = match read {
+            Ok(read) => read,
+            Err(panic) => {
+                // The scan state is dropped (the next read starts over).
+                faults.insert(p.clone(), (sig, crate::providers::panic_message(&*panic)));
+                faulted.insert(p.clone());
                 have.remove(&sid);
+                keep(&mut out, &mut have);
+                continue;
             }
-            continue;
-        }
-        let facts = ts.facts();
+        };
+        let row = match read {
+            Ok(row) => row,
+            Err(e) => {
+                if resume {
+                    // Lines read before the error stay read.
+                    scans.insert(p.clone(), ts);
+                }
+                if unreadable(&e) {
+                    out.counts.unreadable.push(p.clone());
+                    keep(&mut out, &mut have);
+                } else {
+                    have.remove(&sid);
+                }
+                continue;
+            }
+        };
         scans.insert(p.clone(), ts);
         out.files.insert(key, sig);
         out.counts.scanned += 1;
-        if facts.turns != 0 || meta.is_some() {
-            out.rows
-                .insert(sid, build_session(&facts, meta, projects_root));
-        } else {
-            out.dropped.push(sid);
+        match row {
+            Some(row) => {
+                out.rows.insert(sid, row);
+            }
+            None => out.dropped.push(sid),
         }
     }
+    faults.retain(|p, _| {
+        faulted.contains(p) || skipped(p) || failed.iter().any(|d| p.starts_with(d))
+    });
     // Transcripts under a dir that couldn't be listed: as they were.
     for (key, sig) in files {
         if let FileKey::Transcript(p) = key

@@ -107,8 +107,17 @@ pub(crate) enum Want {
     Each(&'static Want),
 }
 
+/// Text that makes the parser panic, in unit tests only: how they reach the provider's panic
+/// containment.
+#[cfg(test)]
+pub(crate) const TEST_PANIC: &str = "switchyard-test-panic";
+
 /// `json.loads(text)`, keeping only what `want` asks for.
 pub(crate) fn loads_wanted(text: &str, want: Want) -> Result<Json, ParseError> {
+    #[cfg(test)]
+    if text.contains(TEST_PANIC) {
+        panic!("a test panic in the parser");
+    }
     if text.starts_with('\u{feff}') {
         return Err(ParseError); // "Unexpected UTF-8 BOM"
     }

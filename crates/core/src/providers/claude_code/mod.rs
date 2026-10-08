@@ -122,6 +122,14 @@ pub struct ClaudeCode {
     index_unreadable: Vec<PathBuf>,
     /// Session ids of the last `live()` read's files, for `Scan::Live`.
     live_ids: HashSet<String>,
+    faults: Faults,
+}
+
+/// Files whose read panicked, skipped by the index scans until they change (`index_faults`).
+#[derive(Debug, Clone, Default)]
+struct Faults {
+    transcripts: rows::Faults,
+    records: desktop::Faults,
 }
 
 /// One detached index scan (`index_job`): the scan state it took from the provider.
@@ -133,6 +141,7 @@ struct IndexRun {
     files: Files,
     scans: HashMap<PathBuf, TranscriptScan>,
     cache: Cache,
+    faults: Faults,
 }
 
 /// What an `IndexRun` read, with the scan state to hand back.
@@ -144,6 +153,7 @@ struct IndexDone {
     files: Files,
     scans: HashMap<PathBuf, TranscriptScan>,
     cache: Cache,
+    faults: Faults,
 }
 
 struct Found {
@@ -153,21 +163,29 @@ struct Found {
 }
 
 impl IndexRun {
-    /// The scan, its panic caught. After a panic the state handed back is still consistent:
-    /// `files` is the one the scan started from (so every transcript it got to is read again),
-    /// each transcript scan it holds has read exactly the lines it says, and the record cache
-    /// holds parsed records only. The transcript being read when it panicked starts over.
+    /// The scan, its panic caught. A panic reading one transcript or record is caught there:
+    /// that file is skipped until it changes (`Faults`) and the scan goes on. After a panic
+    /// anywhere else the state handed back is still consistent: `files` is the one the scan
+    /// started from (so every transcript it got to is read again), each transcript scan it holds
+    /// has read exactly the lines it says, the record cache holds parsed records only, and each
+    /// fault is a file that panicked.
     fn run(mut self) -> IndexDone {
         let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut failures = desktop::DesktopFailures::default();
             let dirs = desktop::data_dirs(&self.cfg);
-            let desk = desktop::read_desktop_index(&dirs, &mut self.cache, &mut failures);
+            let desk = desktop::read_desktop_index(
+                &dirs,
+                &mut self.cache,
+                &mut self.faults.records,
+                &mut failures,
+            );
             let scan = rows::scan_index(
                 &self.cfg.claude_dir,
                 &self.root,
                 &desk,
                 &self.files,
                 &mut self.scans,
+                &mut self.faults.transcripts,
                 self.only.as_ref(),
             );
             Found {
@@ -183,6 +201,7 @@ impl IndexRun {
             files: self.files,
             scans: self.scans,
             cache: self.cache,
+            faults: self.faults,
         }
     }
 }
@@ -203,6 +222,7 @@ impl ClaudeCode {
             live_unreadable: Vec::new(),
             index_unreadable: Vec::new(),
             live_ids: HashSet::new(),
+            faults: Faults::default(),
         }
     }
 
@@ -361,6 +381,8 @@ impl SessionProvider for ClaudeCode {
             files: std::mem::take(&mut self.files),
             scans: std::mem::take(&mut self.scans),
             cache: std::mem::take(&mut self.desktop_cache),
+            // Kept by a full scan too: a file that panicked would panic again.
+            faults: std::mem::take(&mut self.faults),
         };
         let job = if scan == Scan::Full {
             IndexRun {
@@ -385,9 +407,11 @@ impl SessionProvider for ClaudeCode {
             files,
             scans,
             cache,
+            faults,
         } = done;
         self.scans = scans;
         self.desktop_cache = cache;
+        self.faults = faults;
         let Found {
             desk,
             failures,
@@ -458,6 +482,17 @@ impl SessionProvider for ClaudeCode {
                 .collect(),
             removed,
         })
+    }
+
+    fn index_faults(&self) -> Vec<String> {
+        let transcripts = self.faults.transcripts.iter().map(|(p, (_, m))| (p, m));
+        let records = self.faults.records.iter().map(|(p, (_, m))| (p, m));
+        let mut out: Vec<String> = transcripts
+            .chain(records)
+            .map(|(p, m)| format!("{}: panicked: {m}", p.display()))
+            .collect();
+        out.sort();
+        out
     }
 
     /// ccsessiond `prose`: user prompts and assistant prose, without tool calls, results,
@@ -556,4 +591,117 @@ fn prose_entry(line: &str) -> Option<ProseEntry> {
         text: txt.to_owned(),
         at: pytext::iso_ms_json(pyjson::get(d, "timestamp")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use super::*;
+    use crate::engine::Engine;
+    use crate::model::Paths;
+    use crate::platform::native;
+    use pyjson::TEST_PANIC;
+
+    /// A temp home, removed on drop.
+    struct Home(PathBuf);
+
+    impl Home {
+        fn new(tag: &str) -> Home {
+            let dir =
+                std::env::temp_dir().join(format!("switchyard-cc-{}-{tag}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Home(dir)
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn line(text: &str) -> String {
+        format!(
+            "{{\"type\": \"user\", \"timestamp\": \"2026-10-01T12:00:00.000Z\", \
+             \"message\": {{\"role\": \"user\", \"content\": \"{text}\"}}}}\n"
+        )
+    }
+
+    fn ids(d: &IndexDelta) -> Vec<&str> {
+        d.sessions.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_file_whose_read_panics_is_skipped_until_it_changes() {
+        let home = Home::new("faults");
+        let cfg = Config::defaults(&Paths {
+            home: home.0.clone(),
+            claude_config_dir: None,
+            xdg_config_home: None,
+        });
+        let projects = cfg.claude_dir.join("projects/-p");
+        let records = cfg
+            .claude_data_root
+            .join("Claude/claude-code-sessions/acct/org");
+        fs::create_dir_all(&projects).unwrap();
+        fs::create_dir_all(&records).unwrap();
+        let (good, bad) = (projects.join("s-good.jsonl"), projects.join("s-bad.jsonl"));
+        let record = records.join("local_bad.json");
+        fs::write(&good, line("hello")).unwrap();
+        fs::write(&bad, line("hello") + &line(TEST_PANIC)).unwrap();
+        let rec = format!("{{\"cliSessionId\": \"s-rec\", \"title\": \"{TEST_PANIC}\"}}");
+        fs::write(&record, rec).unwrap();
+
+        let mut p = ClaudeCode::new(&cfg);
+        let first = p.index(Scan::Changed).unwrap();
+        assert!(first.full);
+        assert_eq!(ids(&first), ["s-good"]);
+        let faults = p.index_faults();
+        assert_eq!(faults.len(), 2, "{faults:?}");
+        for (f, path) in faults.iter().zip([&bad, &record]) {
+            let want = format!("{}: panicked: a test panic in the parser", path.display());
+            assert_eq!(*f, want);
+        }
+
+        // The other files go on being indexed; the faulted ones aren't read again.
+        let mut f = fs::OpenOptions::new().append(true).open(&good).unwrap();
+        f.write_all(line("again").as_bytes()).unwrap();
+        let next = p.index(Scan::Changed).unwrap();
+        assert_eq!(ids(&next), ["s-good"]);
+        assert_eq!((p.stats().scanned, p.stats().desktop_parsed), (1, 0));
+        assert_eq!(p.index_faults(), faults);
+        // A full scan doesn't read them either.
+        assert_eq!(ids(&p.index(Scan::Full).unwrap()), ["s-good"]);
+        assert_eq!(p.index_faults(), faults);
+
+        // Through the engine: indexed, and reported.
+        let mut engine = Engine::with_providers(native(), vec![Box::new(ClaudeCode::new(&cfg))]);
+        engine.set_inline_index(true);
+        let now = std::time::Instant::now();
+        engine.prime(now);
+        engine.index_now(now).unwrap();
+        let snap = engine.snapshot();
+        let indexed: Vec<&str> = snap
+            .sessions
+            .iter()
+            .map(|r| r.session.id.as_str())
+            .collect();
+        assert_eq!(indexed, ["s-good"]);
+        assert_eq!(
+            engine.errors(),
+            [format!(
+                "claude_code index files: skipped until changed: {}",
+                faults.join("; ")
+            )]
+        );
+
+        // Changed: read again.
+        fs::write(&bad, line("fixed")).unwrap();
+        fs::write(&record, "{\"cliSessionId\": \"s-rec\"}").unwrap();
+        let fixed = p.index(Scan::Changed).unwrap();
+        assert_eq!(ids(&fixed), ["s-bad", "s-rec"]);
+        assert!(p.index_faults().is_empty());
+    }
 }
