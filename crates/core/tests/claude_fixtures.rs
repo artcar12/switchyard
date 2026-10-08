@@ -40,7 +40,7 @@ const READER: [&str; 24] = [
     "proc-start-other",
 ];
 /// Hand-written: where switchyard deliberately differs from ccsession.
-const DIVERGENCES: [&str; 1] = ["needs-action"];
+const DIVERGENCES: [&str; 2] = ["needs-action", "stale-row-removed"];
 const SESSIONS: [&str; 6] = ["cli", "cowork", "desktop", "error", "live", "waiting"];
 const PLACEHOLDERS: [&str; 5] = ["HOME", "PID", "PROC_START", "PROC_START_OTHER", "DEAD_PID"];
 
@@ -150,6 +150,13 @@ fn check_case(case: &Value, name: &str, allowed: &[&str]) {
             }
             obj(&s["stale"], &what);
             rows(&s["expect"], "sessions", &what);
+            // Divergences only: ids the scan reports removed (ccsession's scan reports none).
+            if let Some(r) = s["expect"].get("removed") {
+                assert!(
+                    r.as_array().is_some_and(|r| r.iter().all(Value::is_string)),
+                    "{what}: removed"
+                );
+            }
         }
     }
 }
@@ -172,7 +179,15 @@ fn reader_fixtures_have_the_case_shape() {
 fn divergence_fixtures_say_why() {
     let want: BTreeSet<String> = DIVERGENCES.iter().map(|s| s.to_string()).collect();
     assert_eq!(json_names("divergences"), want);
-    let allowed = ["rule", "divergence", "config", "dirs", "files", "expect"];
+    let allowed = [
+        "rule",
+        "divergence",
+        "config",
+        "dirs",
+        "files",
+        "expect",
+        "steps",
+    ];
     for name in DIVERGENCES {
         let case = load(&dir("divergences").join(format!("{name}.json")));
         check_case(&case, name, &allowed);

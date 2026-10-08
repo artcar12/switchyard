@@ -317,29 +317,62 @@ pub(crate) fn text(p: &Path) -> String {
 /// names (leading `.`) left out, `dirs_only` for a component with more pattern after it. Sorted
 /// (Python's glob returns directory order, which no port can reproduce; sorting makes the
 /// remaining order-dependent rules, like duplicate ids, deterministic).
-pub(crate) fn glob1(dir: &Path, prefix: &str, suffix: &str, dirs_only: bool) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return Vec::new();
+///
+/// Python's glob reads an unlistable dir as empty. Here only a missing dir (or a non-dir) is
+/// empty: a dir that can't be listed, or an entry that can't be checked, goes to `failed`, so the
+/// caller can keep what it had under it rather than take it as gone.
+pub(crate) fn glob1(
+    dir: &Path,
+    prefix: &str,
+    suffix: &str,
+    dirs_only: bool,
+    failed: &mut Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    let absent = |e: &std::io::Error| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        )
     };
-    let mut out: Vec<PathBuf> = rd
-        .filter_map(Result::ok)
-        .filter_map(|e| {
-            let name = e.file_name();
-            let name = name.to_str()?;
-            let hit = !name.starts_with('.')
-                && name.len() >= prefix.len() + suffix.len()
-                && name.starts_with(prefix)
-                && name.ends_with(suffix);
-            if !hit {
-                return None;
+    let rd = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            if !absent(&e) {
+                failed.push(dir.to_path_buf());
             }
-            let p = e.path();
-            if dirs_only && !p.is_dir() {
-                return None;
+            return Vec::new();
+        }
+    };
+    let mut out = Vec::new();
+    for e in rd {
+        let Ok(e) = e else {
+            failed.push(dir.to_path_buf());
+            continue;
+        };
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let hit = !name.starts_with('.')
+            && name.len() >= prefix.len() + suffix.len()
+            && name.starts_with(prefix)
+            && name.ends_with(suffix);
+        if !hit {
+            continue;
+        }
+        let p = e.path();
+        if dirs_only {
+            match fs::metadata(&p) {
+                Ok(md) if md.is_dir() => {}
+                Ok(_) => continue,
+                Err(err) => {
+                    if !absent(&err) {
+                        failed.push(p);
+                    }
+                    continue;
+                }
             }
-            Some(p)
-        })
-        .collect();
+        }
+        out.push(p);
+    }
     out.sort();
     out
 }

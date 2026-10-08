@@ -1,6 +1,7 @@
 //! Live files: `<claude_dir>/sessions/<pid>.json`, one per running Claude Code process (ccsession
 //! `read_live`, `live_status`, `is_live`, `same_start`).
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -89,33 +90,82 @@ fn pid_of(v: Option<&Json>) -> Option<u32> {
     }
 }
 
-/// ccsession `read_live`: the live sessions whose process is running. Files that can't be read
-/// or aren't a JSON object go to `failures`; a file without a string `sessionId` or an integer
-/// `pid` is skipped.
+/// What reading the live files ran into.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct LiveFailures {
+    /// Files that couldn't be read or parsed, or weren't a JSON object (a file being written,
+    /// usually). The file's last good content is used.
+    pub files: Vec<PathBuf>,
+    /// Files skipped for a value: a `pid` that isn't a positive integer, or (for a running pid)
+    /// no non-empty string `sessionId`.
+    pub skipped: Vec<PathBuf>,
+    /// The sessions dir, when it couldn't be listed: the files last read are used.
+    pub unreadable: Vec<PathBuf>,
+}
+
+/// The last good content of each live file, by path.
+pub(crate) type LiveCache = HashMap<PathBuf, Json>;
+
+/// ccsession `read_live`: the live sessions whose process is running.
+///
+/// Unlike ccsession, a file that can't be parsed (caught mid-write) is read as its last good
+/// content, and when the dir can't be listed the files last read are used, so a live session
+/// doesn't drop out for one poll.
 pub(crate) fn read_live(
     sessions_dir: &Path,
     platform: &dyn Platform,
-    failures: &mut Vec<PathBuf>,
+    cache: &mut LiveCache,
+    failures: &mut LiveFailures,
 ) -> Vec<LiveFile> {
+    let mut failed = Vec::new();
+    let mut paths = glob1(sessions_dir, "", ".json", false, &mut failed);
+    if !failed.is_empty() {
+        paths.extend(
+            cache
+                .keys()
+                .filter(|p| !paths.contains(p))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        paths.sort();
+        failures.unreadable = failed;
+    }
+    cache.retain(|p, _| paths.contains(p));
     let mut out = Vec::new();
-    for path in glob1(sessions_dir, "", ".json", false) {
-        let d = fs::read(&path)
+    for path in paths {
+        let fresh = fs::read(&path)
             .ok()
             .and_then(|b| String::from_utf8(b).ok())
             .and_then(|t| pyjson::loads(&t).ok())
             .filter(Json::is_obj);
-        let Some(d) = d else {
-            failures.push(path);
-            continue;
+        let d = match fresh {
+            Some(d) => {
+                cache.insert(path.clone(), d);
+                &cache[&path]
+            }
+            None => {
+                // Gone since the listing: nothing to keep.
+                if !path.exists() && failures.unreadable.is_empty() {
+                    cache.remove(&path);
+                    continue;
+                }
+                failures.files.push(path.clone());
+                match cache.get(&path) {
+                    Some(d) => d,
+                    None => continue,
+                }
+            }
         };
-        let d = Some(&d);
+        let d = Some(d);
         let Some(pid) = pid_of(get(d, "pid")) else {
+            failures.skipped.push(path);
             continue;
         };
         if !is_live(platform, pid, get(d, "procStart")) {
             continue;
         }
         let Some(id) = get_str(d, "sessionId").filter(|s| !s.is_empty()) else {
+            failures.skipped.push(path);
             continue;
         };
         let waiting_for = match get(d, "waitingFor") {

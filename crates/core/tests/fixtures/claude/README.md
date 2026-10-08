@@ -15,12 +15,9 @@ schema/       session.v1.json, copied from ccsession ($id changed to a neutral u
 
 `crates/core/tests/claude_fixtures.rs` checks that the files are all here, parse, have the shape
 below, use only the known placeholders and pass the scrub check. `crates/core/tests/claude_reader.rs`
-runs every case (and the steps, and the divergences) through the Rust provider.
-
-The one value the Rust runner normalises: a clipped prompt, reply or title with the case home in
-it. The expectation was clipped with the generator's home, whose length differs from the runner's,
-so the cut falls elsewhere; the runner checks the same text up to the shorter cut and its own value
-clipped at the field's length (`mentions-attribution`, `s-mention-sidechain.last_reply`).
+runs every case (and the steps, and the divergences) through the Rust provider, with nothing
+normalised beyond the placeholders. So no expectation may depend on the home's length: a clipped
+prompt, reply or title must be clipped before any `{{HOME}}` path in it.
 
 ## Reader case format
 
@@ -35,7 +32,7 @@ clipped at the field's length (`mentions-attribution`, `s-mention-sidechain.last
     "live":     { "<session id>": { "<key>": <value>, ... } },   // the live sessions, by id
     "sessions": { "<session id>": { ... } }                      // the index rows, by id
   },
-  "steps": [ ... ]                                  // optional, transcript-scan-stale only (below)
+  "steps": [ ... ]                                  // optional: transcript-scan-stale and divergences (below)
 }
 ```
 
@@ -100,7 +97,9 @@ the file and scans again:
   same-size rewrite keeps its `[int(mtime), size]` signature and is not read.
 
 `stale` is `TranscriptScan.stale()` for that file just before the step's scan. `expect.sessions` is
-exactly the rows that scan returned: changed transcripts only, full public rows.
+exactly the rows that scan returned: changed transcripts only, full public rows. A divergence's
+step may add `expect.removed`, the ids the scan reports removed (ccsession's scan reports none, so
+for reader cases it is always empty).
 
 ## Divergences
 
@@ -111,6 +110,7 @@ The generator's runs confirm each one still differs from ccsession.
 | Fixture | Divergence |
 |---|---|
 | `needs-action` | needs_user comes from `postTurnSummary.needs_action` when present, else `needs_user`. Current desktop records write `needs_action` (spec §12, R2); ccsession reads only `needs_user`. |
+| `stale-row-removed` | A transcript read again that no longer makes a row (no turns, no record) has its old row removed (`expect.removed` in the step). ccsessiond keeps the stale row while the file exists. |
 
 ## Regenerating
 

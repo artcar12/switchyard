@@ -1,6 +1,6 @@
 //! Runs the Claude reader fixtures (tests/fixtures/claude, see its README) through the Claude Code
-//! provider: every `reader/` case, the `steps` of `transcript-scan-stale` on one incremental
-//! provider, and every `divergences/` case.
+//! provider: every `reader/` and `divergences/` case, and the `steps` of those that have them on
+//! one incremental provider.
 //!
 //! Each case is laid out under a fresh temp home, as ccsession's `run_case` writes it, and read
 //! with the provider's engine entry points (`index`, then `live`, `owner` with an empty process
@@ -21,7 +21,7 @@ use std::time::Instant;
 
 use serde_json::{Map, Value};
 use switchyard_core::engine::Engine;
-use switchyard_core::model::{Config, LiveStatus, Paths, Session};
+use switchyard_core::model::{Config, LiveStatus, Paths, Session, SessionKind};
 use switchyard_core::platform::{NativePlatform, Platform, ProcInfo, ProcPath, ProcStart, native};
 use switchyard_core::providers::claude_code::pyjson::{self, Json};
 use switchyard_core::providers::claude_code::{ClaudeCode, same_session};
@@ -244,33 +244,13 @@ fn same_value(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// The one machine-dependent value: a clipped string with the case home in it. The expectation
-/// was clipped with the generator's home, whose length differs from this one, so the cut falls
-/// elsewhere. Same text up to the shorter cut, and this one clipped at the field's length.
-fn same_clipped(key: &str, a: &Value, e: &Value, home: &str) -> bool {
-    let (Some(a), Some(e)) = (a.as_str(), e.as_str()) else {
-        return false;
-    };
-    let limit = match key {
-        "title" => 120,
-        "first_prompt" | "last_prompt" | "last_reply" => 280,
-        _ => return false,
-    };
-    let (Some(a), Some(e)) = (a.strip_suffix('\u{2026}'), e.strip_suffix('\u{2026}')) else {
-        return false;
-    };
-    a.contains(home) && a.chars().count() == limit - 1 && (a.starts_with(e) || e.starts_with(a))
-}
-
 /// Exact id sets, then each expected row on its own keys. Mismatches go to `errs`.
 fn compare(
     what: &str,
     expected: Option<&Value>,
     actual: &BTreeMap<String, Value>,
-    home: &Path,
     errs: &mut Vec<String>,
 ) {
-    let home = home.to_str().unwrap();
     let empty = Map::new();
     let expected = expected.and_then(Value::as_object).unwrap_or(&empty);
     let want: BTreeSet<&String> = expected.keys().collect();
@@ -282,7 +262,7 @@ fn compare(
         let Some(act) = actual.get(id) else { continue };
         for (k, ev) in exp.as_object().unwrap() {
             match act.get(k) {
-                Some(av) if same_value(av, ev) || same_clipped(k, av, ev, home) => {}
+                Some(av) if same_value(av, ev) => {}
                 av => errs.push(format!("{what}: {id}.{k} = {av:?}, expected {ev}")),
             }
         }
@@ -320,30 +300,24 @@ fn run_case(path: &Path, procs: &Procs) -> Vec<String> {
 
     let mut errs = Vec::new();
     let expect = &value["expect"];
-    compare("live", expect.get("live"), &live_rows, &home.0, &mut errs);
-    compare(
-        "sessions",
-        expect.get("sessions"),
-        &sessions,
-        &home.0,
-        &mut errs,
-    );
+    compare("live", expect.get("live"), &live_rows, &mut errs);
+    compare("sessions", expect.get("sessions"), &sessions, &mut errs);
     errs
 }
 
-/// `transcript-scan-stale`'s steps on one incremental provider (the generator's `run_steps`).
+/// A case's steps on one incremental provider (the generator's `run_steps`), if it has any.
 fn run_steps(path: &Path, procs: &Procs) -> (usize, Vec<String>) {
     let home = Home::new("steps");
     let text = procs.fill(&fs::read_to_string(path).unwrap(), &home.0);
     let case = pyjson::loads(&text).expect("case parses");
+    let Some(Json::Arr(steps)) = case.get("steps") else {
+        return (0, Vec::new());
+    };
     let value: Value = serde_json::from_str(&text).unwrap();
     lay_out(&case, &home.0);
 
     let mut p = ClaudeCode::new(&config(&value, &home.0));
     assert!(p.index(Scan::Changed).expect("prime").full);
-    let Some(Json::Arr(steps)) = case.get("steps") else {
-        return (0, Vec::new());
-    };
     let mut errs = Vec::new();
     for (n, step) in steps.iter().enumerate() {
         let what = format!("step {n}");
@@ -376,9 +350,14 @@ fn run_steps(path: &Path, procs: &Procs) -> (usize, Vec<String>) {
             }
         }
         let delta = p.index(Scan::Changed).expect("index");
-        if delta.full || !delta.removed.is_empty() {
+        // ccsession's scan has no removals; a divergence case may expect some.
+        let want_removed: Vec<&str> = sv["expect"]["removed"]
+            .as_array()
+            .map(|a| a.iter().map(|v| v.as_str().unwrap()).collect())
+            .unwrap_or_default();
+        if delta.full || delta.removed != want_removed {
             errs.push(format!(
-                "{what}: full {} removed {:?}",
+                "{what}: full {} removed {:?}, expected {want_removed:?}",
                 delta.full, delta.removed
             ));
         }
@@ -387,55 +366,45 @@ fn run_steps(path: &Path, procs: &Procs) -> (usize, Vec<String>) {
             .iter()
             .map(|s| (s.id.clone(), row(&p, s, None)))
             .collect();
-        compare(
-            &what,
-            sv["expect"].get("sessions"),
-            &rows,
-            &home.0,
-            &mut errs,
-        );
+        compare(&what, sv["expect"].get("sessions"), &rows, &mut errs);
     }
     (steps.len(), errs)
 }
 
-fn run_folder(sub: &str) -> usize {
+/// Every case in `sub`, and the steps of those that have them: (cases, steps).
+fn run_folder(sub: &str) -> (usize, usize) {
     let procs = Procs::start();
     let mut failed = Vec::new();
     let files = case_files(sub);
+    let mut steps = 0;
     for path in &files {
-        let errs = run_case(path, &procs);
+        let mut errs = run_case(path, &procs);
+        let (n, step_errs) = run_steps(path, &procs);
+        steps += n;
+        errs.extend(step_errs);
         if !errs.is_empty() {
             let name = path.file_stem().unwrap().to_string_lossy().into_owned();
             failed.push(format!("{name}:\n  {}", errs.join("\n  ")));
         }
     }
     println!(
-        "{sub}: {} of {} cases pass",
+        "{sub}: {} of {} cases pass ({steps} steps)",
         files.len() - failed.len(),
         files.len()
     );
     assert!(failed.is_empty(), "{}", failed.join("\n"));
-    files.len()
+    (files.len(), steps)
 }
 
 #[test]
 fn reader_cases_match_ccsession() {
-    assert_eq!(run_folder("reader"), 24);
+    // transcript-scan-stale has 7 steps.
+    assert_eq!(run_folder("reader"), (24, 7));
 }
 
 #[test]
 fn divergence_cases_match_switchyard() {
-    assert_eq!(run_folder("divergences"), 1);
-}
-
-#[test]
-fn transcript_scan_steps_match_ccsession() {
-    let procs = Procs::start();
-    let path = fixtures().join("reader/transcript-scan-stale.json");
-    let (n, errs) = run_steps(&path, &procs);
-    println!("transcript-scan-stale: {n} steps");
-    assert!(n > 0, "no steps");
-    assert!(errs.is_empty(), "{}", errs.join("\n"));
+    assert_eq!(run_folder("divergences"), (2, 1));
 }
 
 #[test]
@@ -494,9 +463,320 @@ fn bad_input_is_skipped_and_counted() {
     let st = p.stats();
     assert_eq!(st.desktop_failures.len(), 2, "{st:?}");
     assert_eq!(st.live_failures.len(), 3, "{st:?}");
+    assert_eq!(st.live_skipped, [sessions.join("4.json")], "{st:?}");
     assert!(st.bad_lines >= 3, "{st:?}");
     assert_eq!(p.prose("s-bad").unwrap().len(), 1);
     assert!(p.prose("s-binary").unwrap().is_empty());
+}
+
+const RECORDS: &str = "claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1";
+
+fn user_line(text: &str, cwd: &Path) -> String {
+    format!(
+        "{{\"type\": \"user\", \"timestamp\": \"2026-10-01T12:00:00.000Z\", \"cwd\": {}, \
+         \"message\": {{\"role\": \"user\", \"content\": {}}}}}\n",
+        serde_json::to_string(cwd.to_str().unwrap()).unwrap(),
+        serde_json::to_string(text).unwrap()
+    )
+}
+
+fn record(cli: &str, title: &str, cwd: &Path) -> String {
+    serde_json::json!({"sessionId": format!("local_{cli}"), "cliSessionId": cli,
+                       "cwd": cwd, "title": title})
+    .to_string()
+}
+
+fn ids(delta: &switchyard_core::providers::IndexDelta) -> Vec<&str> {
+    delta.sessions.iter().map(|s| s.id.as_str()).collect()
+}
+
+/// The desktop data root follows the OS: `~/Library/Application Support` on the Mac, and on Linux
+/// `$XDG_CONFIG_HOME`, else `~/.config`. Records there are found without `app_dirs`.
+#[test]
+fn records_under_the_os_default_data_root() {
+    for xdg in [false, true] {
+        let home = Home::new("xdg");
+        let h = &home.0;
+        let paths = Paths {
+            home: h.clone(),
+            claude_config_dir: None,
+            xdg_config_home: xdg.then(|| h.join("xdg")),
+        };
+        let cfg = Config::defaults(&paths);
+        let root = match (cfg!(target_os = "linux"), xdg) {
+            (true, true) => h.join("xdg"),
+            (true, false) => h.join(".config"),
+            (false, _) => h.join("Library/Application Support"),
+        };
+        assert_eq!(cfg.claude_data_root, root);
+        assert_eq!(cfg.claude_data_dirs, None);
+        let garden = h.join("Projects/garden");
+        fs::create_dir_all(&garden).unwrap();
+        for (instance, cli) in [("Claude", "s-one"), ("Claude-work", "s-two")] {
+            let dir = root.join(instance).join(RECORDS);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join(format!("local_{cli}.json")),
+                record(cli, instance, &garden),
+            )
+            .unwrap();
+        }
+        let tx = h.join(".claude/projects/-p");
+        fs::create_dir_all(&tx).unwrap();
+        fs::write(tx.join("s-one.jsonl"), user_line("hello", &garden)).unwrap();
+
+        let mut p = ClaudeCode::new(&cfg);
+        let delta = p.index(Scan::Changed).unwrap();
+        assert_eq!(ids(&delta), ["s-one", "s-two"]);
+        for (s, instance) in delta.sessions.iter().zip(["Claude", "Claude-work"]) {
+            assert_eq!(s.kind, SessionKind::Code);
+            assert_eq!(s.instance.as_deref(), Some(instance));
+            assert_eq!(s.project.as_deref(), Some("garden"));
+            let owner = p.owner(s, &[]).unwrap();
+            assert_eq!(owner.data_dir, Some(root.join(instance)));
+            assert_eq!(owner.pid, None);
+        }
+        assert_eq!(delta.sessions[0].turns, 1);
+    }
+}
+
+/// The incremental index: unchanged records come from the cache, a record without a transcript
+/// isn't rebuilt while its signature holds, a changed one is, and removals are reported.
+#[test]
+fn incremental_index_caches_skips_and_removes() {
+    let home = Home::new("incr");
+    let h = &home.0;
+    let garden = h.join("Projects/garden");
+    fs::create_dir_all(&garden).unwrap();
+    let recs = h.join("Library/Application Support/Claude").join(RECORDS);
+    fs::create_dir_all(&recs).unwrap();
+    let tx = h.join(".claude/projects/-p");
+    fs::create_dir_all(&tx).unwrap();
+    fs::write(
+        recs.join("local_s-rec.json"),
+        record("s-rec", "Record only", &garden),
+    )
+    .unwrap();
+    fs::write(
+        recs.join("local_s-tx.json"),
+        record("s-tx", "With transcript", &garden),
+    )
+    .unwrap();
+    fs::write(tx.join("s-tx.jsonl"), user_line("hi", &garden)).unwrap();
+    fs::write(tx.join("s-cli.jsonl"), user_line("terminal", &garden)).unwrap();
+
+    let mut p = ClaudeCode::new(&config(&Value::Null, h));
+    let first = p.index(Scan::Changed).unwrap();
+    assert!(first.full);
+    assert_eq!(ids(&first), ["s-cli", "s-rec", "s-tx"]);
+    assert_eq!(p.stats().desktop_parsed, 2);
+
+    // Nothing changed: both records are cache hits, nothing is rebuilt.
+    let again = p.index(Scan::Changed).unwrap();
+    assert!(!again.full);
+    assert!(
+        again.sessions.is_empty() && again.removed.is_empty(),
+        "{again:?}"
+    );
+    assert_eq!(p.stats().desktop_parsed, 0);
+    assert_eq!(p.stats().desktop, 2);
+
+    // A changed record without a transcript is read and rebuilt; the other stays cached.
+    fs::write(
+        recs.join("local_s-rec.json"),
+        record("s-rec", "Renamed record", &garden),
+    )
+    .unwrap();
+    let renamed = p.index(Scan::Changed).unwrap();
+    assert_eq!(ids(&renamed), ["s-rec"]);
+    assert_eq!(renamed.sessions[0].title.as_deref(), Some("Renamed record"));
+    assert_eq!(p.stats().desktop_parsed, 1);
+
+    // Gone: the record alone, and a transcript.
+    fs::remove_file(recs.join("local_s-rec.json")).unwrap();
+    fs::remove_file(tx.join("s-cli.jsonl")).unwrap();
+    let gone = p.index(Scan::Changed).unwrap();
+    assert!(gone.sessions.is_empty(), "{gone:?}");
+    assert_eq!(gone.removed, ["s-cli", "s-rec"]);
+
+    // A record whose transcript goes keeps a row from the record alone.
+    fs::remove_file(tx.join("s-tx.jsonl")).unwrap();
+    let bare = p.index(Scan::Changed).unwrap();
+    assert_eq!(ids(&bare), ["s-tx"]);
+    assert!(bare.removed.is_empty());
+    assert_eq!(bare.sessions[0].turns, 0);
+    assert_eq!(bare.sessions[0].kind, SessionKind::Code);
+}
+
+/// Restores a path's mode when dropped.
+struct Mode(PathBuf, u32);
+
+impl Mode {
+    fn set(path: &Path, mode: u32) -> Mode {
+        use std::os::unix::fs::PermissionsExt;
+        let old = fs::metadata(path).unwrap().permissions().mode();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        Mode(path.to_path_buf(), old)
+    }
+}
+
+impl Drop for Mode {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(self.1));
+    }
+}
+
+/// A dir that can't be listed, or a transcript or record that can't be read, keeps the rows and
+/// scan state it had: nothing is removed or rebuilt, and the failure is counted. Once readable
+/// again, nothing has to be read from scratch.
+#[test]
+fn unreadable_dirs_and_files_keep_their_rows() {
+    let home = Home::new("perm");
+    let h = &home.0;
+    let garden = h.join("Projects/garden");
+    fs::create_dir_all(&garden).unwrap();
+    let recs = h.join("Library/Application Support/Claude").join(RECORDS);
+    fs::create_dir_all(&recs).unwrap();
+    let tx = h.join(".claude/projects/-p");
+    let tx2 = h.join(".claude/projects/-q");
+    fs::create_dir_all(&tx).unwrap();
+    fs::create_dir_all(&tx2).unwrap();
+    fs::write(
+        recs.join("local_s-desk.json"),
+        record("s-desk", "Desk", &garden),
+    )
+    .unwrap();
+    fs::write(tx.join("s-desk.jsonl"), user_line("one", &garden)).unwrap();
+    fs::write(tx.join("s-cli.jsonl"), user_line("two", &garden)).unwrap();
+    fs::write(tx2.join("s-other.jsonl"), user_line("three", &garden)).unwrap();
+
+    let mut p = ClaudeCode::new(&config(&Value::Null, h));
+    assert_eq!(
+        ids(&p.index(Scan::Changed).unwrap()),
+        ["s-cli", "s-desk", "s-other"]
+    );
+    {
+        let _m = Mode::set(&tx, 0o000);
+        if fs::read_dir(&tx).is_ok() {
+            println!("running as root: permission checks skipped");
+            return;
+        }
+        let d = p.index(Scan::Changed).unwrap();
+        assert!(d.sessions.is_empty() && d.removed.is_empty(), "{d:?}");
+        assert!(p.stats().unreadable.contains(&tx), "{:?}", p.stats());
+        // The scan state is still there (it can't be stat'ed right now).
+        drop(_m);
+        assert_eq!(p.transcript_stale(&tx.join("s-cli.jsonl")), Some(false));
+    }
+    let d = p.index(Scan::Changed).unwrap();
+    assert!(d.sessions.is_empty() && d.removed.is_empty(), "{d:?}");
+    assert!(p.stats().unreadable.is_empty());
+
+    // A transcript that changed but can't be read: kept as it was, read once it can be.
+    fs::write(
+        tx.join("s-cli.jsonl"),
+        user_line("two", &garden) + &user_line("more", &garden),
+    )
+    .unwrap();
+    {
+        let _m = Mode::set(&tx.join("s-cli.jsonl"), 0o000);
+        let d = p.index(Scan::Changed).unwrap();
+        assert!(d.sessions.is_empty() && d.removed.is_empty(), "{d:?}");
+        assert_eq!(p.stats().unreadable, [tx.join("s-cli.jsonl")]);
+    }
+    let d = p.index(Scan::Changed).unwrap();
+    assert_eq!(ids(&d), ["s-cli"]);
+    assert_eq!(d.sessions[0].turns, 2);
+
+    // A records dir that can't be listed: the desktop row stays a desktop row.
+    {
+        let _m = Mode::set(&recs, 0o000);
+        let d = p.index(Scan::Changed).unwrap();
+        assert!(d.sessions.is_empty() && d.removed.is_empty(), "{d:?}");
+        assert!(p.stats().unreadable.contains(&recs), "{:?}", p.stats());
+    }
+    let d = p.index(Scan::Changed).unwrap();
+    assert!(d.sessions.is_empty() && d.removed.is_empty(), "{d:?}");
+}
+
+/// A desktop record or live file caught half written is read as its last good content: the
+/// desktop row isn't rebuilt as a CLI one, the live row doesn't drop out, and the failure is
+/// counted.
+#[test]
+fn half_written_files_keep_their_last_good_content() {
+    let procs = Procs::start();
+    let home = Home::new("half");
+    let h = &home.0;
+    let garden = h.join("Projects/garden");
+    fs::create_dir_all(&garden).unwrap();
+    let recs = h.join("Library/Application Support/Claude").join(RECORDS);
+    fs::create_dir_all(&recs).unwrap();
+    let tx = h.join(".claude/projects/-p");
+    fs::create_dir_all(&tx).unwrap();
+    let sessions = h.join(".claude/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let rec = recs.join("local_s-desk.json");
+    fs::write(&rec, record("s-desk", "Desk", &garden)).unwrap();
+    fs::write(tx.join("s-desk.jsonl"), user_line("one", &garden)).unwrap();
+    let live_file = sessions.join("1.json");
+    let live = serde_json::json!({"pid": procs.live.id(), "sessionId": "s-desk",
+        "hostSessionId": "local_s-desk", "cwd": garden, "status": "busy",
+        "startedAt": 1_790_856_000_000_i64})
+    .to_string();
+    fs::write(&live_file, &live).unwrap();
+
+    let mut p = ClaudeCode::new(&config(&Value::Null, h));
+    let first = p.index(Scan::Changed).unwrap();
+    assert_eq!(first.sessions[0].kind, SessionKind::Code);
+    assert_eq!(p.live(&native(), &[]).unwrap().len(), 1);
+
+    fs::write(&rec, &record("s-desk", "Desk 2", &garden)[..20]).unwrap();
+    fs::write(&live_file, &live[..20]).unwrap();
+    let d = p.index(Scan::Changed).unwrap();
+    assert!(d.sessions.is_empty() && d.removed.is_empty(), "{d:?}");
+    assert_eq!(p.stats().desktop_failures, std::slice::from_ref(&rec));
+    let l = p.live(&native(), &[]).unwrap();
+    assert_eq!(l.len(), 1);
+    assert_eq!(l[0].session.kind, SessionKind::Code);
+    assert_eq!(l[0].status, LiveStatus::Busy);
+    assert_eq!(p.stats().live_failures, std::slice::from_ref(&live_file));
+
+    // Written in full: read again.
+    fs::write(&rec, record("s-desk", "Desk 2", &garden)).unwrap();
+    let d = p.index(Scan::Changed).unwrap();
+    assert_eq!(ids(&d), ["s-desk"]);
+    assert_eq!(d.sessions[0].title.as_deref(), Some("Desk 2"));
+    assert!(p.stats().desktop_failures.is_empty());
+    // Gone: the live row goes too.
+    fs::remove_file(&live_file).unwrap();
+    assert!(p.live(&native(), &[]).unwrap().is_empty());
+    assert!(p.stats().live_failures.is_empty());
+}
+
+/// `prose` reads line by line with Python's universal newlines (`\r\n` and a lone `\r` end a
+/// line too).
+#[test]
+fn prose_splits_universal_newlines() {
+    let home = Home::new("prose");
+    let h = &home.0;
+    let tx = h.join(".claude/projects/-p");
+    fs::create_dir_all(&tx).unwrap();
+    let garden = h.join("Projects/garden");
+    let a = user_line("first", &garden);
+    let b = user_line("second", &garden);
+    let c = user_line("third", &garden);
+    let text = format!("{}\r\n{}\r{}", a.trim_end(), b.trim_end(), c.trim_end());
+    fs::write(tx.join("s-p.jsonl"), text + "\n").unwrap();
+    let mut p = ClaudeCode::new(&config(&Value::Null, h));
+    p.index(Scan::Changed).unwrap();
+    let prose: Vec<String> = p
+        .prose("s-p")
+        .unwrap()
+        .into_iter()
+        .map(|e| e.text)
+        .collect();
+    assert_eq!(prose, ["first", "second", "third"]);
 }
 
 /// The native platform with an empty process table: owners resolve to no running instance, so
@@ -615,7 +895,7 @@ fn snapshot_rows_match_the_successor_schema() {
     }
     println!("schema: {cases} cases, {rows} rows ({live_rows} live, {desktop} desktop)");
     assert!(errs.is_empty(), "{}", errs.join("\n"));
-    assert_eq!(cases, 25);
+    assert_eq!(cases, 26);
     assert!(rows > 0 && live_rows > 0 && desktop > 0);
 
     // The schemas reject what they should (not vacuous through an unresolved $ref).

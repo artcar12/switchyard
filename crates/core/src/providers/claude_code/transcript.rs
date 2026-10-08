@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::pyjson::{self, Json, get, get_str, get_truthy};
+use super::pyjson::{self, Json, Want, get, get_str, get_truthy};
 use super::pytext::{iso_ms_json, strip};
 use crate::model::Outcome;
 
@@ -16,6 +16,46 @@ pub(crate) const INTERRUPTED: &str = "[Request interrupted by user";
 
 /// The tool names that run a subagent (`Task` is the older name).
 const AGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
+
+const ALL: Want = Want::All;
+/// A content block: what `text_of`, tool calls and tool results read (not a result's content).
+const BLOCK: Want = Want::Keys(&[
+    ("type", ALL),
+    ("text", ALL),
+    ("id", ALL),
+    ("name", ALL),
+    ("input", ALL),
+    ("tool_use_id", ALL),
+    ("is_error", ALL),
+]);
+/// The parts of a transcript entry this module and `ClaudeCode::prose` read. Every line is still
+/// parsed and validated whole (a line `json.loads` refuses is skipped); the rest (tool result
+/// content, `toolUseResult` file contents, usage) isn't built. **A key read from an entry must be
+/// listed here**, or it reads as missing.
+pub(crate) const ENTRY: Want = Want::Keys(&[
+    ("type", ALL),
+    ("customTitle", ALL),
+    ("aiTitle", ALL),
+    ("summary", ALL),
+    ("timestamp", ALL),
+    ("cwd", ALL),
+    ("gitBranch", ALL),
+    ("isSidechain", ALL),
+    ("isMeta", ALL),
+    ("uuid", ALL),
+    ("message", Want::Keys(&[("content", Want::Each(&BLOCK))])),
+    (
+        "toolUseResult",
+        Want::Keys(&[("agentId", ALL), ("status", ALL), ("resumedAgentId", ALL)]),
+    ),
+    ("isApiErrorMessage", ALL),
+    ("quotaLimits", Want::Keys(&[("resetsAt", ALL)])),
+    ("apiErrorStatus", ALL),
+    ("error", ALL),
+    ("operation", ALL),
+    ("content", ALL),
+    ("attachment", Want::Keys(&[("type", ALL), ("prompt", ALL)])),
+]);
 
 /// ccsession `_text`: string content as is, else the text blocks joined by newlines.
 pub(crate) fn text_of(content: Option<&Json>) -> String {
@@ -335,7 +375,7 @@ impl TranscriptScan {
     fn feed(&mut self, line: &str) {
         let n = self.n;
         self.n += 1;
-        let Ok(e) = pyjson::loads(line) else {
+        let Ok(e) = pyjson::loads_wanted(line, ENTRY) else {
             self.bad_lines += 1;
             return;
         };
@@ -392,7 +432,7 @@ impl TranscriptScan {
                 if txt.starts_with(INTERRUPTED) {
                     self.interrupt_at = Some(n);
                 } else if !txt.is_empty() && !txt.starts_with('<') {
-                    self.turns += 1;
+                    self.turns = self.turns.saturating_add(1);
                     if self.first.is_none() {
                         self.first = Some(txt.to_owned());
                     }
@@ -468,7 +508,7 @@ impl TranscriptScan {
             }
             let hit = &text[s..s + n];
             match self.mention_ix.get(hit) {
-                Some(&j) => self.mentions[j].1 += 1,
+                Some(&j) => self.mentions[j].1 = self.mentions[j].1.saturating_add(1),
                 None => {
                     self.mention_ix.insert(hit.to_owned(), self.mentions.len());
                     self.mentions.push((hit.to_owned(), 1));

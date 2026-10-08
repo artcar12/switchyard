@@ -168,7 +168,10 @@ def case_mentions_attribution():
     ghost = [f"{P}/ghost/h{i}.ts" for i in range(5)]
     up = [f"{P}/../outside/u{i}.ts" for i in range(3)]
     side = asst([read_tool(p, 10 + i) for i, p in enumerate(toys[:3])], 2, P, isSidechain=True)
-    text_only = asst(f"I looked at {P}/toys/a.ts, {P}/toys/b.ts and {P}/toys/c.ts.", 3, P)
+    # The paths come after more than PROMPT_CLIP (280) code points, so last_reply is clipped at the
+    # same place whatever the length of the home the case runs in.
+    notes = "I read every file in the repo, checked each one against the notes, and found nothing to change. "
+    text_only = asst(notes * 3 + f"I looked at {P}/toys/a.ts, {P}/toys/b.ts and {P}/toys/c.ts.", 3, P)
     bash = {"type": "tool_use", "id": "toolu_20", "name": "Bash",
             "input": {"command": f"wc -l {P}/toys/a.ts {P}/toys/b.ts {P}/toys/c.ts"}}
     return {

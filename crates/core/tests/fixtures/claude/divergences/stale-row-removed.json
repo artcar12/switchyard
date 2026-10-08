@@ -1,0 +1,79 @@
+{
+  "rule": "A transcript that is read again and no longer makes a row (no turns and no desktop record, here after a rewrite to a lone summary entry) has its old row removed: the scan reports its id in removed.",
+  "divergence": "Hand-written, not produced by ccsession. ccsessiond's _apply only removes rows whose files are gone, so the old row stays (stale) while the transcript exists; its scan reports no removals. Switchyard removes it.",
+  "dirs": [
+    "Projects/garden"
+  ],
+  "files": {
+    ".claude/projects/-p/s-gone.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "look around"
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    ".claude/projects/-p/s-kept.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "still here"
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ]
+  },
+  "expect": {
+    "live": {},
+    "sessions": {
+      "s-gone": {
+        "turns": 1,
+        "first_prompt": "look around"
+      },
+      "s-kept": {
+        "turns": 1,
+        "first_prompt": "still here"
+      }
+    }
+  },
+  "steps": [
+    {
+      "do": "rewrite",
+      "path": ".claude/projects/-p/s-gone.jsonl",
+      "content": [
+        {
+          "type": "summary",
+          "summary": "Cleared"
+        }
+      ],
+      "stale": {
+        ".claude/projects/-p/s-gone.jsonl": true
+      },
+      "expect": {
+        "sessions": {},
+        "removed": [
+          "s-gone"
+        ]
+      }
+    }
+  ]
+}

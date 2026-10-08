@@ -89,6 +89,26 @@ pub struct ParseError;
 
 /// `json.loads(text)`.
 pub fn loads(text: &str) -> Result<Json, ParseError> {
+    loads_wanted(text, Want::All)
+}
+
+/// Which parts of a value to keep. Everything is still parsed and validated exactly as `loads`
+/// does (a line `json.loads` refuses is refused here too); only what `want` leaves out isn't
+/// built. For reading transcript lines, whose bulk (tool results, file contents) the reader never
+/// looks at.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Want {
+    /// The whole value.
+    All,
+    /// An object: only these keys, each kept as its `Want` says; other keys are dropped (so they
+    /// read as missing). Any other value: the whole value.
+    Keys(&'static [(&'static str, Want)]),
+    /// An array: each element as this `Want`. Any other value: the whole value.
+    Each(&'static Want),
+}
+
+/// `json.loads(text)`, keeping only what `want` asks for.
+pub(crate) fn loads_wanted(text: &str, want: Want) -> Result<Json, ParseError> {
     if text.starts_with('\u{feff}') {
         return Err(ParseError); // "Unexpected UTF-8 BOM"
     }
@@ -98,12 +118,25 @@ pub fn loads(text: &str) -> Result<Json, ParseError> {
         depth: 0,
     };
     p.ws();
-    let v = p.value()?;
+    let v = p.value(want)?;
     p.ws();
     if p.i != p.s.len() {
         return Err(ParseError); // "Extra data"
     }
     Ok(v)
+}
+
+/// The length of the run of string bytes that need no attention: up to a quote, a backslash or a
+/// control character.
+fn plain_run(s: &[u8]) -> usize {
+    let mut i = 0;
+    while let Some(&b) = s.get(i) {
+        if b == b'"' || b == b'\\' || b < 0x20 {
+            break;
+        }
+        i += 1;
+    }
+    i
 }
 
 struct Parser<'a> {
@@ -128,10 +161,20 @@ impl Parser<'_> {
         }
     }
 
-    fn value(&mut self) -> Result<Json, ParseError> {
+    fn value(&mut self, want: Want) -> Result<Json, ParseError> {
         match self.s.get(self.i) {
-            Some(b'{') => self.nested(Parser::object),
-            Some(b'[') => self.nested(Parser::array),
+            Some(b'{') => {
+                self.enter()?;
+                let v = self.object(want);
+                self.depth -= 1;
+                v
+            }
+            Some(b'[') => {
+                self.enter()?;
+                let v = self.array(want);
+                self.depth -= 1;
+                v
+            }
             Some(b'"') => {
                 self.i += 1;
                 self.string().map(Json::Str)
@@ -150,17 +193,111 @@ impl Parser<'_> {
         }
     }
 
-    fn nested(&mut self, f: fn(&mut Self) -> Result<Json, ParseError>) -> Result<Json, ParseError> {
+    /// One level deeper (the caller steps back out); too deep is an error.
+    fn enter(&mut self) -> Result<(), ParseError> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err(ParseError);
         }
-        let v = f(self);
-        self.depth -= 1;
-        v
+        Ok(())
     }
 
-    fn object(&mut self) -> Result<Json, ParseError> {
+    /// `value` without building it: the same grammar, the same errors.
+    fn skip(&mut self) -> Result<(), ParseError> {
+        match self.s.get(self.i) {
+            Some(b'{') => {
+                self.enter()?;
+                self.skip_seq(b'}', true)?;
+                self.depth -= 1;
+                Ok(())
+            }
+            Some(b'[') => {
+                self.enter()?;
+                self.skip_seq(b']', false)?;
+                self.depth -= 1;
+                Ok(())
+            }
+            Some(b'"') => {
+                self.i += 1;
+                self.skip_string()
+            }
+            Some(b'n') if self.eat("null") => Ok(()),
+            Some(b't') if self.eat("true") => Ok(()),
+            Some(b'f') if self.eat("false") => Ok(()),
+            Some(b'N') if self.eat("NaN") => Ok(()),
+            Some(b'I') if self.eat("Infinity") => Ok(()),
+            Some(b'-') if self.eat("-Infinity") => Ok(()),
+            Some(b'-' | b'0'..=b'9') => self.number_end().map(|_| ()),
+            _ => Err(ParseError),
+        }
+    }
+
+    /// The members of an object (`"key": value`) or the elements of an array, skipped.
+    fn skip_seq(&mut self, close: u8, keyed: bool) -> Result<(), ParseError> {
+        self.i += 1; // { or [
+        self.ws();
+        if self.s.get(self.i) == Some(&close) {
+            self.i += 1;
+            return Ok(());
+        }
+        loop {
+            if keyed {
+                if self.s.get(self.i) != Some(&b'"') {
+                    return Err(ParseError);
+                }
+                self.i += 1;
+                self.skip_string()?;
+                self.ws();
+                if self.s.get(self.i) != Some(&b':') {
+                    return Err(ParseError);
+                }
+                self.i += 1;
+                self.ws();
+            }
+            self.skip()?;
+            self.ws();
+            match self.s.get(self.i) {
+                Some(b',') => {
+                    self.i += 1;
+                    self.ws();
+                }
+                Some(&b) if b == close => {
+                    self.i += 1;
+                    return Ok(());
+                }
+                _ => return Err(ParseError),
+            }
+        }
+    }
+
+    /// `string` without building it: after the opening quote, the same checks.
+    fn skip_string(&mut self) -> Result<(), ParseError> {
+        loop {
+            self.i += plain_run(&self.s[self.i..]);
+            match self.s.get(self.i) {
+                Some(b'"') => {
+                    self.i += 1;
+                    return Ok(());
+                }
+                Some(b'\\') => {
+                    self.i += 1;
+                    let c = *self.s.get(self.i).ok_or(ParseError)?;
+                    self.i += 1;
+                    match c {
+                        b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {}
+                        // A low surrogate after a high one is the next escape, checked the same.
+                        b'u' => {
+                            self.hex4()?;
+                        }
+                        _ => return Err(ParseError),
+                    }
+                }
+                _ => return Err(ParseError),
+            }
+        }
+    }
+
+    fn object(&mut self, want: Want) -> Result<Json, ParseError> {
         self.i += 1; // {
         let mut out: Vec<(String, Json)> = Vec::new();
         let mut index: Option<std::collections::HashMap<String, usize>> = None;
@@ -181,7 +318,27 @@ impl Parser<'_> {
             }
             self.i += 1;
             self.ws();
-            let v = self.value()?;
+            let member = match want {
+                Want::Keys(keys) => keys.iter().find(|(k, _)| *k == key).map(|(_, w)| *w),
+                Want::All | Want::Each(_) => Some(Want::All),
+            };
+            let Some(member) = member else {
+                self.skip()?;
+                self.ws();
+                match self.s.get(self.i) {
+                    Some(b',') => {
+                        self.i += 1;
+                        self.ws();
+                        continue;
+                    }
+                    Some(b'}') => {
+                        self.i += 1;
+                        return Ok(Json::Obj(out));
+                    }
+                    _ => return Err(ParseError),
+                }
+            };
+            let v = self.value(member)?;
             // A Python dict: a repeated key keeps its first position and takes the last value.
             let at = match &index {
                 Some(ix) => ix.get(&key).copied(),
@@ -219,7 +376,11 @@ impl Parser<'_> {
         }
     }
 
-    fn array(&mut self) -> Result<Json, ParseError> {
+    fn array(&mut self, want: Want) -> Result<Json, ParseError> {
+        let elem = match want {
+            Want::Each(w) => *w,
+            Want::All | Want::Keys(_) => Want::All,
+        };
         self.i += 1; // [
         let mut out = Vec::new();
         self.ws();
@@ -228,7 +389,7 @@ impl Parser<'_> {
             return Ok(Json::Arr(out));
         }
         loop {
-            out.push(self.value()?);
+            out.push(self.value(elem)?);
             self.ws();
             match self.s.get(self.i) {
                 Some(b',') => {
@@ -249,12 +410,7 @@ impl Parser<'_> {
         let mut out = String::new();
         loop {
             let start = self.i;
-            while let Some(&b) = self.s.get(self.i) {
-                if b == b'"' || b == b'\\' || b < 0x20 {
-                    break;
-                }
-                self.i += 1;
-            }
+            self.i += plain_run(&self.s[self.i..]);
             // The input is a &str, and the run stops only at ASCII bytes: a char boundary.
             out.push_str(std::str::from_utf8(&self.s[start..self.i]).map_err(|_| ParseError)?);
             match self.s.get(self.i) {
@@ -315,6 +471,20 @@ impl Parser<'_> {
     /// `-?(0|[1-9]\d*)(\.\d+)?([eE][-+]?\d+)?`; an integer when there is neither part.
     fn number(&mut self) -> Result<Json, ParseError> {
         let start = self.i;
+        let float = self.number_end()?;
+        let text = std::str::from_utf8(&self.s[start..self.i]).map_err(|_| ParseError)?;
+        if float {
+            return text.parse::<f64>().map(Json::Float).map_err(|_| ParseError);
+        }
+        Ok(match text.parse::<i64>() {
+            Ok(i) => Json::Int(i),
+            Err(_) => Json::BigInt(text.to_owned()),
+        })
+    }
+
+    /// Past a number's text (the grammar above); whether it has a fraction or exponent. Any text
+    /// that matches converts (an f64 overflows to infinity, an int beyond i64 is a `BigInt`).
+    fn number_end(&mut self) -> Result<bool, ParseError> {
         let digits = |p: &mut Self| {
             let d = p.i;
             while p.s.get(p.i).is_some_and(u8::is_ascii_digit) {
@@ -352,14 +522,7 @@ impl Parser<'_> {
                 float = true;
             }
         }
-        let text = std::str::from_utf8(&self.s[start..self.i]).map_err(|_| ParseError)?;
-        if float {
-            return text.parse::<f64>().map(Json::Float).map_err(|_| ParseError);
-        }
-        Ok(match text.parse::<i64>() {
-            Ok(i) => Json::Int(i),
-            Err(_) => Json::BigInt(text.to_owned()),
-        })
+        Ok(float)
     }
 }
 
@@ -551,6 +714,72 @@ mod tests {
         assert!(loads(" \t\n{} \r\n").is_ok());
         let deep = format!("{}{}", "[".repeat(MAX_DEPTH + 1), "]".repeat(MAX_DEPTH + 1));
         assert!(loads(&deep).is_err());
+    }
+
+    const INNER: Want = Want::Keys(&[("k", Want::All)]);
+    const WANT: Want = Want::Keys(&[
+        ("keep", Want::All),
+        ("obj", INNER),
+        ("arr", Want::Each(&INNER)),
+    ]);
+
+    #[test]
+    fn wanted_parts_are_kept_and_the_rest_validated_the_same() {
+        let v = loads_wanted(
+            r#"{"drop": {"x": [1, "\u00e9\ud83c\udf31", null]}, "keep": [1, {"a": 2}],
+                "obj": {"k": "v", "big": "zzz"}, "arr": [{"k": 1, "j": 2}, 3, "s"],
+                "keep": "last"}"#,
+            WANT,
+        )
+        .unwrap();
+        assert_eq!(
+            dumps(&v),
+            r#"{"keep": "last", "obj": {"k": "v"}, "arr": [{"k": 1}, 3, "s"]}"#
+        );
+        // A value json.loads refuses makes the whole line fail, wherever it sits.
+        for bad in [
+            "01",
+            "1.",
+            ".5",
+            "[1,]",
+            "{\"a\":1,}",
+            "\"a\nb\"",
+            "nul",
+            "\"\\x\"",
+            "\"\\u12\"",
+            "\"\\ud800\\uzzzz\"",
+            "-",
+            "+1",
+            "{'a':1}",
+            "{\"a\" 1}",
+            "[1 2]",
+            "\"open",
+        ] {
+            for at in ["drop", "keep", "obj", "arr"] {
+                let text = format!("{{\"{at}\": {bad}}}");
+                assert!(loads(&text).is_err(), "{text:?}");
+                assert!(loads_wanted(&text, WANT).is_err(), "{text:?}");
+            }
+        }
+        for good in [
+            "-0.5e+3",
+            "NaN",
+            "-Infinity",
+            "123456789012345678901234567890",
+            "\"\\ud800\"",
+            "\"\\ud800\\u0041\"",
+            "{\"a\": [{}, []]}",
+            "\"\\/\\b\\f\\n\\r\\t\\\"\\\\\"",
+        ] {
+            let text = format!("{{\"drop\": {good}}}");
+            assert!(loads_wanted(&text, WANT).is_ok(), "{text:?}");
+        }
+        let deep = format!("{}{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
+        assert!(loads_wanted(&format!("{{\"drop\": {deep}}}"), WANT).is_err());
+        assert!(loads(&format!("{{\"drop\": {deep}}}")).is_err());
+        let ok = format!("{}{}", "[".repeat(MAX_DEPTH - 1), "]".repeat(MAX_DEPTH - 1));
+        assert!(loads_wanted(&format!("{{\"drop\": {ok}}}"), WANT).is_ok());
+        assert!(loads(&format!("{{\"drop\": {ok}}}")).is_ok());
     }
 
     #[test]

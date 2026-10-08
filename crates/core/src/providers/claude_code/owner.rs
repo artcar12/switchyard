@@ -305,4 +305,57 @@ mod tests {
         assert_eq!(resolve("/elsewhere", Some(202), &procs, D), None);
         assert_eq!(resolve(D, Some(202), &[], D), None);
     }
+
+    /// Linux end to end: the table finds main processes by executable (Electron rewrites argv),
+    /// skips its `--type=` children, walks a CLI's ppid chain to its instance, and falls back to
+    /// the lowest main pid for a data dir.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_resolve_through_the_table() {
+        let d = "/h/.config/Claude";
+        let d2 = "/h/.config/Claude-work";
+        let exe = Some("/usr/lib/claude-desktop/claude-desktop");
+        let procs = vec![
+            proc(1, 0, &["/sbin/init"], Some("/usr/lib/systemd/systemd")),
+            // The default instance: argv rewritten into one string, no --user-data-dir.
+            proc(100, 1, &["claude-desktop claude://claude.ai/x"], exe),
+            proc(101, 100, &["claude-desktop --type=zygote"], exe),
+            proc(102, 101, &["claude-desktop --type=renderer"], exe),
+            // A second instance with its own data dir, and a CLI session under it.
+            proc(
+                200,
+                1,
+                &[
+                    "/usr/lib/claude-desktop/claude-desktop",
+                    "--user-data-dir=/h/.config/Claude-work/",
+                ],
+                exe,
+            ),
+            proc(201, 200, &["claude-desktop --type=utility"], exe),
+            proc(
+                202,
+                201,
+                &["/usr/bin/node", "/usr/bin/claude"],
+                Some("/usr/bin/node"),
+            ),
+            // A later default instance (a restart): the lowest pid wins.
+            proc(300, 1, &["claude-desktop"], exe),
+            // A terminal session: no desktop ancestor.
+            proc(400, 1, &["bash"], Some("/usr/bin/bash")),
+            proc(401, 400, &["claude"], Some("/usr/bin/node")),
+        ];
+        let t = table(&procs, d);
+        assert_eq!(t[&100].main_of.as_deref(), Some(d));
+        assert_eq!(t[&101].main_of, None);
+        assert_eq!(t[&200].main_of.as_deref(), Some(d2));
+        assert_eq!(t[&300].main_of.as_deref(), Some(d));
+        assert_eq!(main_ancestor(202, &t), Some((200, d2)));
+        assert_eq!(main_ancestor(102, &t), Some((100, d)));
+        assert_eq!(main_ancestor(401, &t), None);
+        assert_eq!(resolve(d2, Some(202), &procs, d), Some(200));
+        assert_eq!(resolve(d, Some(202), &procs, d), Some(100));
+        assert_eq!(resolve(d, Some(401), &procs, d), Some(100));
+        assert_eq!(resolve(d, None, &procs, d), Some(100));
+        assert_eq!(resolve("/h/.config/Claude-gone", None, &procs, d), None);
+    }
 }

@@ -2,7 +2,7 @@
 //! `<data dir>/local-agent-mode-sessions/...` (Cowork), in every desktop data dir (ccsession
 //! `discover_data_dirs`, `data_dirs`, `read_desktop_index`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -95,7 +95,7 @@ impl DesktopIndex {
 
 /// Every `Claude*` dir under `root` with a `claude-code-sessions` dir, sorted.
 pub(crate) fn discover_data_dirs(root: &Path) -> Vec<PathBuf> {
-    glob1(root, "Claude", "", false)
+    glob1(root, "Claude", "", false, &mut Vec::new())
         .into_iter()
         .filter(|d| d.join("claude-code-sessions").is_dir())
         .collect()
@@ -113,16 +113,17 @@ pub(crate) fn data_dirs(cfg: &Config) -> Vec<PathBuf> {
 /// record without `cliSessionId`).
 pub(crate) type Cache = HashMap<PathBuf, (Sig, Option<(String, Meta)>)>;
 
-/// `<base>/<sub>/*/*/local_*.json`, with the account folder of each.
-fn records(base: &Path, sub: &str) -> Vec<(String, PathBuf)> {
+/// `<base>/<sub>/*/*/local_*.json`, with the account folder of each. Dirs that couldn't be listed
+/// go to `failed`.
+fn records(base: &Path, sub: &str, failed: &mut Vec<PathBuf>) -> Vec<(String, PathBuf)> {
     let mut out = Vec::new();
-    for acct in glob1(&base.join(sub), "", "", true) {
+    for acct in glob1(&base.join(sub), "", "", true, failed) {
         let name = acct
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        for org in glob1(&acct, "", "", true) {
-            for f in glob1(&org, "local_", ".json", false) {
+        for org in glob1(&acct, "", "", true, failed) {
+            for f in glob1(&org, "local_", ".json", false, failed) {
                 out.push((name.clone(), f));
             }
         }
@@ -130,14 +131,33 @@ fn records(base: &Path, sub: &str) -> Vec<(String, PathBuf)> {
     out
 }
 
+/// What reading the desktop records did and ran into.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DesktopFailures {
+    /// Records read and parsed (the rest came from the cache).
+    pub parsed: usize,
+    /// Records that couldn't be read or parsed, or weren't a JSON object (a record being
+    /// written, usually). Their last good entry is kept.
+    pub records: Vec<PathBuf>,
+    /// Dirs that couldn't be listed and records that couldn't be stat'ed: their cached entries
+    /// are kept.
+    pub unreadable: Vec<PathBuf>,
+}
+
 /// ccsession `read_desktop_index` with its cache: records whose signature is unchanged aren't
-/// read again. Records that can't be read or aren't a JSON object go to `failures`.
+/// read again.
+///
+/// Unlike ccsession, a record that fails to parse (half written) keeps its last good entry, and
+/// the records under a dir that can't be listed, or a record that can't be stat'ed, keep their
+/// cached entries: a passing failure doesn't turn a desktop session into a CLI one for a scan.
 pub(crate) fn read_desktop_index(
     dirs: &[PathBuf],
     cache: &mut Cache,
-    failures: &mut Vec<PathBuf>,
+    failures: &mut DesktopFailures,
 ) -> DesktopIndex {
     let mut idx = DesktopIndex::default();
+    let mut used: HashSet<PathBuf> = HashSet::new();
+    let mut failed = Vec::new();
     for base in dirs {
         let base_s = normpath(&text(base));
         let base = PathBuf::from(&base_s);
@@ -146,15 +166,27 @@ pub(crate) fn read_desktop_index(
             (SessionKind::Code, "claude-code-sessions"),
             (SessionKind::Cowork, "local-agent-mode-sessions"),
         ] {
-            for (account, f) in records(&base, sub) {
-                let Ok(md) = fs::metadata(&f) else { continue };
-                let s = sig(&md);
-                if let Some((hit_sig, hit)) = cache.get(&f)
-                    && *hit_sig == s
-                {
-                    if let Some((cli, meta)) = hit {
+            for (account, f) in records(&base, sub, &mut failed) {
+                let cached = |idx: &mut DesktopIndex, cache: &Cache| {
+                    if let Some((_, Some((cli, meta)))) = cache.get(&f) {
                         idx.insert(cli.clone(), meta.clone());
                     }
+                };
+                let md = match fs::metadata(&f) {
+                    Ok(md) => md,
+                    Err(e) => {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            failures.unreadable.push(f.clone());
+                            cached(&mut idx, cache);
+                            used.insert(f);
+                        }
+                        continue;
+                    }
+                };
+                used.insert(f.clone());
+                let s = sig(&md);
+                if cache.get(&f).is_some_and(|(hit, _)| *hit == s) {
+                    cached(&mut idx, cache);
                     continue;
                 }
                 let j = fs::read(&f)
@@ -163,9 +195,12 @@ pub(crate) fn read_desktop_index(
                     .and_then(|t| pyjson::loads(&t).ok())
                     .filter(Json::is_obj);
                 let Some(j) = j else {
-                    failures.push(f);
+                    // The cache keeps its old signature, so the record is read again next scan.
+                    failures.records.push(f.clone());
+                    cached(&mut idx, cache);
                     continue;
                 };
+                failures.parsed += 1;
                 let Some(cli) = get_text(Some(&j), "cliSessionId") else {
                     // A non-string id would key ccsession's index; it can't name a session here.
                     cache.insert(f, (s, None));
@@ -177,6 +212,21 @@ pub(crate) fn read_desktop_index(
             }
         }
     }
+    // Records under a dir that couldn't be listed: as they were.
+    let mut kept: Vec<&PathBuf> = cache
+        .keys()
+        .filter(|p| !used.contains(*p) && failed.iter().any(|d| p.starts_with(d)))
+        .collect();
+    kept.sort();
+    let kept: Vec<PathBuf> = kept.into_iter().cloned().collect();
+    for p in kept {
+        if let Some((_, Some((cli, meta)))) = cache.get(&p) {
+            idx.insert(cli.clone(), meta.clone());
+        }
+        used.insert(p);
+    }
+    cache.retain(|p, _| used.contains(p));
+    failures.unreadable.extend(failed);
     idx
 }
 
@@ -250,17 +300,15 @@ fn meta_of(
 }
 
 /// Deliberate divergence from ccsession (fixtures `divergences/needs-action`): current records
-/// write `postTurnSummary.needs_action`; ccsession reads only `needs_user`. `needs_action` wins
-/// when present (and not null), `needs_user` is the fallback. Only booleans count.
+/// write `postTurnSummary.needs_action`; ccsession reads only `needs_user`. A boolean
+/// `needs_action` wins; otherwise (missing, null or any other type) a boolean `needs_user`. Only
+/// booleans count.
 fn needs_user(pts: Option<&Json>) -> Option<bool> {
     let flag = |k| match get(pts, k) {
         Some(Json::Bool(b)) => Some(*b),
         _ => None,
     };
-    match get(pts, "needs_action") {
-        Some(v) if *v != Json::Null => flag("needs_action"),
-        _ => flag("needs_user"),
-    }
+    flag("needs_action").or_else(|| flag("needs_user"))
 }
 
 #[cfg(test)]
@@ -283,6 +331,11 @@ mod tests {
             pts(r#"{"needs_action": null, "needs_user": true}"#),
             Some(true)
         );
+        assert_eq!(
+            pts(r#"{"needs_action": "yes", "needs_user": false}"#),
+            Some(false)
+        );
+        assert_eq!(pts(r#"{"needs_action": 1}"#), None);
         assert_eq!(pts(r#"{}"#), None);
         assert_eq!(needs_user(None), None);
     }

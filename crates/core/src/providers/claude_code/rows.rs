@@ -210,20 +210,40 @@ pub(crate) enum FileSig {
 pub(crate) type Files = HashMap<FileKey, FileSig>;
 
 /// Counts from one index scan.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ScanCounts {
     pub transcripts: usize,
     pub scanned: usize,
+    /// Dirs that couldn't be listed and files that couldn't be stat'ed or read (not missing ones):
+    /// what the index had from them is kept.
+    pub unreadable: Vec<PathBuf>,
+}
+
+/// What one index scan found.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ScanResult {
+    /// Rows for the transcripts and records whose signature changed.
+    pub rows: HashMap<String, Row>,
+    /// The signature of every file the index now stands on.
+    pub files: Files,
+    /// Ids whose transcript was read again and now makes no row (no turns, no record).
+    pub dropped: Vec<String>,
+    pub counts: ScanCounts,
 }
 
 /// `<claude_dir>/projects/*/*.jsonl`, then each Cowork record's own
-/// `<record dir>/.claude/projects/*/*.jsonl`.
-fn transcript_paths(claude_dir: &Path, desktop: &DesktopIndex) -> Vec<PathBuf> {
-    let jsonl = |root: &Path| -> Vec<PathBuf> {
-        glob1(root, "", "", true)
-            .into_iter()
-            .flat_map(|d| glob1(&d, "", ".jsonl", false))
-            .collect()
+/// `<record dir>/.claude/projects/*/*.jsonl`. Dirs that couldn't be listed go to `failed`.
+fn transcript_paths(
+    claude_dir: &Path,
+    desktop: &DesktopIndex,
+    failed: &mut Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut jsonl = |root: &Path| -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for d in glob1(root, "", "", true, failed) {
+            out.extend(glob1(&d, "", ".jsonl", false, failed));
+        }
+        out
     };
     let mut out = jsonl(&claude_dir.join("projects"));
     for (_, meta) in desktop.iter() {
@@ -234,10 +254,19 @@ fn transcript_paths(claude_dir: &Path, desktop: &DesktopIndex) -> Vec<PathBuf> {
     out
 }
 
+/// A file that exists but can't be stat'ed or read (unlike one that is gone).
+fn unreadable(e: &std::io::Error) -> bool {
+    e.kind() != std::io::ErrorKind::NotFound
+}
+
 /// ccsession `scan_index` with `files` and `scans` kept between calls (the daemon's
 /// `refresh_index`): rows for every transcript or record whose signature changed since `files`,
 /// and the new `files`. A transcript is read from where its `TranscriptScan` stopped. `only` (a
 /// set of session ids) skips every other transcript.
+///
+/// Unlike ccsession, a transcript under a dir that can't be listed, or one that can't be stat'ed
+/// or read, keeps its previous signature (and so its row and scan state) instead of dropping out
+/// of the index for a scan.
 pub(crate) fn scan_index(
     claude_dir: &Path,
     projects_root: &str,
@@ -245,47 +274,92 @@ pub(crate) fn scan_index(
     files: &Files,
     scans: &mut HashMap<PathBuf, TranscriptScan>,
     only: Option<&HashSet<String>>,
-) -> (HashMap<String, Row>, Files, ScanCounts) {
-    let mut seen: Files = HashMap::new();
-    let mut rows: HashMap<String, Row> = HashMap::new();
-    let mut counts = ScanCounts::default();
+) -> ScanResult {
+    let mut out = ScanResult::default();
     let mut have: HashSet<String> = HashSet::new();
-    for p in transcript_paths(claude_dir, desktop) {
+    let mut failed = Vec::new();
+    let skipped = |p: &Path| only.is_some_and(|o| !o.contains(&stem(p)));
+    let paths = transcript_paths(claude_dir, desktop, &mut failed);
+    for p in paths {
         // ccsession `only`: other transcripts are left out of the returned files, so the next
         // call reads them.
-        if only.is_some_and(|o| !o.contains(&stem(&p))) {
+        if skipped(&p) {
             continue;
         }
-        counts.transcripts += 1;
-        let Ok(md) = fs::metadata(&p) else { continue };
+        out.counts.transcripts += 1;
         let sid = stem(&p);
+        let key = FileKey::Transcript(p.clone());
+        // Keeps what the index had for this file (nothing if it had nothing).
+        let keep = |out: &mut ScanResult, have: &mut HashSet<String>| {
+            if let Some(old) = files.get(&key) {
+                out.files.insert(key.clone(), *old);
+                have.insert(sid.clone());
+            }
+        };
+        let md = match fs::metadata(&p) {
+            Ok(md) => md,
+            Err(e) => {
+                if unreadable(&e) {
+                    out.counts.unreadable.push(p.clone());
+                    keep(&mut out, &mut have);
+                }
+                continue;
+            }
+        };
         have.insert(sid.clone());
         let meta = desktop.get(&sid);
         let sig = FileSig::Transcript(md.mtime(), md.size(), meta.map_or(0, |m| m.mtime));
-        let key = FileKey::Transcript(p.clone());
-        seen.insert(key.clone(), sig);
         if files.get(&key) == Some(&sig) {
+            out.files.insert(key, sig);
             continue;
         }
-        let fresh = match scans.get(&p) {
-            Some(ts) => ts.stale(md.ino(), md.size()),
-            None => true,
+        let resume = scans
+            .get(&p)
+            .is_some_and(|ts| !ts.stale(md.ino(), md.size()));
+        let mut ts = if resume {
+            scans
+                .remove(&p)
+                .unwrap_or_else(|| TranscriptScan::new(&p, projects_root))
+        } else {
+            // A replaced scan stays until the new one has read the file.
+            TranscriptScan::new(&p, projects_root)
         };
-        if fresh {
-            scans.insert(p.clone(), TranscriptScan::new(&p, projects_root));
-        }
-        let Some(ts) = scans.get_mut(&p) else {
-            continue;
-        };
-        if ts.read(false).is_err() {
+        if let Err(e) = ts.read(false) {
+            if resume {
+                // Lines read before the error stay read.
+                scans.insert(p.clone(), ts);
+            }
+            if unreadable(&e) {
+                out.counts.unreadable.push(p.clone());
+                keep(&mut out, &mut have);
+            } else {
+                have.remove(&sid);
+            }
             continue;
         }
         let facts = ts.facts();
-        counts.scanned += 1;
+        scans.insert(p.clone(), ts);
+        out.files.insert(key, sig);
+        out.counts.scanned += 1;
         if facts.turns != 0 || meta.is_some() {
-            rows.insert(sid, build_session(&facts, meta, projects_root));
+            out.rows
+                .insert(sid, build_session(&facts, meta, projects_root));
+        } else {
+            out.dropped.push(sid);
         }
     }
+    // Transcripts under a dir that couldn't be listed: as they were.
+    for (key, sig) in files {
+        if let FileKey::Transcript(p) = key
+            && !out.files.contains_key(key)
+            && !skipped(p)
+            && failed.iter().any(|d| p.starts_with(d))
+        {
+            out.files.insert(key.clone(), *sig);
+            have.insert(stem(p));
+        }
+    }
+    out.counts.unreadable.extend(failed);
     // Desktop records whose transcript is gone still get a row (title, dates, summary).
     for (cli, meta) in desktop.iter() {
         if have.contains(cli) {
@@ -293,7 +367,7 @@ pub(crate) fn scan_index(
         }
         let key = FileKey::Desktop(cli.to_owned());
         let sig = FileSig::Desktop(meta.mtime);
-        seen.insert(key.clone(), sig);
+        out.files.insert(key.clone(), sig);
         if files.get(&key) == Some(&sig) {
             continue;
         }
@@ -301,12 +375,12 @@ pub(crate) fn scan_index(
             .turns
             .filter(|&t| t != 0)
             .map_or(0, |t| u32::try_from(t.max(0)).unwrap_or(u32::MAX));
-        rows.insert(
+        out.rows.insert(
             cli.to_owned(),
             build_session(&Facts::bare(cli, turns), Some(meta), projects_root),
         );
     }
-    (rows, seen, counts)
+    out
 }
 
 /// ccsession `join_live`: a live row per live file, with the desktop record its
@@ -397,7 +471,7 @@ fn lay_over(row: &mut Row, lv: &Row) {
             .iter()
             .flatten()
             .copied()
-            .filter(|&ms| ms != 0 && ms >= started - 1000)
+            .filter(|&ms| ms != 0 && ms >= started.saturating_sub(1000))
             .min();
         if let Some(first) = running {
             row.status = Some(LiveStatus::Busy);

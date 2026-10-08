@@ -19,18 +19,33 @@
 //! | `daemon.prose` | `ClaudeCode::prose` |
 //!
 //! Deliberate differences from ccsession:
-//! - `needs_user` prefers `postTurnSummary.needs_action` (current records), with `needs_user` as
-//!   the fallback (fixture `divergences/needs-action`).
+//! - `needs_user` is a boolean `postTurnSummary.needs_action` (current records), else a boolean
+//!   `needs_user`; a `needs_action` that is missing, null or not a boolean falls back (fixture
+//!   `divergences/needs-action`).
 //! - Linux `procStart` is `/proc/<pid>/stat` field 22, compared exactly; the Linux desktop main
 //!   process is matched by executable (phase 0 R2).
-//! - Malformed files and values ccsession would crash on (a live file or record that isn't an
-//!   object, a non-string cwd or timestamp) are skipped or read as missing, and counted.
+//! - Passing read failures keep what the provider had instead of dropping it for a scan: a dir that
+//!   can't be listed or a file that can't be stat'ed or read keeps its rows and transcript scan
+//!   state (only a missing file is gone); a desktop record or live file that doesn't parse (half
+//!   written) is read as its last good content. Each is counted in `ReadStats`.
+//! - A transcript read again that no longer makes a row (no turns, no record) removes its old row;
+//!   ccsessiond keeps the stale row (fixture `divergences/stale-row-removed`).
+//! - Values ccsession would crash on or coerce are read narrowly: a live file or record that isn't
+//!   an object is a parse failure; a live file whose `pid` isn't a positive integer, or whose
+//!   `sessionId` isn't a non-empty string, is skipped (`ReadStats::live_skipped`); a non-string
+//!   cwd, timestamp or id reads as missing; a negative `completedTurns` reads as 0; a `created` of
+//!   0 (record and transcript both) is null, where ccsession gives 0; a lone surrogate escape in
+//!   JSON text becomes U+FFFD.
+//! - A live session with no index row (a live file, no transcript yet) is a full row: the fields
+//!   ccsession leaves out (project_source, branch, summary, needs_user, the prompts and reply,
+//!   created, last, turns, prs) take their empty values.
 //! - Directory listings are sorted (Python's glob returns directory order).
 //! - `machine` is left empty: the engine stamps it. `class` is the base rule
 //!   (`classify::base_class`); the engine applies the per-project flip.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use super::{
@@ -54,11 +69,12 @@ mod rows;
 mod transcript;
 
 use desktop::{Cache, DesktopIndex};
+use live::LiveCache;
 use rows::{Files, Row};
 use transcript::TranscriptScan;
 
-/// What the provider failed to read, for health reporting. Nothing here stops a read: a bad file
-/// or line is skipped.
+/// What the provider read and failed to read, for health reporting. Nothing here stops a read: a
+/// bad file or line is skipped, or read as it last was.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReadStats {
     /// Transcripts found by the last index scan.
@@ -67,10 +83,19 @@ pub struct ReadStats {
     pub scanned: usize,
     /// Desktop records with a `cliSessionId`, as of the last index scan.
     pub desktop: usize,
-    /// Live files the last `live()` couldn't parse (not JSON, or not an object).
+    /// Desktop records the last index scan parsed (the others came from its cache).
+    pub desktop_parsed: usize,
+    /// Live files the last `live()` couldn't parse (not JSON, or not an object); each was read
+    /// as its last good content, if any.
     pub live_failures: Vec<PathBuf>,
-    /// Desktop records the last index scan couldn't parse.
+    /// Live files the last `live()` skipped for a value: a `pid` that isn't a positive integer,
+    /// or no non-empty string `sessionId`.
+    pub live_skipped: Vec<PathBuf>,
+    /// Desktop records the last index scan couldn't parse; each kept its last good entry.
     pub desktop_failures: Vec<PathBuf>,
+    /// Dirs the last reads couldn't list and files they couldn't stat or read (not missing
+    /// ones): what the provider had from them was kept.
+    pub unreadable: Vec<PathBuf>,
     /// Transcript lines that weren't a JSON object, over the transcripts' current scans.
     pub bad_lines: u64,
 }
@@ -84,10 +109,15 @@ pub struct ClaudeCode {
     scans: HashMap<PathBuf, TranscriptScan>,
     desktop_cache: Cache,
     desktop: DesktopIndex,
+    /// The last good content of each live file.
+    live_cache: LiveCache,
     /// The index rows, without a live overlay.
     rows: HashMap<String, Row>,
     primed: bool,
     stats: ReadStats,
+    /// `unreadable` from the last `live()` and the last `index()`.
+    live_unreadable: Vec<PathBuf>,
+    index_unreadable: Vec<PathBuf>,
     /// Session ids of the last `live()` read's files, for `Scan::Live`.
     live_ids: HashSet<String>,
 }
@@ -107,20 +137,18 @@ struct IndexRun {
 struct IndexDone {
     full: bool,
     desk: DesktopIndex,
-    failures: Vec<PathBuf>,
-    changed: HashMap<String, Row>,
-    files: Files,
-    counts: rows::ScanCounts,
+    failures: desktop::DesktopFailures,
+    found: rows::ScanResult,
     scans: HashMap<PathBuf, TranscriptScan>,
     cache: Cache,
 }
 
 impl IndexRun {
     fn run(mut self) -> IndexDone {
-        let mut failures = Vec::new();
+        let mut failures = desktop::DesktopFailures::default();
         let dirs = desktop::data_dirs(&self.cfg);
         let desk = desktop::read_desktop_index(&dirs, &mut self.cache, &mut failures);
-        let (changed, files, counts) = rows::scan_index(
+        let found = rows::scan_index(
             &self.cfg.claude_dir,
             &self.root,
             &desk,
@@ -132,9 +160,7 @@ impl IndexRun {
             full: self.full,
             desk,
             failures,
-            changed,
-            files,
-            counts,
+            found,
             scans: self.scans,
             cache: self.cache,
         }
@@ -150,11 +176,23 @@ impl ClaudeCode {
             scans: HashMap::new(),
             desktop_cache: Cache::new(),
             desktop: DesktopIndex::default(),
+            live_cache: LiveCache::new(),
             rows: HashMap::new(),
             primed: false,
             stats: ReadStats::default(),
+            live_unreadable: Vec::new(),
+            index_unreadable: Vec::new(),
             live_ids: HashSet::new(),
         }
+    }
+
+    fn set_unreadable(&mut self) {
+        self.stats.unreadable = self
+            .index_unreadable
+            .iter()
+            .chain(&self.live_unreadable)
+            .cloned()
+            .collect();
     }
 
     /// What the last reads skipped.
@@ -262,13 +300,17 @@ impl SessionProvider for ClaudeCode {
         platform: &dyn Platform,
         _procs: &[ProcInfo],
     ) -> Result<Vec<LiveSession>, ProviderError> {
-        let mut failures = Vec::new();
+        let mut failures = live::LiveFailures::default();
         let raw = live::read_live(
             &self.cfg.claude_dir.join("sessions"),
             platform,
+            &mut self.live_cache,
             &mut failures,
         );
-        self.stats.live_failures = failures;
+        self.stats.live_failures = failures.files;
+        self.stats.live_skipped = failures.skipped;
+        self.live_unreadable = failures.unreadable;
+        self.set_unreadable();
         self.live_ids = raw.iter().map(|lv| lv.id.clone()).collect();
         let joined = rows::join_live(&raw, &self.desktop, &self.root);
         let mut copies: HashMap<String, Row> = joined
@@ -320,9 +362,7 @@ impl SessionProvider for ClaudeCode {
             full,
             desk,
             failures,
-            changed,
-            files,
-            counts,
+            found,
             scans,
             cache,
         } = done;
@@ -331,14 +371,20 @@ impl SessionProvider for ClaudeCode {
         if full {
             self.rows.clear();
         }
+        let changed = found.rows;
+        let files = found.files;
         self.scans
             .retain(|p, _| files.contains_key(&rows::FileKey::Transcript(p.clone())));
-        // ccsessiond `_apply`: rows whose files are gone are removed.
-        let present: std::collections::HashSet<String> = files.keys().map(|k| k.id()).collect();
+        // ccsessiond `_apply`: rows whose files are gone are removed. Here also (a divergence)
+        // rows whose transcript, read again, no longer makes one.
+        let present: HashSet<String> = files.keys().map(|k| k.id()).collect();
+        let dropped: HashSet<&String> = found.dropped.iter().collect();
         let mut removed: Vec<String> = self
             .rows
             .keys()
-            .filter(|id| !present.contains(*id) && !changed.contains_key(*id))
+            .filter(|id| {
+                (!present.contains(*id) || dropped.contains(id)) && !changed.contains_key(*id)
+            })
             .cloned()
             .collect();
         removed.sort();
@@ -351,10 +397,14 @@ impl SessionProvider for ClaudeCode {
         self.files = files;
         self.desktop = desk;
         self.primed = true;
-        self.stats.transcripts = counts.transcripts;
-        self.stats.scanned = counts.scanned;
+        self.stats.transcripts = found.counts.transcripts;
+        self.stats.scanned = found.counts.scanned;
         self.stats.desktop = self.desktop.len();
-        self.stats.desktop_failures = failures;
+        self.stats.desktop_parsed = failures.parsed;
+        self.stats.desktop_failures = failures.records;
+        self.index_unreadable = failures.unreadable;
+        self.index_unreadable.extend(found.counts.unreadable);
+        self.set_unreadable();
         self.stats.bad_lines = self.scans.values().map(|s| s.bad_lines).sum();
 
         if full {
@@ -385,40 +435,23 @@ impl SessionProvider for ClaudeCode {
         let Some(path) = self.rows.get(id).and_then(|r| r.transcript.as_ref()) else {
             return Ok(Vec::new());
         };
-        let bytes = fs::read(path)?;
-        let text = String::from_utf8_lossy(&bytes);
-        // Python's text mode: universal newlines.
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut r = BufReader::new(fs::File::open(path)?);
+        let mut raw = Vec::new();
         let mut out = Vec::new();
-        for line in text.split_inclusive('\n') {
-            let Ok(e) = pyjson::loads(line) else { continue };
-            let d = Some(&e);
-            if !e.is_obj()
-                || pyjson::get_truthy(d, "isSidechain")
-                || pyjson::get_truthy(d, "isMeta")
-                || pyjson::get_truthy(d, "isApiErrorMessage")
-            {
-                continue;
+        loop {
+            raw.clear();
+            if r.read_until(b'\n', &mut raw)? == 0 {
+                break;
             }
-            let role = match pyjson::get_str(d, "type") {
-                Some("user") => ProseRole::User,
-                Some("assistant") => ProseRole::Assistant,
-                _ => continue,
-            };
-            let msg = pyjson::get(d, "message").filter(|m| m.is_obj());
-            let txt = transcript::text_of(pyjson::get(msg, "content"));
-            let txt = pytext::strip(&txt);
-            if txt.is_empty()
-                || (role == ProseRole::User
-                    && (txt.starts_with('<') || txt.starts_with(transcript::INTERRUPTED)))
-            {
-                continue;
+            // Python's text mode: universal newlines, so a lone `\r` also ends a line.
+            let chunk = String::from_utf8_lossy(&raw);
+            let chunk = chunk.strip_suffix('\n').unwrap_or(&chunk);
+            let chunk = chunk.strip_suffix('\r').unwrap_or(chunk);
+            for line in chunk.split('\r') {
+                if let Some(entry) = prose_entry(line) {
+                    out.push(entry);
+                }
             }
-            out.push(ProseEntry {
-                role,
-                text: txt.to_owned(),
-                at: pytext::iso_ms_json(pyjson::get(d, "timestamp")),
-            });
         }
         Ok(out)
     }
@@ -460,4 +493,36 @@ impl SessionProvider for ClaudeCode {
         let claude = program(&self.cfg, Provider::ClaudeCode, "claude");
         resume_in_cwd(s, vec![claude, "--resume".into(), s.id.clone()])
     }
+}
+
+/// One transcript line as `prose` keeps it: a user prompt or assistant prose, else `None`.
+fn prose_entry(line: &str) -> Option<ProseEntry> {
+    let e = pyjson::loads_wanted(line, transcript::ENTRY).ok()?;
+    let d = Some(&e);
+    if !e.is_obj()
+        || pyjson::get_truthy(d, "isSidechain")
+        || pyjson::get_truthy(d, "isMeta")
+        || pyjson::get_truthy(d, "isApiErrorMessage")
+    {
+        return None;
+    }
+    let role = match pyjson::get_str(d, "type") {
+        Some("user") => ProseRole::User,
+        Some("assistant") => ProseRole::Assistant,
+        _ => return None,
+    };
+    let msg = pyjson::get(d, "message").filter(|m| m.is_obj());
+    let txt = transcript::text_of(pyjson::get(msg, "content"));
+    let txt = pytext::strip(&txt);
+    if txt.is_empty()
+        || (role == ProseRole::User
+            && (txt.starts_with('<') || txt.starts_with(transcript::INTERRUPTED)))
+    {
+        return None;
+    }
+    Some(ProseEntry {
+        role,
+        text: txt.to_owned(),
+        at: pytext::iso_ms_json(pyjson::get(d, "timestamp")),
+    })
 }
