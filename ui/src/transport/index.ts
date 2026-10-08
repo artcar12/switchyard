@@ -1,5 +1,6 @@
-// Picks the transport once at load: Tauri IPC inside the app, the empty dev mock in a plain
-// browser (`npm run dev`), so the pages render their empty states without a backend.
+// Picks the transport once at load: Tauri IPC inside the app, the dev mock in a plain browser
+// (`npm run dev`), so the pages render made-up sessions (or, with ?mock=empty, their empty states)
+// without a backend.
 import { mockTransport } from './mock';
 import { tauriTransport } from './tauri';
 import type { Transport } from './types';

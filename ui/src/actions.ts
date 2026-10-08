@@ -29,7 +29,7 @@ export async function reclassify(projectKey: string, cls: Cls | null, quiet = fa
 }
 
 // Open's error codes (spec §3: the claude-open exit codes and the terminal launch).
-const OPEN_ERRORS: Record<string, string> = {
+export const OPEN_ERRORS: Record<string, string> = {
   consent_denied: 'macOS Automation consent was denied for Switchyard.',
   launch_failed: 'The Claude instance did not start in time.',
   no_owner: "Couldn't tell which Claude instance owns this session.",

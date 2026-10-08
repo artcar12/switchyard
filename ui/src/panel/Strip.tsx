@@ -1,0 +1,231 @@
+// The bottom control strip (session-tiles Controls.swift ControlDeck; drawn per skin as in the S3
+// spike's strip.css): SHOW ALL, PINNED and DORMANT switches, the STATUS knob, the STANDBY slider,
+// Switchyard's ANIM switch and the SKIN button with its menu.
+//
+// The skin menu is HTML, not a native popup. S3 found that a native GTK popup opened from inside a
+// WebKit signal handler never returns (nested main loop) and lands about 26 x 60 px off on GNOME's
+// decorated windows; an HTML menu has neither problem, needs no IPC or menu permission, opens in the
+// same place on macOS and Linux, and works in the non-activating Mac panel without it becoming key.
+import type { ComponentChildren } from 'preact';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import type { Skin } from '../api';
+import {
+  clampStop, clickKnob, KNOB, KNOB_LABEL, STANDBY_STOPS, standbyLabel, standbyLive, turnKnob, type Filter,
+} from './model';
+import { SKINS } from './skins';
+
+interface Props {
+  filter: Filter;
+  setFilter: (p: Partial<Filter>) => void;
+  hidden: number;
+  dormant: number;
+  skin: Skin;
+  setSkin: (s: Skin) => void;
+  animations: boolean;
+  setAnimations: (on: boolean) => void;
+}
+
+function Control({ caption, value, dim, wide, children }: {
+  caption: string; value: string; dim?: boolean; wide?: boolean; children: ComponentChildren;
+}) {
+  return (
+    <div class={`c${dim ? ' dim' : ''}${wide ? ' wide' : ''}`}>
+      <div class="w">{children}</div>
+      <span class="lab">{caption}</span>
+      <span class="val">{value}</span>
+    </div>
+  );
+}
+
+function Sw({ on, label, onToggle }: { on: boolean; label: string; onToggle: () => void }) {
+  return <button class={`sw${on ? ' on' : ''}`} role="switch" aria-checked={on} aria-label={label} onClick={onToggle} />;
+}
+
+/** Whole steps from wheel motion, +1 for finger or wheel up whatever the natural-scrolling setting
+ *  (session-tiles PointerSurface). A mouse notch (lines, or a big pixel jump) is one step; trackpad
+ *  pixels add up, 16 px a step. */
+function useWheelSteps(step: (n: number) => void) {
+  const acc = useRef(0);
+  return (e: WheelEvent) => {
+    e.preventDefault();
+    let d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? -e.deltaY : e.deltaX;
+    // WebKit on macOS reports natural scrolling here, as AppKit's isDirectionInvertedFromDevice.
+    if ((e as WheelEvent & { webkitDirectionInvertedFromDevice?: boolean }).webkitDirectionInvertedFromDevice) d = -d;
+    acc.current += e.deltaMode !== 0 || Math.abs(d) >= 40 ? Math.sign(d) : d / 16;
+    let n = 0;
+    while (acc.current >= 1) { acc.current -= 1; n += 1; }
+    while (acc.current <= -1) { acc.current += 1; n -= 1; }
+    if (n) step(n);
+  };
+}
+
+/** Rotary knob, four detents over 270°: click turns one detent (Alt/Option back), scroll or drag
+ *  up/right turns clockwise. */
+function KnobControl({ filter, setFilter }: Pick<Props, 'filter' | 'setFilter'>) {
+  const i = KNOB.indexOf(filter.status);
+  const angle = (k: number) => -135 + (270 * k) / (KNOB.length - 1);
+  const drag = useRef<{ x: number; y: number; start: number; moved: boolean } | null>(null);
+  const wheel = useWheelSteps((n) => setFilter({ status: turnKnob(filter.status, n) }));
+  return (
+    <button
+      class="knob" role="slider" aria-label="Status filter" aria-valuemin={0} aria-valuemax={KNOB.length - 1}
+      aria-valuenow={i} aria-valuetext={KNOB_LABEL[filter.status]}
+      onPointerDown={(e) => {
+        drag.current = { x: e.clientX, y: e.clientY, start: i, moved: false };
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        const d = drag.current;
+        if (!d) return;
+        const dx = e.clientX - d.x, dy = e.clientY - d.y;
+        if (!d.moved && Math.hypot(dx, dy) < 3) return;
+        d.moved = true;
+        const steps = Math.trunc((dx - dy) / 14);
+        const next = KNOB[Math.min(Math.max(d.start + steps, 0), KNOB.length - 1)];
+        if (next !== filter.status) setFilter({ status: next });
+      }}
+      onPointerUp={(e) => {
+        const d = drag.current;
+        drag.current = null;
+        if (d && !d.moved) setFilter({ status: clickKnob(filter.status, e.altKey) });
+      }}
+      onPointerCancel={() => { drag.current = null; }}
+      onKeyDown={(e) => {
+        const n = e.key === 'ArrowUp' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowDown' || e.key === 'ArrowLeft' ? -1 : 0;
+        if (n) { e.preventDefault(); setFilter({ status: turnKnob(filter.status, n) }); }
+      }}
+      onWheel={wheel}
+    >
+      {KNOB.map((_, k) => <i key={k} class={k === i ? 'on' : ''} style={{ transform: `rotate(${angle(k)}deg)` }} />)}
+      <span class="cap" />
+      <span class="ptr" style={{ transform: `rotate(${angle(i)}deg)` }} />
+    </button>
+  );
+}
+
+/** Horizontal fader snapping to the standby stops. */
+function Fader({ filter, setFilter }: Pick<Props, 'filter' | 'setFilter'>) {
+  const n = STANDBY_STOPS.length;
+  const i = clampStop(filter.standbyStop);
+  const pct = (k: number) => (100 * k) / (n - 1);
+  const set = (k: number) => { if (k !== filter.standbyStop) setFilter({ standbyStop: clampStop(k) }); };
+  const at = (e: PointerEvent) => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const inset = 5, span = Math.max(r.width - 2 * inset, 1);
+    set(Math.round(((e.clientX - r.left - inset) / span) * (n - 1)));
+  };
+  const dragging = useRef(false);
+  const wheel = useWheelSteps((s) => set(clampStop(i + s)));
+  return (
+    <div
+      class="sl" role="slider" tabIndex={0} aria-label="Show idle and dormant sessions for"
+      aria-valuemin={0} aria-valuemax={n - 1} aria-valuenow={i} aria-valuetext={standbyLabel(i)}
+      onPointerDown={(e) => { dragging.current = true; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); at(e); }}
+      onPointerMove={(e) => { if (dragging.current) at(e); }}
+      onPointerUp={() => { dragging.current = false; }}
+      onPointerCancel={() => { dragging.current = false; }}
+      onKeyDown={(e) => {
+        const s = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0;
+        if (s) { e.preventDefault(); set(clampStop(i + s)); }
+      }}
+      onWheel={wheel}
+    >
+      <span class="tr" />
+      <span class="fi" style={{ width: `calc((100% - 10px) * ${pct(i) / 100})` }} />
+      <span class="th" style={{ left: `calc((100% - 10px) * ${pct(i) / 100})` }} />
+      <span class="tk">{STANDBY_STOPS.map((_, k) => <i key={k} class={k <= i ? 'on' : ''} style={{ left: `calc(5px + (100% - 10px) * ${pct(k) / 100})` }} />)}</span>
+    </div>
+  );
+}
+
+const PALETTE = 'M12 3a9 9 0 0 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.8-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.7 1.8-1.7H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3zM6 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0zM8.5 7.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0zM13 7.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0zM15.5 11a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0z';
+
+/** The palette button and its drop-up menu of skins, the current one checked. */
+function SkinButton({ skin, setSkin }: Pick<Props, 'skin' | 'setSkin'>) {
+  const [open, setOpen] = useState(false);
+  const btn = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ right: number; bottom: number }>({ right: 8, bottom: 60 });
+
+  useEffect(() => {
+    if (!open) return;
+    menu.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+    const away = (e: PointerEvent) => {
+      if (!menu.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { setOpen(false); btn.current?.focus(); } };
+    const close = () => setOpen(false);
+    document.addEventListener('pointerdown', away, true);
+    document.addEventListener('keydown', key);
+    window.addEventListener('blur', close);
+    window.addEventListener('resize', close);
+    return () => {
+      document.removeEventListener('pointerdown', away, true);
+      document.removeEventListener('keydown', key);
+      window.removeEventListener('blur', close);
+      window.removeEventListener('resize', close);
+    };
+  }, [open]);
+
+  const toggle = () => {
+    const r = btn.current!.getBoundingClientRect();
+    // Opens upward from the button (the strip is at the bottom of the panel), right edges aligned.
+    setPos({ right: Math.max(4, window.innerWidth - r.right), bottom: window.innerHeight - r.top + 4 });
+    setOpen((o) => !o);
+  };
+
+  return (
+    <>
+      <button ref={btn} class="skin" aria-label="Skin" aria-haspopup="menu" aria-expanded={open} title="Change the panel's skin" onClick={toggle}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d={PALETTE} /></svg>
+      </button>
+      {open && (
+        <div ref={menu} class="skin-menu" role="menu" aria-label="Skins" style={{ right: `${pos.right}px`, bottom: `${pos.bottom}px` }}
+          onKeyDown={(e) => {
+            const items = [...(menu.current?.querySelectorAll<HTMLElement>('[role=menuitemradio]') ?? [])];
+            const k = items.indexOf(document.activeElement as HTMLElement);
+            const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+            if (d && items.length) { e.preventDefault(); items[(k + d + items.length) % items.length].focus(); }
+          }}
+        >
+          {SKINS.map((s) => (
+            <button key={s.id} role="menuitemradio" aria-checked={s.id === skin}
+              onClick={() => { setOpen(false); if (s.id !== skin) setSkin(s.id); }}>
+              <span class="ck" aria-hidden="true">{s.id === skin ? '✓' : ''}</span>{s.name}
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+export function Strip(p: Props) {
+  const f = p.filter;
+  const skinName = SKINS.find((s) => s.id === p.skin)?.short ?? p.skin.toUpperCase();
+  return (
+    <footer class="strip" aria-label="Panel controls">
+      <Control caption="SHOW ALL" value={f.showAll ? 'ON' : p.hidden > 0 ? `${p.hidden} HIDDEN` : 'OFF'}>
+        <Sw on={f.showAll} label="Show all sessions" onToggle={() => p.setFilter({ showAll: !f.showAll })} />
+      </Control>
+      <Control caption="PINNED" value={f.showPinned ? 'SHOW' : 'HIDE'}>
+        <Sw on={f.showPinned} label="Show pinned tiles" onToggle={() => p.setFilter({ showPinned: !f.showPinned })} />
+      </Control>
+      <Control caption="DORMANT" value={f.showDormant ? 'ON' : p.dormant > 0 ? `${p.dormant} HIDDEN` : 'OFF'}>
+        <Sw on={f.showDormant} label="Show dormant sessions" onToggle={() => p.setFilter({ showDormant: !f.showDormant })} />
+      </Control>
+      <Control caption="STATUS" value={KNOB_LABEL[f.status]} dim={f.showAll}>
+        <KnobControl filter={f} setFilter={p.setFilter} />
+      </Control>
+      <Control caption="STANDBY" value={`≤ ${standbyLabel(f.standbyStop)}`} dim={!standbyLive(f)} wide>
+        <Fader filter={f} setFilter={p.setFilter} />
+      </Control>
+      <Control caption="ANIM" value={p.animations ? 'ON' : 'OFF'}>
+        <Sw on={p.animations} label="Skin animations" onToggle={() => p.setAnimations(!p.animations)} />
+      </Control>
+      <Control caption="SKIN" value={skinName}>
+        <SkinButton skin={p.skin} setSkin={p.setSkin} />
+      </Control>
+    </footer>
+  );
+}

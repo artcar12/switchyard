@@ -2,7 +2,7 @@
 // (transport/types.ts): REST-shaped method + path + body, carried over Tauri IPC in v1.
 import { transport } from './transport';
 import type {
-  Class, Facets, LiveResponse, LiveRow, LiveStatus, MetaRequest, MetaResponse, OkResponse, OpenResponse,
+  ArchiveRequest, Class, Facets, LiveResponse, LiveRow, LiveStatus, MetaRequest, MetaResponse, OkResponse, OpenResponse,
   OverrideRequest, ProjectDetail, ProjectsResponse, SearchResponse, SessionRow, SessionsResponse, Settings,
 } from './types/generated';
 
@@ -43,6 +43,9 @@ export const api = {
   saveSettings: (s: Settings) => t.request<Settings>('PUT', '/api/settings', s),
   // Actions; the core answers them with stubs until their phase wires them up.
   open: (id: string) => t.request<OpenResponse>('POST', `/api/sessions/${enc(id)}/open`),
+  /** Sets or clears a Claude desktop record's archive flag (spec §3 Archive). */
+  archive: (id: string, archived: boolean) =>
+    t.request<OkResponse>('POST', `/api/sessions/${enc(id)}/archive`, { archived } satisfies ArchiveRequest),
   /** Project page Re-run: make a fresh summary through the configured CLI provider. */
   summarize: (key: string) => t.request<OkResponse>('POST', `/api/projects/${enc(key)}/summary`),
   /** Opens the hand-edited config file in the system's default editor. */

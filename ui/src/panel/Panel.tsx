@@ -1,12 +1,160 @@
-// The bar is the drag strip: with Overlay on (macOS) the panel has no native title bar, so the
-// page moves the window ("deep": anywhere in the bar except its buttons and links).
-export function Panel() {
+// The live panel (spec §1, §2 Panel): tiles from the engine snapshot in the chosen skin, the
+// control strip, pins, dormant, archive and a close button. Data and actions are in data.ts, the
+// rules in model.ts, the skins in skins.tsx and the strip in Strip.tsx.
+//
+// Each skin's header is the window's drag strip (data-tauri-drag-region="deep": anywhere in it but
+// its buttons): with Overlay on (macOS) the panel has no native title bar, so the page moves it.
+//
+// Cost: nothing here polls. The panel redraws when data arrives (`changed`), when a control moves,
+// and when a clock's minute flips or a session crosses the standby cutoff (one timer, set to that
+// moment; none at all when no tile shows a clock). With animations off every CSS animation stops.
+import type { ComponentChildren } from 'preact';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks';
+import { useStore } from '../state';
+import {
+  dismissNotice, effectivePins, filterStore, hidePanel, openTile, panelStore, saveSettings, setArchived, setFilter,
+  startPanelData, togglePin,
+} from './data';
+import { buildPanel, nextChangeAt, type Tile } from './model';
+import { DjHeader, DjPad, djStyle, SsHeader, SsStation, ssStyle, tooltip } from './skins';
+import { Strip } from './Strip';
+
+const PIN = 'M16 3l5 5-3 1-4 4 1 5-2 2-4-4-5 5-1-1 5-5-4-4 2-2 5 1 4-4z';
+const BOX = 'M3 4h18v4H3zM5 9h14v11H5zM9 12h6v2H9z';
+const UNDO = 'M9 5L3 11l6 6v-4h6a4 4 0 0 1 0 8h-3v2h3a6 6 0 0 0 0-12H9z';
+
+function Icon({ d }: { d: string }) {
+  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d={d} /></svg>;
+}
+
+/** Pin and archive toggles in a tile's top-right corner (session-tiles PinBadge, ArchiveBadge):
+ *  shown on hover, and always on pinned or archived tiles. */
+function Badges({ t }: { t: Tile }) {
+  const stop = (f: () => void) => (e: Event) => { e.stopPropagation(); f(); };
   return (
-    <div class="pn-shell">
-      <header class="pn-bar" data-tauri-drag-region="deep">
-        <h1 class="pn-title">Switchyard</h1>
-      </header>
-      <main class="pn-tiles" aria-label="Live sessions" />
+    <div class="badges">
+      {t.archivable && (
+        <button class={`bdg arch${t.archived ? ' on' : ''}`} onClick={stop(() => setArchived(t, !t.archived))}
+          aria-label={t.archived ? 'Unarchive' : 'Archive'}
+          title={t.archived ? 'Unarchive this session' : 'Archive this session in Claude (its sidebar shows it after Claude restarts)'}>
+          <Icon d={t.archived ? UNDO : BOX} />
+        </button>
+      )}
+      <button class={`bdg pin${t.pinned ? ' on' : ''}`} onClick={stop(() => togglePin(t))}
+        aria-label={t.pinned ? 'Unpin' : 'Pin'}
+        title={t.pinned ? 'Unpin: let the filters hide this tile again' : 'Pin: keep this tile on the panel'}>
+        <Icon d={PIN} />
+      </button>
+    </div>
+  );
+}
+
+function TileView({ t, now, starship }: { t: Tile; now: number; starship: boolean }) {
+  const cls = `${starship ? 'st' : 'pad'} s-${t.status}${t.pinned ? ' pinned' : ''}${t.archived ? ' archived' : ''}${t.stale ? ' stale' : ''}`;
+  const badges = <Badges t={t} />;
+  return (
+    <div class={cls} style={starship ? ssStyle(t) : djStyle(t)} role="button" tabIndex={0} title={tooltip(t)}
+      onClick={() => openTile(t)}
+      onKeyDown={(e) => {
+        // Keys on the pin or archive badge are theirs, not the tile's.
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openTile(t); }
+      }}>
+      {starship ? <SsStation t={t} now={now} badges={badges} /> : <DjPad t={t} now={now} badges={badges} />}
+    </div>
+  );
+}
+
+function Banner({ text, onClick, kind }: { text: string; onClick?: () => void; kind: 'err' | 'warn' }) {
+  return (
+    <div class={`banner ${kind}`} role={kind === 'err' ? 'alert' : 'status'} onClick={onClick} tabIndex={onClick ? 0 : undefined}
+      title={onClick ? 'Dismiss' : undefined}
+      onKeyDown={onClick && ((e) => { if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') { e.preventDefault(); onClick(); } })}>
+      {text}
+    </div>
+  );
+}
+
+/** Every loop is put on one clock (S1's wall-clock alignment, LayerClock.alignedBeginTime), so
+ *  blinkers with the same period stay in step however late their tile appeared. Each CSS
+ *  animation is aligned once, when it first shows up. */
+const aligned = new WeakSet<Animation>();
+function alignAnimations() {
+  if (typeof document.getAnimations !== 'function' || typeof CSSAnimation === 'undefined') return;
+  for (const a of document.getAnimations()) {
+    if (!(a instanceof CSSAnimation) || aligned.has(a)) continue;
+    aligned.add(a);
+    a.startTime = 0;
+  }
+}
+
+export function Panel() {
+  const d = useStore(panelStore);
+  const filter = useStore(filterStore);
+  const [, setTick] = useState(0);
+  useEffect(() => { startPanelData(); }, []);
+
+  const now = Date.now();
+  const pins = useMemo(() => effectivePins(d), [d.live, d.pinOverrides]);
+  const live = d.live?.sessions ?? [];
+  const result = buildPanel({
+    live, ended: d.ended, pins, archived: d.archiveOverrides, pinCache: d.pinCache, filter, now,
+  });
+
+  // Redraw when the next clock minute flips or a session crosses the standby cutoff; never more
+  // than once a second, and not while the panel is hidden (it redraws when shown again).
+  const next = nextChangeAt(result.tiles, { live, ended: d.ended, filter, now, pins });
+  useEffect(() => {
+    if (next === null) return;
+    const id = window.setTimeout(() => {
+      if (document.visibilityState === 'visible') setTick((n) => n + 1);
+    }, Math.max(1000, next - Date.now() + 20));
+    return () => window.clearTimeout(id);
+  }, [next]);
+  useEffect(() => {
+    const shown = () => { if (document.visibilityState === 'visible') setTick((n) => n + 1); };
+    document.addEventListener('visibilitychange', shown);
+    return () => document.removeEventListener('visibilitychange', shown);
+  }, []);
+
+  // Animations wait for the stored setting: on Linux the default is off (SY-9), so nothing runs
+  // until the backend says otherwise.
+  const animations = d.settings?.animations ?? false;
+  const skin = d.settings?.skin ?? 'dj_deck';
+  const starship = skin === 'starship';
+
+  useLayoutEffect(() => { if (animations) alignAnimations(); });
+
+  const close: ComponentChildren = (
+    <button class="close" aria-label="Close panel" title="Close (the tray's Show panel brings it back)" onClick={() => hidePanel()}>
+      <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg>
+    </button>
+  );
+  const stale = live.some((r) => r.stale);
+  const empty = result.tiles.length === 0;
+
+  return (
+    <div class={`shell ${starship ? 'ss' : 'dj'}${animations ? '' : ' still'}`} data-skin={skin} data-anim={animations ? 'on' : 'off'}>
+      <section class="panel" data-tauri-drag-region>
+        {starship ? <SsHeader tiles={result.tiles} close={close} /> : <DjHeader tiles={result.tiles} close={close} />}
+        {d.error && <Banner kind="err" text={`Can't read live sessions: ${d.error}`} />}
+        {!d.error && stale && <Banner kind="warn" text="Live data is stale: the engine hasn't refreshed recently." />}
+        {d.notice && <Banner kind="err" text={d.notice.text} onClick={() => dismissNotice()} />}
+        {empty ? (
+          <div class="empty" data-tauri-drag-region>
+            {!d.live && !d.error ? 'Loading…' : result.hidden > 0 ? `${result.hidden} hidden by filters` : 'No active sessions'}
+          </div>
+        ) : (
+          <div class="grid" aria-label="Live sessions">
+            {result.tiles.map((t) => <TileView key={t.id} t={t} now={now} starship={starship} />)}
+          </div>
+        )}
+      </section>
+      <Strip
+        filter={filter} setFilter={setFilter} hidden={result.hidden} dormant={result.dormant}
+        skin={skin} setSkin={(s) => saveSettings({ skin: s })}
+        animations={animations} setAnimations={(on) => saveSettings({ animations: on })}
+      />
     </div>
   );
 }

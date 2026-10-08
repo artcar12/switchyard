@@ -1,0 +1,439 @@
+// Panel state as pure functions (no DOM, no transport), so it can be unit-tested: which sessions
+// get a tile and in what order, the control strip's filters, pins, dormant and offline tiles,
+// source tags, and when the clocks next need a redraw. The rules follow session-tiles'
+// VisibilityRules.swift, TileFilter and PinStore; differences are noted where they occur.
+import type { LiveResponse, LiveRow, LiveStatus, Provider, SessionKind, SessionRow } from '../api';
+
+/** A tile's status: a live status, or one of session-tiles' two "asleep" states.
+ *  dormant: a Claude desktop session with no running process. offline: a pinned session whose
+ *  process has gone. */
+export type TileStatus = LiveStatus | 'dormant' | 'offline';
+
+/** Status knob positions, in knob order. */
+export const KNOB = ['any', 'waiting', 'idle', 'busy'] as const;
+export type Knob = (typeof KNOB)[number];
+export const KNOB_LABEL: Record<Knob, string> = { any: 'ANY', waiting: 'WAIT', idle: 'IDLE', busy: 'BUSY' };
+
+/** How long an idle (standby) or dormant session stays visible, in minutes; null keeps it forever. */
+export const STANDBY_STOPS: (number | null)[] = [5, 15, 30, 60, 120, 240, 480, 1440, 4320, 10080, null];
+export const DEFAULT_STANDBY_STOP = 3; // 1h
+
+/** What the control strip is set to (session-tiles TileFilter). */
+export interface Filter {
+  /** Every live session, ignoring the status knob and the standby slider. */
+  showAll: boolean;
+  status: Knob;
+  /** Index into STANDBY_STOPS. */
+  standbyStop: number;
+  /** Off: pinned tiles are hidden, offline ones included (SHOW ALL still shows live pinned ones). */
+  showPinned: boolean;
+  /** Adds dormant tiles, within the standby window, for the ANY and IDLE knob positions. */
+  showDormant: boolean;
+}
+
+export const DEFAULT_FILTER: Filter = {
+  showAll: false, status: 'any', standbyStop: DEFAULT_STANDBY_STOP, showPinned: true, showDormant: false,
+};
+
+/** A filter read back from storage; anything missing or malformed takes the default. */
+export function parseFilter(raw: string | null | undefined): Filter {
+  let o: Record<string, unknown> = {};
+  try {
+    const v = raw ? JSON.parse(raw) : null;
+    if (v && typeof v === 'object' && !Array.isArray(v)) o = v;
+  } catch { /* corrupt: defaults */ }
+  const bool = (k: keyof Filter) => (typeof o[k] === 'boolean' ? (o[k] as boolean) : (DEFAULT_FILTER[k] as boolean));
+  const stop = o.standbyStop;
+  return {
+    showAll: bool('showAll'),
+    status: KNOB.includes(o.status as Knob) ? (o.status as Knob) : DEFAULT_FILTER.status,
+    standbyStop: Number.isInteger(stop) ? clampStop(stop as number) : DEFAULT_FILTER.standbyStop,
+    showPinned: bool('showPinned'),
+    showDormant: bool('showDormant'),
+  };
+}
+
+export const clampStop = (i: number) => Math.min(Math.max(i, 0), STANDBY_STOPS.length - 1);
+
+/** The standby cutoff in ms, or null for ∞. */
+export function standbyCutoffMs(f: Filter): number | null {
+  const m = STANDBY_STOPS[clampStop(f.standbyStop)];
+  return m === null ? null : m * 60_000;
+}
+
+/** "5m", "1h", "24h", "3d", "∞" (session-tiles TileFilter.standbyLabel). */
+export function standbyLabel(stop: number): string {
+  const m = STANDBY_STOPS[clampStop(stop)];
+  if (m === null) return '∞';
+  if (m > 1440) return `${m / 1440}d`;
+  return m < 60 ? `${m}m` : `${m / 60}h`;
+}
+
+/** The knob turned by `step` detents, clamped (scroll, drag and arrow keys). */
+export function turnKnob(k: Knob, step: number): Knob {
+  const i = Math.min(Math.max(KNOB.indexOf(k) + step, 0), KNOB.length - 1);
+  return KNOB[i];
+}
+
+/** A click turns the knob one detent and wraps; Alt/Option turns it back (session-tiles Knob). */
+export function clickKnob(k: Knob, back: boolean): Knob {
+  const n = KNOB.length;
+  return KNOB[(KNOB.indexOf(k) + (back ? n - 1 : 1)) % n];
+}
+
+/** Whether the standby slider has any effect (session-tiles dims it otherwise). */
+export const standbyLive = (f: Filter) => !f.showAll && (f.status === 'any' || f.status === 'idle');
+
+// ---- tiles
+
+/** A source tag: which desktop instance or account a tile belongs to. `slot` picks the skin's colour. */
+export interface SourceTag { text: string; slot: number }
+
+export interface Tile {
+  id: string;
+  status: TileStatus;
+  title: string;
+  project: string;
+  /** Epoch ms the tile's clock counts from: when the status began (live), the last activity
+   *  (dormant), or when the session was last seen (offline). */
+  since: number;
+  waitingFor: string | null;
+  errorKind: string | null;
+  resetsAt: number | null;
+  pinned: boolean;
+  /** The desktop record's archive flag; archived tiles only show under SHOW ALL. */
+  archived: boolean;
+  /** Has a Claude desktop record, so it can be archived (spec §3 Archive). */
+  archivable: boolean;
+  /** The engine stopped refreshing live rows (LiveRow.stale). */
+  stale: boolean;
+  provider: Provider;
+  kind: SessionKind;
+  tags: SourceTag[];
+}
+
+/** What's remembered about a pinned session so its tile can stay up after its process ends
+ *  (session-tiles PinnedSession). A display cache only; the pin itself lives in the backend. */
+export interface PinInfo { title: string; project: string; lastSeen: number }
+
+/** Tile order by status (session-tiles SessionStatus: waiting, idle, busy, unknown, dormant,
+ *  offline). Switchyard adds error, which session-tiles didn't have: after busy. */
+const RANK: Record<TileStatus, number> = { waiting: 0, idle: 1, busy: 2, error: 3, unknown: 4, dormant: 5, offline: 6 };
+
+const lastSegment = (p: string | null | undefined) => {
+  if (!p) return '';
+  const cut = p.replace(/\/\.claude\/worktrees\/.*$/, '').replace(/\/+$/, '');
+  return cut.slice(cut.lastIndexOf('/') + 1);
+};
+
+/** Title shown on a tile: the session's title, else its folder, else its id. */
+export function titleOf(r: Pick<SessionRow, 'id' | 'title' | 'cwd'>): string {
+  return r.title?.trim() || lastSegment(r.cwd) || r.id;
+}
+
+/** Project shown on a tile: the session's project, else its folder (worktrees folded). */
+export function projectOf(r: Pick<SessionRow, 'project' | 'cwd'>): string {
+  return r.project || lastSegment(r.cwd) || '';
+}
+
+/** A desktop record exists (Code or Cowork session), so archive applies. */
+export const hasRecord = (r: Pick<SessionRow, 'kind' | 'host_session_id' | 'instance'>) =>
+  r.kind !== 'cli' || !!r.host_session_id || !!r.instance;
+
+/** Instance tag: the letter after "Claude" in the data folder ("Claude-personal" → "P"); the plain
+ *  "Claude" folder is "D" (session-tiles SessionTags.instance, without its overrides). */
+export function instanceTag(name: string): string {
+  const suffix = name.replace(/^Claude/, '').replace(/^[-_ ]+/, '');
+  return suffix ? suffix[0].toUpperCase() : 'D';
+}
+
+/** Account tag: the account id's first two characters. */
+export const accountTag = (id: string) => id.slice(0, 2).toUpperCase();
+
+const PROVIDER_TAG: Record<Provider, string> = { claude_code: 'CC', opencode: 'OC', agy: 'AGY' };
+
+type TagSource = Pick<SessionRow, 'id' | 'instance' | 'account_id' | 'provider'>;
+
+/** Source tags per session id. As in session-tiles, a kind of tag only appears when there is more
+ *  than one of it: instances when sessions come from two desktop instances, accounts when from two
+ *  accounts. Switchyard adds a provider tag when more than one agent has sessions. Every distinct
+ *  value gets its own colour slot, the same on every tile. */
+export function sourceTags(rows: TagSource[]): Map<string, SourceTag[]> {
+  const distinct = (xs: (string | null)[]) => [...new Set(xs.filter((x): x is string => !!x))].sort();
+  const instances = distinct(rows.map((r) => r.instance));
+  const accounts = distinct(rows.map((r) => r.account_id));
+  const providers = distinct(rows.map((r) => r.provider));
+  const byInstance = instances.length > 1, byAccount = accounts.length > 1, byProvider = providers.length > 1;
+  const out = new Map<string, SourceTag[]>();
+  for (const r of rows) {
+    if (out.has(r.id)) continue;
+    const t: SourceTag[] = [];
+    if (byInstance && r.instance) t.push({ text: instanceTag(r.instance), slot: instances.indexOf(r.instance) });
+    if (byAccount && r.account_id) t.push({ text: accountTag(r.account_id), slot: instances.length + accounts.indexOf(r.account_id) });
+    if (byProvider && r.provider !== 'claude_code') {
+      t.push({ text: PROVIDER_TAG[r.provider], slot: instances.length + accounts.length + providers.indexOf(r.provider) });
+    }
+    out.set(r.id, t);
+  }
+  return out;
+}
+
+// ---- pins and archive: the backend's state with the user's pending changes on top
+
+/** Pinned session ids as the backend reports them: a live row's meta, or the pinned list. */
+export function serverPins(live: Pick<LiveResponse, 'sessions' | 'pinned'> | null): Set<string> {
+  const s = new Set<string>();
+  if (!live) return s;
+  for (const p of live.pinned) if (p.kind === 'session' && p.pinned) s.add(p.ref);
+  for (const r of live.sessions) {
+    if (r.meta?.pinned) s.add(r.id);
+    else if (r.meta && !r.meta.pinned) s.delete(r.id);
+  }
+  return s;
+}
+
+/** A set with per-id overrides applied (true adds, false removes). */
+export function applyOverrides(base: Set<string>, overrides: Map<string, boolean>): Set<string> {
+  const s = new Set(base);
+  for (const [id, on] of overrides) {
+    if (on) s.add(id);
+    else s.delete(id);
+  }
+  return s;
+}
+
+/** Drops the overrides the backend now agrees with, so later changes from elsewhere show through.
+ *  Returns the same map when nothing settled (cheap equality for state updates). */
+export function settleOverrides(overrides: Map<string, boolean>, server: Set<string>): Map<string, boolean> {
+  let out: Map<string, boolean> | null = null;
+  for (const [id, on] of overrides) {
+    if (server.has(id) === on) {
+      out ??= new Map(overrides);
+      out.delete(id);
+    }
+  }
+  return out ?? overrides;
+}
+
+// ---- the panel
+
+export interface PanelInput {
+  /** Live rows (GET /api/live). */
+  live: LiveRow[];
+  /** Sessions with no live process (GET /api/sessions?status=ended): dormant tiles come from the
+   *  ones with a desktop record (`dormant`), and offline pinned tiles take their title from here. */
+  ended: SessionRow[];
+  /** Pinned session ids, overrides applied. */
+  pins: Set<string>;
+  /** Archive flags the user just set, ahead of the backend: id → archived. */
+  archived: Map<string, boolean>;
+  /** Last-known title and project of pinned sessions, for offline tiles not in `ended`. */
+  pinCache: Record<string, PinInfo>;
+  filter: Filter;
+  now: number;
+}
+
+export interface PanelResult {
+  tiles: Tile[];
+  /** Live sessions the filters hid. */
+  hidden: number;
+  /** Dormant sessions the DORMANT switch would show (or is showing). */
+  dormant: number;
+}
+
+const isArchived = (r: { id: string; archived: boolean }, local: Map<string, boolean>) => local.get(r.id) ?? r.archived;
+
+function liveVisible(status: LiveStatus, since: number, f: Filter, now: number): boolean {
+  if (f.showAll) return true;
+  if (f.status !== 'any' && f.status !== status) return false;
+  const cutoff = standbyCutoffMs(f);
+  if (status === 'idle' && cutoff !== null && now - since > cutoff) return false;
+  return true;
+}
+
+function dormantVisible(since: number, f: Filter, now: number): boolean {
+  if (f.showAll) return true;
+  if (f.status !== 'any' && f.status !== 'idle') return false;
+  const cutoff = standbyCutoffMs(f);
+  return cutoff === null || now - since <= cutoff;
+}
+
+const liveSince = (r: LiveRow, now: number) => r.status_since ?? r.last ?? r.started ?? now;
+const endedSince = (r: SessionRow) => r.last ?? r.created ?? 0;
+
+/** Which sessions get a tile and in what order (session-tiles VisibilityRules.ordered):
+ *
+ * - Pinned tiles first and always shown; a pinned session with no process becomes an offline
+ *   tile. With PINNED off they are hidden instead (SHOW ALL still shows live ones).
+ * - Within each group: waiting (longest first), idle, busy, error, unknown (oldest status first),
+ *   dormant (most recent first), offline.
+ * - An archived session gets no tile, pinned or not; SHOW ALL still shows live ones (dimmed) so
+ *   they can be unarchived.
+ * - Dormant tiles (DORMANT on) follow the standby window and the ANY and IDLE knob positions;
+ *   with SHOW ALL every one shows. */
+export function buildPanel(inp: PanelInput): PanelResult {
+  const { live, ended, filter: f, now } = inp;
+  const pinned = f.showPinned ? inp.pins : new Set<string>();
+  const liveIds = new Set(live.map((r) => r.id));
+  const endedById = new Map(ended.map((r) => [r.id, r]));
+  const tags = sourceTags([...live, ...ended.filter((r) => r.dormant || inp.pins.has(r.id))]);
+
+  const shown = live.filter((r) => {
+    if (isArchived(r, inp.archived) || (!f.showPinned && inp.pins.has(r.id))) return f.showAll;
+    return pinned.has(r.id) || liveVisible(r.status, liveSince(r, now), f, now);
+  });
+
+  const tiles: Tile[] = shown.map((r) => ({
+    id: r.id,
+    status: r.status,
+    title: titleOf(r),
+    project: projectOf(r),
+    since: liveSince(r, now),
+    waitingFor: r.waiting_for,
+    errorKind: r.error_kind,
+    resetsAt: r.resets_at,
+    pinned: pinned.has(r.id),
+    archived: isArchived(r, inp.archived),
+    archivable: hasRecord(r),
+    stale: r.stale,
+    provider: r.provider,
+    kind: r.kind,
+    tags: tags.get(r.id) ?? [],
+  }));
+
+  for (const id of pinned) {
+    if (liveIds.has(id)) continue;
+    const row = endedById.get(id);
+    if (row && isArchived(row, inp.archived)) continue;
+    if (!row && inp.archived.get(id)) continue;
+    const cached = inp.pinCache[id];
+    tiles.push({
+      id,
+      status: 'offline',
+      title: row ? titleOf(row) : cached?.title || id,
+      project: row ? projectOf(row) : cached?.project || '',
+      // session-tiles counts an offline tile's time from when it was last seen running.
+      since: cached?.lastSeen ?? (row ? endedSince(row) : now),
+      waitingFor: null,
+      errorKind: null,
+      resetsAt: null,
+      pinned: true,
+      archived: false,
+      archivable: row ? hasRecord(row) : false,
+      stale: false,
+      provider: row?.provider ?? 'claude_code',
+      kind: row?.kind ?? 'code',
+      tags: tags.get(id) ?? [],
+    });
+  }
+
+  const eligible = ended.filter((r) =>
+    r.dormant && !liveIds.has(r.id) && !inp.pins.has(r.id) && !isArchived(r, inp.archived)
+    && dormantVisible(endedSince(r), f, now));
+  if (f.showDormant) {
+    for (const r of eligible) {
+      tiles.push({
+        id: r.id,
+        status: 'dormant',
+        title: titleOf(r),
+        project: projectOf(r),
+        since: endedSince(r),
+        waitingFor: null,
+        errorKind: null,
+        resetsAt: null,
+        pinned: false,
+        archived: false,
+        archivable: true,
+        stale: false,
+        provider: r.provider,
+        kind: r.kind,
+        tags: tags.get(r.id) ?? [],
+      });
+    }
+  }
+
+  tiles.sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    if (a.status !== b.status) return RANK[a.status] - RANK[b.status];
+    if (a.since !== b.since) return a.status === 'dormant' ? b.since - a.since : a.since - b.since;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+  return { tiles, hidden: live.length - shown.length, dormant: eligible.length };
+}
+
+/** The pin cache brought up to date: pinned sessions seen live are stamped now, and so are pinned
+ *  sessions that were live in the previous snapshot (`wasLive`) and aren't any more, so an offline
+ *  tile counts from when its process went (session-tiles PinStore.update); unpinned ones are
+ *  dropped. Returns the same object when nothing changed, so the caller only writes on a change. */
+export function updatePinCache(
+  cache: Record<string, PinInfo>, pins: Set<string>, live: LiveRow[], now: number, wasLive: Iterable<string> = [],
+): Record<string, PinInfo> {
+  let out: Record<string, PinInfo> | null = null;
+  const edit = () => (out ??= { ...cache });
+  for (const id of Object.keys(cache)) if (!pins.has(id)) delete edit()[id];
+  const liveIds = new Set(live.map((r) => r.id));
+  for (const id of wasLive) {
+    if (pins.has(id) && !liveIds.has(id) && cache[id] && cache[id].lastSeen !== now) {
+      edit()[id] = { ...cache[id], lastSeen: now };
+    }
+  }
+  for (const r of live) {
+    if (!pins.has(r.id)) continue;
+    const prev = cache[r.id];
+    const title = titleOf(r), project = projectOf(r);
+    // lastSeen moves at most once a minute, so a busy session doesn't rewrite storage on every poll.
+    if (!prev || prev.title !== title || prev.project !== project || now - prev.lastSeen >= 60_000) {
+      edit()[r.id] = { title, project, lastSeen: now };
+    }
+  }
+  return out ?? cache;
+}
+
+// ---- clocks
+
+/** "00:04", "01:04", "52:10": hours and minutes since `since` (session-tiles clockDuration). */
+export function clock(since: number, now: number): string {
+  const m = Math.floor(Math.max(0, now - since) / 60_000);
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+
+/** When the panel next looks different with no new data: the next minute flip of any tile's clock,
+ *  or an idle or dormant session crossing the standby cutoff. null when nothing will change (no
+ *  tiles, nothing near a cutoff), so no timer runs at all. */
+export function nextChangeAt(tiles: Tile[], inp: Pick<PanelInput, 'live' | 'ended' | 'filter' | 'now' | 'pins'>): number | null {
+  const { now, filter: f } = inp;
+  let next = Infinity;
+  for (const t of tiles) {
+    const elapsed = Math.max(0, now - t.since);
+    next = Math.min(next, t.since + (Math.floor(elapsed / 60_000) + 1) * 60_000);
+  }
+  const cutoff = standbyCutoffMs(f);
+  // Only where the cutoff decides anything: ANY or IDLE, not SHOW ALL, and not for pinned tiles.
+  if (cutoff !== null && standbyLive(f)) {
+    for (const r of inp.live) {
+      if (r.status !== 'idle' || (f.showPinned && inp.pins.has(r.id))) continue;
+      const at = liveSince(r, now) + cutoff + 1;
+      if (at > now) next = Math.min(next, at);
+    }
+    for (const r of inp.ended) {
+      if (!r.dormant) continue;
+      const at = endedSince(r) + cutoff + 1;
+      if (at > now) next = Math.min(next, at);
+    }
+  }
+  return next === Infinity ? null : next;
+}
+
+/** Header counts (session-tiles PanelSummary). */
+export function summary(tiles: Tile[]) {
+  const n = (s: TileStatus) => tiles.filter((t) => t.status === s).length;
+  const waiting = n('waiting'), idle = n('idle'), busy = n('busy');
+  const other = n('error') + n('unknown');
+  return { waiting, idle, busy, other, dormant: n('dormant'), offline: n('offline'), online: waiting + idle + busy + other };
+}
+
+/** The `from` bound for the ended-sessions query: the standby window, or none (∞, SHOW ALL). */
+export function endedFrom(f: Filter, now: number): number | null {
+  const cutoff = standbyCutoffMs(f);
+  return f.showAll || cutoff === null ? null : now - cutoff;
+}
