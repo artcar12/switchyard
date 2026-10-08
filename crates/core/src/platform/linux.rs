@@ -79,7 +79,13 @@ impl Platform for LinuxPlatform {
     /// (`socket:[…]`, `pipe:[…]`, `anon_inode:…`) are skipped; ` (deleted)` is stripped.
     fn open_files(&self, pid: u32) -> Option<Vec<PathBuf>> {
         leader(pid)?;
-        let dir = fs::read_dir(proc_path(pid, "fd")).ok()?;
+        let dir = match fs::read_dir(proc_path(pid, "fd")) {
+            Ok(dir) => dir,
+            // A zombie's fd directory is unreadable (its file table is already gone); it has no
+            // open files, which is `Some(empty)` as on macOS.
+            Err(_) if stat(pid)?.state == b'Z' => return Some(vec![]),
+            Err(_) => return None,
+        };
         Some(
             dir.filter_map(|e| link(&e.ok()?.path()))
                 .filter(|p| p.is_absolute())
@@ -136,6 +142,8 @@ fn leader(pid: u32) -> Option<()> {
 /// The `/proc/<pid>/stat` fields we use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Stat {
+    /// Field 3: `R`, `S`, `Z` (zombie), …
+    state: u8,
     ppid: u32,
     /// Field 22: start time in clock ticks since boot.
     starttime: u64,
@@ -154,6 +162,7 @@ fn parse_stat(b: &[u8]) -> Option<Stat> {
     // rest[0] is field 3 (state), so field n is rest[n - 3].
     let f: Vec<&str> = rest.split_ascii_whitespace().collect();
     Some(Stat {
+        state: *f.first()?.as_bytes().first()?,
         ppid: f.get(4 - 3)?.parse().ok()?,
         starttime: f.get(22 - 3)?.parse().ok()?,
     })
@@ -227,6 +236,7 @@ mod tests {
             assert_eq!(
                 parse_stat(line.as_bytes()),
                 Some(Stat {
+                    state: b'S',
                     ppid: 4242,
                     starttime: 987_654
                 }),
