@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-08 08:38'
-updated_date: '2026-10-08 11:37'
+updated_date: '2026-10-08 14:48'
 labels:
   - phase-6
 dependencies: []
@@ -28,6 +28,12 @@ Spec §2 Dashboard row and §5 phase 6: the dashboard (copied from claude-dash, 
 - [x] #3 A config edit is picked up without a restart
 - [x] #4 Arthur's phase 6 checks are listed in SY-12
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-10-08, Arthur's M11 on the Mac (release build), light and dark: drawer conversation (You/Agent runs, 'N earlier turns not shown', '(cut)'), project timeline and branches, 'N quiet idle hidden' note, and ⌘K search by title or prompt word all passed.
+<!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
