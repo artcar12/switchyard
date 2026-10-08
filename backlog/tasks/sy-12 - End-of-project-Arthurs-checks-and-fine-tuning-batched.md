@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 08:36'
+updated_date: '2026-10-08 09:11'
 labels: []
 dependencies: []
 priority: low
@@ -52,4 +52,6 @@ Phase 4 open and resume (SY-15.1), throwaway sessions only. Mac, signed build wi
 Phase 5 opencode (SY-16.1): start an opencode TUI in a throwaway dir. Its tile shows busy while it works, waiting when it asks (a bash permission, a question, and a non-bash permission such as write), idle when done; after quitting, the row shows as ended. Resume from the dashboard opens opencode -s <id> in its cwd.
 
 Phase 5 agy (SY-16.2): start an agy session in a throwaway dir. Its tile shows busy while it works, waiting when it asks for approval, idle when done; after quitting, the row shows as ended. Resume from the dashboard opens agy --conversation=<id> in its workspace.
+
+Phase 4 opening state (SY-15.3): with iTerm closed, click a CLI tile; it shows a dashed outline and 'Opening…'. Leave it for 2 minutes; a hint says the terminal didn't start.
 <!-- SECTION:NOTES:END -->
