@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-08 07:52'
-updated_date: '2026-10-08 14:08'
+updated_date: '2026-10-08 14:15'
 labels:
   - phase-4
 dependencies: []
@@ -32,6 +32,8 @@ A tile click has to take the user to the session: Claude desktop sessions in the
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-10-08, Arthur's M6 on the Mac (release build, signed claude-open inside): a desktop tile from each Claude instance opened the right account's window on that session. No Automation prompt wording was reported.
+
+2026-10-08, Arthur's M7 on the Mac (release build): Open on an ended Claude CLI session in the dashboard opened Terminal in its cwd running claude --resume. Note: the panel shows live sessions only, so ended sessions are resumed from the dashboard (checklist wording corrected).
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

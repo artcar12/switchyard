@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 14:08'
+updated_date: '2026-10-08 14:15'
 labels: []
 dependencies: []
 priority: low
@@ -76,4 +76,6 @@ M5 passed (Arthur, Mac, release build): waiting count appears within 2 s and cle
 S0 and M1 passed (Arthur, Mac). Closes SY-11.3 AC2; SY-11 AC2/AC3 need L1.
 
 M6 passed. 2026-10-08, Arthur's M6 on the Mac (release build, signed claude-open inside): a desktop tile from each Claude instance opened the right account's window on that session. No Automation prompt wording was reported.
+
+M7 passed. 2026-10-08, Arthur's M7 on the Mac (release build): Open on an ended Claude CLI session in the dashboard opened Terminal in its cwd running claude --resume. Note: the panel shows live sessions only, so ended sessions are resumed from the dashboard (checklist wording corrected).
 <!-- SECTION:NOTES:END -->
