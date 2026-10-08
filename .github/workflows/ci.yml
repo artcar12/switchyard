@@ -1,0 +1,93 @@
+name: CI
+
+# Spec §5 phase 1 gate: build, test, clippy and the UI build on macOS and Ubuntu 24.04.
+# No secrets, no signing, no release. The app is compiled (cargo build), not bundled:
+# bundles are built locally with `npm ci && npm run tauri build` (README), and macOS
+# signing (rcodesign post-build) arrives in phase 4.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Private repo: keep cache churn (and macOS minutes) down; PRs reuse main's cache.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      # Spec §7 list plus pkg-config, curl, ca-certificates (S3: a bare 24.04 fails without them).
+      # libxdo-dev and file are on Tauri 2's prerequisite list; S3 found libxdo-dev unneeded
+      # unless the linux-libxdo feature is on, but it is cheap and keeps that option open.
+      - name: Linux build dependencies (Tauri 2, WebKitGTK 4.1, AppIndicator)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl ca-certificates file \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev
+
+      # Before cargo: the Tauri crate (app/) embeds ui/dist at compile time.
+      - name: UI build
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # Builds every workspace member, app/ included once it is listed in Cargo.toml.
+      - name: cargo build
+        run: cargo build --workspace --locked
+
+      - name: cargo test
+        run: cargo test --workspace --locked
+
+      # cargo test already regenerates the TS bindings; run the documented export command
+      # explicitly so this check matches it, then fail on any change, deletion or new file.
+      - name: Generated TS types are committed and current
+        run: |
+          cargo test -p switchyard-core --locked export_bindings
+          if [ -n "$(git status --porcelain -- ui/src/types/generated)" ]; then
+            echo "::error::ui/src/types/generated is stale. Run 'cargo test -p switchyard-core export_bindings' and commit the result."
+            git status --short -- ui/src/types/generated
+            git diff -- ui/src/types/generated
+            exit 1
+          fi
