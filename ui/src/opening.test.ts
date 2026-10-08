@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { createOpenWatcher, OPEN_GIVE_UP_MS, OPEN_POLL_MS, type OpenEnd } from './opening';
+import { ANSWER_MS, createOpenWatcher, OPEN_GIVE_UP_MS, OPEN_POLL_MS, type OpenEnd } from './opening';
 import type { OpenState } from './types/generated';
 
 /** A fake clock: timers run only when the test advances time. */
 function clock() {
   let t = 0;
-  const timers: { at: number; f: () => void }[] = [];
+  let ids = 0;
+  let timers: { id: number; at: number; f: () => void }[] = [];
   return {
     now: () => t,
-    setTimer: (f: () => void, ms: number) => { timers.push({ at: t + ms, f }); return timers.length; },
+    setTimer: (f: () => void, ms: number) => { timers.push({ id: ++ids, at: t + ms, f }); return ids; },
+    clearTimer: (id: unknown) => { timers = timers.filter((x) => x.id !== id); },
     pending: () => timers.length,
     /** Move to the next timer and run it, then let the promises it started settle. */
     async step() {
@@ -22,7 +24,7 @@ function clock() {
   };
 }
 
-function rig(answers: Record<string, () => OpenState>) {
+function rig(answers: Record<string, () => OpenState | Promise<OpenState>>) {
   const c = clock();
   const asked: { token: string; at: number }[] = [];
   const ends: [string, OpenEnd][] = [];
@@ -35,6 +37,7 @@ function rig(answers: Record<string, () => OpenState>) {
     },
     now: c.now,
     setTimer: c.setTimer,
+    clearTimer: c.clearTimer,
   });
   const watch = (token: string) => w.watch(token, (end) => ends.push([token, end]));
   return { c, w, asked, ends, watch };
@@ -79,6 +82,16 @@ describe('open watcher', () => {
     expect(r.ends).toEqual([['w', 'unknown']]);
     expect(r.c.now()).toBeGreaterThanOrEqual(OPEN_GIVE_UP_MS);
     expect(r.c.now()).toBeLessThan(OPEN_GIVE_UP_MS + 2 * OPEN_POLL_MS);
+    expect(r.c.pending()).toBe(0);
+  });
+
+  it('a request that never answers does not stop the others or the give-up', async () => {
+    const r = rig({ hang: () => new Promise<OpenState>(() => {}), ok: () => 'started' });
+    r.watch('hang');
+    r.watch('ok');
+    while (r.ends.length < 2) await r.c.step();
+    expect(r.ends).toEqual([['ok', 'started'], ['hang', 'unknown']]);
+    expect(r.c.now()).toBeLessThan(OPEN_GIVE_UP_MS + ANSWER_MS + 2 * OPEN_POLL_MS);
     expect(r.c.pending()).toBe(0);
   });
 

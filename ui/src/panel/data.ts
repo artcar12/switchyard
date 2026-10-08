@@ -30,8 +30,9 @@ export interface PanelData {
   error: string | null;
   /** The last failed action, shown as a banner until clicked or a few seconds pass. */
   notice: { id: number; text: string } | null;
-  /** Sessions resumed in a terminal that hasn't run the resume yet (opening.ts). */
-  opening: ReadonlySet<string>;
+  /** Sessions resumed in a terminal that hasn't run the resume yet: id → the latest resume's
+   *  token (opening.ts). */
+  opening: ReadonlyMap<string, string>;
 }
 
 const FILTER_KEY = 'switchyard.panel.filter';
@@ -52,7 +53,7 @@ function readPinCache(): Record<string, PinInfo> {
 
 export const panelStore = createStore<PanelData>({
   live: null, ended: [], settings: null, pinOverrides: new Map(), archiveOverrides: new Map(),
-  pinCache: readPinCache(), error: null, notice: null, opening: new Set(),
+  pinCache: readPinCache(), error: null, notice: null, opening: new Map(),
 });
 
 // The control strip's switches, knob and slider are per machine and per viewer, like
@@ -271,10 +272,14 @@ export async function openTile(t: Tile) {
   dismissNotice();
   try {
     const r = await api.open(t.id);
-    if (r.via !== 'terminal' || !r.pending) return;
-    setOpening(t.id, true);
-    openWatcher.watch(r.pending, (end) => {
-      setOpening(t.id, false);
+    const token = r.pending;
+    if (r.via !== 'terminal' || !token) return;
+    setOpening(t.id, token);
+    openWatcher.watch(token, (end) => {
+      // A newer resume of the same session (allowed once this one waited 2 minutes) owns the
+      // tile now: this one's end changes nothing.
+      if (panelStore.get().opening.get(t.id) !== token) return;
+      setOpening(t.id, null);
       if (end === 'stalled') notify(`“${t.title}”: ${OPEN_STALLED}`);
     });
   } catch (e) {
@@ -282,11 +287,10 @@ export async function openTile(t: Tile) {
   }
 }
 
-function setOpening(id: string, on: boolean) {
+function setOpening(id: string, token: string | null) {
   panelStore.set((d) => {
-    if (d.opening.has(id) === on) return d;
-    const opening = new Set(d.opening);
-    if (on) opening.add(id);
+    const opening = new Map(d.opening);
+    if (token) opening.set(id, token);
     else opening.delete(id);
     return { ...d, opening };
   });

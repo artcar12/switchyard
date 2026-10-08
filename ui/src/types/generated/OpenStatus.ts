@@ -3,6 +3,7 @@ import type { OpenState } from "./OpenState";
 
 /**
  * GET /api/opens/{token}: the state of the terminal resume `OpenResponse::pending` named. 404
- * `not_found` for a token this run didn't hand out (or one older than `STALE_SCRIPT`).
+ * `not_found` for a token this run didn't hand out, or one forgotten: tokens older than
+ * `STALE_SCRIPT` are dropped at the next resume.
  */
 export type OpenStatus = { state: OpenState, };

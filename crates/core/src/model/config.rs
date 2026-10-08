@@ -235,7 +235,9 @@ pub fn ensure_config_file(file: &Path) -> std::io::Result<()> {
     if std::fs::symlink_metadata(file).is_ok() {
         return Ok(());
     }
-    let tmp = write_temp(file, Config::template().as_bytes(), 0o644)?;
+    let tmp = write_temp(file, Config::template().as_bytes(), None)?;
+    #[cfg(test)]
+    tests::MID_WRITE.with(|h| h.borrow_mut().as_mut().map(|f| f(file)));
     // A failed link with a file there now: another program made it meanwhile, and it stays.
     if std::fs::hard_link(&tmp, file).is_err() && std::fs::symlink_metadata(file).is_err() {
         // No hard links on this file system: a rename, which could replace a file made since the
@@ -353,10 +355,9 @@ pub fn store_provider_path(
             provider,
             path,
         )?;
-        let tmp = write_temp(&target, out.as_bytes(), mode.unwrap_or(0o644))
-            .map_err(|e| err("write", &e))?;
+        let tmp = write_temp(&target, out.as_bytes(), mode).map_err(|e| err("write", &e))?;
         #[cfg(test)]
-        tests::BEFORE_REREAD.with(|h| h.borrow_mut().as_mut().map(|f| f(&target)));
+        tests::MID_WRITE.with(|h| h.borrow_mut().as_mut().map(|f| f(&target)));
         let now = read(&target).map(|r| r.0);
         if now.as_ref().ok() != Some(&text) {
             // Changed (or unreadable) since the read: start again on what is there now.
@@ -405,10 +406,11 @@ fn with_provider_path(text: &str, provider: Provider, path: &str) -> Result<Stri
     Ok(out)
 }
 
-/// Write `bytes` to a new temp file beside `file` (its dir made if missing) with `mode`, and
-/// return its path. Each temp file has its own name (pid and a counter) and is created with
+/// Write `bytes` to a new temp file beside `file` (its dir made if missing) and return its path.
+/// Its mode is `mode` (an existing file's, kept), else 0666 less the umask, as a new file of any
+/// program's. Each temp file has its own name (pid and a counter) and is created with
 /// `create_new`, so two writes never share one, and a file left by a crash is never reused.
-fn write_temp(file: &Path, bytes: &[u8], mode: u32) -> std::io::Result<PathBuf> {
+fn write_temp(file: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<PathBuf> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
     use std::os::unix::fs::PermissionsExt as _;
@@ -425,16 +427,20 @@ fn write_temp(file: &Path, bytes: &[u8], mode: u32) -> std::io::Result<PathBuf> 
         let mut f = match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(mode)
+            .mode(mode.unwrap_or(0o666))
             .open(&tmp)
         {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         };
+        // An explicit mode bypasses the umask, as the file being replaced had it.
         let written = f
             .write_all(bytes)
-            .and_then(|()| f.set_permissions(std::fs::Permissions::from_mode(mode)))
+            .and_then(|()| match mode {
+                Some(m) => f.set_permissions(std::fs::Permissions::from_mode(m)),
+                None => Ok(()),
+            })
             .and_then(|()| f.sync_all());
         return match written {
             Ok(()) => Ok(tmp),
@@ -613,10 +619,11 @@ mod tests {
         assert_eq!(leftovers, 1, "no temp files left");
     }
 
-    /// Runs between `store_provider_path`'s temp write and its re-read, on this thread only.
+    /// Runs once the temp file is written, before it is put in place (`store_provider_path`'s
+    /// re-read, `ensure_config_file`'s link), on this thread only.
     pub(super) type Hook = Box<dyn FnMut(&Path)>;
     thread_local! {
-        pub(super) static BEFORE_REREAD: std::cell::RefCell<Option<Hook>> =
+        pub(super) static MID_WRITE: std::cell::RefCell<Option<Hook>> =
             std::cell::RefCell::new(None);
     }
 
@@ -668,7 +675,7 @@ mod tests {
         let file = dir.0.join(CONFIG_FILE);
         std::fs::write(&file, "{\"cli_account\": \"me\"}\n").unwrap();
         let mut saved = false;
-        BEFORE_REREAD.with(|h| {
+        MID_WRITE.with(|h| {
             *h.borrow_mut() = Some(Box::new(move |f: &Path| {
                 // The editor saves once, while the first attempt waits to be renamed.
                 if !std::mem::replace(&mut saved, true) {
@@ -677,7 +684,7 @@ mod tests {
             }))
         });
         let r = store_provider_path(&file, Provider::Agy, Path::new("/y/agy"));
-        BEFORE_REREAD.with(|h| *h.borrow_mut() = None);
+        MID_WRITE.with(|h| *h.borrow_mut() = None);
         r.unwrap();
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
@@ -744,6 +751,42 @@ mod tests {
             std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
             1
         );
+        // Made by another program (the editor) while the template was being written: theirs
+        // stays, whole, and nothing is left behind. Before the link, no file shows at all (never
+        // an empty or half-written one).
+        let file = dir.0.join("c").join(CONFIG_FILE);
+        MID_WRITE.with(|h| {
+            *h.borrow_mut() = Some(Box::new(|f: &Path| {
+                assert!(
+                    std::fs::symlink_metadata(f).is_err(),
+                    "nothing in place yet"
+                );
+                std::fs::write(f, "{\"cli_account\": \"theirs\"}").unwrap();
+            }))
+        });
+        let r = ensure_config_file(&file);
+        MID_WRITE.with(|h| *h.borrow_mut() = None);
+        r.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{\"cli_account\": \"theirs\"}"
+        );
+        assert_eq!(
+            std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
+            1
+        );
+        // A new file's mode follows the umask, as any program's: never wider than 0666.
+        use std::os::unix::fs::PermissionsExt as _;
+        let file = dir.0.join("d").join(CONFIG_FILE);
+        ensure_config_file(&file).unwrap();
+        // SAFETY: umask only reads and sets this process's mask; it is set back at once.
+        let mask = unsafe {
+            let m = libc::umask(0o022);
+            libc::umask(m);
+            m
+        } as u32;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o666 & !mask);
     }
 
     #[test]

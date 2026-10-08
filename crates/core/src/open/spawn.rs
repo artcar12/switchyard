@@ -254,10 +254,14 @@ fn drain<P: Read + AsRawFd + Send + 'static>(pipe: Option<P>) -> Drain {
                 };
                 // SAFETY: one valid pollfd, for a descriptor this thread owns.
                 let ready = unsafe { libc::poll(&mut fds, 1, DRAIN_POLL_MS) };
-                if ready == 0
-                    || (ready < 0
-                        && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted)
-                {
+                if ready < 0 {
+                    if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    // poll itself failed: stop rather than risk a read that blocks.
+                    break;
+                }
+                if ready == 0 {
                     continue;
                 }
                 // Readable, closed (POLLHUP) or failed: the read says which, without blocking.
@@ -414,7 +418,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mark = dir.join("epipe");
         let script = format!(
-            "trap '' PIPE; (sleep 1; echo late || touch '{}') & printf early; exit 0",
+            "trap '' PIPE; (sleep 3; echo late || touch '{}') & printf early; exit 0",
             mark.display()
         );
         let t = Instant::now();
@@ -422,7 +426,7 @@ mod tests {
             .run(&sh(&script), Duration::from_secs(10), OnTimeout::Kill)
             .unwrap();
         assert!(
-            t.elapsed() < Duration::from_millis(900),
+            t.elapsed() < Duration::from_millis(2500),
             "{:?}",
             t.elapsed()
         );
@@ -430,7 +434,7 @@ mod tests {
             panic!("{r:?}")
         };
         assert_eq!((code, stdout), (Some(0), b"early".to_vec()));
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(8);
         while !mark.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }

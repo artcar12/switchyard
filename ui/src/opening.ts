@@ -10,6 +10,9 @@ import type { OpenState } from './types/generated';
 export const OPEN_POLL_MS = 2000;
 /** Stop asking after this long whatever the answers (the core says 'stalled' at 2 minutes). */
 export const OPEN_GIVE_UP_MS = 150_000;
+/** A request that hasn't answered by then counts as failed, so one lost answer can't stop the
+ *  watching. */
+export const ANSWER_MS = 10_000;
 
 /** How a watch ended: the script ran, the terminal never started it, or the core couldn't tell
  *  (an unknown token, a failed request past the give-up time). */
@@ -19,6 +22,7 @@ export interface OpenWatcherDeps {
   state: (token: string) => Promise<OpenState>;
   now?: () => number;
   setTimer?: (f: () => void, ms: number) => unknown;
+  clearTimer?: (t: unknown) => void;
 }
 
 export interface OpenWatcher {
@@ -32,6 +36,7 @@ export interface OpenWatcher {
 export function createOpenWatcher(deps: OpenWatcherDeps): OpenWatcher {
   const now = deps.now ?? Date.now;
   const setTimer = deps.setTimer ?? ((f, ms) => setTimeout(f, ms));
+  const clearTimer = deps.clearTimer ?? ((t) => clearTimeout(t as ReturnType<typeof setTimeout>));
   const watched = new Map<string, { since: number; onEnd: (end: OpenEnd) => void }>();
   let timer: unknown = null;
   let asking = false;
@@ -48,21 +53,31 @@ export function createOpenWatcher(deps: OpenWatcherDeps): OpenWatcher {
     timer = setTimer(() => { timer = null; void tick(); }, OPEN_POLL_MS);
   }
 
+  /** The core's answer for `token`: its state, 'gone' (404: the core restarted or forgot it), or
+   *  null when the request failed or didn't answer within ANSWER_MS (asked again next tick). */
+  function ask(token: string): Promise<OpenState | 'gone' | null> {
+    return new Promise((resolve) => {
+      let done = false;
+      const t = setTimer(() => finish(null), ANSWER_MS);
+      function finish(v: OpenState | 'gone' | null) {
+        if (done) return;
+        done = true;
+        clearTimer(t);
+        resolve(v);
+      }
+      deps.state(token).then(finish, (e) => finish((e as { status?: number })?.status === 404 ? 'gone' : null));
+    });
+  }
+
   async function tick() {
     asking = true;
     try {
       // One request per waiting open per tick, one after the other.
       for (const [token, w] of [...watched]) {
-        let state: OpenState | null = null;
-        try {
-          state = await deps.state(token);
-        } catch (e) {
-          // A 404: the core doesn't know the token (restarted, or forgot it). Anything else
-          // (a hiccup) is asked again next tick, until the give-up time.
-          if ((e as { status?: number })?.status === 404) { end(token, 'unknown'); continue; }
-        }
+        const state = await ask(token);
         if (watched.get(token) !== w) continue;
-        if (state === 'started' || state === 'stalled') end(token, state);
+        if (state === 'gone') end(token, 'unknown');
+        else if (state === 'started' || state === 'stalled') end(token, state);
         else if (now() - w.since >= OPEN_GIVE_UP_MS) end(token, 'unknown');
       }
     } finally {
