@@ -23,9 +23,15 @@ Do not edit Backlog task, draft, document, decision, or milestone markdown files
 </CRITICAL_INSTRUCTION>
 <!-- BACKLOG.MD GUIDELINES END -->
 
+<!-- working-standard START -->
+## Working method
+
+Arthur's `working-standard` skill applies to every session in this project. It's manual-only, so read `~/.claude/skills/working-standard/SKILL.md` at session start (and `references/lifecycle.md` for phase work) unless he has run `/working-standard`.
+<!-- working-standard END -->
+
 ## Project rules
 
-Working method: Arthur's `working-standard` skill. It's manual-only, so read `~/.claude/skills/working-standard/SKILL.md` at session start (and `references/lifecycle.md` for phase work) if he hasn't run `/working-standard`. Switchyard specifics on top of it:
+Switchyard specifics on top of the working standard:
 
 - Spec: `docs/switchyard-spec.md`. Arthur checks are the ones in §5; defaults and decisions go in §12.
 - Pending Arthur checks and fine-tuning items: append to SY-12.
