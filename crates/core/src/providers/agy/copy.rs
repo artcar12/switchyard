@@ -21,6 +21,7 @@ use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 /// Retries after the first attempt (R1: "retry up to 3 times").
@@ -222,7 +223,11 @@ fn attempt<T>(
         return Ok(Attempt::Again { corrupt: false });
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let out = Connection::open_with_flags(&copy_db, flags).and_then(|c| read(&c));
+    let out = Connection::open_with_flags(&copy_db, flags).and_then(|c| {
+        // The copy is thrown away: don't checkpoint its WAL into it on close.
+        c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        read(&c)
+    });
     match out {
         Ok(v) => Ok(Attempt::Done(v, before)),
         Err(e) if is_corrupt(&e) => Ok(Attempt::Again { corrupt: true }),

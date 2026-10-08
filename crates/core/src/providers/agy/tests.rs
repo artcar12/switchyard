@@ -431,3 +431,52 @@ fn a_steps_db_that_cannot_be_read_is_unknown_until_it_can() {
     assert_eq!(p.live(&plat, &procs).unwrap()[0].status, LiveStatus::Idle);
     assert!(home.tmp_is_empty());
 }
+
+#[test]
+fn argv_counts_only_for_a_process_without_a_lock() {
+    let home = Home::new("argv");
+    let work = home.dir.join("home/Projects/garden");
+    home.add("aaaa", &work, "");
+    home.add("bbbb", &work, "status = 'CASCADE_RUN_STATUS_RUNNING'");
+    let mut p = home.provider(Arc::new(RealFs));
+    p.index(Scan::Changed).unwrap();
+    // Started on aaaa, then forked to bbbb: it holds bbbb's lock, and aaaa is not open.
+    let plat = Plat {
+        start: START,
+        files: HashMap::from([(1, vec![lock(&home, "bbbb")])]),
+    };
+    let mut proc1 = agy_proc(1, &work);
+    proc1.args = s(&["agy", "--conversation=aaaa"]);
+    let live = p.live(&plat, std::slice::from_ref(&proc1)).unwrap();
+    let ids: Vec<&str> = live.iter().map(|l| l.session.id.as_str()).collect();
+    assert_eq!(ids, ["bbbb"]);
+    assert_eq!(live[0].status, LiveStatus::Busy);
+    // Without a lock (a second instance), its argv names the conversation.
+    let plat = Plat {
+        start: START,
+        files: HashMap::from([(1, vec![])]),
+    };
+    let live = p.live(&plat, &[proc1]).unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].session.id, "aaaa");
+}
+
+#[test]
+fn a_steps_db_without_its_table_yet_has_no_steps() {
+    let home = Home::new("notable");
+    let work = home.dir.join("home/Projects/garden");
+    home.add(ID, &work, "status = 'CASCADE_RUN_STATUS_RUNNING'");
+    let mut p = home.provider(Arc::new(RealFs));
+    p.index(Scan::Changed).unwrap();
+    let steps = home.cfg.agy_dir.join(format!("conversations/{ID}.db"));
+    Connection::open(&steps)
+        .unwrap()
+        .execute_batch("CREATE TABLE trajectory_meta (trajectory_id TEXT);")
+        .unwrap();
+    let plat = Plat {
+        start: START,
+        files: HashMap::from([(1, vec![lock(&home, ID)])]),
+    };
+    let live = p.live(&plat, &[agy_proc(1, &work)]).unwrap();
+    assert_eq!(live[0].status, LiveStatus::Busy);
+}

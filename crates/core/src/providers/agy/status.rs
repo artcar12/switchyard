@@ -31,7 +31,9 @@ pub(crate) fn guarded(status: i64) -> bool {
 /// `summary` is the conversation's summaries row (`None` before agy wrote one), `steps` every
 /// step, and `start_ms` the owning process's start: an active or waiting step created more than
 /// `SAME_START_TOLERANCE_S` before it was left by a dead process and is ignored, and so are the
-/// summary's RUNNING and `not_fully_idle` then (R1 §4 item 2).
+/// summary's RUNNING and `not_fully_idle` then (R1 §4 item 2). On Linux the start is the
+/// platform's epoch estimate, which moves when the clock is stepped: a step of more than the
+/// tolerance while agy runs can make a current step look stale (shown idle) until it settles.
 pub(crate) fn status(
     summary: Option<&SummaryRow>,
     steps: &[Step],

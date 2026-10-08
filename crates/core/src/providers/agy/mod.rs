@@ -252,6 +252,15 @@ impl IndexRun {
     }
 }
 
+/// The DB, or its table, isn't there yet: agy hasn't written anything.
+fn nothing_yet(e: &CopyError) -> bool {
+    match e {
+        CopyError::Missing => true,
+        CopyError::Sql(e) => e.to_string().starts_with("no such table"),
+        _ => false,
+    }
+}
+
 fn copy_error(what: &Path, e: CopyError) -> ProviderError {
     match e {
         CopyError::Io(e) => ProviderError::Io(e),
@@ -284,8 +293,8 @@ fn scan(
                     .collect();
                 state.db = Some(sig);
             }
-            // agy not installed, or the store was removed.
-            Err(CopyError::Missing) => {
+            // agy not installed, the store was removed, or agy hasn't created the table yet.
+            Err(e) if nothing_yet(&e) => {
                 state.rows.clear();
                 state.db = Some((None, None));
             }
@@ -403,7 +412,7 @@ impl Agy {
                 let rows = rows.into_iter().map(|r| (r.id.clone(), r)).collect();
                 self.live_rows = Some((sig, rows));
             }
-            Err(CopyError::Missing) => self.live_rows = Some(((None, None), HashMap::new())),
+            Err(e) if nothing_yet(&e) => self.live_rows = Some(((None, None), HashMap::new())),
             Err(_) => {}
         }
     }
@@ -417,7 +426,7 @@ impl Agy {
             Ok(_) => match read_copy(&*self.ctx.fs, &db, &self.ctx.tmp, read_steps) {
                 Ok((steps, sig)) => Some(Conv { sig, steps }),
                 // No steps yet.
-                Err(CopyError::Missing) => Some(Conv {
+                Err(e) if nothing_yet(&e) => Some(Conv {
                     sig: (None, None),
                     steps: Vec::new(),
                 }),
@@ -509,6 +518,7 @@ impl SessionProvider for Agy {
             alive.push((p, start));
         }
         let mut owners: BTreeMap<String, (Holder, &ProcInfo)> = BTreeMap::new();
+        let mut locking: Vec<u32> = Vec::new();
         if let Ok(presence) = fs::canonicalize(self.ctx.root.join("presence")) {
             for &(p, start) in &alive {
                 for f in platform.open_files(p.pid).unwrap_or_default() {
@@ -522,11 +532,14 @@ impl SessionProvider for Agy {
                     {
                         let holder = Holder { pid: p.pid, start };
                         owners.entry(id.to_owned()).or_insert((holder, p));
+                        locking.push(p.pid);
                     }
                 }
             }
         }
-        for &(p, start) in &alive {
+        // Only a process holding no lock: one that holds a lock is on that conversation, whatever
+        // its argv says (it forked or switched away from it).
+        for &(p, start) in alive.iter().filter(|(p, _)| !locking.contains(&p.pid)) {
             if let Some(id) = conversation_arg(&p.args) {
                 let holder = Holder { pid: p.pid, start };
                 owners.entry(id.to_owned()).or_insert((holder, p));
