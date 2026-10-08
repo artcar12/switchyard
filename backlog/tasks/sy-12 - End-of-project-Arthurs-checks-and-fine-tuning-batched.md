@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 12:34'
+updated_date: '2026-10-08 12:57'
 labels: []
 dependencies: []
 priority: low
@@ -62,4 +62,6 @@ Phase 6 config and flip (SY-18.2), Mac: with the app running, create or edit con
 Phase 7 summaries (SY-19.1), Mac: on one project's page tick Summaries, click Re-run, wait (up to 5 min), read the summary and its provider, model and date. Default is claude only, run with no tools and no saved session (claude -p --output-format json --tools "" --no-session-persistence --strict-mcp-config). Check: no new session tile or project appears for the run, and no new transcript under ~/.claude/projects for it. opencode and agy summaries are off unless you write their template in config.json (plan-mode examples in spec §12; their tool limits are unverified and opencode's plan mode still allows read and webfetch). Decide: keep claude-only as the default?
 
 Phase 2 leftover (SY-13 AC4 / SY-13.4 AC3): with both Mac Claude instances open, I run the owner count again (counts only) — just leave both open once and tell me.
+
+Arthur's decisions, 2026-10-08: D1 keep (a live CLI tile answers already_running); D2 add opencode and agy default summary templates (done: plan mode, agy also --sandbox); agy is the default summary provider, running every summary while its template is set (done: summaries::PREFERRED); D3 keep the last good config across restarts; D4 no changes to the spec §12 defaults.
 <!-- SECTION:NOTES:END -->

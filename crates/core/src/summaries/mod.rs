@@ -33,11 +33,10 @@
 //! run that failed keeps it (`status`) until the next run starts. `Runner::done` is called after
 //! every run (the app emits `changed`).
 //!
-//! Which provider: Claude Code whenever its template isn't empty (it is the one whose template
-//! turns the agent's tools off); else the newest session's provider with a template, else the
-//! first provider (in `Provider::ALL` order) with one. `Config` fills in
-//! `template::default_template` for providers the config file doesn't list (Claude Code's; empty,
-//! so off, for opencode and agy); an empty template turns a provider off.
+//! Which provider: [`PREFERRED`] (agy) whenever its template isn't empty; else the newest
+//! session's provider with a template, else the first provider (in `Provider::ALL` order) with
+//! one. `Config` fills in `template::default_template` for providers the config file doesn't list
+//! (every provider has one); an empty template turns a provider off.
 //!
 //! Runs work under `Config::summary_dir`; providers drop sessions and processes whose cwd is under
 //! it (compared as given and after `realpath`), so a run is never counted as a user session.
@@ -405,6 +404,9 @@ impl Summaries {
     }
 }
 
+/// The provider that runs every summary while its template is set (spec §12, Arthur's pick).
+pub const PREFERRED: Provider = Provider::Agy;
+
 /// The provider and its parsed template for a project's sessions (see the module docs).
 fn plan(cfg: &Config, sources: &[Source]) -> Result<(Provider, Template), RunError> {
     let usable = |p: Provider| {
@@ -413,7 +415,7 @@ fn plan(cfg: &Config, sources: &[Source]) -> Result<(Provider, Template), RunErr
             .filter(|t| !t.trim().is_empty())
             .map(|t| (p, t))
     };
-    let (provider, text) = std::iter::once(Provider::ClaudeCode)
+    let (provider, text) = std::iter::once(PREFERRED)
         .chain(sources.iter().map(|s| s.session.provider))
         .chain(Provider::ALL)
         .find_map(usable)
@@ -574,8 +576,8 @@ fn run(
 fn start_failed(provider: Provider, program: &Path, e: &io::Error) -> RunError {
     let (status, code, hint) = match e.kind() {
         io::ErrorKind::NotFound => (503, "binary_missing", other_hint(provider)),
-        io::ErrorKind::PermissionDenied => (503, "not_executable", ""),
-        _ => (500, "start_failed", ""),
+        io::ErrorKind::PermissionDenied => (503, "not_executable", String::new()),
+        _ => (500, "start_failed", String::new()),
     };
     RunError::new(
         status,
@@ -584,15 +586,17 @@ fn start_failed(provider: Provider, program: &Path, e: &io::Error) -> RunError {
     )
 }
 
-/// What to do when Claude Code's program isn't found: it runs every summary while its template is
-/// set, so the way to another provider is to turn it off.
-fn other_hint(provider: Provider) -> &'static str {
-    match provider {
-        Provider::ClaudeCode => {
-            "; to summarise with another provider, set summary_templates.claude_code to \"\" \
-             (and set that provider's template) in the config file"
-        }
-        Provider::Opencode | Provider::Agy => "",
+/// What to do when the preferred provider's program isn't found: it runs every summary while its
+/// template is set, so the way to another provider is to turn it off.
+fn other_hint(provider: Provider) -> String {
+    if provider == PREFERRED {
+        format!(
+            "; to summarise with another provider, set summary_templates.{} to \"\" \
+             (and set that provider's template) in the config file",
+            provider.as_str()
+        )
+    } else {
+        String::new()
     }
 }
 

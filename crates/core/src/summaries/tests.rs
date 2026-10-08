@@ -152,7 +152,9 @@ fn a_run_works_in_a_fresh_private_dir_that_is_removed_after() {
     let wait = Mutex::new(wait);
     let r = rig(
         |c| {
-            // Claude Code off: the newest session's provider with a template runs.
+            // agy (the preferred one) and Claude Code off: the newest session's provider with a
+            // template runs.
+            c.summary_templates.insert(Provider::Agy, String::new());
             c.summary_templates
                 .insert(Provider::ClaudeCode, String::new());
             c.summary_templates.insert(
@@ -308,7 +310,7 @@ fn refusals_before_the_run_have_codes_and_are_kept() {
     let r = rig(
         |c| {
             c.summary_templates
-                .insert(Provider::ClaudeCode, "claude {nope}".into());
+                .insert(Provider::Agy, "agy {nope}".into());
         },
         Box::new(|_| exited("x")),
     );
@@ -316,23 +318,38 @@ fn refusals_before_the_run_have_codes_and_are_kept() {
         failed(&r, job("garden", &[Provider::ClaudeCode])),
         (500, "template_invalid".into())
     );
-    // Only claude has a template: an agy project runs with it.
+    // By default agy runs every summary, a Claude Code project's too.
+    let r = rig(
+        |_| {},
+        Box::new(|cmd| {
+            assert_eq!(cmd.program, OsStr::new("/fake/bin/agy"));
+            exited("ok")
+        }),
+    );
+    r.summaries
+        .start(job("garden", &[Provider::ClaudeCode]))
+        .unwrap();
+    r.wait();
+    assert_eq!(r.saved.lock().unwrap()[0].1.provider, Some(Provider::Agy));
+    // Only opencode has a template: a Claude Code project runs with it.
     let r = rig(
         |c| {
             c.summary_templates.insert(Provider::Agy, String::new());
             c.summary_templates
-                .insert(Provider::Opencode, String::new());
+                .insert(Provider::ClaudeCode, String::new());
         },
         Box::new(|cmd| {
-            assert_eq!(cmd.program, OsStr::new("/fake/bin/claude"));
+            assert_eq!(cmd.program, OsStr::new("/fake/bin/opencode"));
             exited("ok")
         }),
     );
-    r.summaries.start(job("garden", &[Provider::Agy])).unwrap();
+    r.summaries
+        .start(job("garden", &[Provider::ClaudeCode]))
+        .unwrap();
     r.wait();
     assert_eq!(
         r.saved.lock().unwrap()[0].1.provider,
-        Some(Provider::ClaudeCode)
+        Some(Provider::Opencode)
     );
 }
 
@@ -412,12 +429,12 @@ fn failures_during_the_run_have_codes_and_leave_no_dir() {
         .unwrap();
     r.wait();
     let f = r.summaries.status("g").1.unwrap();
-    assert_eq!(f.error, "claude exited 1: not logged in");
+    assert_eq!(f.error, "agy exited 1: not logged in");
     // A program the resolver doesn't find.
     let r = rig(
         |c| {
             c.summary_templates
-                .insert(Provider::ClaudeCode, "missing -p".into());
+                .insert(Provider::Agy, "missing -p".into());
         },
         Box::new(|_| exited("x")),
     );
@@ -425,11 +442,10 @@ fn failures_during_the_run_have_codes_and_leave_no_dir() {
         failed(&r, job("g", &[Provider::ClaudeCode])),
         (0, "binary_missing".into())
     );
-    // Claude Code runs every summary while its template is set: say how to use another.
+    // agy runs every summary while its template is set: say how to use another.
     let f = r.summaries.status("g").1.unwrap();
     assert!(
-        f.error
-            .contains(r#"set summary_templates.claude_code to """#),
+        f.error.contains(r#"set summary_templates.agy to """#),
         "{}",
         f.error
     );
