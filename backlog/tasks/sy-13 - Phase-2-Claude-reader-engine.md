@@ -1,11 +1,11 @@
 ---
 id: SY-13
 title: 'Phase 2: Claude reader + engine'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-08 04:25'
-updated_date: '2026-10-08 04:25'
+updated_date: '2026-10-08 07:17'
 labels: []
 dependencies: []
 priority: high
@@ -20,8 +20,20 @@ Spec §5 phase 2 and §4. Port ccsession v0.5.1 (~/Projects/ccsession: reader.py
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 All Claude fixtures (copied + generated) pass on macOS and Linux in CI, on the real platform with {{PID}}/{{PROC_START}}/{{DEAD_PID}} placeholders
-- [ ] #2 Snapshot output validates against the schema (session.v1.json or its successor)
-- [ ] #3 scripts/diff-ccsessiond.sh is clean on the Mac (normalised switchyard --once --json vs ccsessiond /v1/live + /v1/sessions)
+- [x] #1 All Claude fixtures (copied + generated) pass on macOS and Linux in CI, on the real platform with {{PID}}/{{PROC_START}}/{{DEAD_PID}} placeholders
+- [x] #2 Snapshot output validates against the schema (session.v1.json or its successor)
+- [x] #3 scripts/diff-ccsessiond.sh is clean on the Mac (normalised switchyard --once --json vs ccsessiond /v1/live + /v1/sessions)
 - [ ] #4 First snapshot <= 2 s cold; owner pid set for both Mac Claude instances
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+AC4: first snapshot 0.77 s cold (met); owner pid for both Mac instances pending, since Claude-personal wasn't running. Moved to SY-12.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Phase 2 done on its automated gates: fixtures pass on both OSes in CI, schema validation, oracle diff clean on the Mac, first snapshot under 2 s. Owner pid for the second Mac instance is Arthur's check in SY-12.
+<!-- SECTION:FINAL_SUMMARY:END -->
