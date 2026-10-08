@@ -41,23 +41,22 @@ pub struct Reply {
     pub model: Option<String>,
 }
 
+/// The object asked for, read leniently: a list that is null or not a list counts as empty, an
+/// open item may be a plain string (a task), and entries that aren't text are left out.
 #[derive(Deserialize)]
 struct Wire {
     summary: Option<Value>,
-    #[serde(default)]
-    highlights: Vec<Value>,
-    #[serde(default)]
-    open_items: Vec<WireItem>,
-    #[serde(default)]
-    decisions: Vec<Value>,
+    highlights: Option<Value>,
+    open_items: Option<Value>,
+    decisions: Option<Value>,
 }
 
-#[derive(Deserialize)]
-struct WireItem {
-    text: Option<Value>,
-    kind: Option<Value>,
-    waiting_on: Option<Value>,
-    since: Option<Value>,
+/// The entries of a list value; none for anything else.
+fn entries(v: Option<Value>) -> Vec<Value> {
+    match v {
+        Some(Value::Array(a)) => a,
+        _ => Vec::new(),
+    }
 }
 
 fn unparsable(why: &str) -> RunError {
@@ -125,8 +124,9 @@ pub fn parse(stdout: &[u8]) -> Result<Reply, RunError> {
 }
 
 fn from_wire(w: Wire) -> Reply {
-    let list = |v: Vec<Value>| -> Vec<String> {
-        v.iter()
+    let list = |v: Option<Value>| -> Vec<String> {
+        entries(v)
+            .iter()
             .filter_map(|x| text_of(Some(x), ITEM_CLIP))
             .take(LIST_MAX)
             .collect()
@@ -134,20 +134,27 @@ fn from_wire(w: Wire) -> Reply {
     Reply {
         summary: text_of(w.summary.as_ref(), TEXT_CLIP),
         highlights: list(w.highlights),
-        open_items: w
-            .open_items
-            .into_iter()
+        open_items: entries(w.open_items)
+            .iter()
             .filter_map(|i| {
+                if i.is_string() {
+                    return Some(TopicItem {
+                        text: text_of(Some(i), ITEM_CLIP)?,
+                        kind: OpenItemKind::Task,
+                        waiting_on: None,
+                        since: None,
+                    });
+                }
                 Some(TopicItem {
-                    text: text_of(i.text.as_ref(), ITEM_CLIP)?,
-                    kind: match i.kind.as_ref().and_then(Value::as_str) {
+                    text: text_of(i.get("text"), ITEM_CLIP)?,
+                    kind: match i.get("kind").and_then(Value::as_str) {
                         Some(k) if k.trim().eq_ignore_ascii_case("decision") => {
                             OpenItemKind::Decision
                         }
                         _ => OpenItemKind::Task,
                     },
-                    waiting_on: text_of(i.waiting_on.as_ref(), 200),
-                    since: text_of(i.since.as_ref(), 40),
+                    waiting_on: text_of(i.get("waiting_on"), 200),
+                    since: text_of(i.get("since"), 40),
                 })
             })
             .take(LIST_MAX)
@@ -255,6 +262,26 @@ mod tests {
         assert_eq!(
             code(br#"{"type":"result","is_error":false,"result":"  "}"#),
             "unparsable_reply"
+        );
+    }
+
+    #[test]
+    fn near_misses_of_the_shape_still_read() {
+        let r = ok(r#"{"summary": "S", "highlights": null, "decisions": "one",
+            "open_items": ["Fix the lamp", {"text": "Pick a colour", "kind": "decision"}, 3]}"#);
+        assert_eq!(r.summary.as_deref(), Some("S"));
+        assert!(r.highlights.is_empty() && r.decisions.is_empty());
+        let items: Vec<_> = r
+            .open_items
+            .iter()
+            .map(|i| (i.text.as_str(), i.kind))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ("Fix the lamp", OpenItemKind::Task),
+                ("Pick a colour", OpenItemKind::Decision)
+            ]
         );
     }
 

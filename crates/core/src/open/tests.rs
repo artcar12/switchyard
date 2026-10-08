@@ -572,6 +572,50 @@ fn the_agent_path_is_found_once_stored_and_reused() {
 }
 
 #[test]
+fn a_summary_wrapper_is_found_but_never_stored_and_never_replaced_by_the_agent() {
+    let rig = Rig::new(Os::Mac, vec![]);
+    let config = rig.dir.0.join("data").join(CONFIG_FILE);
+    let agent = rig.dir.exe("opt/claude");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let stored = format!(
+        r#"{{"provider_paths": {{"claude_code": "{}"}}}}"#,
+        agent.display()
+    );
+    fs::write(&config, &stored).unwrap();
+    // The provider's own program: the stored path, as Open uses it.
+    assert_eq!(
+        rig.opener
+            .program_path(Provider::ClaudeCode, "claude")
+            .unwrap(),
+        agent
+    );
+    // A wrapper: searched for itself, and nothing stored.
+    let wrapper = rig.dir.exe("bin/wrap");
+    assert_eq!(
+        rig.opener
+            .program_path(Provider::ClaudeCode, "wrap")
+            .unwrap(),
+        wrapper
+    );
+    assert_eq!(fs::read_to_string(&config).unwrap(), stored);
+    // Another provider's program isn't that provider's stored path either.
+    let e = rig
+        .opener
+        .program_path(Provider::Agy, "nothing-here")
+        .unwrap_err();
+    assert_eq!((e.status, e.code), (503, "agent_not_found"));
+    // An absolute path is used as it is; a relative one with a dir isn't searched.
+    assert_eq!(
+        rig.opener
+            .program_path(Provider::Agy, wrapper.to_str().unwrap())
+            .unwrap(),
+        wrapper
+    );
+    assert!(rig.opener.program_path(Provider::Agy, "bin/wrap").is_err());
+    assert_eq!(fs::read_to_string(&config).unwrap(), stored);
+}
+
+#[test]
 fn open_config_creates_the_file_and_opens_it_in_the_editor() {
     let rig = Rig::new(Os::Mac, vec![Ok(Ran::code(0)), exited(1, "", "no app")]);
     let config = rig.dir.0.join("data").join(CONFIG_FILE);

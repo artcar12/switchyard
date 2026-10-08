@@ -19,6 +19,13 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
   const [tick, setTick] = useState(0);
   const wasRunning = useRef(false);
 
+  // Another project: drop the last one's page and run state.
+  useEffect(() => {
+    setData(null);
+    setNote(null);
+    wasRunning.current = false;
+  }, [pkey]);
+
   useEffect(() => {
     let off = false;
     api.project(pkey).then((r) => {

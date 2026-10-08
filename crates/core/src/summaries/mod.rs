@@ -60,7 +60,7 @@ pub mod reply;
 pub mod template;
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
@@ -222,15 +222,15 @@ impl Summaries {
             .spawn(move || {
                 let shared = thread;
                 let t = Instant::now();
-                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(&shared.runner, &cfg, provider, &template, &job, seq)
-                }))
-                .unwrap_or_else(|_| Err(RunError::new(500, "run_failed", "the run panicked")));
-                let outcome = made.and_then(|topic| {
+                // A panic anywhere before the state is final is a failure, never a run that
+                // stays "running" for good.
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let topic = run(&shared.runner, &cfg, provider, &template, &job, seq)?;
                     (shared.runner.save)(&job.key, &topic).map_err(|e| {
                         RunError::new(500, "store_failed", format!("couldn't store it: {e}"))
                     })
-                });
+                }))
+                .unwrap_or_else(|_| Err(RunError::new(500, "run_failed", "the run panicked")));
                 {
                     let mut runs = shared.runs();
                     match &outcome {
@@ -252,7 +252,9 @@ impl Summaries {
                         t.elapsed().as_secs_f64()
                     )),
                 }
-                (shared.runner.done)(&job.key);
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    (shared.runner.done)(&job.key)
+                }));
             });
         if let Err(e) = spawned {
             let err = RunError::new(500, "run_failed", format!("no thread for the run: {e}"));
@@ -323,6 +325,11 @@ fn run(
         .current_dir(&dir.0)
         .stdin_file(&prompt_file);
     cmd.args = template.fill(&prompt_file, &dir.0);
+    // An app started from Finder or the Dock has a bare PATH; an npm-installed CLI's
+    // `#!/usr/bin/env node` finds node beside it.
+    if let Some(path) = path_with(program.parent(), std::env::var_os("PATH")) {
+        cmd = cmd.env("PATH", path);
+    }
     let ran = runner
         .spawner
         .run(&cmd, runner.wait, OnTimeout::Kill)
@@ -453,6 +460,17 @@ fn remove_stale(root: &Path, wait: Duration) {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
+}
+
+/// `PATH` for a run: the program's dir first, then `inherited`. `None` when there's no dir to
+/// add or the result can't be a PATH (a dir with a `:` in it), so the inherited one stays.
+fn path_with(dir: Option<&Path>, inherited: Option<OsString>) -> Option<OsString> {
+    let dir = dir.filter(|d| !d.as_os_str().is_empty())?;
+    let rest = inherited.unwrap_or_default();
+    // Empty entries (the cwd, to a shell) are dropped.
+    let dirs = std::iter::once(dir.to_path_buf())
+        .chain(std::env::split_paths(&rest).filter(|d| !d.as_os_str().is_empty()));
+    std::env::join_paths(dirs).ok()
 }
 
 /// The config file at `file` (the defaults when it doesn't exist), its paths resolved against

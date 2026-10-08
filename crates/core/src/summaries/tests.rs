@@ -457,6 +457,25 @@ fn run_dirs_left_behind_are_removed_once_stale() {
 }
 
 #[test]
+fn the_programs_dir_goes_first_on_path() {
+    let got = path_with(
+        Some(Path::new("/opt/node/bin")),
+        Some("/usr/bin:/bin".into()),
+    );
+    assert_eq!(got, Some("/opt/node/bin:/usr/bin:/bin".into()));
+    assert_eq!(
+        path_with(Some(Path::new("/opt/bin")), None),
+        Some("/opt/bin".into())
+    );
+    assert_eq!(
+        path_with(Some(Path::new("/opt/bin")), Some("::/usr/bin:".into())),
+        Some("/opt/bin:/usr/bin".into())
+    );
+    assert_eq!(path_with(Some(Path::new("/a:b")), None), None);
+    assert_eq!(path_with(None, Some("/usr/bin".into())), None);
+}
+
+#[test]
 fn the_config_file_is_read_for_each_run() {
     let dir = Dir::new("cfg");
     let paths = Paths {

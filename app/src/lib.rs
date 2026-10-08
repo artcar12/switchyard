@@ -200,7 +200,7 @@ pub fn summaries<R: Runtime>(app: &AppHandle<R>, data_dir: Option<&Path>) -> Sum
             let opener = finding
                 .try_state::<Opener>()
                 .ok_or("no opener in this app")?;
-            opener.agent_path(provider, word).map_err(|e| e.detail)
+            opener.program_path(provider, word).map_err(|e| e.detail)
         }),
         save: Box::new(move |key, topic| {
             let store = saving

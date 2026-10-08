@@ -101,6 +101,7 @@ fn fake(home: &Home, name: &str, f: Fake) -> PathBuf {
          mkdir -p \"$cap\"\n\
          printf '%s\\n' \"$@\" > \"$cap/argv\"\n\
          pwd -P > \"$cap/cwd\"\n\
+         printf '%s' \"$PATH\" > \"$cap/path\"\n\
          cat > \"$cap/stdin\"\n\
          {extra}\n\
          {gate}\
@@ -389,6 +390,10 @@ fn each_providers_run_sends_the_fixture_prompt_and_stores_the_fixture_reply() {
         assert_eq!(cwd.parent(), Some(a.home.summary_dir().as_path()));
         assert!(!cwd.exists(), "the private dir is removed");
         assert_eq!(fs::read_dir(a.home.summary_dir()).unwrap().count(), 0);
+        // Its own dir first on PATH (an npm CLI's `env node`).
+        let path = fs::read_to_string(cap.join("path")).unwrap();
+        let bin = a.home.0.join("bin");
+        assert_eq!(std::env::split_paths(&path).next(), Some(bin));
         let stdin = fs::read_to_string(cap.join("stdin")).unwrap();
         golden(&dir.join("prompt.txt"), &stdin);
 

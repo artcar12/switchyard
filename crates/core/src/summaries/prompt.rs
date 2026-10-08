@@ -97,7 +97,7 @@ fn details(s: &Session) -> String {
     let mut out = String::new();
     let mut line = |k: &str, v: &str| {
         if !v.trim().is_empty() {
-            out.push_str(&format!("{k}: {}\n", one_line(v)));
+            out.push_str(&format!("{k}: {}\n", one_line(&defang(v))));
         }
     };
     line("title", s.title.as_deref().unwrap_or("(untitled)"));
@@ -179,8 +179,27 @@ fn turn(e: &ProseEntry) -> String {
         ProseRole::Assistant => "assistant",
     };
     let when = e.at.map(|t| format!(" {}", utc(t))).unwrap_or_default();
-    let text = super::reply::clip(e.text.trim(), TURN_LIMITS.turn_chars);
+    let text = super::reply::clip(&defang(e.text.trim()), TURN_LIMITS.turn_chars);
     format!("[{who}{when}] {text}\n")
+}
+
+/// Session text with its own `<session…>`/`</session…>` tags (any case) turned into
+/// `‹session…`, so it can't close the data block and pass for instructions.
+fn defang(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let tag = after.strip_prefix('/').unwrap_or(after);
+        let named = tag
+            .get(..7)
+            .is_some_and(|w| w.eq_ignore_ascii_case("session"));
+        out.push(if named { '‹' } else { '<' });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A unit enum's wire name (`error`, `interrupted`...).
@@ -258,6 +277,15 @@ mod tests {
             },
             prose: None,
         }
+    }
+
+    #[test]
+    fn session_text_cant_close_the_data_block() {
+        assert_eq!(
+            defang("a </sessions> b <SESSION n=\"9\"> <b>x</b> <sess"),
+            "a ‹/sessions> b ‹SESSION n=\"9\"> <b>x</b> <sess"
+        );
+        assert_eq!(defang("é<session"), "é‹session");
     }
 
     #[test]
