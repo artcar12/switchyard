@@ -1,7 +1,7 @@
 //! Local storage (spec §3 Store): rusqlite `bundled`, one DB per machine (`DB_FILE` in the app
 //! data dir). Phase 3 keeps the settings and the user meta (pins, done marks, tags, notes); phase 6
-//! adds the session index, FTS5 (tokenizer `unicode61 tokenchars '-_'`), per-project flips and
-//! topics to the same DB through a new `MIGRATIONS` entry.
+//! adds the session search index, FTS5 with the tokenizer `unicode61 tokenchars '-_'` (`search`,
+//! migration 2). Per-project flips and topics come through further `MIGRATIONS` entries.
 //!
 //! - **Schema version**: the `schema_version` table holds one row, the number of `MIGRATIONS`
 //!   applied. `open` applies the missing ones in one transaction; a DB from a newer Switchyard
@@ -15,6 +15,8 @@
 //! - **Class flips**: one row per project key that has a per-project flip (spec §2
 //!   Classification); clearing the flip deletes the row. The engine applies them over the base
 //!   rule (`classify::class_of`).
+//!
+//! - **Journal**: WAL with `synchronous = NORMAL` (see `from_conn`).
 //!
 //! The connection sits behind a mutex, so a `Store` can be shared between threads (the app's
 //! command handlers). Errors are returned; the callers log them and fall back to the defaults
@@ -31,6 +33,10 @@ use serde_json::{Map, Value};
 
 use crate::classify::ClassFlips;
 use crate::model::{Class, MetaKind, Settings, UserMeta};
+
+mod search;
+
+pub use search::{SEARCH_VERSION, SNIPPET_CLOSE, SNIPPET_OPEN, SearchSync, SyncReport};
 
 /// The DB's file name in the app data dir.
 pub const DB_FILE: &str = "switchyard.db";
@@ -56,9 +62,68 @@ const MIGRATIONS: &[&str] = &[
          PRIMARY KEY (kind, ref)
      ) WITHOUT ROWID;
      CREATE INDEX user_meta_pinned ON user_meta (pinned) WHERE pinned;",
-    // 2: the session index and FTS5 (SY-18.1), which lands first; this placeholder is replaced
-    // by its entry at merge.
-    "",
+    // 2: the session search index (phase 6), as `search::SEARCH_DDL` was at search version 1,
+    // and its state. From here on the search tables are derived data that `search` drops and
+    // builds again when they are missing or older (see `search`), not migrated.
+    "CREATE TABLE search_session (
+         n            INTEGER PRIMARY KEY,
+         provider     TEXT NOT NULL,
+         id           TEXT NOT NULL,
+         meta_hash    INTEGER NOT NULL,
+         text_hash    INTEGER NOT NULL,
+         account      TEXT NOT NULL,
+         class        TEXT NOT NULL,
+         last         INTEGER,
+         title        TEXT,
+         first_prompt TEXT,
+         last_prompt  TEXT,
+         project      TEXT,
+         branch       TEXT,
+         summary      TEXT,
+         tags         TEXT,
+         note         TEXT,
+         project_tags TEXT,
+         project_note TEXT,
+         UNIQUE (provider, id)
+     );
+     CREATE INDEX search_session_id ON search_session (id);
+     CREATE INDEX search_session_project ON search_session (project);
+     CREATE VIRTUAL TABLE search_fts USING fts5 (
+         title, first_prompt, last_prompt, project, branch, summary, tags, note, project_tags,
+         project_note,
+         content = 'search_session', content_rowid = 'n',
+         tokenize = \"unicode61 tokenchars '-_'\"
+     );
+     CREATE TRIGGER search_session_ai AFTER INSERT ON search_session BEGIN
+         INSERT INTO search_fts (rowid, title, first_prompt, last_prompt, project, branch, summary,
+                                 tags, note, project_tags, project_note)
+         VALUES (new.n, new.title, new.first_prompt, new.last_prompt, new.project, new.branch,
+                 new.summary, new.tags, new.note, new.project_tags, new.project_note);
+     END;
+     CREATE TRIGGER search_session_ad AFTER DELETE ON search_session BEGIN
+         INSERT INTO search_fts (search_fts, rowid, title, first_prompt, last_prompt, project,
+                                 branch, summary, tags, note, project_tags, project_note)
+         VALUES ('delete', old.n, old.title, old.first_prompt, old.last_prompt, old.project,
+                 old.branch, old.summary, old.tags, old.note, old.project_tags, old.project_note);
+     END;
+     CREATE TRIGGER search_session_au
+         AFTER UPDATE OF title, first_prompt, last_prompt, project, branch, summary, tags, note,
+                         project_tags, project_note
+         ON search_session BEGIN
+         INSERT INTO search_fts (search_fts, rowid, title, first_prompt, last_prompt, project,
+                                 branch, summary, tags, note, project_tags, project_note)
+         VALUES ('delete', old.n, old.title, old.first_prompt, old.last_prompt, old.project,
+                 old.branch, old.summary, old.tags, old.note, old.project_tags, old.project_note);
+         INSERT INTO search_fts (rowid, title, first_prompt, last_prompt, project, branch, summary,
+                                 tags, note, project_tags, project_note)
+         VALUES (new.n, new.title, new.first_prompt, new.last_prompt, new.project, new.branch,
+                 new.summary, new.tags, new.note, new.project_tags, new.project_note);
+     END;
+     CREATE TABLE search_state (
+         key   TEXT PRIMARY KEY,
+         value INTEGER NOT NULL
+     ) WITHOUT ROWID;
+     INSERT INTO search_state (key, value) VALUES ('version', 1);",
     // 3: the per-project class flip (phase 6, spec §2 Classification), by project key.
     "CREATE TABLE IF NOT EXISTS class_override (
          project TEXT PRIMARY KEY,
@@ -93,6 +158,21 @@ impl fmt::Display for StoreError {
                 f,
                 "schema version {found} is newer than this build's {known}; not touching it"
             ),
+        }
+    }
+}
+
+impl StoreError {
+    /// What failed, without SQLite's message (which may quote the statement's text): for logs
+    /// next to requests that carry session text.
+    pub fn kind(&self) -> String {
+        match self {
+            StoreError::Sqlite(rusqlite::Error::SqliteFailure(e, _)) => {
+                format!("sqlite {:?} ({})", e.code, e.extended_code)
+            }
+            StoreError::Sqlite(_) => "sqlite error".to_owned(),
+            StoreError::Io(e) => format!("i/o error ({:?})", e.kind()),
+            StoreError::Newer { .. } => self.to_string(),
         }
     }
 }
@@ -161,6 +241,12 @@ impl Store {
 
     fn from_conn(conn: Connection, path: Option<PathBuf>) -> Result<Store, StoreError> {
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        // WAL, synced at checkpoints only: a commit appends to the log without an fsync, so the
+        // search index's many small writes (a busy session's `last` on every turn) stay cheap.
+        // A power cut can lose the last commits, never corrupt the DB. Where WAL can't be had (in
+        // memory; a file system without shared memory) the DB keeps its journal, which works too.
+        let _ = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0));
+        let _ = conn.execute_batch("PRAGMA synchronous = NORMAL");
         let mut store = Store {
             conn: Mutex::new(conn),
             path,
@@ -361,6 +447,7 @@ impl Store {
                 meta.updated
             ],
         )?;
+        search::meta_changed(&tx, kind, reference, &meta);
         tx.commit()?;
         Ok(meta)
     }

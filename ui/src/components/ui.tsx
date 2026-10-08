@@ -1,6 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Cls, Pr, RowStatus } from '../api';
+import { snippetParts } from '../snippet';
 import { toast } from '../state';
 
 export function StatusPill({ status, sm, label }: { status: RowStatus | null | undefined; sm?: boolean; label?: string }) {
@@ -154,14 +155,9 @@ export function useEscape(on: boolean, close: () => void) {
   }, [on, close]);
 }
 
-/** Renders search snippets, which mark matches as [..]. */
+/** Renders a search snippet, its matches marked (see snippet.ts). */
 export function Snippet({ text }: { text: string }) {
-  const parts = text.split(/(\[[^\]]*\])/g);
-  return (
-    <>
-      {parts.map((p, i) => (p.startsWith('[') && p.endsWith(']') ? <mark key={i}>{p.slice(1, -1)}</mark> : p))}
-    </>
-  );
+  return <>{snippetParts(text).map((p, i) => (p.mark ? <mark key={i}>{p.text}</mark> : p.text))}</>;
 }
 
 /** Highlights q inside text. */

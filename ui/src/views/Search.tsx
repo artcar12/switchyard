@@ -46,7 +46,7 @@ export function SearchPage({ q }: { q: string }) {
         </div>
       </div>
       {!q.trim() ? (
-        <Empty title="Search everything"><span class="d">Titles, prompts, summaries and branches. ⌘K opens this from anywhere.</span></Empty>
+        <Empty title="Search everything"><span class="d">Titles, prompts, summaries, branches, tags and notes. ⌘K opens this from anywhere.</span></Empty>
       ) : loading && !res ? (
         <span class="faint">Searching…</span>
       ) : !items.length ? (

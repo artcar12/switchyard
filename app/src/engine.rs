@@ -9,6 +9,11 @@
 //!   shouldn't) or panics through, it is started again, after a pause that doubles up to
 //!   `RESTART_MAX`.
 //! - Each snapshot also sets the tray's waiting count (when it changed).
+//! - Each snapshot whose rows changed is offered to the search thread (`search`), which keeps the
+//!   store's search index in step, with the providers it holds in full (`Engine::full_index`);
+//!   so is one whose set of those changed, so sessions removed while the app was off leave the
+//!   index even when that scan changed no row. The offer is a swap under a lock: the tick never
+//!   waits on it.
 //! - App Nap: opted out on macOS for the life of the process (`hold_off_app_nap`). App Nap
 //!   throttles the timers and CPU of an app with no visible window, so with the panel and
 //!   dashboard hidden the 0.5 s live poll could slip by seconds and the tray count, which the user
@@ -35,7 +40,7 @@ use switchyard_core::platform::native;
 use switchyard_core::providers::panic_message;
 use tauri::{AppHandle, Manager, Runtime};
 
-use crate::{emit_changed, log, tray};
+use crate::{emit_changed, log, search, tray};
 
 /// How long an api call waits for the engine's first snapshot.
 pub const PRIME_WAIT: Duration = Duration::from_secs(3);
@@ -82,6 +87,7 @@ pub fn current<R: Runtime>(app: &AppHandle<R>) -> Arc<Snapshot> {
 /// Start the engine thread. Needs `Current` managed.
 pub fn start<R: Runtime>(app: &AppHandle<R>) {
     hold_off_app_nap();
+    search::start(app);
     let handle = app.clone();
     let spawned = std::thread::Builder::new()
         .name("switchyard-engine".into())
@@ -166,6 +172,7 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
     if let Some(r) = app.try_state::<Reindex>() {
         engine.set_reindex(r.inner().clone());
     }
+    let full = engine.full_index();
     let t = Instant::now();
     let first = engine.prime(t);
     log!(
@@ -178,6 +185,8 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
         log!("[engine] {e}");
     }
     publish(Some(app), &first, true);
+    let mut offered = full.providers();
+    search::offer(app, &first, offered.clone());
     // A logged check of the round trip the UI makes first (status and row count only: the rows
     // are session content).
     let snapshot = current(app);
@@ -191,6 +200,12 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
     let stop = AtomicBool::new(false);
     engine.run(&stop, |snapshot, changed| {
         publish(Some(app), snapshot, changed);
+        // Set with the snapshot on this thread (`Engine::rebuild`), so it describes this one.
+        let providers = full.providers();
+        if changed || providers != offered {
+            offered.clone_from(&providers);
+            search::offer(app, snapshot, providers);
+        }
     });
     Stop::Returned
 }
