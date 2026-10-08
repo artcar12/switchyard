@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 16:04'
+updated_date: '2026-10-08 16:52'
 labels: []
 dependencies: []
 priority: low
@@ -20,7 +20,7 @@ Arthur decided on 2026-10-08 to batch his manual checks and the fine-tuning item
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Every pending Arthur check from spec §5 phases 1–7 is listed here with its command and what to look at
-- [ ] #2 S2 run-arthur.sh (TCC prompt wording, rebuild re-prompt, tauri dev) is run and recorded in spikes/REPORT.md, then SY-3 and SY-1 close
+- [x] #2 S2 run-arthur.sh (TCC prompt wording, rebuild re-prompt, tauri dev) is run and recorded in spikes/REPORT.md, then SY-3 and SY-1 close
 - [ ] #3 Each fine-tuning item deferred during the project is listed with its source (ticket or spec §12) and either done or explicitly dropped by Arthur
 <!-- AC:END -->
 
@@ -90,4 +90,6 @@ M13 passed. 2026-10-08, Arthur's M13 on the Mac (release build): with the agy te
 M14 (Start at login, log out and in) deferred by Arthur on 2026-10-08. Phase 8 step 1 (stop ccsessiond and ccdash-uplink on the Mac) was gated on it; it needs M14 or Arthur's explicit waiver first.
 
 S2 run done 2026-10-08: SY-3 AC1/3/4 met. Signed-prompt wording not captured (AC2), so that waits on Arthur. Automation grants left on his Mac: Switchyard S2 -> Claude, Terminal -> Claude.
+
+2026-10-08: C1 (opencode/agy phase-0 test sessions and agy trustedWorkspaces entries) and C2 (leftover Terminal window, iTerm instance) done by Arthur. SY-3 and SY-1 closed.
 <!-- SECTION:NOTES:END -->
