@@ -70,9 +70,10 @@
 #       match exactly: both read the same files and truncate transcript times to the second the
 #       same way. --ts-tolerance MS loosens created, last, started, status_since and resets_at by
 #       MS (default 0). Source: SY-13.5 (sides read at different moments).
-#   N8  needs_user: Switchyard reads a boolean postTurnSummary.needs_action first, ccsession only
-#       needs_user. A difference is accepted when one of the session's desktop records has a
-#       boolean needs_action equal to Switchyard's value and a needs_user equal to the oracle's.
+#   N8  needs_user: Switchyard reads postTurnSummary.needs_action first (a boolean, or text:
+#       true when non-blank after strip()), ccsession only needs_user. A difference is accepted
+#       when one of the session's desktop records has a needs_action that reads as Switchyard's
+#       value and a needs_user equal to the oracle's.
 #       Source: claude_code/mod.rs, first item; fixture divergences/needs-action.json.
 #   N9  Not normalised: owner ({data_dir, pid}) and every other key are compared as they are, and
 #       so are the narrow reads in claude_code/mod.rs "Values ccsession would crash on or coerce"

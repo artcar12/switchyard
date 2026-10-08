@@ -255,10 +255,13 @@ def accepted(f, k, o, y, ctx):
             return "N5"
         if f == "project_source" and yv == ("cwd" if y.get("project") else "none"):
             return "N5"
-    # N8: a boolean needs_action wins over needs_user, in some record of this session.
+    # N8: needs_action wins over needs_user, in some record of this session: a boolean as is,
+    # text as "non-blank after strip()".
     if f == "needs_user":
         for pt in ctx["pts"].get(o["id"], []):
             na = pt.get("needs_action")
+            if isinstance(na, str):
+                na = bool(na.strip())
             if isinstance(na, bool) and yv == na and ov == pt.get("needs_user"):
                 return "N8"
     # N11: ccsession's created 0 is null; its negative completedTurns is 0.
