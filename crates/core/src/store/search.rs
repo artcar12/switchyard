@@ -726,6 +726,7 @@ mod tests {
             owner: None,
             record: None,
             resume: None,
+            prose: None,
         })
     }
 

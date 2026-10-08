@@ -26,7 +26,7 @@ use switchyard_core::engine::Engine;
 use switchyard_core::model::{Config, LiveStatus, Outcome, Paths, Provider};
 use switchyard_core::platform::{NativePlatform, Platform, ProcInfo, ProcPath, ProcStart, native};
 use switchyard_core::providers::opencode::{self, LogTail, Opencode};
-use switchyard_core::providers::{self, Scan, SessionProvider};
+use switchyard_core::providers::{self, Scan, SessionProvider, TailLimits};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode")
@@ -834,12 +834,46 @@ fn the_store_is_read_only_with_or_without_wal() {
     assert_eq!(before[1].1, None, "-wal left");
     let mut p = Opencode::new(&home.cfg);
     assert!(p.live_needs_procs());
-    assert_eq!(p.index(Scan::Changed).unwrap().sessions.len(), 1);
+    let indexed = p.index(Scan::Changed).unwrap().sessions;
+    assert_eq!(indexed.len(), 1);
     let live = p
         .live_at(&platform, &[kid.row(&["opencode", "-s", sid])], now)
         .unwrap();
     assert_eq!(live.len(), 1);
     assert!(!p.prose(sid).unwrap().is_empty());
+    let source = p.prose_source(&indexed[0]).unwrap();
+    let prose = p.prose(sid).unwrap();
+    let all = source
+        .read_tail(TailLimits {
+            turns: usize::MAX,
+            turn_chars: usize::MAX - 1,
+            line_bytes: usize::MAX,
+        })
+        .unwrap();
+    assert_eq!((&all.entries, all.total), (&prose, prose.len()));
+    let one = TailLimits {
+        turns: 1,
+        turn_chars: 4_000,
+        line_bytes: 1 << 20,
+    };
+    let tail = source.read_tail(one).unwrap();
+    assert_eq!(
+        (&tail.entries[..], tail.total),
+        (&prose[prose.len() - 1..], prose.len())
+    );
+    // Parts are cut in the store: the texts as `prose` has them, cut to 4 characters.
+    let short = TailLimits {
+        turns: usize::MAX,
+        turn_chars: 3,
+        line_bytes: 1 << 20,
+    };
+    let cut: Vec<String> = prose
+        .iter()
+        .map(|e| e.text.chars().take(4).collect())
+        .collect();
+    let tail = source.read_tail(short).unwrap();
+    let got: Vec<String> = tail.entries.iter().map(|e| e.text.clone()).collect();
+    assert_eq!((got, tail.total), (cut, prose.len()));
     assert_eq!(files(&home.db()), before, "the store's files changed");
 
     // opencode back: the WAL is read in place.

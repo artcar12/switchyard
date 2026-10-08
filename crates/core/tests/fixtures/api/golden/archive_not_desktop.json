@@ -1,0 +1,8 @@
+{
+  "body": {
+    "code": "not_desktop",
+    "error": "only desktop sessions can be archived"
+  },
+  "request": "POST /api/sessions/s-tidy/archive",
+  "status": 409
+}

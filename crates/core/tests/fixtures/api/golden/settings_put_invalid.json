@@ -1,0 +1,7 @@
+{
+  "body": {
+    "error": "hide_idle_after_s must be between 60 and 604800, not 1"
+  },
+  "request": "PUT /api/settings",
+  "status": 400
+}

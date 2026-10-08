@@ -1,0 +1,7 @@
+{
+  "body": {
+    "ok": true
+  },
+  "request": "POST /api/projects/garden-planner/summary",
+  "status": 200
+}

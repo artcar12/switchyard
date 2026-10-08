@@ -1,0 +1,269 @@
+//! GET /api/projects and /api/projects/{key}: projects folded from the snapshot's sessions, with
+//! the user's meta from the store.
+//!
+//! A project's sessions are every session the snapshot knows with that project key: the index
+//! rows (live ones as their live row) plus live sessions with no index row yet. Sessions with no
+//! project have no key and belong to no project.
+//!
+//! - `class`: the newest session's (the engine classifies every session of a project alike, flip
+//!   included); `override`: the per-project flip (`class_override`).
+//! - A session's activity is its `last`; a live session's is the latest of its `last`,
+//!   `status_since` and `started`, else the snapshot's time (a session that just started has no
+//!   `last` yet but is the newest there is).
+//! - `sessions`, `first` (earliest `created`, else activity), `last` (latest activity),
+//!   `accounts` and `providers` (session counts), `live` (live sessions per status; none while
+//!   the live rows are stale, as `/api/live` marks them).
+//! - `prs`: every PR the sessions mention, once each (by repo and number when both are known,
+//!   else by url, else by number), newest session's first, a url another mention has filled in;
+//!   `open_prs` counts the open ones.
+//! - `latest` and `class`: the newest session (by activity, nulls last).
+//! - `topic`: none until phase 7 writes summaries.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use super::{Ctx, Project, ProjectDetail, ProjectLatest, ProjectsResponse, SessionRow};
+use super::{cmp_nulls_last, live_stale, now_ms, project_key, session_meta};
+use crate::engine::Row;
+use crate::model::{Class, MetaKind, Pr};
+use crate::store::MetaMap;
+
+/// GET /api/projects: every project, most recent first (ties by key), only `class` when given.
+pub(super) fn projects(ctx: &Ctx, class: Option<Class>) -> ProjectsResponse {
+    let meta = ctx.all_meta();
+    let stale = live_stale(ctx.snapshot, now_ms(), &ctx.settings());
+    let mut projects: Vec<Project> = grouped(ctx)
+        .into_iter()
+        .map(|(key, rows)| fold(ctx, &meta, stale, key, &rows))
+        .filter(|p| class.is_none_or(|c| p.class == c))
+        .collect();
+    projects.sort_by(|a, b| cmp_nulls_last(a.last, b.last, true).then_with(|| a.key.cmp(&b.key)));
+    ProjectsResponse { projects }
+}
+
+/// GET /api/projects/{key}: the project and its sessions, newest first. None for an unknown key.
+pub(super) fn project(ctx: &Ctx, key: &str) -> Option<ProjectDetail> {
+    let rows = grouped(ctx).remove(key)?;
+    let meta = ctx.all_meta();
+    let stale = live_stale(ctx.snapshot, now_ms(), &ctx.settings());
+    let sessions = rows
+        .iter()
+        .map(|r| SessionRow {
+            session: r.session.clone(),
+            status: r.status,
+            project_key: Some(key.to_owned()),
+            meta: session_meta(&meta, &r.session.id),
+        })
+        .collect();
+    Some(ProjectDetail {
+        project: fold(ctx, &meta, stale, key.to_owned(), &rows),
+        sessions,
+    })
+}
+
+/// The per-project class flip for `key`, if one is set. The store keeps none yet (the config
+/// reload and flip ticket adds it), so every project follows the rule.
+pub(super) fn class_override(_ctx: &Ctx, _key: &str) -> Option<Class> {
+    None
+}
+
+/// Every session the snapshot knows (index rows, then live rows with no index row), by project
+/// key, each project's newest first (by `activity`, nulls last; ties keep the snapshot's order).
+fn grouped<'a>(ctx: &Ctx<'a>) -> HashMap<String, Vec<&'a Row>> {
+    let snapshot = ctx.snapshot;
+    let indexed: HashSet<(_, &str)> = snapshot
+        .sessions
+        .iter()
+        .map(|r| (r.session.provider, r.session.id.as_str()))
+        .collect();
+    let live_only = snapshot
+        .live
+        .iter()
+        .filter(|r| !indexed.contains(&(r.session.provider, r.session.id.as_str())));
+    let mut out: HashMap<String, Vec<&Row>> = HashMap::new();
+    for r in snapshot.sessions.iter().map(|r| &**r).chain(live_only) {
+        if let Some(key) = project_key(r.session.project.as_deref()) {
+            out.entry(key).or_default().push(r);
+        }
+    }
+    for rows in out.values_mut() {
+        rows.sort_by(|a, b| {
+            cmp_nulls_last(activity(a, snapshot.at), activity(b, snapshot.at), true)
+        });
+    }
+    out
+}
+
+/// A session's last activity (see the module docs); `at` is the snapshot's time.
+fn activity(r: &Row, at: i64) -> Option<i64> {
+    let s = &r.session;
+    if r.status.is_none() {
+        return s.last;
+    }
+    [s.last, s.status_since, s.started]
+        .into_iter()
+        .flatten()
+        .max()
+        .or(Some(at))
+}
+
+/// One project from its sessions, newest first.
+fn fold(ctx: &Ctx, meta: &MetaMap, stale: bool, key: String, rows: &[&Row]) -> Project {
+    let at = ctx.snapshot.at;
+    let newest = rows.first().map(|r| &r.session);
+    let mut accounts = BTreeMap::new();
+    let mut providers = BTreeMap::new();
+    for r in rows {
+        let s = &r.session;
+        *accounts.entry(s.account.clone()).or_insert(0) += 1;
+        *providers.entry(s.provider).or_insert(0) += 1;
+    }
+    let prs = distinct_prs(rows.iter().flat_map(|r| &r.session.prs));
+    let mut live = BTreeMap::new();
+    for r in ctx.snapshot.live.iter().filter(|_| !stale) {
+        if let Some(status) = r.status
+            && r.session.project.as_deref() == Some(key.as_str())
+        {
+            *live.entry(status).or_insert(0) += 1;
+        }
+    }
+    let open_prs = prs.iter().filter(|p| is_open(p)).count();
+    Project {
+        class: newest.map_or(Class::Personal, |s| s.class),
+        class_override: class_override(ctx, &key),
+        project: Some(key.clone()),
+        sessions: count(rows.len()),
+        first: rows
+            .iter()
+            .filter_map(|r| r.session.created.or(activity(r, at)))
+            .min(),
+        last: rows.iter().filter_map(|r| activity(r, at)).max(),
+        accounts,
+        providers,
+        open_prs: count(open_prs),
+        prs,
+        live,
+        latest: newest.map(|s| ProjectLatest {
+            id: s.id.clone(),
+            title: s.title.clone(),
+            summary: s.summary.clone(),
+            last_prompt: s.last_prompt.clone(),
+        }),
+        meta: meta.get(&(MetaKind::Project, key.clone())).cloned(),
+        topic: None,
+        key,
+    }
+}
+
+/// Each PR once, in the order first mentioned. Two mentions are one PR when their urls match or
+/// their repos and numbers do (a number alone, with neither, matches the same number alone); the
+/// first mention is kept, with a url or repo a later one adds. A mention with none of these is
+/// kept as it is.
+fn distinct_prs<'a>(mentions: impl Iterator<Item = &'a Pr>) -> Vec<Pr> {
+    fn keys(pr: &Pr) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(url) = &pr.url {
+            out.push(format!("url {url}"));
+        }
+        match (&pr.repo, pr.number) {
+            (Some(repo), Some(n)) => out.push(format!("pr {repo} {n}")),
+            (None, Some(n)) if pr.url.is_none() => out.push(format!("number {n}")),
+            _ => {}
+        }
+        out
+    }
+    // A mention that matches two PRs so far joins them: the later one folds into the earlier.
+    let mut prs: Vec<Option<Pr>> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let fill = |kept: &mut Pr, from: &Pr| {
+        if kept.url.is_none() {
+            kept.url.clone_from(&from.url);
+        }
+        if kept.repo.is_none() {
+            kept.repo.clone_from(&from.repo);
+        }
+    };
+    for pr in mentions {
+        let ks = keys(pr);
+        let mut hits: Vec<usize> = ks.iter().filter_map(|k| seen.get(k).copied()).collect();
+        hits.sort_unstable();
+        hits.dedup();
+        let i = match hits.split_first() {
+            None => {
+                prs.push(Some(pr.clone()));
+                prs.len() - 1
+            }
+            Some((&i, rest)) => {
+                for &j in rest {
+                    if let Some(other) = prs[j].take() {
+                        fill(prs[i].as_mut().expect("a kept PR"), &other);
+                    }
+                    for v in seen.values_mut().filter(|v| **v == j) {
+                        *v = i;
+                    }
+                }
+                fill(prs[i].as_mut().expect("a kept PR"), pr);
+                i
+            }
+        };
+        let merged = keys(prs[i].as_ref().expect("a kept PR"));
+        for k in merged.into_iter().chain(ks) {
+            seen.insert(k, i);
+        }
+    }
+    prs.into_iter().flatten().collect()
+}
+
+/// A PR whose state says it's open (`open`, or GitLab's `opened`), in any case.
+fn is_open(pr: &Pr) -> bool {
+    pr.state
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("open") || s.eq_ignore_ascii_case("opened"))
+}
+
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pr(url: Option<&str>, repo: Option<&str>, number: Option<u32>) -> Pr {
+        Pr {
+            number,
+            url: url.map(str::to_owned),
+            repo: repo.map(str::to_owned),
+            state: None,
+            branch: None,
+        }
+    }
+
+    #[test]
+    fn a_pr_mentioned_twice_is_one_pr_whichever_details_each_mention_has() {
+        let u = Some("https://example.invalid/r/pull/5");
+        let a = pr(u, None, Some(5));
+        let b = pr(u, Some("r"), Some(5));
+        let c = pr(None, Some("r"), Some(5));
+        for order in [
+            vec![&a, &b, &c],
+            vec![&b, &a, &c],
+            vec![&c, &a, &b],
+            vec![&c, &b, &a],
+        ] {
+            let got = distinct_prs(order.into_iter());
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert_eq!(
+                (got[0].url.as_deref(), got[0].repo.as_deref()),
+                (u, Some("r"))
+            );
+        }
+        // Another repo or number is another PR; a mention with nothing to match by stays.
+        let other = [
+            pr(None, Some("r"), Some(6)),
+            pr(None, Some("q"), Some(5)),
+            pr(None, None, None),
+            pr(None, None, None),
+        ];
+        assert_eq!(distinct_prs([&b].into_iter().chain(&other)).len(), 5);
+    }
+}

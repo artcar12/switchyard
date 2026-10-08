@@ -138,6 +138,42 @@ pub struct ProjectDetail {
     pub sessions: Vec<SessionRow>,
 }
 
+/// Who wrote a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnRole {
+    User,
+    Assistant,
+}
+
+/// One turn of a session's prose (a prompt or a reply, no tool calls), for the drawer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ProseTurn {
+    pub role: TurnRole,
+    /// Clipped to `api::PROSE_TURN_CLIP` characters.
+    pub text: String,
+    /// The text was cut (an ellipsis ends it).
+    pub clipped: bool,
+    /// Epoch ms, when known.
+    pub at: Option<i64>,
+}
+
+/// GET /api/sessions/{id}: the session's row, its project's class flip and its newest turns (see
+/// `api::session`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct SessionDetail {
+    pub session: SessionRow,
+    /// The per-project class flip of the session's project, if set.
+    #[serde(rename = "override")]
+    pub class_override: Option<Class>,
+    /// The newest turns that fit the bounds, oldest first.
+    pub prose: Vec<ProseTurn>,
+    /// Older turns left out.
+    pub prose_omitted: u32,
+    /// Why the turns couldn't be read; null when they were read (or there are none to read).
+    pub prose_error: Option<String>,
+}
+
 /// GET /api/sessions
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct SessionsResponse {

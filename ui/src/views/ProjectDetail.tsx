@@ -3,9 +3,10 @@ import { api, ApiError, type Meta, type Project, type SessionRow, type Topic } f
 import { saveMeta } from '../actions';
 import { Empty, PrChip, Skel, Star, StatusPill, TagEditor } from '../components/ui';
 import { ClsToggle } from '../components/session';
-import { ago, clock, dateTime, dayLabel, toMs } from '../format';
+import { ago, clock, dateTime, toMs } from '../format';
 import { href } from '../router';
 import { bump, dataVersion, drawerStore, liveStore, loadedProject, projectStore, toast, useStore } from '../state';
+import { branchCounts, timeline } from './model';
 
 export function ProjectDetail({ pkey }: { pkey: string }) {
   const ver = useStore(dataVersion);
@@ -69,23 +70,16 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
     }
   };
 
-  // Timeline grouped by day, newest first.
-  const days: [string, SessionRow[]][] = [];
-  for (const s of data.sessions) {
-    const label = s.last ? dayLabel(s.last) : 'No date';
-    const last = days[days.length - 1];
-    if (last && last[0] === label) last[1].push(s);
-    else days.push([label, [s]]);
-  }
-  const branches = new Map<string, number>();
-  for (const s of data.sessions) if (s.branch) branches.set(s.branch, (branches.get(s.branch) || 0) + 1);
+  // Sessions over time: grouped by day, newest first.
+  const days = timeline(data.sessions);
+  const branches = branchCounts(data.sessions);
 
   return (
     <div class="page">
       <div style="display:flex;flex-direction:column;gap:10px">
         <a class="linkish desk-only" href={href('projects', p.class)}>‹ {p.class === 'work' ? 'Work' : 'Personal'} projects</a>
         <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px">
-          <h1 style="font-size:22px;overflow-wrap:anywhere">{p.project || '(no project)'}</h1>
+          <h1 style="font-size:22px;overflow-wrap:anywhere">{p.project || p.key}</h1>
           <ClsToggle pkey={p.key} cls={p.class} override={p.override} big />
           {meta.done && <span class="pill ended">done</span>}
           <Star on={meta.pinned} onToggle={() => saveMeta('project', p.key, { pinned: !meta.pinned }, true)} />
@@ -171,7 +165,7 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
           <section class="panel">
             <div class="panel-head"><h2>Branches</h2></div>
             <div style="padding:12px;display:flex;flex-direction:column;gap:6px">
-              {branches.size ? [...branches.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([b, n]) => (
+              {branches.length ? branches.map(([b, n]) => (
                 <div key={b} style="display:flex;gap:8px;align-items:center" class="small">
                   <span class="mono" style="flex:1;min-width:0;overflow-wrap:anywhere">{b}</span><span class="faint">{n}</span>
                 </div>

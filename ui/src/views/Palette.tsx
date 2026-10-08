@@ -47,7 +47,7 @@ export function flatten(r: SearchResponse | null): Item[] {
 
 export function activate(it: Item) {
   if (it.g === 'Projects') navigate(href('project', it.p.key));
-  // The drawer shows the hit as it is (with its project key).
+  // The drawer shows the hit as it is (with its project key) and reads it by id and provider.
   else drawerStore.set(it.s);
 }
 

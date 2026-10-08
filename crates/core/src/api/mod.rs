@@ -17,9 +17,13 @@
 //!   error status and a `code` (the table in `crate::open`). A terminal resume answers with a
 //!   `pending` token; `GET /api/opens/{token}` says whether the terminal has run it yet, so the
 //!   UI can show "opening" and, after about 2 minutes, that the terminal didn't start.
+//! - `/api/projects` and `/api/projects/{key}` fold the snapshot's sessions into projects, with
+//!   their meta from the store (`projects`).
+//! - `GET /api/sessions/{id}?provider=` is one session for the drawer, with its turns read from
+//!   its provider, clipped and bounded (`session`). `provider` (optional) picks between two
+//!   agents' sessions with the same id; `prose=0` leaves the turns out (no read).
 //! - `/api/search` and `/api/facets` answer from the store's search index (`search`), which the
-//!   app keeps in step with the snapshot.
-//! - The project routes answer with empty, well-typed bodies until phase 6; summary is a stub.
+//!   app keeps in step with the snapshot. Summary is a stub.
 //!
 //! ## Actions that need the app
 //!
@@ -35,13 +39,16 @@
 //! (`project_key: null`). The api makes keys (`project_key`); the UI only passes back the
 //! `project_key` it was given, URL-encoded in paths.
 
+mod projects;
 mod search;
+mod session;
 mod types;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+pub use session::{PROSE_MAX_CHARS, PROSE_MAX_TURNS, PROSE_TURN_CLIP};
 pub use types::*;
 
 use crate::engine::{Reindex, Row, Snapshot};
@@ -58,6 +65,7 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/projects/{key}"),
     ("POST", "/api/projects/{key}/summary"),
     ("GET", "/api/sessions"),
+    ("GET", "/api/sessions/{id}"),
     ("POST", "/api/sessions/{id}/open"),
     ("POST", "/api/sessions/{id}/archive"),
     ("GET", "/api/search"),
@@ -195,14 +203,16 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
             ok(&r)
         }),
         "/api/projects" => only(&method, &["GET"], || {
-            if let Some(c) = query_param(query, "class")
-                && parse_class(&c).is_none()
-            {
-                return error(400, format!("class must be work or personal, not {c:?}"));
-            }
-            ok(&ProjectsResponse {
-                projects: Vec::new(),
-            })
+            let class = match query_param(query, "class").filter(|c| !c.is_empty()) {
+                None => None,
+                Some(c) => match parse_class(&c) {
+                    Some(c) => Some(c),
+                    None => {
+                        return error(400, format!("class must be work or personal, not {c:?}"));
+                    }
+                },
+            };
+            ok(&projects::projects(ctx, class))
         }),
         "/api/sessions" => only(&method, &["GET"], || match sessions(ctx, query) {
             Ok(r) => ok(&r),
@@ -282,12 +292,12 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
             Ok(()) => ok(&OkResponse { ok: true }),
             Err(e) => refused(&e),
         }),
-        _ => dynamic(ctx, &method, route, body),
+        _ => dynamic(ctx, &method, route, query, body),
     }
 }
 
 /// Routes with a key or id in the path. Keys and ids are single URL-encoded segments.
-fn dynamic(ctx: &Ctx, method: &str, route: &str, body: Option<&Value>) -> ApiResponse {
+fn dynamic(ctx: &Ctx, method: &str, route: &str, query: &str, body: Option<&Value>) -> ApiResponse {
     let segment = |s: &str| (!s.is_empty() && !s.contains('/')).then(|| percent_decode(s, false));
     if let Some(rest) = route.strip_prefix("/api/projects/") {
         if rest.strip_suffix("/summary").and_then(segment).is_some() {
@@ -295,8 +305,9 @@ fn dynamic(ctx: &Ctx, method: &str, route: &str, body: Option<&Value>) -> ApiRes
             return only(method, &["POST"], || ok(&OkResponse { ok: true }));
         }
         if let Some(key) = segment(rest) {
-            return only(method, &["GET"], || {
-                error(404, format!("no such project: {key}"))
+            return only(method, &["GET"], || match projects::project(ctx, &key) {
+                Some(p) => ok(&p),
+                None => error(404, format!("no such project: {key}")),
             });
         }
     }
@@ -319,6 +330,22 @@ fn dynamic(ctx: &Ctx, method: &str, route: &str, body: Option<&Value>) -> ApiRes
         .and_then(segment);
     if let Some(id) = archive_id {
         return only(method, &["POST"], || archive(ctx, &id, body));
+    }
+    if let Some(id) = route.strip_prefix("/api/sessions/").and_then(segment) {
+        return only(method, &["GET"], || {
+            let provider = match query_param(query, "provider").filter(|p| !p.is_empty()) {
+                None => None,
+                Some(p) => match serde_json::from_value(Value::String(p.clone())) {
+                    Ok(p) => Some(p),
+                    Err(_) => return error(400, format!("unknown provider: {p:?}")),
+                },
+            };
+            let with_prose = query_param(query, "prose").as_deref() != Some("0");
+            match session::session_detail(ctx, &id, provider, with_prose) {
+                Some(d) => ok(&d),
+                None => coded(404, "not_found", format!("no such session: {id}")),
+            }
+        });
     }
     error(404, format!("no such route: {route}"))
 }
@@ -423,6 +450,11 @@ fn pinned(ctx: &Ctx) -> Vec<Pinned> {
     }
 }
 
+/// Whether the snapshot's live rows are stale: its last live read is older than `stale_after_s`.
+fn live_stale(snapshot: &Snapshot, now: i64, settings: &Settings) -> bool {
+    now.saturating_sub(snapshot.at) > i64::from(settings.stale_after_s) * 1000
+}
+
 /// A store write that failed: logged, and answered 500.
 fn store_failed(store: &Store, what: &str, e: &crate::store::StoreError) -> ApiResponse {
     store.log(&format!("[store] {what}: write failed: {e}"));
@@ -435,7 +467,7 @@ fn store_failed(store: &Store, what: &str, e: &crate::store::StoreError) -> ApiR
 /// read is older than `stale_after_s` (the engine stalled), as claude-dash marked a machine that
 /// stopped reporting.
 fn live(snapshot: &Snapshot, now: i64, settings: &Settings) -> LiveResponse {
-    let stale = now.saturating_sub(snapshot.at) > i64::from(settings.stale_after_s) * 1000;
+    let stale = live_stale(snapshot, now, settings);
     let mut sessions: Vec<LiveRow> = snapshot
         .live
         .iter()
@@ -772,6 +804,7 @@ mod tests {
             owner: None,
             record: None,
             resume: None,
+            prose: None,
         }
     }
 
@@ -989,11 +1022,12 @@ mod tests {
                 );
             }
             if r.status == 404 {
-                // An unknown project; archiving or opening a session the (empty) snapshot
-                // doesn't hold.
+                // An unknown project; reading, archiving or opening a session the (empty)
+                // snapshot doesn't hold.
                 assert!(
                     [
                         ("GET", "/api/projects/some%2Fkey"),
+                        ("GET", "/api/sessions/abc%20def"),
                         ("POST", "/api/sessions/abc%20def/archive"),
                         ("POST", "/api/sessions/abc%20def/open")
                     ]
