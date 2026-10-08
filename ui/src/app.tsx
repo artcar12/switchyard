@@ -1,7 +1,7 @@
 import { useEffect } from 'preact/hooks';
 import { href, navigate, useRoute, type Route } from './router';
 import {
-  drawerStore, liveStore, paletteStore, refreshLive, setTheme, startLive, themeStore, toastStore, useStore, type Theme,
+  drawerStore, liveStore, loadedProject, paletteStore, projectStore, refreshLive, setTheme, startLive, themeStore, toastStore, useStore, type Theme,
 } from './state';
 import { clock, ago } from './format';
 import { SearchIcon } from './components/ui';
@@ -35,7 +35,7 @@ const Icon = ({ d }: { d: string }) => (
 
 function isCurrent(route: Route, name: Route['name'], arg?: string) {
   if (name === 'projects') {
-    const cls = route.name === 'projects' ? route.arg || 'work' : route.name === 'project' ? route.arg.split(':')[0] : '';
+    const cls = route.name === 'projects' ? route.arg || 'work' : route.name === 'project' ? loadedProject(route.arg)?.class : '';
     return (route.name === 'projects' || route.name === 'project') && cls === arg;
   }
   return route.name === name;
@@ -45,6 +45,7 @@ const THEME_NEXT: Record<Theme, Theme> = { system: 'light', light: 'dark', dark:
 
 function Sidebar({ route }: { route: Route }) {
   useStore(liveStore);
+  useStore(projectStore);
   const theme = useStore(themeStore);
   const live = liveStore.get();
   const n = waitingCount();
@@ -105,7 +106,10 @@ function Tabbar({ route }: { route: Route }) {
 function titleFor(route: Route): string {
   switch (route.name) {
     case 'projects': return route.arg === 'personal' ? 'Personal' : 'Work';
-    case 'project': return route.arg.split(':').slice(1).join(':').replace(/^-$/, '(no project)');
+    case 'project': {
+      const p = loadedProject(route.arg);
+      return p ? p.project || '(no project)' : 'Project';
+    }
     case 'sessions': return 'Sessions';
     case 'search': return 'Search';
     case 'settings': return 'Settings';
@@ -114,11 +118,12 @@ function titleFor(route: Route): string {
 }
 
 function Topbar({ route }: { route: Route }) {
+  useStore(projectStore);
   const back = route.name === 'project';
   return (
     <header class="topbar">
       {back && (
-        <button class="back" onClick={() => (history.length > 1 ? history.back() : navigate(href('projects', route.arg.split(':')[0])))} aria-label="Back">
+        <button class="back" onClick={() => (history.length > 1 ? history.back() : navigate(href('projects', loadedProject(route.arg)?.class)))} aria-label="Back">
           ‹
         </button>
       )}

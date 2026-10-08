@@ -70,8 +70,3 @@ export function toMs(v: number | string | null | undefined): number | null {
   const t = Date.parse(v);
   return Number.isNaN(t) ? null : t;
 }
-
-export function tokens(n: number | undefined): string {
-  if (!n) return '';
-  return n >= 1000 ? `${(n / 1000).toFixed(1)}k tokens` : `${n} tokens`;
-}

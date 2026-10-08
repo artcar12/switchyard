@@ -6,7 +6,7 @@ import { ClsToggle, OpenBtn, ProjectLink, errorLine } from '../components/sessio
 import { clock, dateTime, ago } from '../format';
 import { dataVersion, drawerStore, liveStore, useStore } from '../state';
 
-const EMPTY_META: Meta = { pinned: false, done: false, tags: [], note: '' };
+const EMPTY_META: Meta = { pinned: false, done: false, tags: [], note: '', updated: null };
 
 /** Copyable mono value. */
 const Mv = ({ v }: { v: string }) => (

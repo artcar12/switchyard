@@ -26,24 +26,14 @@ function display(k: FKey, v: string): string {
   if (k === 'when') return WHEN[v]?.[0] || v;
   if (k === 'archived') return v === '1' ? 'only' : 'hidden';
   if (k === 'pinned') return 'yes';
-  if (k === 'project') {
-    const [c, p] = [v.split(':')[0], v.split(':').slice(1).join(':')];
-    return `${p === '-' ? '(none)' : p} (${c})`;
-  }
   return v;
 }
 
 function toParams(q: URLSearchParams): Record<string, string> {
   const p: Record<string, string> = {};
-  for (const k of ['q', 'class', 'status', 'outcome', 'account', 'tag', 'archived', 'pinned', 'sort']) {
+  for (const k of ['q', 'class', 'status', 'outcome', 'account', 'project', 'tag', 'archived', 'pinned', 'sort']) {
     const v = q.get(k);
     if (v) p[k] = v;
-  }
-  const proj = q.get('project');
-  if (proj) {
-    const i = proj.indexOf(':');
-    p.class = proj.slice(0, i);
-    p.project = proj.slice(i + 1);
   }
   const w = q.get('when');
   if (w && WHEN[w]) p.from = String(Date.now() - WHEN[w][1]);
@@ -352,7 +342,7 @@ function FilterPanel({ q, facets, set, close, total }: {
                 onChange={(e) => set({ project: (e.target as HTMLSelectElement).value || null })}
               >
                 <option value="">Any project</option>
-                {projects.map(([c, p]) => <option key={`${c}:${p}`} value={`${c}:${p}`}>{p === '-' ? '(none)' : p} · {c}</option>)}
+                {projects.map(([c, p]) => <option key={p} value={p}>{p} · {c}</option>)}
               </select>
             </div>
             <Group title="Tag">
