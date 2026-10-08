@@ -179,7 +179,7 @@ Each phase has **automated gates**, which an agent runs and must pass, and **Art
 
 - Nothing starts without Arthur's explicit go. Each phase gets its own go.
 - The spec is locked. Gaps an agent finds are listed in its report, never filed or built unasked.
-- Agents work in worktrees, never push, and run the phase gates. The parent merges and asks before every push.
+- Agents work in worktrees, never push, and run the phase gates. The parent merges and pushes after each step.
 - Each phase ends with a short report:
   - what changed;
   - gate results;
