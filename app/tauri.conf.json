@@ -10,6 +10,7 @@
     "beforeBuildCommand": "npm run build"
   },
   "app": {
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "dashboard",
@@ -28,7 +29,8 @@
         "width": 360,
         "height": 560,
         "minWidth": 280,
-        "minHeight": 240
+        "minHeight": 240,
+        "acceptFirstMouse": true
       }
     ],
     "security": {

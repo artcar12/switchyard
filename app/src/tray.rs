@@ -1,7 +1,16 @@
 //! The tray icon: waiting count beside the icon (macOS menu bar title, Linux AppIndicator label) and
 //! in the tooltip, and the menu: Show panel, Open dashboard, Quit. Linux shows it through
 //! libayatana-appindicator, which needs GNOME's AppIndicator extension (on by default on Ubuntu).
+//!
+//! The count is the number of live sessions in status `waiting` in the engine's latest snapshot
+//! (`show_waiting`, called on every engine tick, so within one live poll of a change). The tray is
+//! only touched when the count changes. Tauri runs the tray calls on the main loop; on Linux that
+//! is `app_indicator_set_label` (no popup, no nested GTK loop).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use switchyard_core::engine::Snapshot;
+use switchyard_core::model::LiveStatus;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Runtime};
@@ -51,8 +60,49 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Show `n` as the waiting count: beside the icon when above 0, always in the tooltip. Phase 3 calls
-/// this from the engine's snapshots.
+/// Live sessions waiting on the user.
+pub fn waiting(snapshot: &Snapshot) -> usize {
+    snapshot
+        .live
+        .iter()
+        .filter(|r| r.status == Some(LiveStatus::Waiting))
+        .count()
+}
+
+/// The count last shown, so the tray is set only when it changes.
+pub struct Shown(AtomicUsize);
+
+impl Shown {
+    /// Nothing shown yet: the first count is a change.
+    const NONE: usize = usize::MAX;
+
+    pub const fn new() -> Self {
+        Self(AtomicUsize::new(Self::NONE))
+    }
+
+    /// Record `n` as shown; true when it differs from the last one.
+    pub fn changed(&self, n: usize) -> bool {
+        self.0.swap(n, Ordering::Relaxed) != n
+    }
+}
+
+impl Default for Shown {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+static SHOWN: Shown = Shown::new();
+
+/// Show `n` as the waiting count if it differs from the one shown.
+pub fn show_waiting<R: Runtime>(app: &AppHandle<R>, n: usize) {
+    if SHOWN.changed(n) {
+        log!("[tray] waiting: {n}");
+        set_waiting_count(app, n);
+    }
+}
+
+/// Show `n` as the waiting count: beside the icon when above 0, always in the tooltip.
 pub fn set_waiting_count<R: Runtime>(app: &AppHandle<R>, n: usize) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         log!("[tray] set_waiting_count({n}): no tray");
@@ -62,5 +112,58 @@ pub fn set_waiting_count<R: Runtime>(app: &AppHandle<R>, n: usize) {
     let tooltip = tray.set_tooltip(Some(format!("Switchyard: {n} waiting")));
     if let Err(e) = title.and(tooltip) {
         log!("[tray] set_waiting_count({n}) failed: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn snapshot(statuses: &[Option<&str>]) -> Snapshot {
+        let live: Vec<_> = statuses
+            .iter()
+            .enumerate()
+            .map(|(i, status)| {
+                json!({
+                    "id": format!("s{i}"), "provider": "claude_code", "machine": "box",
+                    "account": "cli", "kind": "cli", "class": "personal", "project": null,
+                    "project_source": "none", "turns": 1, "archived": false, "dormant": false,
+                    "outcome": "ok", "prs": [], "pid": 40 + i, "status": status, "owner": null
+                })
+            })
+            .collect();
+        serde_json::from_value(json!({ "at": 1, "live": live, "sessions": [] })).expect("snapshot")
+    }
+
+    #[test]
+    fn waiting_counts_live_rows_in_status_waiting() {
+        assert_eq!(waiting(&Snapshot::empty()), 0);
+        let mixed = snapshot(&[
+            Some("waiting"),
+            Some("busy"),
+            Some("waiting"),
+            Some("idle"),
+            Some("error"),
+            Some("unknown"),
+            None,
+        ]);
+        assert_eq!(waiting(&mixed), 2);
+        assert_eq!(waiting(&snapshot(&[Some("busy"), None])), 0);
+    }
+
+    #[test]
+    fn shown_reports_only_changes() {
+        let shown = Shown::new();
+        // The first count is shown, even 0 (it replaces whatever the tray had).
+        assert!(shown.changed(0));
+        assert!(!shown.changed(0));
+        assert!(shown.changed(2));
+        assert!(!shown.changed(2));
+        assert!(!shown.changed(2));
+        assert!(shown.changed(1));
+        assert!(shown.changed(0));
+        assert!(!shown.changed(0));
     }
 }

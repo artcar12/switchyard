@@ -24,9 +24,19 @@ serde.workspace = true
 serde_json.workspace = true
 # No custom-protocol default: `tauri build` turns it on (assets embedded from ui/dist); a plain
 # `cargo build`/`cargo run` is a dev build whose windows load the Vite dev server (devUrl).
-tauri = { version = "2.12", features = ["tray-icon", "image-png"] }
+# macos-private-api: tauri-nspanel needs it (tauri.conf.json `app.macOSPrivateApi` must match; on Linux
+# it only turns on wry features that are no-ops there).
+tauri = { version = "2.12", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 
+# macOS: the panel as a non-activating NSPanel (Overlay setting), and the App Nap opt-out.
+[target.'cfg(target_os = "macos")'.dependencies]
+# 2.1.1: set_style_mask also syncs the window server's activation-prevention tag.
+tauri-nspanel = "2.1.1"
+objc2 = { version = "0.6", features = ["exception"] }
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+
 [dev-dependencies]
-tauri = { version = "2.12", features = ["tray-icon", "image-png", "test"] }
+tauri = { version = "2.12", features = ["tray-icon", "image-png", "macos-private-api", "test"] }

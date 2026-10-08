@@ -8,8 +8,13 @@
 //! - The engine logs its errors and caught panics to the app log. If its loop ever ends (it
 //!   shouldn't) or panics through, it is started again, after a pause that doubles up to
 //!   `RESTART_MAX`.
-//! - App Nap: macOS may throttle the engine thread while the app is in the background; phase 3
-//!   decides whether to opt out.
+//! - Each snapshot also sets the tray's waiting count (when it changed).
+//! - App Nap: opted out on macOS for the life of the process (`hold_off_app_nap`). App Nap
+//!   throttles the timers and CPU of an app with no visible window, so with the panel and
+//!   dashboard hidden the 0.5 s live poll could slip by seconds and the tray count, which the user
+//!   sees without any window (spec §2 Tray), would miss its 2 s. The poll is the engine's design
+//!   (ccsessiond polled the same way as a service, never napped); the activity keeps it on time
+//!   and doesn't keep the Mac awake.
 //!
 //! Config: the defaults (`~/.claude`, `~/Projects`, the Claude desktop data dirs) until the
 //! config file is read (phase 6).
@@ -25,7 +30,7 @@ use switchyard_core::platform::native;
 use switchyard_core::providers::panic_message;
 use tauri::{AppHandle, Manager, Runtime};
 
-use crate::{emit_changed, log};
+use crate::{emit_changed, log, tray};
 
 /// How long an api call waits for the engine's first snapshot.
 pub const PRIME_WAIT: Duration = Duration::from_secs(3);
@@ -71,6 +76,7 @@ pub fn current<R: Runtime>(app: &AppHandle<R>) -> Arc<Snapshot> {
 
 /// Start the engine thread. Needs `Current` managed.
 pub fn start<R: Runtime>(app: &AppHandle<R>) {
+    hold_off_app_nap();
     let handle = app.clone();
     let spawned = std::thread::Builder::new()
         .name("switchyard-engine".into())
@@ -151,11 +157,28 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
     Stop::Returned
 }
 
+/// Keep macOS from napping the app (see the module docs). The activity is never ended.
+#[cfg(target_os = "macos")]
+fn hold_off_app_nap() {
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+
+    let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+        NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+        &NSString::from_str("Live session status in the tray and panel"),
+    );
+    std::mem::forget(activity);
+    log!("[engine] App Nap: off (activity held)");
+}
+
+#[cfg(not(target_os = "macos"))]
+fn hold_off_app_nap() {}
+
 fn publish<R: Runtime>(app: Option<&AppHandle<R>>, snapshot: &Arc<Snapshot>, changed: bool) {
     let Some(app) = app else { return };
     if let Some(c) = app.try_state::<Current>() {
         c.set(Arc::clone(snapshot));
     }
+    tray::show_waiting(app, tray::waiting(snapshot));
     if changed {
         emit_changed(app, "engine");
     }
