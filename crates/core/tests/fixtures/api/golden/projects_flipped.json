@@ -1,0 +1,97 @@
+{
+  "body": {
+    "projects": [
+      {
+        "accounts": {
+          "main": 1,
+          "personal": 1
+        },
+        "class": "work",
+        "first": 1772357100000,
+        "key": "trail-maps",
+        "last": 1772359200000,
+        "latest": {
+          "id": "s-tiles",
+          "last_prompt": null,
+          "summary": null,
+          "title": "Render elevation tiles"
+        },
+        "live": {
+          "busy": 1,
+          "error": 1
+        },
+        "meta": {
+          "done": true,
+          "note": "Waiting on the county's data licence.",
+          "pinned": false,
+          "tags": [
+            "maps"
+          ],
+          "updated": 1772358900000
+        },
+        "open_prs": 0,
+        "override": null,
+        "project": "trail-maps",
+        "providers": {
+          "claude_code": 2
+        },
+        "prs": [],
+        "sessions": 2,
+        "topic": null
+      },
+      {
+        "accounts": {
+          "main": 1,
+          "personal": 2
+        },
+        "class": "work",
+        "first": 1772184600000,
+        "key": "garden-planner",
+        "last": 1772359140000,
+        "latest": {
+          "id": "s-wait",
+          "last_prompt": "Yes, and keep the old dates as a fallback.",
+          "summary": null,
+          "title": "Add frost dates to the planting calendar"
+        },
+        "live": {
+          "waiting": 1
+        },
+        "meta": {
+          "done": false,
+          "note": "",
+          "pinned": true,
+          "tags": [],
+          "updated": 1772358900000
+        },
+        "open_prs": 1,
+        "override": "work",
+        "project": "garden-planner",
+        "providers": {
+          "claude_code": 2,
+          "opencode": 1
+        },
+        "prs": [
+          {
+            "branch": "feature-12",
+            "number": 12,
+            "repo": "dev/garden-planner",
+            "state": "open",
+            "url": "https://example.invalid/garden-planner/pull/12"
+          },
+          {
+            "branch": "feature-9",
+            "number": 9,
+            "repo": "dev/garden-planner",
+            "state": "merged",
+            "url": "https://example.invalid/garden-planner/pull/9"
+          }
+        ],
+        "sessions": 3,
+        "topic": null
+      }
+    ]
+  },
+  "request": "GET /api/projects?class=work",
+  "status": 200
+}

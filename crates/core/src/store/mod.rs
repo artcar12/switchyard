@@ -16,6 +16,9 @@
 //! - **User meta**: one row per (kind, ref); `tags` is a JSON array. A row is kept once written,
 //!   also when every field is back to its default. `pinned_at` is when it was last pinned (null
 //!   while unpinned), so other edits don't reorder the pins.
+//! - **Class flips**: one row per project key that has a per-project flip (spec §2
+//!   Classification); clearing the flip deletes the row. The engine applies them over the base
+//!   rule (`classify::class_of`).
 //!
 //! - **Journal**: WAL with `synchronous = NORMAL` (see `from_conn`).
 //!
@@ -32,7 +35,8 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
-use crate::model::{MetaKind, Settings, Topic, UserMeta};
+use crate::classify::ClassFlips;
+use crate::model::{Class, MetaKind, Settings, Topic, UserMeta};
 
 mod search;
 
@@ -124,8 +128,14 @@ const MIGRATIONS: &[&str] = &[
          value INTEGER NOT NULL
      ) WITHOUT ROWID;
      INSERT INTO search_state (key, value) VALUES ('version', 1);",
-    // 4 (phase 7; renumber at merge after SY-18.2's 3, class_override): per project, whether
-    // summaries are on, and the last summary made (a `Topic` as JSON, null until one is).
+    // 3: the per-project class flip (phase 6, spec §2 Classification), by project key.
+    "CREATE TABLE IF NOT EXISTS class_override (
+         project TEXT PRIMARY KEY,
+         class   TEXT NOT NULL CHECK (class IN ('work', 'personal')),
+         updated INTEGER NOT NULL
+     ) WITHOUT ROWID;",
+    // 4 (phase 7): per project, whether summaries are on, and the last summary made (a `Topic`
+    // as JSON, null until one is).
     "CREATE TABLE project_summary (
          key     TEXT PRIMARY KEY,
          enabled INTEGER NOT NULL DEFAULT 0,
@@ -552,6 +562,71 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Set (`Some`) or clear (`None`) the per-project class flip of project `key`.
+    pub fn set_class_override(
+        &self,
+        key: &str,
+        class: Option<Class>,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn();
+        match class {
+            Some(c) => conn.execute(
+                "INSERT INTO class_override (project, class, updated) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (project) DO UPDATE SET class = excluded.class,
+                     updated = excluded.updated",
+                params![key, class_name(c), now],
+            )?,
+            None => conn.execute("DELETE FROM class_override WHERE project = ?1", [key])?,
+        };
+        Ok(())
+    }
+
+    /// Project `key`'s class flip, if one is set.
+    pub fn class_override(&self, key: &str) -> Result<Option<Class>, StoreError> {
+        let name: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT class FROM class_override WHERE project = ?1",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(name.as_deref().and_then(parse_class))
+    }
+
+    /// Every class flip, by project key.
+    pub fn class_overrides(&self) -> Result<ClassFlips, StoreError> {
+        let rows: Vec<(String, String)> = {
+            let conn = self.conn();
+            let mut st = conn.prepare("SELECT project, class FROM class_override")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?
+        };
+        // The CHECK constraint keeps `class` to the two names.
+        Ok(rows
+            .into_iter()
+            .filter_map(|(k, c)| Some((k, parse_class(&c)?)))
+            .collect())
+    }
+}
+
+fn class_name(class: Class) -> &'static str {
+    match class {
+        Class::Work => "work",
+        Class::Personal => "personal",
+    }
+}
+
+fn parse_class(name: &str) -> Option<Class> {
+    match name {
+        "work" => Some(Class::Work),
+        "personal" => Some(Class::Personal),
+        _ => None,
+    }
+}
+
 fn version(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM schema_version",
@@ -869,6 +944,67 @@ mod tests {
         assert!(matches!(e, StoreError::Newer { found: 99, .. }), "{e}");
         let conn = Connection::open(&path).unwrap();
         assert_eq!(version(&conn).unwrap(), 99);
+    }
+
+    #[test]
+    fn class_flips_are_set_cleared_and_survive_a_reopen() {
+        let dir = Dir::new("flips");
+        let path = dir.0.join(DB_FILE);
+        {
+            let store = Store::open(&path).unwrap();
+            assert!(store.class_overrides().unwrap().is_empty());
+            store
+                .set_class_override("garden", Some(Class::Work), 1)
+                .unwrap();
+            store
+                .set_class_override("toys", Some(Class::Work), 2)
+                .unwrap();
+            // Flipped back the other way, then one cleared.
+            store
+                .set_class_override("toys", Some(Class::Personal), 3)
+                .unwrap();
+            store
+                .set_class_override("shed", Some(Class::Personal), 4)
+                .unwrap();
+            store.set_class_override("shed", None, 5).unwrap();
+            // Clearing a project with no flip is not an error.
+            store.set_class_override("nothing", None, 6).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let flips = store.class_overrides().unwrap();
+        assert_eq!(
+            flips.into_iter().collect::<Vec<_>>(),
+            [
+                ("garden".to_owned(), Class::Work),
+                ("toys".to_owned(), Class::Personal)
+            ]
+        );
+        assert_eq!(store.class_override("garden").unwrap(), Some(Class::Work));
+        assert_eq!(store.class_override("shed").unwrap(), None);
+    }
+
+    #[test]
+    fn a_version_1_db_gains_the_flip_table_and_keeps_its_rows() {
+        let dir = Dir::new("v1");
+        let path = dir.0.join(DB_FILE);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER NOT NULL);
+                 INSERT INTO schema_version (version) VALUES (1);
+                 INSERT INTO user_meta (kind, ref, pinned) VALUES ('session', 's1', 1);",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        assert!(store.meta(MetaKind::Session, "s1").unwrap().unwrap().pinned);
+        store
+            .set_class_override("garden", Some(Class::Work), 1)
+            .unwrap();
+        assert_eq!(store.class_override("garden").unwrap(), Some(Class::Work));
     }
 
     #[test]

@@ -31,7 +31,7 @@ use switchyard_core::platform::native;
 use switchyard_core::providers::claude_code::ClaudeCode;
 use switchyard_core::providers::{ProseSource, Scan, SessionProvider};
 use switchyard_core::store::Store;
-use switchyard_core::summaries::{Runner, Summaries, default_template};
+use switchyard_core::summaries::{Runner, Summaries, Template, default_template};
 
 const MIN: i64 = 60_000;
 /// "Now" for the sessions' times: 2026-03-01 10:00 UTC.
@@ -384,7 +384,10 @@ fn each_providers_run_sends_the_fixture_prompt_and_stores_the_fixture_reply() {
         // What it was given: the template's arguments, a private dir under summary_dir (gone
         // now), the prompt on stdin.
         let argv = fs::read_to_string(cap.join("argv")).unwrap();
-        let want: Vec<&str> = default_template(provider).split(' ').skip(1).collect();
+        // One line per argument (`--tools ""` gives an empty one).
+        let t = Template::parse(default_template(provider)).unwrap();
+        let want = t.fill(Path::new("/unused"), Path::new("/unused"));
+        let want: Vec<&str> = want.iter().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(argv.lines().collect::<Vec<_>>(), want, "{provider:?}");
         let cwd = PathBuf::from(fs::read_to_string(cap.join("cwd")).unwrap().trim());
         assert_eq!(cwd.parent(), Some(a.home.summary_dir().as_path()));

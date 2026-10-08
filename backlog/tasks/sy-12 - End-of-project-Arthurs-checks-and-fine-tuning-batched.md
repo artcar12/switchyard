@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 09:50'
+updated_date: '2026-10-08 11:37'
 labels: []
 dependencies: []
 priority: low
@@ -56,4 +56,6 @@ Phase 5 agy (SY-16.2): start an agy session in a throwaway dir. Its tile shows b
 Phase 4 opening state (SY-15.3): with iTerm closed, click a CLI tile; it shows a dashed outline and 'Opening…'. Leave it for 2 minutes; a hint says the terminal didn't start.
 
 Phase 6 dashboard (SY-18.3), by eye, light and dark: the session drawer's conversation (You/Agent runs, 'N earlier turns not shown', '(cut)'); a project page's timeline and branches; the 'N quiet idle hidden' note on the dashboard; the Start at login switch in Appearance (release build: toggles the login item; turn it back off if you don't want it).
+
+Phase 6 config and flip (SY-18.2), Mac: with the app running, create or edit config.json (Settings has an 'Open config file' button) and change work_repos; tiles' classes change within about 2 s. Save a typo; the dashboard shows a red banner naming the problem; fix it and the banner clears. Flip a project to W/P on its page, restart the app, and the flip is still there. Run 'switchyard doctor' after the typo: it names the problem and exits 1.
 <!-- SECTION:NOTES:END -->

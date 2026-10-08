@@ -9,7 +9,7 @@
 //! SWITCHYARD_BLESS=1 cargo test -p switchyard-core --test api_golden
 //! ```
 //!
-//! Search, facets and the per-project flip have their own tickets and goldens.
+//! Search and facets have their own tickets and goldens.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -260,17 +260,21 @@ fn normalise(case: &str, mut body: Value) -> Value {
 }
 
 fn check(case: &str, method: &str, path: &str, body: Option<Value>) {
-    check_aged(case, method, path, body, 0);
+    check_in(case, method, path, body, 0, store());
 }
 
 /// `check` against a snapshot whose last live read was `age` ms ago.
 fn check_aged(case: &str, method: &str, path: &str, body: Option<Value>, age: i64) {
+    check_in(case, method, path, body, age, store());
+}
+
+/// `check_aged` over `store`.
+fn check_in(case: &str, method: &str, path: &str, body: Option<Value>, age: i64, store: Store) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64;
     let snap = snapshot(now - age);
-    let store = store();
     let ctx = Ctx::new(&snap).with_store(Some(&store));
     let res = api(&ctx, method, path, body.as_ref());
     let got = json!({
@@ -324,6 +328,23 @@ fn project_detail() {
     check("project", "GET", "/api/projects/garden-planner", None);
     check("project_live_only", "GET", "/api/projects/bike-log", None);
     check("project_unknown", "GET", "/api/projects/no%20such", None);
+}
+
+/// garden-planner (personal by its sessions) flipped to work in the store, the engine not yet
+/// ticked: the answers show the flip and the class with it applied.
+#[test]
+fn a_flipped_project() {
+    let flipped = || {
+        let store = store();
+        store
+            .set_class_override("garden-planner", Some(Class::Work), UPDATED)
+            .unwrap();
+        store
+    };
+    let get = |case: &str, path: &str| check_in(case, "GET", path, None, 0, flipped());
+    get("projects_flipped", "/api/projects?class=work");
+    get("project_flipped", "/api/projects/garden-planner");
+    get("session_flipped", "/api/sessions/s-tidy");
 }
 
 #[test]

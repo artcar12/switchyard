@@ -19,6 +19,8 @@
 //! is the engine's `Reindex` handle (an archive asks it for an index re-read) and the core's
 //! `Opener` (open a session, open the config file), built in `setup` with the real spawner, the
 //! claude-open sidecar beside the app's executable (macOS) and `config.json` in the app data dir.
+//! It also carries the engine's `Flips` (filled from the store in `setup`; a stored override sets
+//! it) and `ConfigStatus` (the config file's problems, for `/api/live`).
 //!
 //! macOS activation: a Regular app (Dock icon, app menu, Cmd-Tab), because the dashboard is an
 //! ordinary window. With the Overlay setting on, the panel is a non-activating NSPanel (`overlay`),
@@ -41,8 +43,9 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::Value;
 use switchyard_core::api::{ApiResponse, Ctx, Host, OpenResponse, OpenState};
-use switchyard_core::engine::{Reindex, Row};
-use switchyard_core::model::{CONFIG_FILE, Paths};
+use switchyard_core::classify::ClassFlips;
+use switchyard_core::engine::{ConfigStatus, Flips, Reindex, Row};
+use switchyard_core::model::{CONFIG_FILE, Class, Config, Paths};
 use switchyard_core::open::{FindEnv, OpenError, Opener, Os, SystemSpawner, script_dir};
 use switchyard_core::store::{DB_FILE, Store};
 use switchyard_core::summaries::{Runner, SUMMARY_WAIT, Summaries, load_config};
@@ -82,10 +85,14 @@ async fn api<R: Runtime>(
         let store = handle.try_state::<Store>();
         let reindex = handle.try_state::<Reindex>();
         let opener = handle.try_state::<Opener>();
+        let flips = handle.try_state::<Flips>();
+        let config = handle.try_state::<ConfigStatus>();
         let summaries = handle.try_state::<Summaries>();
         let host = AppHost {
             reindex: reindex.as_ref().map(|r| r.inner()),
             opener: opener.as_ref().map(|o| o.inner()),
+            flips: flips.as_ref().map(|f| f.inner()),
+            config: config.as_ref().map(|c| c.inner()),
             summaries: summaries.as_ref().map(|s| s.inner()),
         };
         let ctx = Ctx::new(&snapshot)
@@ -121,12 +128,15 @@ async fn api<R: Runtime>(
     res
 }
 
-/// The api's host in the app: the engine's re-read handle, the opener and the summary runs, each
-/// `None` when not managed (tests): no re-read, opens refused with 501 `open_unavailable`,
-/// summary runs with 501 `summaries_unavailable`.
+/// The api's host in the app: the engine's re-read, flips and config-status handles, the opener
+/// and the summary runs, each `None` when not managed (tests): no re-read, flips not applied, no
+/// config error, opens refused with 501 `open_unavailable` and summary runs with 501
+/// `summaries_unavailable`.
 struct AppHost<'a> {
     reindex: Option<&'a Reindex>,
     opener: Option<&'a Opener>,
+    flips: Option<&'a Flips>,
+    config: Option<&'a ConfigStatus>,
     summaries: Option<&'a Summaries>,
 }
 
@@ -155,6 +165,26 @@ impl Host for AppHost<'_> {
 
     fn summaries(&self) -> Option<&Summaries> {
         self.summaries
+    }
+
+    fn class_flips_changed(&self, flips: ClassFlips) {
+        if let Some(f) = self.flips {
+            f.set(flips);
+        }
+    }
+
+    fn config_error(&self) -> Option<String> {
+        self.config.and_then(ConfigStatus::error)
+    }
+
+    fn class_flip_stored(&self, key: &str, class: Option<Class>) {
+        if let Some(f) = self.flips {
+            f.change(key, class);
+        }
+    }
+
+    fn class_config(&self) -> Option<Config> {
+        self.config.and_then(ConfigStatus::current)
     }
 }
 
@@ -187,15 +217,24 @@ pub fn opener(data_dir: Option<&Path>) -> Opener {
     opener
 }
 
-/// Summary runs (spec §5 phase 7) for this app: the real spawner, `config.json` in `data_dir`
-/// read at each run (the defaults without one), the provider's program found as Open finds it,
-/// the result saved to the store, and `changed` ("summary") when a run ends.
+/// Summary runs (spec §5 phase 7) for this app: the real spawner, the engine's config at each
+/// run (the one its providers drop summary runs by; before the engine has one, `config.json` in
+/// `data_dir`, or the defaults without one), the provider's program found as Open finds it, the
+/// result saved to the store, and `changed` ("summary") when a run ends.
 pub fn summaries<R: Runtime>(app: &AppHandle<R>, data_dir: Option<&Path>) -> Summaries {
     let file = data_dir.map(|d| d.join(CONFIG_FILE));
-    let (finding, saving, telling) = (app.clone(), app.clone(), app.clone());
+    let (reading, finding, saving, telling) = (app.clone(), app.clone(), app.clone(), app.clone());
     Summaries::new(Runner {
         spawner: Box::new(SystemSpawner),
-        config: Box::new(move || load_config(file.as_deref(), Paths::from_env().as_ref())),
+        config: Box::new(move || {
+            let engine = reading
+                .try_state::<ConfigStatus>()
+                .and_then(|s| s.current());
+            match engine {
+                Some(c) => Ok(c),
+                None => load_config(file.as_deref(), Paths::from_env().as_ref()),
+            }
+        }),
         resolve: Box::new(move |provider, word| {
             let opener = finding
                 .try_state::<Opener>()
@@ -291,6 +330,23 @@ pub fn open_store(dir: &Path) -> Option<Store> {
     }
 }
 
+/// The engine's flips handle, filled from the managed store's flips. When they can't be read the
+/// engine tries again every `INDEX_POLL` (and reports it) until they can, or until an override
+/// stores and sets them (`Flips::load`).
+pub fn flips_from(app: &AppHandle) -> Flips {
+    let flips = Flips::default();
+    let handle = app.clone();
+    let read = move || match handle.try_state::<Store>() {
+        Some(store) => store.class_overrides().map_err(|e| e.to_string()),
+        None => Err("no store".to_owned()),
+    };
+    match flips.load(read) {
+        Ok(n) => log!("[store] {n} class flips"),
+        Err(e) => log!("[store] class flips: {e}; none applied until a read succeeds"),
+    }
+    flips
+}
+
 /// Single instance needs a D-Bus session bus on Linux; without one the plugin can't start, so it is
 /// left out there (logged) rather than taking the app down.
 fn single_instance_available() -> bool {
@@ -325,6 +381,7 @@ pub fn run() {
         ))
         .manage(engine::Current::default())
         .manage(Reindex::default())
+        .manage(ConfigStatus::default())
         .invoke_handler(handler())
         .on_window_event(|window, event| {
             // Closing a window hides it; the tray brings it back, Quit exits.
@@ -379,6 +436,7 @@ pub fn run() {
                 Ok(dir) => {
                     if let Some(store) = open_store(&dir) {
                         app.manage(store);
+                        app.manage(flips_from(handle));
                     }
                     Some(dir)
                 }

@@ -1,11 +1,11 @@
 ---
 id: SY-18
 title: 'Phase 6: Dashboard'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-08 08:38'
-updated_date: '2026-10-08 08:38'
+updated_date: '2026-10-08 11:37'
 labels:
   - phase-6
 dependencies: []
@@ -23,8 +23,14 @@ Spec §2 Dashboard row and §5 phase 6: the dashboard (copied from claude-dash, 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Golden tests per /api route pass in CI on both OSes
-- [ ] #2 Search finds sessions by title, prompt and summary words
-- [ ] #3 A config edit is picked up without a restart
-- [ ] #4 Arthur's phase 6 checks are listed in SY-12
+- [x] #1 Golden tests per /api route pass in CI on both OSes
+- [x] #2 Search finds sessions by title, prompt and summary words
+- [x] #3 A config edit is picked up without a restart
+- [x] #4 Arthur's phase 6 checks are listed in SY-12
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Phase 6 dashboard: FTS search (SY-18.1), config reload, doctor validation and class flips (SY-18.2), projects, Needs-you and the session drawer (SY-18.3). Golden tests per route green in CI on both OSes (e1be4e8); Arthur's phase 6 checks are in SY-12.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -21,13 +21,19 @@ use crate::model::Provider;
 pub const PROMPT_FILE: &str = "prompt.txt";
 
 /// The built-in template for each provider, used for a provider the config file doesn't list
-/// (an empty string there turns the provider off). Each reads the prompt from stdin. Written from
-/// the providers' documentation; never run by Switchyard's tests (they run fakes).
+/// (an empty string there turns the provider off). Each reads the prompt from stdin and keeps
+/// the agent from acting on the session text it is given: Claude Code with no tools
+/// (`--tools ""`), no MCP servers (`--strict-mcp-config` without `--mcp-config`) and no
+/// transcript saved (`--no-session-persistence`); opencode and agy in plan mode (agy also
+/// sandboxed). Written from each CLI's `--help`; never run by Switchyard's tests (they run
+/// fakes), and the opencode and agy restrictions are unverified (spec §12).
 pub fn default_template(provider: Provider) -> &'static str {
     match provider {
-        Provider::ClaudeCode => "claude -p --output-format json",
-        Provider::Opencode => "opencode run",
-        Provider::Agy => "agy -p",
+        Provider::ClaudeCode => {
+            r#"claude -p --output-format json --tools "" --no-session-persistence --strict-mcp-config"#
+        }
+        Provider::Opencode => "opencode run --pure --agent plan",
+        Provider::Agy => "agy -p --mode plan --sandbox",
     }
 }
 
@@ -182,6 +188,28 @@ mod tests {
         let argv = t.fill(Path::new("/r/prompt.txt"), Path::new("/r"));
         assert_eq!(argv[6], OsString::from("/r/prompt.txt"));
         assert_eq!(argv[7], OsString::from("/r"));
+    }
+
+    #[test]
+    fn an_empty_quoted_word_is_one_empty_argument() {
+        let t = Template::parse(default_template(Provider::ClaudeCode)).unwrap();
+        assert_eq!(t.program, "claude");
+        assert_eq!(
+            t.args,
+            [
+                text("-p"),
+                text("--output-format"),
+                text("json"),
+                text("--tools"),
+                text(""),
+                text("--no-session-persistence"),
+                text("--strict-mcp-config"),
+            ]
+        );
+        let argv = t.fill(Path::new("/r/prompt.txt"), Path::new("/r"));
+        assert_eq!(argv[3..5], [OsString::from("--tools"), OsString::new()]);
+        let t = Template::parse("x a'' \"\" ''b").unwrap();
+        assert_eq!(t.args, [text("a"), text(""), text("b")]);
     }
 
     #[test]

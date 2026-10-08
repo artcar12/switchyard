@@ -142,14 +142,15 @@ impl Config {
         Self::unresolved().resolved(paths)
     }
 
-    /// Parse the config file's text and resolve its paths.
+    /// Parse the config file's text and resolve its paths. Stops at the first problem;
+    /// `config_file::check` names them all.
     pub fn parse(text: &str, paths: &Paths) -> Result<Config, ConfigError> {
         let raw: Config = serde_json::from_str(text).map_err(|e| ConfigError(e.to_string()))?;
         Ok(raw.resolved(paths))
     }
 
     /// Serde's starting point for missing keys. Paths are empty here and filled by `resolved`.
-    fn unresolved() -> Config {
+    pub(super) fn unresolved() -> Config {
         Config {
             projects_root: PathBuf::new(),
             claude_dir: PathBuf::new(),
@@ -170,7 +171,7 @@ impl Config {
         }
     }
 
-    fn resolved(mut self, paths: &Paths) -> Config {
+    pub(super) fn resolved(mut self, paths: &Paths) -> Config {
         let expand = |p: &Path| match p.strip_prefix("~") {
             Ok(rest) => paths.home.join(rest),
             Err(_) => p.to_path_buf(),
@@ -303,8 +304,9 @@ pub fn stored_provider_path(text: &str, provider: Provider, home: &Path) -> Opti
     })
 }
 
-/// The config file's top-level keys in the order the file has them, each value as written.
-struct Ordered(Vec<(String, Box<serde_json::value::RawValue>)>);
+/// The config file's top-level keys in the order the file has them, each value as written (a key
+/// set twice is there twice).
+pub(super) struct Ordered(pub(super) Vec<(String, Box<serde_json::value::RawValue>)>);
 
 impl<'de> Deserialize<'de> for Ordered {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -484,14 +486,34 @@ fn default_claude_data_root(paths: &Paths, linux: bool) -> PathBuf {
     }
 }
 
-/// `summaries` in the release app's data dir (Tauri's `app_data_dir()` for its identifier).
-fn default_summary_dir(paths: &Paths, linux: bool) -> PathBuf {
+/// The release app's data dir (Tauri's `app_data_dir()` for its identifier), where the DB and
+/// the config file live: macOS `~/Library/Application Support/com.artcar12.switchyard`, Linux
+/// `${XDG_DATA_HOME:-~/.local/share}/com.artcar12.switchyard`. (A dev build has its own
+/// identifier, and so its own dir.)
+pub fn app_data_dir(paths: &Paths) -> PathBuf {
+    app_data_dir_for(paths, cfg!(target_os = "linux"))
+}
+
+/// The data dir of dev builds (`tauri.dev.conf.json`'s identifier), beside the release app's.
+pub fn dev_app_data_dir(paths: &Paths) -> PathBuf {
+    app_data_dir(paths).with_file_name(DEV_APP_ID)
+}
+
+const APP_ID: &str = "com.artcar12.switchyard";
+const DEV_APP_ID: &str = "com.artcar12.switchyard.dev";
+
+fn app_data_dir_for(paths: &Paths, linux: bool) -> PathBuf {
     let root = if linux {
         paths.xdg_data()
     } else {
         paths.home.join("Library").join("Application Support")
     };
-    root.join("com.artcar12.switchyard").join("summaries")
+    root.join(APP_ID)
+}
+
+/// `summaries` in the release app's data dir.
+fn default_summary_dir(paths: &Paths, linux: bool) -> PathBuf {
+    app_data_dir_for(paths, linux).join("summaries")
 }
 
 #[cfg(test)]
@@ -562,7 +584,9 @@ mod tests {
         assert!(Config::template().contains("\"provider_paths\": {}"));
         // The built-in summary templates are written out, so the user sees what runs.
         assert!(
-            Config::template().contains("\"claude_code\": \"claude -p --output-format json\""),
+            Config::template().contains(
+                r#""claude_code": "claude -p --output-format json --tools \"\" --no-session-persistence --strict-mcp-config""#
+            ),
             "{}",
             Config::template()
         );

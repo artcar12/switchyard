@@ -4,6 +4,7 @@ import {
   drawerStore, liveStore, loadedProject, paletteStore, projectStore, refreshLive, setTheme, startLive, themeStore, toastStore, useStore, type Theme,
 } from './state';
 import { clock, ago } from './format';
+import { openConfigFile } from './settings/store';
 import { SearchIcon } from './components/ui';
 import { Dashboard } from './views/Dashboard';
 import { Projects } from './views/Projects';
@@ -149,6 +150,20 @@ function Offline() {
   );
 }
 
+/** The config file has problems: the backend keeps the last config that checked out (the defaults at
+ * startup) until it's fixed. */
+function ConfigProblem() {
+  const live = useStore(liveStore);
+  const problem = live.data?.config_error;
+  if (!problem) return null;
+  return (
+    <div class="config-problem" role="alert">
+      <span><b>config.json has problems and wasn't applied:</b> {problem}</span>
+      <button onClick={() => openConfigFile()}>Open config file</button>
+    </div>
+  );
+}
+
 function Toasts() {
   const toasts = useStore(toastStore);
   return (
@@ -196,6 +211,7 @@ export function App() {
       <div class="main">
         <Topbar route={route} />
         <Offline />
+        <ConfigProblem />
         <main class="scroll" id="main">
           <View route={route} />
         </main>

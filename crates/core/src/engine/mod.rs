@@ -45,8 +45,32 @@
 //!   index row is in `live` only, as in ccsessiond.
 //!
 //! Every row carries `machine` (this host's name, as ccsessiond's default), its live `status`
-//! (null when not live) and its `owner`. The per-project class flip lands with the store (phase 6);
-//! until then `class` is the provider's base rule.
+//! (null when not live) and its `owner`.
+//!
+//! ## Config and class
+//!
+//! Each row's `class` is set here (`classify::class_of`): the project's flip, if the user set one
+//! (`ClassFlips`, from the store through the `Flips` handle the api updates), else the base rule
+//! over the engine's current config. An engine built with `with_providers` classifies with the
+//! defaults' rule (nothing is work) until `set_config`.
+//!
+//! With `watch_config` the engine polls the config file every `INDEX_POLL` (`ConfigWatch`: mtime,
+//! size, inode). A changed file that checks out (`check_config`) becomes the config: every row is
+//! classified again at once (the next snapshot shows it), and when a key the providers read
+//! changed (paths, account labels) the providers are built again, on the index thread in one
+//! job with their first (full) scan, while the old providers keep answering the live reads and
+//! the snapshot keeps their rows; the merge of that job swaps the new providers in (with the old
+//! ones' `live_since`), and their full delta replaces the old rows (see `rebuild_providers`).
+//! A build that panics is tried again after a pause; a scan stuck past the index timeout is
+//! abandoned when a newer config's providers are due. Keys only the engine or the opener read (`work_repos`,
+//! the class keys, `provider_paths`, which the providers are built without and the opener reads
+//! from the file at each open, and the summary and tag keys) rebuild nothing, so Switchyard's own
+//! `provider_paths` writes cost one read of the file and no loop. A file with problems keeps the
+//! previous config; its problems are the error `engine config` (logged once per distinct text,
+//! cleared when the file is fixed) and are shared through the `ConfigStatus` handle, which the
+//! api answers in `/api/live`. A change of that error counts as a change for `tick`. The handle
+//! also keeps the last config that checked out, so an engine started again (after a panic) over
+//! a file with problems starts from it, not from the defaults (`ConfigStatus::starting_config`).
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -59,8 +83,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::classify::{ClassFlips, class_of};
 use crate::constants::{INDEX_POLL, LIVE_POLL, PROCS_POLL};
-use crate::model::{Config, LiveSession, LiveStatus, Provider, Session};
+use crate::model::{Class, Config, ConfigWatch, LiveSession, LiveStatus, Provider, Session};
 use crate::platform::{Platform, ProcInfo, host_name};
 use crate::providers::{
     self, IndexJob, IndexResult, ProseSource, ProviderError, ResumeCmd, Scan, SessionProvider,
@@ -210,6 +235,153 @@ impl Reindex {
     }
 }
 
+/// The per-project class flips, shared between the api (which stores a change, then sets the
+/// whole set here) and the engine (which applies the newest set at its next tick). Clones share
+/// one set; it outlives an engine restart.
+#[derive(Clone, Default)]
+pub struct Flips(Arc<Mutex<FlipsState>>);
+
+#[derive(Default)]
+struct FlipsState {
+    /// Bumped by every change (0: never set).
+    version: u64,
+    flips: Arc<ClassFlips>,
+    /// A read of the stored flips that failed, tried again by the engine (`Flips::load`).
+    load: Option<FlipsLoad>,
+}
+
+type FlipsLoad = Arc<dyn Fn() -> Result<ClassFlips, String> + Send + Sync>;
+
+impl Flips {
+    fn lock(&self) -> std::sync::MutexGuard<'_, FlipsState> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Replace the flips (a pending `load` is dropped: this set is newer).
+    pub fn set(&self, flips: ClassFlips) {
+        let mut st = self.lock();
+        st.version += 1;
+        st.flips = Arc::new(flips);
+        st.load = None;
+    }
+
+    /// Set (`None`: clear) one project's flip in the current set: an override stored when the
+    /// whole set couldn't be read back. A pending `load` stays (its read will include it).
+    pub fn change(&self, key: &str, class: Option<Class>) {
+        let mut st = self.lock();
+        let mut flips = (*st.flips).clone();
+        match class {
+            Some(c) => flips.insert(key.to_owned(), c),
+            None => flips.remove(key),
+        };
+        st.version += 1;
+        st.flips = Arc::new(flips);
+    }
+
+    /// Fill the flips with `load` (a read of the store): now, and while it fails, again at the
+    /// engine's `INDEX_POLL` cadence until it succeeds or `set` replaces them, so the engine never
+    /// goes on without the flips the api reads. Ok(how many), or why the first read failed.
+    pub fn load(
+        &self,
+        load: impl Fn() -> Result<ClassFlips, String> + Send + Sync + 'static,
+    ) -> Result<usize, String> {
+        match load() {
+            Ok(flips) => {
+                let n = flips.len();
+                self.set(flips);
+                Ok(n)
+            }
+            Err(e) => {
+                self.lock().load = Some(Arc::new(load));
+                Err(e)
+            }
+        }
+    }
+
+    /// Try a failed `load` again. None when none is pending.
+    fn retry(&self) -> Option<Result<(), String>> {
+        let load = self.lock().load.clone()?;
+        // Not under the lock: an override may set the flips meanwhile, and wins.
+        let flips = load();
+        let mut st = self.lock();
+        match flips {
+            Ok(f) if st.load.is_some() => {
+                st.version += 1;
+                st.flips = Arc::new(f);
+                st.load = None;
+                Some(Ok(()))
+            }
+            Ok(_) => Some(Ok(())),
+            Err(e) => Some(Err(e)),
+        }
+    }
+
+    /// The flips and their version (0: never set).
+    fn get(&self) -> (u64, Arc<ClassFlips>) {
+        let st = self.lock();
+        (st.version, Arc::clone(&st.flips))
+    }
+}
+
+/// The config file's problems as the engine last saw them (`None`: none, or no file watched),
+/// shared with the api, and the last config that checked out, for the next engine. Clones share
+/// one value; the app keeps it across engine restarts.
+#[derive(Clone, Default)]
+pub struct ConfigStatus(Arc<Mutex<StatusState>>);
+
+#[derive(Default)]
+struct StatusState {
+    error: Option<String>,
+    good: Option<Config>,
+    /// The config the engine classifies with.
+    current: Option<Config>,
+}
+
+impl ConfigStatus {
+    fn lock(&self) -> std::sync::MutexGuard<'_, StatusState> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Why the config file wasn't applied, if it wasn't.
+    pub fn error(&self) -> Option<String> {
+        self.lock().error.clone()
+    }
+
+    /// The last config read from the file that checked out (`None` before one did).
+    pub fn last_good(&self) -> Option<Config> {
+        self.lock().good.clone()
+    }
+
+    /// The config the engine classifies rows with (`None` before an engine shared this handle),
+    /// for the api to apply a flip change before the engine's next tick does.
+    pub fn current(&self) -> Option<Config> {
+        self.lock().current.clone()
+    }
+
+    /// The config a new engine starts with: the file's, else (it has problems) the last good one
+    /// this app saw, else the last good copy on disk (`ConfigWatch::load`), else the defaults;
+    /// and the problems as one line.
+    pub fn starting_config(&self, watch: &mut ConfigWatch) -> (Config, Option<String>) {
+        let (config, error) = watch.load();
+        match (error, self.last_good()) {
+            (Some(e), Some(good)) => (good, Some(e)),
+            (error, _) => (config, error),
+        }
+    }
+
+    fn set(&self, error: Option<String>) {
+        self.lock().error = error;
+    }
+
+    fn set_good(&self, config: &Config) {
+        self.lock().good = Some(config.clone());
+    }
+
+    fn set_current(&self, config: &Config) {
+        self.lock().current = Some(config.clone());
+    }
+}
+
 /// A provider and what the engine holds from it.
 struct Slot {
     provider: Box<dyn SessionProvider>,
@@ -282,7 +454,16 @@ struct Pending {
     late: bool,
     /// What the scan reads (a `Scan::Live` one leaves sessions out).
     scan: Scan,
+    /// It builds new providers (`rebuild_providers`).
+    rebuild: bool,
 }
+
+/// The slot a provider rebuild's job (`rebuild_providers`) goes under: none, it covers them all.
+const REBUILD: usize = usize::MAX;
+
+/// What a rebuild job hands back: each new provider with its first scan's result, or the panic
+/// of making or running that scan.
+type Rebuilt = Vec<(Box<dyn SessionProvider>, Result<IndexResult, String>)>;
 
 /// Where an error came from: a provider's name or `engine`, and the read.
 type ErrorKey = (&'static str, &'static str);
@@ -321,16 +502,45 @@ pub struct Engine {
     /// The running scan on the index thread was asked for: its end wakes `run` for the merge.
     /// A regular scan's end doesn't, so the poll cadence stays as it was.
     urgent: bool,
+    /// The config the rows are classified with (see the module docs).
+    config: Config,
+    /// The flips applied, with their `Flips` version.
+    flips: Arc<ClassFlips>,
+    flips_seen: u64,
+    flips_handle: Flips,
+    /// Every row needs its class set again (the config or the flips changed).
+    reclassify_due: bool,
+    /// The providers must be built again from `config` (a key they read changed).
+    providers_due: bool,
+    watch: Option<ConfigWatch>,
+    last_config: Option<Instant>,
+    config_status: ConfigStatus,
+    /// Builds the providers for a config (`providers::all`; tests put fakes in), on the index
+    /// thread.
+    make_providers: ProviderFactory,
+    /// Rebuilds paused after one panicked: (until, this pause).
+    rebuild_backoff: Option<(Instant, Duration)>,
+    /// When a failed read of the stored flips (`Flips::load`) was last tried again.
+    last_flips_try: Option<Instant>,
+    /// The results end of a scan given up while stuck (`abandon_scan`), until its thread ends.
+    stuck: Option<Receiver<JobResults>>,
+    /// The next scan is a full one: a scan given up took the providers' scan state with it.
+    full_due: bool,
     /// The `read_full` providers as of the current snapshot (`full_index`), and a copy the
     /// engine compares with.
     full: FullIndex,
     full_now: BTreeSet<Provider>,
 }
 
+/// Builds the providers for a config.
+type ProviderFactory = Arc<dyn Fn(&Config) -> Vec<Box<dyn SessionProvider>> + Send + Sync>;
+
 impl Engine {
     /// The engine over every provider (`providers::all`), on `platform`.
     pub fn new(config: &Config, platform: impl Platform + 'static) -> Engine {
-        Self::with_providers(platform, providers::all(config))
+        let mut engine = Self::with_providers(platform, providers::all(&for_providers(config)));
+        engine.config = config.clone();
+        engine
     }
 
     pub fn with_providers(
@@ -374,9 +584,89 @@ impl Engine {
             log: None,
             reindex: Reindex::default(),
             urgent: false,
+            // Only its class keys matter until `set_config`; no path is read from it.
+            config: Config::defaults(&crate::model::Paths {
+                home: PathBuf::new(),
+                claude_config_dir: None,
+                xdg_config_home: None,
+                xdg_data_home: None,
+            }),
+            flips: Arc::default(),
+            flips_seen: 0,
+            flips_handle: Flips::default(),
+            reclassify_due: false,
+            providers_due: false,
+            watch: None,
+            last_config: None,
+            config_status: ConfigStatus::default(),
+            make_providers: Arc::new(|c| providers::all(&for_providers(c))),
+            rebuild_backoff: None,
+            last_flips_try: None,
+            stuck: None,
+            full_due: false,
             full: FullIndex::default(),
             full_now: BTreeSet::new(),
         }
+    }
+
+    /// Build providers with `make` when the config changes a key they read (tests).
+    #[cfg(test)]
+    fn set_make_providers(
+        &mut self,
+        make: impl Fn(&Config) -> Vec<Box<dyn SessionProvider>> + Send + Sync + 'static,
+    ) {
+        self.make_providers = Arc::new(make);
+    }
+
+    /// Use `config` from the next tick on: rows are classified again, and the providers built
+    /// again when a key they read changed (see the module docs; on a `with_providers` engine
+    /// that replaces its providers with `providers::all`).
+    pub fn set_config(&mut self, config: Config) {
+        if self.config == config {
+            return;
+        }
+        if provider_inputs(&self.config) != provider_inputs(&config) {
+            self.providers_due = true;
+            // A new config gets its own try at once.
+            self.rebuild_backoff = None;
+        }
+        self.reclassify_due = true;
+        self.config = config;
+        self.config_status.set_current(&self.config);
+    }
+
+    /// The config the rows are classified with.
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Take the per-project flips from `flips` (one the caller keeps across engine restarts,
+    /// which the api sets).
+    pub fn set_flips(&mut self, flips: Flips) {
+        self.flips_handle = flips;
+        self.flips_seen = 0;
+    }
+
+    /// Watch the config file (see the module docs). `error` is the problem of the read the engine
+    /// was built from, if it had one (`ConfigWatch::load`).
+    pub fn watch_config(&mut self, watch: ConfigWatch, error: Option<String>) {
+        self.watch = Some(watch);
+        self.last_config = None;
+        // Not logged here: the caller logs `errors()` after the prime, as the app does.
+        match error {
+            Some(e) => self.fail_text((ENGINE, "config"), e, false, false),
+            None => self.config_status.set_good(&self.config),
+        }
+        self.config_status
+            .set(self.errors.get(&(ENGINE, "config")).cloned());
+    }
+
+    /// Share the config file's problems through `status` (one the caller keeps across engine
+    /// restarts).
+    pub fn set_config_status(&mut self, status: ConfigStatus) {
+        status.set(self.config_status.error());
+        status.set_current(&self.config);
+        self.config_status = status;
     }
 
     /// The name stamped on every row (default: the host name up to its first dot).
@@ -463,6 +753,8 @@ impl Engine {
         if self.primed() {
             return self.snapshot();
         }
+        // The first rows get their flips already.
+        self.take_flips();
         self.read_procs(now);
         // The process table was read just now: don't read it again for the new live id set.
         self.read_live(now, false);
@@ -480,7 +772,8 @@ impl Engine {
         self.last_live.is_some()
     }
 
-    /// Run what is due at `now` (primes first if needed). True when the snapshot's rows changed.
+    /// Run what is due at `now` (primes first if needed). True when the snapshot's rows changed,
+    /// or the config file's error did.
     pub fn tick(&mut self, now: Instant) -> bool {
         if !self.primed() {
             let before = self.snapshot();
@@ -488,6 +781,10 @@ impl Engine {
         }
         let mut dirty = false;
         let mut indexed = false;
+        let mut config_changed = false;
+        if self.watch.is_some() && due(self.last_config, INDEX_POLL, now) {
+            config_changed = self.poll_config(now);
+        }
         if let Some(d) = self.poll_index(now) {
             dirty |= d;
             indexed = true;
@@ -495,13 +792,46 @@ impl Engine {
         if self.pending.is_none() {
             self.urgent = false;
         }
+        self.poll_stuck();
+        // A scan stuck past the index timeout (a path on a hung mount, say) doesn't hold up the
+        // providers of a newer config when they can start now: it is abandoned, with its thread.
+        // One at a time: while an abandoned scan still runs, the next stuck one is waited for.
+        let rebuild_paused = self.rebuild_backoff.is_some_and(|(until, _)| now < until);
+        if self.providers_due
+            && !rebuild_paused
+            && self.stuck.is_none()
+            && self.pending.as_ref().is_some_and(|p| p.late)
+        {
+            self.abandon_scan(now);
+        }
+        // The new providers start once the running scan (the old ones') is merged.
+        if self.providers_due && self.pending.is_none() && !rebuild_paused {
+            match self.rebuild_providers(now) {
+                Some(d) => {
+                    dirty |= d;
+                    indexed = true;
+                }
+                // Its merge wakes `run`, so the new rows don't wait for the next live read.
+                None => self.urgent = true,
+            }
+        }
+        if due(self.last_flips_try, INDEX_POLL, now) {
+            self.last_flips_try = Some(now);
+            self.retry_flips();
+        }
+        dirty |= self.reclassify();
         // A requested scan starts once the running one is merged.
         let asked = self.pending.is_none() && self.reindex.take();
         if asked || (self.pending.is_none() && due(self.last_index, INDEX_POLL, now)) {
-            let ran = if self.inline_index {
-                Some(self.index_inline(Scan::Changed, now))
+            let scan = if std::mem::take(&mut self.full_due) {
+                Scan::Full
             } else {
-                self.start_index(Scan::Changed, now)
+                Scan::Changed
+            };
+            let ran = if self.inline_index {
+                Some(self.index_inline(scan, now))
+            } else {
+                self.start_index(scan, now)
             };
             match ran {
                 Some(d) => {
@@ -520,7 +850,7 @@ impl Engine {
         if live_due {
             self.stamp();
         }
-        changed
+        changed || config_changed
     }
 
     /// An index scan (after the one running, if any), then the live rows over it. Waits up to
@@ -580,6 +910,200 @@ impl Engine {
                     }
                 }
             }
+        }
+    }
+
+    /// Read the config file if it changed, and use it if it checks out. True when its error (see
+    /// `ConfigStatus`) changed.
+    fn poll_config(&mut self, now: Instant) -> bool {
+        self.last_config = Some(now);
+        let Some(read) = self.watch.as_mut().and_then(ConfigWatch::poll) else {
+            return false;
+        };
+        let key = (ENGINE, "config");
+        let before = self.errors.get(&key).cloned();
+        match read {
+            Ok(config) => {
+                self.clear(key);
+                self.config_status.set_good(&config);
+                if self.config != config {
+                    self.say("[engine] config file reloaded");
+                    self.set_config(config);
+                }
+            }
+            // The previous config stays.
+            Err(e) => self.fail_text(key, e, false, true),
+        }
+        let after = self.errors.get(&key).cloned();
+        let changed = before != after;
+        if changed {
+            self.config_status.set(after);
+        }
+        changed
+    }
+
+    /// Read the stored flips again if their first read failed (`Flips::load`).
+    fn retry_flips(&mut self) {
+        let key = (ENGINE, "class flips");
+        match self.flips_handle.retry() {
+            None => {}
+            Some(Ok(())) => self.clear(key),
+            Some(Err(e)) => self.fail_text(key, format!("{e}; none applied yet"), false, true),
+        }
+    }
+
+    /// Take the newest flips from the handle, if they changed.
+    fn take_flips(&mut self) {
+        let (version, flips) = self.flips_handle.get();
+        if version != self.flips_seen {
+            self.flips_seen = version;
+            if flips != self.flips {
+                self.flips = flips;
+                self.reclassify_due = true;
+            }
+        }
+    }
+
+    /// Set every row's class again if the config or the flips changed. True when one changed.
+    fn reclassify(&mut self) -> bool {
+        self.take_flips();
+        if !std::mem::take(&mut self.reclassify_due) {
+            return false;
+        }
+        let (cfg, flips) = (&self.config, &*self.flips);
+        let mut changed = false;
+        for slot in &mut self.slots {
+            for row in slot.index.values_mut() {
+                let class = class_of(cfg, flips, &row.session);
+                if row.session.class != class {
+                    Arc::make_mut(row).session.class = class;
+                    changed = true;
+                }
+            }
+            for (live, _) in &mut slot.live {
+                let class = class_of(cfg, flips, &live.session);
+                if live.session.class != class {
+                    live.session.class = class;
+                    changed = true;
+                }
+            }
+        }
+        self.base_dirty |= changed;
+        changed
+    }
+
+    /// Build the providers again from the config and run their first scan (a full one) the way
+    /// every scan runs: on the index thread, in one job that also builds them (a provider's
+    /// constructor may stat paths the new config names). Until it is merged the old providers
+    /// keep answering the live reads and their rows stay; the merge (`apply_rebuild`) swaps the
+    /// new ones in and applies their results. `Some(changed)` when the job ran here instead
+    /// (inline, or no index thread).
+    fn rebuild_providers(&mut self, now: Instant) -> Option<bool> {
+        self.providers_due = false;
+        let make = Arc::clone(&self.make_providers);
+        let cfg = self.config.clone();
+        let job: IndexJob = Box::new(move || {
+            let built: Rebuilt = make(&cfg)
+                .into_iter()
+                .map(|mut provider| {
+                    let scan = caught(|| provider.index_job(Scan::Changed)())
+                        .map_err(|p| panic_message(&*p));
+                    (provider, scan)
+                })
+                .collect();
+            Box::new(built)
+        });
+        self.say("[engine] providers rebuilt for the new config; indexing again");
+        let jobs = vec![(REBUILD, job)];
+        if self.inline_index {
+            return Some(self.apply_results(run_jobs(jobs), Scan::Changed, now));
+        }
+        self.send_jobs(jobs, Scan::Changed, now)
+    }
+
+    /// Merge a rebuild job: each new provider takes its slot (with the old one's live state,
+    /// `adopt_live_since`) and applies its first scan. A job that panicked (making the providers)
+    /// leaves the old ones in place and is tried again after a pause.
+    fn apply_rebuild(&mut self, result: Result<IndexResult, String>, now: Instant) -> bool {
+        let built = match result.map(|r| r.downcast::<Rebuilt>()) {
+            Ok(Ok(built)) => *built,
+            Ok(Err(_)) => return self.rebuild_failed("not a rebuild's result".into(), now),
+            Err(panic) => return self.rebuild_failed(panic, now),
+        };
+        self.rebuild_backoff = None;
+        self.clear((ENGINE, "providers"));
+        let mut changed = false;
+        for (mut provider, scan) in built {
+            let kind = provider.provider();
+            let Some(i) = self.slots.iter().position(|s| s.kind == kind) else {
+                continue;
+            };
+            let slot = &mut self.slots[i];
+            let since = guarded(|| Ok(slot.provider.live_since())).unwrap_or_default();
+            let _ = guarded(|| {
+                provider.adopt_live_since(since);
+                Ok(())
+            });
+            slot.provider = provider;
+            slot.backoff = None;
+            // Not full until the new provider's own scan merges (the rows are the old one's).
+            slot.read_full = false;
+            changed |= self.apply_one(i, scan, Scan::Changed, now);
+        }
+        let fast = self.slots.iter().any(|s| s.provider.live_needs_procs());
+        self.procs_every = if fast { PROCS_POLL_FAST } else { PROCS_POLL };
+        changed
+    }
+
+    /// A rebuild that panicked: the old providers stay, and it is due again after a pause.
+    fn rebuild_failed(&mut self, panic: String, now: Instant) -> bool {
+        let pause = self
+            .rebuild_backoff
+            .map_or(INDEX_BACKOFF_MIN, |(_, p)| (p * 2).min(INDEX_BACKOFF_MAX));
+        self.rebuild_backoff = Some((now + pause, pause));
+        self.providers_due = true;
+        self.say(&format!(
+            "[engine] providers: {panic}; trying again in {} s",
+            pause.as_secs()
+        ));
+        self.fail(
+            (ENGINE, "providers"),
+            &ProviderError::Panicked(panic),
+            false,
+        );
+        false
+    }
+
+    /// Give up on the running scan and its thread (the next scan starts a new one). The thread
+    /// ends once the scan does: its results have nowhere to go.
+    fn abandon_scan(&mut self, now: Instant) {
+        let Some(p) = self.pending.take() else {
+            return;
+        };
+        // Its jobs end dropped: the thread ends once the scan does and its results are read.
+        self.stuck = self.worker.take().map(|w| w.results);
+        // The scan took the providers' scan state with it: the next one reads everything, and
+        // a session deleted meanwhile is dropped by that full scan.
+        self.full_due = true;
+        let secs = now.saturating_duration_since(p.started).as_secs();
+        self.say(&format!(
+            "[engine] index: abandoned a scan running for {secs} s, for the new config's providers"
+        ));
+        self.clear((ENGINE, "index"));
+    }
+
+    /// Whether the abandoned scan (`abandon_scan`) still runs: reported while it does.
+    fn poll_stuck(&mut self) {
+        let Some(results) = &self.stuck else {
+            return;
+        };
+        let key = (ENGINE, "abandoned scan");
+        if let Err(TryRecvError::Empty) = results.try_recv() {
+            let text = "still running; a later stuck scan is waited for, not given up".to_owned();
+            self.fail_text(key, text, false, true);
+        } else {
+            self.stuck = None;
+            self.clear(key);
         }
     }
 
@@ -665,12 +1189,18 @@ impl Engine {
     /// and reported. Such a scan has no timeout (nothing could watch it), but without threads
     /// there are no rows at all otherwise; each later scan tries the thread again.
     fn start_index(&mut self, scan: Scan, now: Instant) -> Option<bool> {
-        let mut jobs = self.jobs(scan, now);
+        let jobs = self.jobs(scan, now);
+        self.send_jobs(jobs, scan, now)
+    }
+
+    /// `start_index` for jobs already made.
+    fn send_jobs(&mut self, mut jobs: Jobs, scan: Scan, now: Instant) -> Option<bool> {
         if jobs.is_empty() {
             self.last_index = Some(now);
             return Some(false);
         }
         let key = (ENGINE, "index thread");
+        let rebuild = jobs.iter().any(|(i, _)| *i == REBUILD);
         // A thread that took no jobs (it stopped) is replaced once.
         for _ in 0..2 {
             if self.worker.is_none() {
@@ -694,6 +1224,7 @@ impl Engine {
                         started: now,
                         late: false,
                         scan,
+                        rebuild,
                     });
                     return None;
                 }
@@ -739,7 +1270,10 @@ impl Engine {
     }
 
     fn thread_lost(&mut self, now: Instant) {
-        self.pending = None;
+        // A rebuild is lost with it: build the providers again at the next tick.
+        if self.pending.take().is_some_and(|p| p.rebuild) {
+            self.providers_due = true;
+        }
         self.worker = None;
         self.last_index = Some(now);
         self.fail_text((ENGINE, "index thread"), "stopped".into(), false, true);
@@ -830,26 +1364,45 @@ impl Engine {
         self.clear((ENGINE, "index"));
         let mut changed = false;
         for (i, result) in results {
-            let delta = match result {
-                Ok(r) => {
-                    let provider = &mut self.slots[i].provider;
-                    guarded(|| provider.apply_index(r))
-                }
-                Err(panic) => Err(ProviderError::Panicked(panic)),
+            changed |= if i == REBUILD {
+                self.apply_rebuild(result, now)
+            } else {
+                self.apply_one(i, result, scan, now)
             };
-            match delta {
-                Ok(d) => {
-                    self.slots[i].backoff = None;
-                    self.clear((self.slots[i].name, "index"));
-                    self.index_faults(i);
-                    changed |= self.merge_index(i, d);
-                    self.slots[i].read_full |= scan != Scan::Live;
-                }
-                Err(e) => self.index_failed(i, e, now),
-            }
         }
         self.base_dirty |= changed;
         changed
+    }
+
+    /// Merge slot `i`'s result of a `scan`. True when any of its rows changed.
+    fn apply_one(
+        &mut self,
+        i: usize,
+        result: Result<IndexResult, String>,
+        scan: Scan,
+        now: Instant,
+    ) -> bool {
+        let delta = match result {
+            Ok(r) => {
+                let provider = &mut self.slots[i].provider;
+                guarded(|| provider.apply_index(r))
+            }
+            Err(panic) => Err(ProviderError::Panicked(panic)),
+        };
+        match delta {
+            Ok(d) => {
+                self.slots[i].backoff = None;
+                self.clear((self.slots[i].name, "index"));
+                self.index_faults(i);
+                let changed = self.merge_index(i, d);
+                self.slots[i].read_full |= scan != Scan::Live;
+                changed
+            }
+            Err(e) => {
+                self.index_failed(i, e, now);
+                false
+            }
+        }
     }
 
     /// Report the files a provider's scans skip after a panic (`index_faults`), logged when
@@ -872,6 +1425,7 @@ impl Engine {
         let mut sessions = delta.sessions;
         for s in &mut sessions {
             s.machine.clone_from(&self.machine);
+            s.class = class_of(&self.config, &self.flips, s);
         }
         let resolved = self.owners_of(i, &sessions.iter().collect::<Vec<_>>());
         let slot = &mut self.slots[i];
@@ -949,6 +1503,7 @@ impl Engine {
                     self.clear(key);
                     for l in &mut rows {
                         l.session.machine.clone_from(&self.machine);
+                        l.session.class = class_of(&self.config, &self.flips, &l.session);
                     }
                     changed |= self.set_live(i, rows);
                 }
@@ -1187,6 +1742,29 @@ impl Engine {
     }
 }
 
+/// The config the providers are built with: `provider_paths` left out, so resume commands name
+/// the bare program and the opener looks its path up in the config file at each open (a hand edit
+/// counts at once, without building the providers again).
+fn for_providers(cfg: &Config) -> Config {
+    let mut c = cfg.clone();
+    c.provider_paths.clear();
+    c
+}
+
+/// The part of the config the providers read: a change there builds them again. The rest
+/// (classification, provider paths, summaries, tags) is blanked here.
+fn provider_inputs(cfg: &Config) -> Config {
+    let mut c = cfg.clone();
+    c.work_repos.clear();
+    c.account_class.clear();
+    c.default_class = Class::Personal;
+    c.provider_paths.clear();
+    c.summary_templates.clear();
+    c.tags.clear();
+    c.max_input_chars = 0;
+    c
+}
+
 /// ccsessiond `query`: newest `last` first; ties by provider and id so the order is stable.
 fn sort_rows(rows: &mut [Arc<Row>]) {
     rows.sort_by(|a, b| {
@@ -1402,6 +1980,8 @@ mod tests {
         owner_batches: usize,
         /// `owners` panics while set.
         owners_panics: bool,
+        /// Its `live_since` (handed over at a rebuild).
+        since: crate::providers::LiveSince,
     }
 
     struct FakeProvider(Arc<Mutex<ProvState>>);
@@ -1413,6 +1993,12 @@ mod tests {
             } else {
                 Provider::Opencode
             }
+        }
+        fn live_since(&self) -> crate::providers::LiveSince {
+            self.0.lock().unwrap().since.clone()
+        }
+        fn adopt_live_since(&mut self, since: crate::providers::LiveSince) {
+            self.0.lock().unwrap().since = since;
         }
         fn live(
             &mut self,
@@ -2359,6 +2945,342 @@ mod tests {
         r.prov().live_fails = false;
         assert!(!r.tick(5500));
         assert!(r.engine.errors().is_empty());
+    }
+
+    #[test]
+    fn flips_apply_at_the_next_tick_to_index_and_live_rows() {
+        let mut r = Rig::with(|st| st.live = vec![live("b", LiveStatus::Busy)]);
+        let flips = Flips::default();
+        r.engine.set_flips(flips.clone());
+        r.tick(0);
+        let classes = |r: &Rig| -> Vec<Class> {
+            let snap = r.engine.snapshot();
+            snap.live
+                .iter()
+                .chain(snap.sessions.iter().map(|r| &**r))
+                .map(|r| r.session.class)
+                .collect()
+        };
+        assert_eq!(classes(&r), [Class::Personal; 4]);
+        // Every sample session's project is "switchyard".
+        flips.set(ClassFlips::from([("switchyard".to_owned(), Class::Work)]));
+        assert!(r.tick(100));
+        assert_eq!(classes(&r), [Class::Work; 4]);
+        assert!(!r.tick(200), "applied once");
+        // Cleared: back to the base rule.
+        flips.set(ClassFlips::new());
+        assert!(r.tick(300));
+        assert_eq!(classes(&r), [Class::Personal; 4]);
+    }
+
+    #[test]
+    fn stored_flips_that_cannot_be_read_are_reported_and_read_again() {
+        let mut r = Rig::new();
+        r.tick(0);
+        let readable = Arc::new(AtomicBool::new(false));
+        let ok = Arc::clone(&readable);
+        let flips = Flips::default();
+        let first = flips.load(move || {
+            if ok.load(Ordering::Relaxed) {
+                Ok(ClassFlips::from([("switchyard".to_owned(), Class::Work)]))
+            } else {
+                Err("database is locked".into())
+            }
+        });
+        assert_eq!(first, Err("database is locked".into()));
+        r.engine.set_flips(flips.clone());
+        r.tick(100);
+        assert_eq!(
+            r.engine.errors(),
+            ["engine class flips: database is locked; none applied yet"]
+        );
+        readable.store(true, Ordering::Relaxed);
+        r.tick(1000);
+        assert!(!r.engine.errors().is_empty(), "not again before INDEX_POLL");
+        assert!(r.tick(2100), "read, and applied");
+        assert!(r.engine.errors().is_empty(), "{:?}", r.engine.errors());
+        let snap = r.engine.snapshot();
+        assert!(snap.sessions.iter().all(|r| r.session.class == Class::Work));
+        // One change on the current set (a stored override that couldn't be read back).
+        let flips = Flips::default();
+        flips.set(ClassFlips::from([("a".to_owned(), Class::Work)]));
+        flips.change("b", Some(Class::Personal));
+        flips.change("a", None);
+        let want = ClassFlips::from([("b".to_owned(), Class::Personal)]);
+        assert_eq!((flips.get().0, &*flips.get().1), (3, &want));
+        // An override's set wins over a read still pending.
+        let flips = Flips::default();
+        assert!(flips.load(|| Err("locked".into())).is_err());
+        flips.set(ClassFlips::new());
+        assert_eq!(flips.retry(), None);
+    }
+
+    #[test]
+    fn a_provider_rebuild_scans_on_the_index_thread_while_live_reads_go_on() {
+        let mut r = Rig::with(|st| st.live = vec![live("b", LiveStatus::Busy)]);
+        r.tick(0);
+        r.engine.set_inline_index(false);
+        // Were the scan waited for in `tick`, the gate would hold it this long.
+        r.engine.set_index_timeout(Duration::from_secs(3));
+        // The new provider: its first scan waits at a gate, then finds x and y; x is live.
+        let gate = Arc::new(Gate::default());
+        let next = Arc::new(Mutex::new(ProvState::default()));
+        {
+            let mut st = next.lock().unwrap();
+            st.gate = Some(Arc::clone(&gate));
+            st.next_delta = delta(true, vec![session("x", 5), session("y", 4)], &[]);
+            st.live = vec![live("x", LiveStatus::Waiting)];
+        }
+        // The old provider's live state, for the new one.
+        let waiting = (LiveStatus::Waiting, Some("permission".to_owned()), 111);
+        r.prov().since = HashMap::from([("b".to_owned(), waiting.clone())]);
+        let made = Arc::clone(&next);
+        let built_on = Arc::new(Mutex::new(None));
+        let on = Arc::clone(&built_on);
+        r.engine.set_make_providers(move |_| {
+            *on.lock().unwrap() = Some(std::thread::current().id());
+            vec![Box::new(FakeProvider(Arc::clone(&made))) as Box<dyn SessionProvider>]
+        });
+        let mut cfg = r.engine.config().clone();
+        cfg.projects_root = "/elsewhere".into();
+        r.engine.set_config(cfg);
+        let started = Instant::now();
+        r.tick(100);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "tick didn't wait"
+        );
+        assert!(r.engine.indexing(), "the scan runs on the index thread");
+        assert_eq!(r.ids(), ["b", "c", "a"], "the old rows stay");
+        // Live reads go on every LIVE_POLL, from the old provider.
+        r.prov().live = vec![live("b", LiveStatus::Waiting)];
+        assert!(r.tick(600));
+        assert_eq!(
+            r.engine.snapshot().live[0].status,
+            Some(LiveStatus::Waiting)
+        );
+        r.prov().live = vec![live("b", LiveStatus::Idle)];
+        assert!(r.tick(1100));
+        assert_eq!(r.engine.snapshot().live[0].status, Some(LiveStatus::Idle));
+        assert!(started.elapsed() < Duration::from_secs(1), "never blocked");
+        assert_eq!(
+            next.lock().unwrap().live_calls,
+            0,
+            "not read before its index"
+        );
+        // The scan ends: the new provider takes over, its rows replace the old.
+        gate.open();
+        r.until_merged(1200);
+        assert_eq!(r.ids(), ["x", "y"]);
+        let snap = r.engine.snapshot();
+        assert_eq!(snap.live.len(), 1);
+        assert_eq!(snap.live[0].session.id, "x");
+        assert!(r.engine.errors().is_empty(), "{:?}", r.engine.errors());
+        // Built on the index thread, not the engine's; the live state handed over.
+        let on = built_on.lock().unwrap().expect("built");
+        assert_ne!(on, std::thread::current().id());
+        assert_eq!(next.lock().unwrap().since["b"], waiting);
+    }
+
+    /// The config's projects_root changed, so the providers are due again.
+    fn new_root(r: &mut Rig, root: &str) {
+        let mut cfg = r.engine.config().clone();
+        cfg.projects_root = root.into();
+        r.engine.set_config(cfg);
+    }
+
+    #[test]
+    fn a_class_key_edit_reclassifies_without_a_rebuild_or_a_scan() {
+        let mut r = Rig::new();
+        r.tick(0);
+        r.tick(100); // the full index
+        let built = Arc::new(AtomicUsize::new(0));
+        let n = Arc::clone(&built);
+        r.engine.set_make_providers(move |_| {
+            n.fetch_add(1, Ordering::Relaxed);
+            Vec::new()
+        });
+        let scans = r.calls().0.len();
+        let mut cfg = r.engine.config().clone();
+        // Every sample session's project is "switchyard".
+        cfg.work_repos = vec!["switchyard".into()];
+        r.engine.set_config(cfg);
+        assert!(r.tick(200), "reclassified");
+        let snap = r.engine.snapshot();
+        assert!(snap.sessions.iter().all(|r| r.session.class == Class::Work));
+        assert_eq!(r.calls().0.len(), scans, "no index scan");
+        assert_eq!(built.load(Ordering::Relaxed), 0, "no providers built");
+    }
+
+    #[test]
+    fn a_rebuild_that_panics_keeps_the_providers_and_is_tried_again_after_a_pause() {
+        let mut r = Rig::new();
+        r.tick(0);
+        let next = Arc::new(Mutex::new(ProvState::default()));
+        next.lock().unwrap().next_delta = delta(true, vec![session("x", 5)], &[]);
+        let tries = Arc::new(AtomicUsize::new(0));
+        let (made, n) = (Arc::clone(&next), Arc::clone(&tries));
+        r.engine.set_make_providers(move |_| {
+            if n.fetch_add(1, Ordering::Relaxed) == 0 {
+                panic!("can't build");
+            }
+            vec![Box::new(FakeProvider(Arc::clone(&made))) as Box<dyn SessionProvider>]
+        });
+        new_root(&mut r, "/elsewhere");
+        r.tick(100);
+        assert_eq!(tries.load(Ordering::Relaxed), 1);
+        assert_eq!(r.ids(), ["b", "c", "a"], "the old providers stay");
+        assert!(
+            r.engine.errors().iter().any(|e| e.contains("can't build")),
+            "{:?}",
+            r.engine.errors()
+        );
+        let pause = INDEX_BACKOFF_MIN.as_millis() as u64;
+        r.tick(100 + pause - 100);
+        assert_eq!(tries.load(Ordering::Relaxed), 1, "paused");
+        r.tick(100 + pause);
+        assert_eq!(tries.load(Ordering::Relaxed), 2, "tried again");
+        assert_eq!(r.ids(), ["x"]);
+        assert!(r.engine.errors().is_empty(), "{:?}", r.engine.errors());
+    }
+
+    #[test]
+    fn a_stuck_scan_is_abandoned_once_and_only_for_a_rebuild_that_can_start() {
+        let mut r = Rig::new();
+        r.tick(0);
+        r.tick(100); // the full index
+        r.engine.set_inline_index(false);
+        r.engine.set_index_timeout(Duration::from_secs(1));
+        // The old provider's scans hang (a hung mount); every build of new ones panics.
+        let hung = Arc::new(Gate::default());
+        r.prov().gate = Some(Arc::clone(&hung));
+        r.engine
+            .set_make_providers(|_| -> Vec<Box<dyn SessionProvider>> { panic!("can't build") });
+        r.tick(2200);
+        assert!(r.engine.indexing(), "a regular scan, hanging");
+        new_root(&mut r, "/elsewhere");
+        // Late: given up for the rebuild, which panics on a new thread and pauses.
+        let ms = r.until_merged(3300);
+        assert!(r.engine.errors().iter().any(|e| e.contains("can't build")));
+        let abandoned = |r: &Rig| {
+            let logged = r.logged();
+            logged
+                .iter()
+                .filter(|l| l.contains("abandoned a scan"))
+                .count()
+        };
+        assert_eq!(abandoned(&r), 1);
+        // The next scan is a full one (the abandoned scan took the scan state), and hangs too.
+        r.tick(ms + 2000);
+        assert!(r.engine.indexing());
+        assert_eq!(r.prov().index_calls.last(), Some(&Scan::Full));
+        // Late while the rebuild is paused: not given up.
+        r.tick(ms + 3100);
+        assert_eq!(abandoned(&r), 1, "paused rebuild: kept");
+        // Late with the rebuild due again, but the first abandoned scan still runs: kept, and
+        // the stall reported.
+        r.tick(ms + 5000);
+        assert!(r.engine.indexing());
+        assert_eq!(abandoned(&r), 1, "one abandoned thread at a time");
+        assert!(
+            r.engine
+                .errors()
+                .iter()
+                .any(|e| e.starts_with("engine abandoned scan: still running")),
+            "{:?}",
+            r.engine.errors()
+        );
+        // The mount comes back: both scans end, the report clears.
+        hung.open();
+        r.until_merged(ms + 5001);
+        std::thread::sleep(Duration::from_millis(20));
+        r.tick(ms + 5100);
+        assert!(
+            !r.engine
+                .errors()
+                .iter()
+                .any(|e| e.contains("abandoned scan")),
+            "{:?}",
+            r.engine.errors()
+        );
+    }
+
+    #[test]
+    fn a_stuck_rebuild_is_abandoned_for_a_newer_config() {
+        let mut r = Rig::new();
+        r.tick(0);
+        r.engine.set_inline_index(false);
+        r.engine.set_index_timeout(Duration::from_secs(1));
+        // The first rebuild's scan never ends (a path on a hung mount); the next one's does.
+        let stuck = Arc::new(Gate::default());
+        let tries = Arc::new(AtomicUsize::new(0));
+        let (gate, n) = (Arc::clone(&stuck), Arc::clone(&tries));
+        r.engine.set_make_providers(move |_| {
+            let mut st = ProvState::default();
+            if n.fetch_add(1, Ordering::Relaxed) == 0 {
+                st.gate = Some(Arc::clone(&gate));
+                st.next_delta = delta(true, vec![session("bad", 5)], &[]);
+            } else {
+                st.next_delta = delta(true, vec![session("good", 5)], &[]);
+            }
+            vec![Box::new(FakeProvider(Arc::new(Mutex::new(st)))) as Box<dyn SessionProvider>]
+        });
+        new_root(&mut r, "/hung");
+        r.tick(100);
+        assert!(r.engine.indexing());
+        // The first build has run (on its thread) before the revert's.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while tries.load(Ordering::Relaxed) == 0 {
+            assert!(Instant::now() < deadline, "the build never ran");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Reverted while the scan hangs: past the timeout it is given up, and the revert's
+        // providers go ahead on a new thread.
+        new_root(&mut r, "/back");
+        r.tick(600);
+        assert!(r.engine.indexing(), "within the timeout: still waiting");
+        r.tick(1200);
+        assert!(r.engine.indexing(), "the revert's rebuild runs");
+        r.until_merged(1201);
+        assert_eq!(tries.load(Ordering::Relaxed), 2);
+        assert_eq!(r.ids(), ["good"]);
+        assert!(
+            r.logged().iter().any(|l| l.contains("abandoned a scan")),
+            "{:?}",
+            r.logged()
+        );
+        // The stuck scan ends late: nothing of it is merged.
+        stuck.open();
+        std::thread::sleep(Duration::from_millis(50));
+        r.tick(1700);
+        assert_eq!(r.ids(), ["good"]);
+    }
+
+    #[test]
+    fn only_keys_the_providers_read_rebuild_them() {
+        let base = Config::defaults(&crate::model::Paths {
+            home: "/h".into(),
+            claude_config_dir: None,
+            xdg_config_home: None,
+            xdg_data_home: None,
+        });
+        let mut c = base.clone();
+        c.work_repos = vec!["garden".into()];
+        c.default_class = Class::Work;
+        c.provider_paths.insert(Provider::Agy, "/x/agy".into());
+        c.max_input_chars = 5;
+        assert_eq!(provider_inputs(&c), provider_inputs(&base));
+        for change in [
+            |c: &mut Config| c.projects_root = "/elsewhere".into(),
+            |c: &mut Config| c.cli_account = "me".into(),
+            |c: &mut Config| c.claude_data_dirs = Some(vec![]),
+            // The providers drop summary runs by it.
+            |c: &mut Config| c.summary_dir = "/elsewhere/summaries".into(),
+        ] {
+            let mut c = base.clone();
+            change(&mut c);
+            assert_ne!(provider_inputs(&c), provider_inputs(&base));
+        }
     }
 
     #[test]
