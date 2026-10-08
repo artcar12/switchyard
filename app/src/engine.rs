@@ -2,64 +2,124 @@
 //! exits. Each snapshot goes into managed state (`Current`), which the `api` command answers from,
 //! and a snapshot whose rows changed is announced with `changed`.
 //!
+//! - Until the first snapshot, an api call waits for it (up to `PRIME_WAIT`), so a window that
+//!   loads before the prime finishes doesn't show an empty list; the prime's `changed` covers a
+//!   slower prime.
+//! - The engine logs its errors and caught panics to the app log. If its loop ever ends (it
+//!   shouldn't) or panics through, it is started again, after a pause that doubles up to
+//!   `RESTART_MAX`.
+//! - App Nap: macOS may throttle the engine thread while the app is in the background; phase 3
+//!   decides whether to opt out.
+//!
 //! Config: the defaults (`~/.claude`, `~/Projects`, the Claude desktop data dirs) until the
 //! config file is read (phase 6).
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, RwLock};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use switchyard_core::engine::{Engine, Snapshot};
 use switchyard_core::model::{Config, Paths};
 use switchyard_core::platform::native;
+use switchyard_core::providers::panic_message;
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::{emit_changed, log};
 
-/// The engine's latest snapshot (managed state).
+/// How long an api call waits for the engine's first snapshot.
+pub const PRIME_WAIT: Duration = Duration::from_secs(3);
+
+/// The longest pause before the engine is started again.
+const RESTART_MAX: Duration = Duration::from_secs(60);
+
+/// The engine's latest snapshot (managed state); `None` until the first one.
 #[derive(Default)]
-pub struct Current(RwLock<Arc<Snapshot>>);
+pub struct Current {
+    snapshot: Mutex<Option<Arc<Snapshot>>>,
+    ready: Condvar,
+}
 
 impl Current {
-    pub fn get(&self) -> Arc<Snapshot> {
-        match self.0.read() {
-            Ok(s) => Arc::clone(&s),
-            Err(poisoned) => Arc::clone(&poisoned.into_inner()),
-        }
+    fn lock(&self) -> MutexGuard<'_, Option<Arc<Snapshot>>> {
+        self.snapshot.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The latest snapshot, waiting up to `wait` for the first one (empty if none comes).
+    pub fn get(&self, wait: Duration) -> Arc<Snapshot> {
+        let guard = self.lock();
+        let (guard, _) = self
+            .ready
+            .wait_timeout_while(guard, wait, |s| s.is_none())
+            .unwrap_or_else(|p| p.into_inner());
+        guard.clone().unwrap_or_default()
     }
 
     pub fn set(&self, snapshot: Arc<Snapshot>) {
-        match self.0.write() {
-            Ok(mut s) => *s = snapshot,
-            Err(poisoned) => *poisoned.into_inner() = snapshot,
-        }
+        *self.lock() = Some(snapshot);
+        self.ready.notify_all();
     }
 }
 
-/// The current snapshot; empty before the engine's first one (or without managed state).
+/// The current snapshot, waiting up to `PRIME_WAIT` for the first one; empty without managed
+/// state.
 pub fn current<R: Runtime>(app: &AppHandle<R>) -> Arc<Snapshot> {
     app.try_state::<Current>()
-        .map(|c| c.get())
+        .map(|c| c.get(PRIME_WAIT))
         .unwrap_or_default()
 }
 
 /// Start the engine thread. Needs `Current` managed.
 pub fn start<R: Runtime>(app: &AppHandle<R>) {
-    let app = app.clone();
+    let handle = app.clone();
     let spawned = std::thread::Builder::new()
         .name("switchyard-engine".into())
-        .spawn(move || run(app));
+        .spawn(move || supervise(&handle));
     if let Err(e) = spawned {
         log!("[engine] no engine thread: {e}");
+        // Api calls answer (empty) at once instead of waiting for a prime that won't come.
+        publish(Some(app), &Arc::default(), false);
     }
 }
 
-fn run<R: Runtime>(app: AppHandle<R>) {
+/// Run the engine; start it again whenever it stops.
+fn supervise<R: Runtime>(app: &AppHandle<R>) {
+    let mut pause = Duration::from_secs(1);
+    loop {
+        let started = Instant::now();
+        match catch_unwind(AssertUnwindSafe(|| run(app))) {
+            Ok(Stop::Never) => return,
+            Ok(Stop::Returned) => log!("[engine] loop ended; restarting in {} s", pause.as_secs()),
+            Err(p) => log!(
+                "[engine] panicked: {}; restarting in {} s",
+                panic_message(&*p),
+                pause.as_secs()
+            ),
+        }
+        std::thread::sleep(pause);
+        // A run that lasted a while resets the pause.
+        pause = if started.elapsed() > RESTART_MAX {
+            Duration::from_secs(1)
+        } else {
+            (pause * 2).min(RESTART_MAX)
+        };
+    }
+}
+
+enum Stop {
+    /// Nothing to run (no HOME): don't restart.
+    Never,
+    Returned,
+}
+
+fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
     let Some(paths) = Paths::from_env() else {
         log!("[engine] HOME is not set: no sessions");
-        return;
+        publish(Some(app), &Arc::default(), false);
+        return Stop::Never;
     };
     let mut engine = Engine::new(&Config::defaults(&paths), native());
+    engine.set_log(|line| log!("{line}"));
     let t = Instant::now();
     let first = engine.prime(t);
     log!(
@@ -71,17 +131,60 @@ fn run<R: Runtime>(app: AppHandle<R>) {
     for e in engine.errors() {
         log!("[engine] {e}");
     }
-    publish(&app, &first, true);
+    publish(Some(app), &first, true);
+    // A logged check of the round trip the UI makes first (status and row count only: the rows
+    // are session content).
+    let live = switchyard_core::api::api(&current(app), "GET", "/api/live", None);
+    let rows = live.body["sessions"].as_array().map_or(0, Vec::len);
+    log!(
+        "[api] self-check GET /api/live -> {} ({rows} rows)",
+        live.status
+    );
     // Never stopped: the thread ends with the process.
     let stop = AtomicBool::new(false);
-    engine.run(&stop, |snapshot, changed| publish(&app, snapshot, changed));
+    engine.run(&stop, |snapshot, changed| {
+        publish(Some(app), snapshot, changed);
+    });
+    Stop::Returned
 }
 
-fn publish<R: Runtime>(app: &AppHandle<R>, snapshot: &Arc<Snapshot>, changed: bool) {
+fn publish<R: Runtime>(app: Option<&AppHandle<R>>, snapshot: &Arc<Snapshot>, changed: bool) {
+    let Some(app) = app else { return };
     if let Some(c) = app.try_state::<Current>() {
         c.set(Arc::clone(snapshot));
     }
     if changed {
         emit_changed(app, "engine");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn get_waits_for_the_first_snapshot() {
+        let current = Arc::new(Current::default());
+        // None yet: empty after the wait.
+        let t = Instant::now();
+        assert_eq!(*current.get(Duration::from_millis(20)), Snapshot::empty());
+        assert!(t.elapsed() >= Duration::from_millis(20));
+        // Set from another thread while a call waits: it gets that one.
+        let setter = Arc::clone(&current);
+        let primed = Snapshot {
+            at: 7,
+            ..Snapshot::empty()
+        };
+        let sent = primed.clone();
+        let h = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            setter.set(Arc::new(sent));
+        });
+        assert_eq!(*current.get(Duration::from_secs(10)), primed);
+        h.join().unwrap();
+        // Once set, no wait.
+        let t = Instant::now();
+        assert_eq!(current.get(Duration::from_secs(10)).at, 7);
+        assert!(t.elapsed() < Duration::from_secs(1));
     }
 }

@@ -53,7 +53,11 @@ async fn api<R: Runtime>(
     path: String,
     body: Option<Value>,
 ) -> ApiResponse {
-    let snapshot = engine::current(&app);
+    // Before the engine's first snapshot this waits for it (briefly), off the async runtime.
+    let handle = app.clone();
+    let snapshot = tauri::async_runtime::spawn_blocking(move || engine::current(&handle))
+        .await
+        .unwrap_or_default();
     let mut res = switchyard_core::api::api(&snapshot, &method, &path, body.as_ref());
     autostart::patch_settings(&app, &method, &path, &mut res);
     if API_CALLS.fetch_add(1, Ordering::Relaxed) < LOGGED_API_CALLS {
@@ -183,16 +187,7 @@ pub fn run() {
                 Err(e) => log!("[tray] build failed: {e}"),
             }
             set_waiting_count(handle, 0);
-
-            // A logged check of the core round trip the UI makes first (status and row count
-            // only: the rows are session content).
-            let live =
-                switchyard_core::api::api(&engine::current(handle), "GET", "/api/live", None);
-            let rows = live.body["sessions"].as_array().map_or(0, Vec::len);
-            log!(
-                "[api] self-check GET /api/live -> {} ({rows} rows)",
-                live.status
-            );
+            // The engine thread logs the api self-check after its prime.
             engine::start(handle);
             Ok(())
         })

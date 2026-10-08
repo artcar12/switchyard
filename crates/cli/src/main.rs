@@ -1,9 +1,10 @@
 //! `switchyard`: the command-line side of Switchyard (spec §3 crates/cli).
 //!
-//! - `switchyard --once --json`: the engine's first snapshot as JSON (`Engine::prime`: the live
+//! - `switchyard --once --json`: every session as JSON, after the full index (every transcript),
+//!   what the ccsessiond diff harness (spec §4) compares against `/v1/sessions`. An index scan
+//!   that doesn't finish within the engine's index timeout (a hung mount) is an error.
+//!   `--prime-only` prints the engine's quick first snapshot instead (`Engine::prime`: the live
 //!   sessions, every desktop record and the live sessions' transcripts, as ccsessiond's `prime`).
-//!   `--full` waits for the full index too (every transcript), for the ccsessiond diff harness
-//!   (spec §4), which compares against `/v1/sessions`.
 //! - `switchyard doctor`: what each provider reads and skips. The config file check and each
 //!   provider's CLI Test come with the config file (phase 6).
 //!
@@ -37,9 +38,10 @@ struct Cli {
     #[arg(long, requires = "once")]
     json: bool,
 
-    /// Wait for the full index (every transcript) before printing (with --once).
+    /// Print the quick first snapshot (live sessions' transcripts only), without waiting for
+    /// the full index (with --once).
     #[arg(long, requires = "once")]
-    full: bool,
+    prime_only: bool,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -80,14 +82,21 @@ fn run(cli: &Cli, cfg: &Config, out: &mut impl Write) -> io::Result<()> {
         Some(Command::Doctor) => doctor(cfg, out),
         None if cli.once => {
             let mut engine = Engine::new(cfg, native());
-            let mut snapshot = engine.prime(Instant::now());
-            if cli.full {
-                engine.index_now(Instant::now());
-                snapshot = engine.snapshot();
-            }
+            let primed = engine.prime(Instant::now());
+            let indexed = if cli.prime_only {
+                Ok(false)
+            } else {
+                engine.index_now(Instant::now())
+            };
             for e in engine.errors() {
                 eprintln!("switchyard: {e}");
             }
+            indexed.map_err(io::Error::other)?;
+            let snapshot = if cli.prime_only {
+                primed
+            } else {
+                engine.snapshot()
+            };
             once(&snapshot, cli.json, out)
         }
         // Unreachable through the parser (arg_required_else_help), kept for completeness.
@@ -195,9 +204,13 @@ mod tests {
     #[test]
     fn parses_once_json_and_doctor() {
         let c = parse(&["--once", "--json"]).unwrap();
-        assert!(c.once && c.json && !c.full && c.command.is_none());
-        assert!(parse(&["--once", "--json", "--full"]).unwrap().full);
-        assert!(parse(&["--full"]).is_err());
+        assert!(c.once && c.json && !c.prime_only && c.command.is_none());
+        assert!(
+            parse(&["--once", "--json", "--prime-only"])
+                .unwrap()
+                .prime_only
+        );
+        assert!(parse(&["--prime-only"]).is_err());
         assert!(matches!(
             parse(&["doctor"]).unwrap().command,
             Some(Command::Doctor)
@@ -223,13 +236,13 @@ mod tests {
     }
 
     #[test]
-    fn once_json_prints_the_primed_snapshot() {
+    fn once_json_prints_the_snapshot() {
         let v: serde_json::Value = serde_json::from_str(&output(&["--once", "--json"])).unwrap();
         assert!(v["at"].as_i64().is_some_and(|at| at > 0), "{v}");
         assert_eq!(v["live"], serde_json::json!([]));
         assert_eq!(v["sessions"], serde_json::json!([]));
         assert_eq!(output(&["--once"]), "0 live, 0 sessions\n");
-        assert_eq!(output(&["--once", "--full"]), "0 live, 0 sessions\n");
+        assert_eq!(output(&["--once", "--prime-only"]), "0 live, 0 sessions\n");
     }
 
     #[test]

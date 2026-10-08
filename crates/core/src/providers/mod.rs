@@ -11,7 +11,10 @@
 
 use std::any::Any;
 use std::fmt;
-use std::path::PathBuf;
+use std::fs;
+use std::io::Read as _;
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
 
 use crate::model::{Config, LiveSession, Provider, Session};
 use crate::platform::{Platform, ProcInfo};
@@ -105,6 +108,8 @@ pub enum ProviderError {
     Io(std::io::Error),
     /// A store or file the provider could read but not understand.
     Format(String),
+    /// The read panicked (caught); the message is the panic's.
+    Panicked(String),
 }
 
 impl fmt::Display for ProviderError {
@@ -112,6 +117,7 @@ impl fmt::Display for ProviderError {
         match self {
             ProviderError::Io(e) => write!(f, "i/o error: {e}"),
             ProviderError::Format(m) => write!(f, "unexpected format: {m}"),
+            ProviderError::Panicked(m) => write!(f, "panicked: {m}"),
         }
     }
 }
@@ -120,9 +126,45 @@ impl std::error::Error for ProviderError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             ProviderError::Io(e) => Some(e),
-            ProviderError::Format(_) => None,
+            ProviderError::Format(_) | ProviderError::Panicked(_) => None,
         }
     }
+}
+
+/// The message of a caught panic (`catch_unwind`'s payload).
+pub fn panic_message(payload: &(dyn Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "(no message)".to_owned()
+    }
+}
+
+/// Open a file for reading only if it is a regular file: a FIFO, socket or device would block a
+/// read (or never end), so it is refused with `InvalidInput`. The open itself doesn't block
+/// (`O_NONBLOCK`, which changes nothing for a regular file's reads).
+pub(crate) fn open_regular(path: &Path) -> std::io::Result<fs::File> {
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if f.metadata()?.is_file() {
+        Ok(f)
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ))
+    }
+}
+
+/// `fs::read` through `open_regular`.
+pub(crate) fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    open_regular(path)?.read_to_end(&mut out)?;
+    Ok(out)
 }
 
 impl From<std::io::Error> for ProviderError {
@@ -138,13 +180,22 @@ pub trait SessionProvider: Send {
     ///
     /// `platform` answers per-pid questions now (`is_alive`, `start_time`, `open_files`), as
     /// ccsessiond checks `is_live(pid, procStart)` on every read. `procs` is the engine's process
-    /// table, refreshed on a live-set change or every `PROCS_POLL`, so it may be up to that old:
-    /// use it for matching processes to sessions (argv, cwd), not for liveness.
+    /// table, refreshed on a live-set change or every `PROCS_POLL` (every `PROCS_POLL_FAST` when
+    /// a provider says `live_needs_procs`), so it may be up to that old: use it for matching
+    /// processes to sessions (argv, cwd), not for liveness.
     fn live(
         &mut self,
         platform: &dyn Platform,
         procs: &[ProcInfo],
     ) -> Result<Vec<LiveSession>, ProviderError>;
+
+    /// Whether `live` finds its sessions in the process table (opencode and agy, phase 5), so a
+    /// new process must show up within the phase 3 bound (≤ 2 s): the engine then re-reads the
+    /// table every `PROCS_POLL_FAST`, before the live read. Claude Code finds its sessions in its
+    /// live files and keeps the `PROCS_POLL` cadence.
+    fn live_needs_procs(&self) -> bool {
+        false
+    }
 
     /// Sessions changed since the provider's last scan, or all of them (see `Scan`): `index_job`
     /// run in place, then `apply_index`.
@@ -155,8 +206,10 @@ pub trait SessionProvider: Send {
 
     /// The expensive part of `index`, detached: it takes the provider's incremental scan state
     /// with it (the provider keeps what `live()` needs) and may run on another thread. At most
-    /// one job per provider is outstanding; a job that never comes back (it panicked) costs the
-    /// next one a re-read of everything.
+    /// one job per provider is outstanding. A job should catch its own panic and hand the state
+    /// back, so `apply_index` can restore it and return `ProviderError::Panicked`; a job that
+    /// panics through (the engine catches it) or never comes back costs the next one a re-read
+    /// of everything.
     fn index_job(&mut self, scan: Scan) -> IndexJob;
 
     /// Merge a finished `index_job`'s result back and say what changed (as `index`).

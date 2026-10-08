@@ -137,17 +137,23 @@ fn pid_alive(pid: u32) -> bool {
 }
 
 /// This machine's name as ccsessiond takes it (`socket.gethostname().split(".")[0]`): the host
-/// name up to its first dot. Empty when the OS won't say.
+/// name up to its first dot; `localhost` when the OS won't say or the name is empty (rows need a
+/// non-empty `machine`).
 pub fn host_name() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: the buffer is valid for `len` bytes; gethostname NUL-terminates when the name fits.
     let r = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
-    if r != 0 {
-        return String::new();
-    }
     let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    let name = String::from_utf8_lossy(&buf[..end]);
-    name.split('.').next().unwrap_or("").to_owned()
+    first_label(if r == 0 { &buf[..end] } else { &[] })
+}
+
+/// The name up to its first dot, or `localhost` when that is empty.
+fn first_label(name: &[u8]) -> String {
+    let name = String::from_utf8_lossy(name);
+    match name.split('.').next() {
+        Some(l) if !l.is_empty() => l.to_owned(),
+        _ => "localhost".to_owned(),
+    }
 }
 
 /// Drops trailing empty arguments (NUL padding after a rewritten process title).
@@ -440,6 +446,10 @@ mod tests {
         let h = host_name();
         assert!(!h.is_empty());
         assert!(!h.contains('.') && !h.contains('\0'), "{h:?}");
+        assert_eq!(first_label(b"box.example.org"), "box");
+        for empty in [&b""[..], b".local", b"."] {
+            assert_eq!(first_label(empty), "localhost");
+        }
     }
 
     #[test]

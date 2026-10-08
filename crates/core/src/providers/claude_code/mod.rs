@@ -136,31 +136,49 @@ struct IndexRun {
 /// What an `IndexRun` read, with the scan state to hand back.
 struct IndexDone {
     full: bool,
-    desk: DesktopIndex,
-    failures: desktop::DesktopFailures,
-    found: rows::ScanResult,
+    /// What the scan found, or the message of its panic.
+    found: Result<Found, String>,
+    /// The signatures the scan started from, restored after a panic.
+    files: Files,
     scans: HashMap<PathBuf, TranscriptScan>,
     cache: Cache,
 }
 
+struct Found {
+    desk: DesktopIndex,
+    failures: desktop::DesktopFailures,
+    scan: rows::ScanResult,
+}
+
 impl IndexRun {
+    /// The scan, its panic caught. After a panic the state handed back is still consistent:
+    /// `files` is the one the scan started from (so every transcript it got to is read again),
+    /// each transcript scan it holds has read exactly the lines it says, and the record cache
+    /// holds parsed records only. The transcript being read when it panicked starts over.
     fn run(mut self) -> IndexDone {
-        let mut failures = desktop::DesktopFailures::default();
-        let dirs = desktop::data_dirs(&self.cfg);
-        let desk = desktop::read_desktop_index(&dirs, &mut self.cache, &mut failures);
-        let found = rows::scan_index(
-            &self.cfg.claude_dir,
-            &self.root,
-            &desk,
-            &self.files,
-            &mut self.scans,
-            self.only.as_ref(),
-        );
+        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut failures = desktop::DesktopFailures::default();
+            let dirs = desktop::data_dirs(&self.cfg);
+            let desk = desktop::read_desktop_index(&dirs, &mut self.cache, &mut failures);
+            let scan = rows::scan_index(
+                &self.cfg.claude_dir,
+                &self.root,
+                &desk,
+                &self.files,
+                &mut self.scans,
+                self.only.as_ref(),
+            );
+            Found {
+                desk,
+                failures,
+                scan,
+            }
+        }))
+        .map_err(|p| super::panic_message(&*p));
         IndexDone {
             full: self.full,
-            desk,
-            failures,
             found,
+            files: self.files,
             scans: self.scans,
             cache: self.cache,
         }
@@ -360,14 +378,24 @@ impl SessionProvider for ClaudeCode {
             .map_err(|_| ProviderError::Format("index result from another provider".into()))?;
         let IndexDone {
             full,
-            desk,
-            failures,
             found,
+            files,
             scans,
             cache,
         } = done;
         self.scans = scans;
         self.desktop_cache = cache;
+        let Found {
+            desk,
+            failures,
+            scan: found,
+        } = match found {
+            Ok(f) => f,
+            Err(panic) => {
+                self.files = files;
+                return Err(ProviderError::Panicked(panic));
+            }
+        };
         if full {
             self.rows.clear();
         }
@@ -435,7 +463,7 @@ impl SessionProvider for ClaudeCode {
         let Some(path) = self.rows.get(id).and_then(|r| r.transcript.as_ref()) else {
             return Ok(Vec::new());
         };
-        let mut r = BufReader::new(fs::File::open(path)?);
+        let mut r = BufReader::new(super::open_regular(path)?);
         let mut raw = Vec::new();
         let mut out = Vec::new();
         loop {

@@ -3,28 +3,41 @@
 //! - `prime()`: the quick first read (ccsessiond `prime`): the process table, the live sessions,
 //!   an index of only what they need (`Scan::Live`: every desktop record, the live sessions'
 //!   transcripts), the live sessions again over that index. Its snapshot is the first one; the
-//!   full index is due at the first `tick`.
+//!   full index is due at the first `tick`. A second call changes nothing.
 //! - `tick(now)`: what is due at `now`: the live sessions every `LIVE_POLL`, the index every
 //!   `INDEX_POLL` (`Scan::Changed`), the process table when the live id set changed or every
-//!   `PROCS_POLL` (owner resolution). Returns whether the snapshot's rows changed, so the app can
-//!   emit `changed`.
+//!   `PROCS_POLL` (owner resolution; every `PROCS_POLL_FAST`, before the live read, when a
+//!   provider finds its live sessions in the table: `SessionProvider::live_needs_procs`). Returns
+//!   whether the snapshot's rows changed, so the app can emit `changed`.
 //! - `run(stop, publish)`: a blocking loop over `tick` for a background thread.
-//! - `index_now(now)`: an index scan in place, waiting for it (`switchyard --once --full`).
+//! - `index_now(now)`: an index scan, waiting for it up to the index timeout (`switchyard --once`).
 //!
 //! The index scan never holds up the live read: `tick` takes each provider's scan state out as an
-//! `IndexJob` (`SessionProvider::index_job`), runs the jobs on a thread of their own, and merges
-//! the results (`apply_index`) at the first tick after they finish, while the providers keep
-//! answering `live()` from their previous index (ccsessiond scanned outside its main lock). With
-//! `set_inline_index(true)` the jobs run inside `tick` instead (tests drive the engine with a
-//! fake clock, the `Instant`s passed in, and a fake `Platform`).
+//! `IndexJob` (`SessionProvider::index_job`), hands the jobs to one long-lived index thread, and
+//! merges the results (`apply_index`) at the first tick after they finish, while the providers
+//! keep answering `live()` from their previous index (ccsessiond scanned outside its main lock).
+//! A scan still running after `INDEX_TIMEOUT` (a hung mount) is reported and not waited for; no
+//! other scan starts until it ends. With `set_inline_index(true)` the jobs run inside `tick`
+//! instead (tests drive the engine with a fake clock, the `Instant`s passed in, and a fake
+//! `Platform`).
+//!
+//! Failures stay inside the engine: every provider call is guarded (a panic becomes
+//! `ProviderError::Panicked`), a failing provider keeps its index rows, and its live rows are
+//! dropped once its live reads have failed for `LIVE_GRACE`, so they never look current. An index
+//! job that panics pauses that provider's scans, `INDEX_BACKOFF_MIN` doubling up to
+//! `INDEX_BACKOFF_MAX`. Errors and panics go to the log set with `set_log` when they start,
+//! change and clear (a repeating panic at its 1st, 2nd, 4th, 8th, ... time).
 //!
 //! Owners are resolved in batches (`SessionProvider::owners`) against one process table: changed
-//! index rows after a scan, every row when the table changes, the live rows on every live read.
+//! index rows after a scan, every row when the table changes, live rows that are new or whose
+//! pid, instance or record changed.
 //!
 //! The snapshot holds, per ccsessiond:
 //! - `live`: the live rows (`/v1/live`), in provider order, then the provider's read order.
-//! - `sessions`: every index row, with the live row laid over it when it is the same session
-//!   (`/v1/sessions`, where `get(sid)` answers with the live row), newest `last` first.
+//! - `sessions`: every index row, newest `last` first, with the live row in place of the index row
+//!   with its id (`/v1/sessions`, whose view the live read updates by id), even when the live row
+//!   is another session's (a desktop transcript resumed in a terminal). A live session with no
+//!   index row is in `live` only, as in ccsessiond.
 //!
 //! Every row carries `machine` (this host's name, as ccsessiond's default), its live `status`
 //! (null when not live) and its `owner`. The per-project class flip lands with the store (phase 6);
@@ -34,7 +47,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::JoinHandle;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -42,7 +55,26 @@ use serde::{Deserialize, Serialize};
 use crate::constants::{INDEX_POLL, LIVE_POLL, PROCS_POLL};
 use crate::model::{Config, LiveSession, LiveStatus, Provider, Session};
 use crate::platform::{Platform, ProcInfo, host_name};
-use crate::providers::{self, IndexJob, IndexResult, Scan, SessionProvider, claude_code};
+use crate::providers::{
+    self, IndexJob, IndexResult, ProviderError, Scan, SessionProvider, panic_message,
+};
+
+/// Between process-table reads when a provider finds its live sessions in the table: a new
+/// process shows up within the phase 3 bound (≤ 2 s).
+pub const PROCS_POLL_FAST: Duration = Duration::from_secs(2);
+
+/// How long a provider's live rows outlast failing live reads before they are dropped.
+pub const LIVE_GRACE: Duration = Duration::from_secs(5);
+
+/// How long `index_now` (and `prime`) wait for an index scan, and after which `tick` reports a
+/// scan as hung.
+pub const INDEX_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The first pause of a provider's index scans after one panicked; it doubles per panic.
+pub const INDEX_BACKOFF_MIN: Duration = Duration::from_secs(4);
+
+/// The longest pause of a provider's index scans.
+pub const INDEX_BACKOFF_MAX: Duration = Duration::from_secs(300);
 
 /// The desktop instance that owns a session (ccsession's `owner`): where Open routes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,9 +104,9 @@ pub struct Snapshot {
     pub at: i64,
     /// Sessions with a running process (ccsessiond `/v1/live`).
     pub live: Vec<Row>,
-    /// Every indexed session, live ones with their live row (ccsessiond `/v1/sessions`).
-    /// Shared between snapshots while the index and the live rows haven't changed.
-    pub sessions: Arc<Vec<Row>>,
+    /// Every indexed session, live ones as their live row (ccsessiond `/v1/sessions`). The rows
+    /// are shared between snapshots while they haven't changed.
+    pub sessions: Arc<Vec<Arc<Row>>>,
 }
 
 impl Snapshot {
@@ -85,21 +117,73 @@ impl Snapshot {
     /// Same rows (everything but `at`).
     pub fn same_rows(&self, other: &Snapshot) -> bool {
         self.live == other.live
-            && (Arc::ptr_eq(&self.sessions, &other.sessions) || self.sessions == other.sessions)
+            && (Arc::ptr_eq(&self.sessions, &other.sessions)
+                || same_list(&self.sessions, &other.sessions))
     }
+}
+
+fn same_list(a: &[Arc<Row>], b: &[Arc<Row>]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| Arc::ptr_eq(x, y) || **x == **y)
 }
 
 /// A provider and what the engine holds from it.
 struct Slot {
     provider: Box<dyn SessionProvider>,
-    /// Index rows by id, with their owner.
-    index: HashMap<String, (Session, Option<SessionOwner>)>,
+    name: &'static str,
+    /// Index rows by id (status null), with their owner.
+    index: HashMap<String, Arc<Row>>,
     /// The last live read, with owners.
     live: Vec<(LiveSession, Option<SessionOwner>)>,
+    /// When a live read last succeeded.
+    live_ok: Option<Instant>,
+    /// Index scans paused after a panic: (until, this pause).
+    backoff: Option<(Instant, Duration)>,
 }
 
-/// One result per slot; `None` when that provider's job panicked.
-type IndexResults = Vec<Option<IndexResult>>;
+/// One scan's jobs, by slot.
+type Jobs = Vec<(usize, IndexJob)>;
+
+/// One scan's results, by slot: the job's result, or the message of its panic.
+type JobResults = Vec<(usize, Result<IndexResult, String>)>;
+
+/// The long-lived index thread: jobs in, results out.
+struct Worker {
+    jobs: Sender<Jobs>,
+    results: Receiver<JobResults>,
+}
+
+fn spawn_worker() -> std::io::Result<Worker> {
+    let (jobs, inbox) = mpsc::channel::<Jobs>();
+    let (outbox, results) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("switchyard-index".into())
+        .spawn(move || {
+            for batch in inbox {
+                if outbox.send(run_jobs(batch)).is_err() {
+                    break;
+                }
+            }
+        })?;
+    Ok(Worker { jobs, results })
+}
+
+/// An index scan handed to the worker.
+struct Pending {
+    started: Instant,
+    /// Reported as running past the timeout.
+    late: bool,
+}
+
+/// Where an error came from: a provider's name or `engine`, and the read.
+type ErrorKey = (&'static str, &'static str);
+
+/// Where `set_log` sends its lines.
+type LogSink = Box<dyn Fn(&str) + Send>;
+
+const ENGINE: &str = "engine";
 
 pub struct Engine {
     platform: Box<dyn Platform>,
@@ -107,16 +191,25 @@ pub struct Engine {
     machine: String,
     /// The last process table read, kept when a read fails.
     procs: Vec<ProcInfo>,
+    procs_every: Duration,
     live_ids: BTreeSet<(Provider, String)>,
     last_live: Option<Instant>,
     last_index: Option<Instant>,
     last_procs: Option<Instant>,
-    /// The index scan running on its own thread.
-    indexing: Option<JoinHandle<IndexResults>>,
+    worker: Option<Worker>,
+    spawn: fn() -> std::io::Result<Worker>,
+    pending: Option<Pending>,
     inline_index: bool,
+    index_timeout: Duration,
     snapshot: Arc<Snapshot>,
-    /// The last failure of each provider read still failing, as "<provider> <read>: <error>".
-    errors: BTreeMap<(Provider, &'static str), String>,
+    /// Every slot's index rows, sorted as `sessions`; rebuilt when an index row changes.
+    base: Vec<Arc<Row>>,
+    base_dirty: bool,
+    /// The last failure of each read still failing, as "<source> <read>: <error>".
+    errors: BTreeMap<ErrorKey, String>,
+    /// Panics per read since it last succeeded.
+    panics: BTreeMap<ErrorKey, u64>,
+    log: Option<LogSink>,
 }
 
 impl Engine {
@@ -129,26 +222,38 @@ impl Engine {
         platform: impl Platform + 'static,
         providers: Vec<Box<dyn SessionProvider>>,
     ) -> Engine {
+        let fast = providers.iter().any(|p| p.live_needs_procs());
         Engine {
             platform: Box::new(platform),
             slots: providers
                 .into_iter()
                 .map(|provider| Slot {
+                    name: provider.provider().as_str(),
                     provider,
                     index: HashMap::new(),
                     live: Vec::new(),
+                    live_ok: None,
+                    backoff: None,
                 })
                 .collect(),
             machine: host_name(),
             procs: Vec::new(),
+            procs_every: if fast { PROCS_POLL_FAST } else { PROCS_POLL },
             live_ids: BTreeSet::new(),
             last_live: None,
             last_index: None,
             last_procs: None,
-            indexing: None,
+            worker: None,
+            spawn: spawn_worker,
+            pending: None,
             inline_index: false,
+            index_timeout: INDEX_TIMEOUT,
             snapshot: Arc::new(Snapshot::empty()),
+            base: Vec::new(),
+            base_dirty: false,
             errors: BTreeMap::new(),
+            panics: BTreeMap::new(),
+            log: None,
         }
     }
 
@@ -162,9 +267,20 @@ impl Engine {
         self.machine = machine.into();
     }
 
-    /// Run index scans inside `tick` instead of on a thread of their own.
+    /// Run index scans inside `tick` instead of on the index thread.
     pub fn set_inline_index(&mut self, inline: bool) {
         self.inline_index = inline;
+    }
+
+    /// How long to wait for an index scan (default `INDEX_TIMEOUT`).
+    pub fn set_index_timeout(&mut self, timeout: Duration) {
+        self.index_timeout = timeout;
+    }
+
+    /// Where errors and caught panics are reported, one line each (default: nowhere; `errors()`
+    /// always has the current ones).
+    pub fn set_log(&mut self, log: impl Fn(&str) + Send + 'static) {
+        self.log = Some(Box::new(log));
     }
 
     /// The current snapshot.
@@ -177,27 +293,31 @@ impl Engine {
         &self.procs
     }
 
-    /// Whether an index scan is running on its own thread.
+    /// Whether an index scan is running on the index thread.
     pub fn indexing(&self) -> bool {
-        self.indexing.is_some()
+        self.pending.is_some()
     }
 
-    /// Provider reads failing as of their last try, as "<provider> <live|index>: <error>". A
-    /// failed read keeps that provider's previous rows.
+    /// Reads failing as of their last try, as "<provider|engine> <read>: <error>". A failed
+    /// provider read keeps that provider's previous rows (live rows for `LIVE_GRACE`).
     pub fn errors(&self) -> Vec<String> {
         self.errors
             .iter()
-            .map(|((p, what), e)| format!("{} {what}: {e}", p.as_str()))
+            .map(|((source, what), e)| format!("{source} {what}: {e}"))
             .collect()
     }
 
     /// The quick first read (see the module docs). Also restarts the cadence at `now`, with the
-    /// full index due at once.
+    /// full index due at once. Once primed, it only returns the current snapshot.
     pub fn prime(&mut self, now: Instant) -> Arc<Snapshot> {
+        if self.primed() {
+            return self.snapshot();
+        }
         self.read_procs(now);
         // The process table was read just now: don't read it again for the new live id set.
         self.read_live(now, false);
-        self.index_inline(Scan::Live, now);
+        // A scan that times out is reported and merged by a later tick.
+        let _ = self.index_wait(Scan::Live, now);
         self.read_live(now, false);
         self.rebuild();
         self.stamp();
@@ -218,16 +338,19 @@ impl Engine {
         }
         let mut dirty = false;
         let mut indexed = false;
-        if self.indexing.as_ref().is_some_and(JoinHandle::is_finished) {
-            dirty |= self.finish_index(now);
+        if let Some(d) = self.poll_index(now) {
+            dirty |= d;
             indexed = true;
         }
-        if self.indexing.is_none() && due(self.last_index, INDEX_POLL, now) {
-            if self.inline_index {
-                dirty |= self.index_inline(Scan::Changed, now);
-                indexed = true;
+        if self.pending.is_none() && due(self.last_index, INDEX_POLL, now) {
+            let ran = if self.inline_index {
+                Some(self.index_inline(Scan::Changed, now))
             } else {
-                self.start_index(Scan::Changed, now);
+                self.start_index(Scan::Changed, now)
+            };
+            if let Some(d) = ran {
+                dirty |= d;
+                indexed = true;
             }
         }
         // After an index merge the live rows are laid over the new index rows at once.
@@ -242,20 +365,21 @@ impl Engine {
         changed
     }
 
-    /// An index scan in place (waiting for one already running first), then the live rows over
-    /// it. True when the snapshot's rows changed.
-    pub fn index_now(&mut self, now: Instant) -> bool {
-        let mut dirty = self.index_inline(Scan::Changed, now);
+    /// An index scan (after the one running, if any), then the live rows over it. Waits up to
+    /// the index timeout; past it, the scan is left running and reported. Ok(true) when the
+    /// snapshot's rows changed.
+    pub fn index_now(&mut self, now: Instant) -> Result<bool, String> {
+        let mut dirty = self.index_wait(Scan::Changed, now)?;
         dirty |= self.read_live(now, true);
         let changed = dirty && self.rebuild();
         self.stamp();
-        changed
+        Ok(changed)
     }
 
     /// When the next read is due (in the past when overdue). `None` before `prime()`.
     pub fn next_due(&self) -> Option<Instant> {
         let live = self.last_live? + LIVE_POLL;
-        if self.indexing.is_some() {
+        if self.pending.is_some() {
             // The scan's result is picked up by the next live read.
             return Some(live);
         }
@@ -266,7 +390,8 @@ impl Engine {
     }
 
     /// Prime if needed, then tick until `stop` is set. `publish(snapshot, changed)` gets every
-    /// snapshot after a read (`changed`: its rows differ from the previous one's).
+    /// snapshot after a read (`changed`: its rows differ from the previous one's). A tick that
+    /// panics (a bug in the engine itself) is logged and the loop goes on.
     pub fn run(&mut self, stop: &AtomicBool, mut publish: impl FnMut(&Arc<Snapshot>, bool)) {
         while !stop.load(Ordering::Relaxed) {
             let now = Instant::now();
@@ -274,11 +399,56 @@ impl Engine {
                 Some(next) if next > now => {
                     std::thread::sleep((next - now).min(LIVE_POLL));
                 }
-                _ => {
-                    let changed = self.tick(now);
-                    publish(&self.snapshot, changed);
-                }
+                _ => match catch_unwind(AssertUnwindSafe(|| self.tick(now))) {
+                    Ok(changed) => {
+                        self.clear((ENGINE, "tick"));
+                        publish(&self.snapshot, changed);
+                    }
+                    Err(p) => {
+                        let e = ProviderError::Panicked(panic_message(&*p));
+                        self.fail((ENGINE, "tick"), &e, true);
+                        // Not again at once: the next tick is a live read away.
+                        self.last_live = Some(now);
+                    }
+                },
             }
+        }
+    }
+
+    fn say(&self, line: &str) {
+        if let Some(log) = &self.log {
+            log(line);
+        }
+    }
+
+    /// Record a failing read. Logged when it starts or its text changes; a panic (when `log`)
+    /// at its 1st, 2nd, 4th, 8th, ... time.
+    fn fail(&mut self, key: ErrorKey, e: &ProviderError, log: bool) {
+        let panicked = matches!(e, ProviderError::Panicked(_));
+        self.fail_text(key, e.to_string(), panicked, log);
+    }
+
+    fn fail_text(&mut self, key: ErrorKey, text: String, panicked: bool, log: bool) {
+        let say = if panicked {
+            let n = self.panics.entry(key).or_default();
+            *n += 1;
+            log.then(|| format!("{} {}: {text} (panic {n})", key.0, key.1))
+                .filter(|_| n.is_power_of_two())
+        } else {
+            (log && self.errors.get(&key) != Some(&text))
+                .then(|| format!("{} {}: {text}", key.0, key.1))
+        };
+        if let Some(line) = say {
+            self.say(&format!("[engine] {line}"));
+        }
+        self.errors.insert(key, text);
+    }
+
+    /// A read that succeeded: its error, if any, is cleared (and logged as cleared).
+    fn clear(&mut self, key: ErrorKey) {
+        self.panics.remove(&key);
+        if self.errors.remove(&key).is_some() {
+            self.say(&format!("[engine] {} {}: ok again", key.0, key.1));
         }
     }
 
@@ -294,129 +464,274 @@ impl Engine {
         }
     }
 
-    fn jobs(&mut self, scan: Scan) -> Vec<IndexJob> {
-        self.slots
-            .iter_mut()
-            .map(|s| s.provider.index_job(scan))
-            .collect()
-    }
-
-    /// Start an index scan on its own thread (in place if no thread can be started).
-    fn start_index(&mut self, scan: Scan, now: Instant) {
-        let jobs = self.jobs(scan);
-        let shared = Arc::new(std::sync::Mutex::new(Some(jobs)));
-        let theirs = Arc::clone(&shared);
-        let spawned = std::thread::Builder::new()
-            .name("switchyard-index".into())
-            .spawn(move || {
-                let jobs = theirs.lock().map(|mut j| j.take()).ok().flatten();
-                run_jobs(jobs.unwrap_or_default())
-            });
-        match spawned {
-            Ok(h) => self.indexing = Some(h),
-            Err(e) => {
-                self.errors.insert(
-                    (Provider::ClaudeCode, "index"),
-                    format!("no index thread: {e}"),
-                );
-                let jobs = shared.lock().map(|mut j| j.take()).ok().flatten();
-                let results = run_jobs(jobs.unwrap_or_default());
-                self.apply_results(results, now);
+    /// The jobs of every provider whose scans aren't paused.
+    fn jobs(&mut self, scan: Scan, now: Instant) -> Jobs {
+        let mut jobs = Vec::new();
+        for i in 0..self.slots.len() {
+            let slot = &mut self.slots[i];
+            if slot.backoff.is_some_and(|(until, _)| now < until) {
+                continue;
+            }
+            let provider = &mut slot.provider;
+            match catch_unwind(AssertUnwindSafe(|| provider.index_job(scan))) {
+                Ok(job) => jobs.push((i, job)),
+                Err(p) => self.index_failed(i, ProviderError::Panicked(panic_message(&*p)), now),
             }
         }
+        jobs
+    }
+
+    /// Hand a scan to the index thread. `Some(changed)` when it ran here instead (no thread).
+    fn start_index(&mut self, scan: Scan, now: Instant) -> Option<bool> {
+        let jobs = self.jobs(scan, now);
+        if jobs.is_empty() {
+            self.last_index = Some(now);
+            return Some(false);
+        }
+        if self.worker.is_none() {
+            match (self.spawn)() {
+                Ok(w) => {
+                    self.worker = Some(w);
+                    self.clear((ENGINE, "index thread"));
+                }
+                Err(e) => {
+                    let text = format!("can't start, scanning in place: {e}");
+                    self.fail_text((ENGINE, "index thread"), text, false, true);
+                    return Some(self.apply_results(run_jobs(jobs), now));
+                }
+            }
+        }
+        let sent = match &self.worker {
+            Some(w) => w.jobs.send(jobs).map_err(|mpsc::SendError(jobs)| jobs),
+            None => Err(jobs),
+        };
+        match sent {
+            Ok(()) => {
+                self.pending = Some(Pending {
+                    started: now,
+                    late: false,
+                });
+                None
+            }
+            Err(jobs) => {
+                self.worker = None;
+                let text = "stopped; scanning in place".to_owned();
+                self.fail_text((ENGINE, "index thread"), text, false, true);
+                Some(self.apply_results(run_jobs(jobs), now))
+            }
+        }
+    }
+
+    /// Merge the running scan if it finished. `Some(changed)` when it did.
+    fn poll_index(&mut self, now: Instant) -> Option<bool> {
+        let pending = self.pending.as_mut()?;
+        let polled = match &self.worker {
+            Some(w) => w.results.try_recv(),
+            None => Err(TryRecvError::Disconnected),
+        };
+        match polled {
+            Ok(results) => {
+                self.pending = None;
+                Some(self.apply_results(results, now))
+            }
+            Err(TryRecvError::Empty) => {
+                if !pending.late
+                    && now.saturating_duration_since(pending.started) >= self.index_timeout
+                {
+                    pending.late = true;
+                    let text = self.late_text();
+                    self.fail_text((ENGINE, "index"), text, false, true);
+                }
+                None
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.thread_lost(now);
+                None
+            }
+        }
+    }
+
+    fn thread_lost(&mut self, now: Instant) {
+        self.pending = None;
+        self.worker = None;
+        self.last_index = Some(now);
+        self.fail_text((ENGINE, "index thread"), "stopped".into(), false, true);
+    }
+
+    fn late_text(&self) -> String {
+        format!(
+            "scan still running after {:?}; not waiting for it",
+            self.index_timeout
+        )
     }
 
     /// An index scan on this thread. True when any row was added, changed or removed.
     fn index_inline(&mut self, scan: Scan, now: Instant) -> bool {
-        let mut dirty = false;
-        if self.indexing.is_some() {
-            dirty |= self.finish_index(now);
+        let jobs = self.jobs(scan, now);
+        self.apply_results(run_jobs(jobs), now)
+    }
+
+    /// An index scan (after the running one), waiting up to the index timeout. Ok(true) when any
+    /// row changed.
+    fn index_wait(&mut self, scan: Scan, now: Instant) -> Result<bool, String> {
+        if self.inline_index {
+            return Ok(self.index_inline(scan, now));
         }
-        let jobs = self.jobs(scan);
-        dirty | self.apply_results(run_jobs(jobs), now)
+        let deadline = Instant::now() + self.index_timeout;
+        let mut dirty = self.wait_index(deadline, now)?;
+        if let Some(d) = self.start_index(scan, now) {
+            return Ok(dirty | d);
+        }
+        dirty |= self.wait_index(deadline, now)?;
+        Ok(dirty)
     }
 
-    /// Wait for the running scan and merge it.
-    fn finish_index(&mut self, now: Instant) -> bool {
-        let Some(h) = self.indexing.take() else {
-            return false;
+    /// Wait for the running scan, if any, until `deadline`, and merge it.
+    fn wait_index(&mut self, deadline: Instant, now: Instant) -> Result<bool, String> {
+        if self.pending.is_none() {
+            return Ok(false);
+        }
+        let got = match &self.worker {
+            Some(w) => w
+                .results
+                .recv_timeout(deadline.saturating_duration_since(Instant::now())),
+            None => Err(RecvTimeoutError::Disconnected),
         };
-        let n = self.slots.len();
-        let results = h.join().unwrap_or_else(|_| (0..n).map(|_| None).collect());
-        self.apply_results(results, now)
+        match got {
+            Ok(results) => {
+                self.pending = None;
+                Ok(self.apply_results(results, now))
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if let Some(p) = &mut self.pending {
+                    p.late = true;
+                }
+                let text = self.late_text();
+                self.fail_text((ENGINE, "index"), text.clone(), false, true);
+                Err(format!("index {text}"))
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                self.thread_lost(now);
+                Err("index thread stopped".into())
+            }
+        }
     }
 
-    /// Merge one scan's results, a result per slot. True when any row was added, changed or
-    /// removed.
-    fn apply_results(&mut self, results: IndexResults, now: Instant) -> bool {
+    /// An index read failed: recorded, and a panic pauses that provider's scans.
+    fn index_failed(&mut self, i: usize, e: ProviderError, now: Instant) {
+        let key = (self.slots[i].name, "index");
+        if let ProviderError::Panicked(_) = e {
+            let slot = &mut self.slots[i];
+            let pause = slot
+                .backoff
+                .map_or(INDEX_BACKOFF_MIN, |(_, p)| (p * 2).min(INDEX_BACKOFF_MAX));
+            slot.backoff = Some((now + pause, pause));
+            self.say(&format!(
+                "[engine] {} index: {e}; next scan in {} s",
+                key.0,
+                pause.as_secs()
+            ));
+            self.fail(key, &e, false);
+        } else {
+            self.fail(key, &e, true);
+        }
+    }
+
+    /// Merge one scan's results. True when any row was added, changed or removed.
+    fn apply_results(&mut self, results: JobResults, now: Instant) -> bool {
         self.last_index = Some(now);
+        self.clear((ENGINE, "index"));
         let mut changed = false;
-        for (slot, result) in self.slots.iter_mut().zip(results) {
-            let p = slot.provider.provider();
+        for (i, result) in results {
             let delta = match result {
-                Some(r) => slot.provider.apply_index(r),
-                None => Err(providers::ProviderError::Format(
-                    "index scan panicked".into(),
-                )),
-            };
-            let delta = match delta {
-                Ok(d) => d,
-                Err(e) => {
-                    self.errors.insert((p, "index"), e.to_string());
-                    continue;
+                Ok(r) => {
+                    let provider = &mut self.slots[i].provider;
+                    guarded(|| provider.apply_index(r))
                 }
+                Err(panic) => Err(ProviderError::Panicked(panic)),
             };
-            self.errors.remove(&(p, "index"));
-            if delta.full {
-                changed |= !slot.index.is_empty();
-                slot.index.clear();
+            match delta {
+                Ok(d) => {
+                    self.slots[i].backoff = None;
+                    self.clear((self.slots[i].name, "index"));
+                    changed |= self.merge_index(i, d);
+                }
+                Err(e) => self.index_failed(i, e, now),
             }
-            let mut sessions = delta.sessions;
-            for s in &mut sessions {
-                s.machine.clone_from(&self.machine);
-            }
-            let owners = owners_of(
-                slot.provider.as_ref(),
-                &sessions.iter().collect::<Vec<_>>(),
-                &self.procs,
-            );
-            for (s, owner) in sessions.into_iter().zip(owners) {
-                slot.index.insert(s.id.clone(), (s, owner));
+        }
+        self.base_dirty |= changed;
+        changed
+    }
+
+    fn merge_index(&mut self, i: usize, delta: providers::IndexDelta) -> bool {
+        let mut changed = false;
+        let mut sessions = delta.sessions;
+        for s in &mut sessions {
+            s.machine.clone_from(&self.machine);
+        }
+        let owners = self.owners_of(i, &sessions.iter().collect::<Vec<_>>());
+        let slot = &mut self.slots[i];
+        if delta.full {
+            changed |= !slot.index.is_empty();
+            slot.index.clear();
+        }
+        for (session, owner) in sessions.into_iter().zip(owners) {
+            let row = Row {
+                session,
+                status: None,
+                owner,
+            };
+            if slot
+                .index
+                .get(&row.session.id)
+                .is_none_or(|old| **old != row)
+            {
                 changed = true;
+                slot.index.insert(row.session.id.clone(), Arc::new(row));
             }
-            for id in &delta.removed {
-                changed |= slot.index.remove(id).is_some();
-            }
+        }
+        for id in &delta.removed {
+            changed |= slot.index.remove(id).is_some();
         }
         changed
     }
 
-    /// Every provider's live sessions, then the process table if the live id set changed or it is
-    /// due (`procs_check`). True when a live row or an owner changed.
+    /// Every provider's live sessions, with the process table read first when it is due by time
+    /// and again after the reads if the live id set changed. True when a live row or an owner
+    /// changed.
     fn read_live(&mut self, now: Instant, procs_check: bool) -> bool {
         self.last_live = Some(now);
+        let mut procs_changed = false;
+        let timed = procs_check && due(self.last_procs, self.procs_every, now);
+        if timed {
+            procs_changed |= self.read_procs(now);
+        }
         let mut changed = false;
-        for slot in &mut self.slots {
-            let p = slot.provider.provider();
-            match slot.provider.live(self.platform.as_ref(), &self.procs) {
+        for i in 0..self.slots.len() {
+            let slot = &mut self.slots[i];
+            let (provider, platform, procs) =
+                (&mut slot.provider, self.platform.as_ref(), &self.procs);
+            let key = (slot.name, "live");
+            match guarded(|| provider.live(platform, procs)) {
                 Ok(mut rows) => {
-                    self.errors.remove(&(p, "live"));
+                    slot.live_ok = Some(now);
+                    self.clear(key);
                     for l in &mut rows {
                         l.session.machine.clone_from(&self.machine);
                     }
-                    let owners = owners_of(
-                        slot.provider.as_ref(),
-                        &rows.iter().map(|l| &l.session).collect::<Vec<_>>(),
-                        &self.procs,
-                    );
-                    let rows: Vec<_> = rows.into_iter().zip(owners).collect();
-                    if rows != slot.live {
-                        slot.live = rows;
-                        changed = true;
-                    }
+                    changed |= self.set_live(i, rows);
                 }
                 Err(e) => {
-                    self.errors.insert((p, "live"), e.to_string());
+                    self.fail(key, &e, true);
+                    let slot = &mut self.slots[i];
+                    // Kept through a short outage, then dropped: they can't pass for current.
+                    let expired = slot
+                        .live_ok
+                        .is_none_or(|t| now.saturating_duration_since(t) >= LIVE_GRACE);
+                    if expired && !slot.live.is_empty() {
+                        slot.live.clear();
+                        changed = true;
+                    }
                 }
             }
         }
@@ -430,53 +745,108 @@ impl Engine {
             .collect();
         let ids_changed = ids != self.live_ids;
         self.live_ids = ids;
-        if procs_check
-            && (ids_changed || due(self.last_procs, PROCS_POLL, now))
-            && self.read_procs(now)
-        {
+        if procs_check && ids_changed && !timed {
+            procs_changed |= self.read_procs(now);
+        }
+        if procs_changed {
             changed |= self.resolve_owners();
         }
         changed
     }
 
+    /// A provider's new live rows. Owners are resolved only for rows that are new or whose
+    /// pid, instance or record changed; the others keep theirs. True when anything changed.
+    fn set_live(&mut self, i: usize, rows: Vec<LiveSession>) -> bool {
+        let old = &self.slots[i].live;
+        if old.len() == rows.len() && old.iter().zip(&rows).all(|((o, _), n)| o == n) {
+            return false;
+        }
+        let kept: Vec<Option<Option<SessionOwner>>> = rows
+            .iter()
+            .map(|n| {
+                old.iter()
+                    .find(|(o, _)| owner_key(&o.session) == owner_key(&n.session))
+                    .map(|(_, owner)| owner.clone())
+            })
+            .collect();
+        let need: Vec<&Session> = rows
+            .iter()
+            .zip(&kept)
+            .filter(|(_, k)| k.is_none())
+            .map(|(l, _)| &l.session)
+            .collect();
+        let mut fresh = self.owners_of(i, &need).into_iter();
+        let owners: Vec<Option<SessionOwner>> = kept
+            .into_iter()
+            .map(|k| k.unwrap_or_else(|| fresh.next().flatten()))
+            .collect();
+        self.slots[i].live = rows.into_iter().zip(owners).collect();
+        true
+    }
+
+    /// The owners of `sessions` of slot `i`, one per session, against the current process table.
+    fn owners_of(&mut self, i: usize, sessions: &[&Session]) -> Vec<Option<SessionOwner>> {
+        let (out, e) = owners_of(&self.slots[i], &self.procs, sessions);
+        let key = (self.slots[i].name, "owners");
+        match e {
+            Some(e) => self.fail(key, &e, true),
+            None if !sessions.is_empty() => self.clear(key),
+            None => {}
+        }
+        out
+    }
+
     /// Every owner again, against the current process table. True when one changed.
     fn resolve_owners(&mut self) -> bool {
         let mut changed = false;
+        let mut failed = Vec::new();
         for slot in &mut self.slots {
-            let p = slot.provider.as_ref();
-            let index = owners_of(
-                p,
-                &slot.index.values().map(|(s, _)| s).collect::<Vec<_>>(),
-                &self.procs,
-            );
-            let live = owners_of(
-                p,
-                &slot
-                    .live
-                    .iter()
-                    .map(|(l, _)| &l.session)
-                    .collect::<Vec<_>>(),
-                &self.procs,
-            );
+            let (index, e1) = {
+                let s: Vec<&Session> = slot.index.values().map(|r| &r.session).collect();
+                owners_of(slot, &self.procs, &s)
+            };
+            let (live, e2) = {
+                let s: Vec<&Session> = slot.live.iter().map(|(l, _)| &l.session).collect();
+                owners_of(slot, &self.procs, &s)
+            };
+            if let Some(e) = e1.or(e2) {
+                failed.push(((slot.name, "owners"), e));
+            }
             // `values_mut` visits the rows in the order `values` did: nothing changed between.
-            let olds = slot
-                .index
-                .values_mut()
-                .map(|(_, o)| o)
-                .chain(slot.live.iter_mut().map(|(_, o)| o));
-            for (old, new) in olds.zip(index.into_iter().chain(live)) {
+            for (row, new) in slot.index.values_mut().zip(index) {
+                if row.owner != new {
+                    Arc::make_mut(row).owner = new;
+                    changed = true;
+                    self.base_dirty = true;
+                }
+            }
+            for ((_, old), new) in slot.live.iter_mut().zip(live) {
                 if *old != new {
                     *old = new;
                     changed = true;
                 }
             }
         }
+        for (key, e) in failed {
+            self.fail(key, &e, true);
+        }
         changed
     }
 
     /// Build the rows from what the slots hold. True (and published) when they differ from the
-    /// current snapshot's.
+    /// current snapshot's. The sorted index rows are kept between calls, so a live change costs
+    /// pointer copies and a sort of them, not a copy of every row.
     fn rebuild(&mut self) -> bool {
+        if self.base_dirty {
+            let mut base: Vec<Arc<Row>> = self
+                .slots
+                .iter()
+                .flat_map(|s| s.index.values().cloned())
+                .collect();
+            sort_rows(&mut base);
+            self.base = base;
+            self.base_dirty = false;
+        }
         let live: Vec<Row> = self
             .slots
             .iter()
@@ -487,39 +857,30 @@ impl Engine {
                 owner: owner.clone(),
             })
             .collect();
-        let mut sessions = Vec::with_capacity(self.slots.iter().map(|s| s.index.len()).sum());
-        for slot in &self.slots {
-            let p = slot.provider.provider();
-            let live_by_id: HashMap<&str, &(LiveSession, Option<SessionOwner>)> = slot
-                .live
-                .iter()
-                .map(|x| (x.0.session.id.as_str(), x))
-                .collect();
-            for (id, (s, owner)) in &slot.index {
-                sessions.push(match live_by_id.get(id.as_str()) {
-                    Some((l, live_owner)) if same_session(p, s, &l.session) => Row {
-                        session: l.session.clone(),
-                        status: Some(l.status),
-                        owner: live_owner.clone(),
-                    },
-                    _ => Row {
-                        session: s.clone(),
-                        status: None,
-                        owner: owner.clone(),
-                    },
-                });
-            }
+        // ccsessiond's view: the live read replaces the row with its id.
+        let by_id: HashMap<(Provider, &str), &Row> = live
+            .iter()
+            .map(|r| ((r.session.provider, r.session.id.as_str()), r))
+            .collect();
+        let mut laid = false;
+        let mut sessions: Vec<Arc<Row>> = self
+            .base
+            .iter()
+            .map(
+                |r| match by_id.get(&(r.session.provider, r.session.id.as_str())) {
+                    Some(l) => {
+                        laid = true;
+                        Arc::new((*l).clone())
+                    }
+                    None => Arc::clone(r),
+                },
+            )
+            .collect();
+        if laid {
+            sort_rows(&mut sessions);
         }
-        // ccsessiond `query`: newest `last` first; ties by provider and id so the order is stable.
-        sessions.sort_by(|a, b| {
-            let (a, b) = (&a.session, &b.session);
-            b.last
-                .cmp(&a.last)
-                .then_with(|| a.provider.cmp(&b.provider))
-                .then_with(|| a.id.cmp(&b.id))
-        });
         let old = &self.snapshot;
-        if live == old.live && sessions == *old.sessions {
+        if live == old.live && same_list(&sessions, &old.sessions) {
             return false;
         }
         self.snapshot = Arc::new(Snapshot {
@@ -543,10 +904,44 @@ impl Engine {
     }
 }
 
-/// Run each job, catching a panic as `None` so one provider can't take the others down.
-fn run_jobs(jobs: Vec<IndexJob>) -> IndexResults {
+/// ccsessiond `query`: newest `last` first; ties by provider and id so the order is stable.
+fn sort_rows(rows: &mut [Arc<Row>]) {
+    rows.sort_by(|a, b| {
+        let (a, b) = (&a.session, &b.session);
+        b.last
+            .cmp(&a.last)
+            .then_with(|| a.provider.cmp(&b.provider))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+/// What a live row's owner depends on (ccsession `owner.resolve`: the record's data dir, the
+/// live process's ppid chain).
+fn owner_key(s: &Session) -> (&str, Option<u32>, Option<&str>, Option<&str>, Option<&str>) {
+    (
+        &s.id,
+        s.pid,
+        s.instance.as_deref(),
+        s.account_id.as_deref(),
+        s.host_session_id.as_deref(),
+    )
+}
+
+/// A provider call with its panic caught as `ProviderError::Panicked`.
+fn guarded<T>(f: impl FnOnce() -> Result<T, ProviderError>) -> Result<T, ProviderError> {
+    catch_unwind(AssertUnwindSafe(f))
+        .unwrap_or_else(|p| Err(ProviderError::Panicked(panic_message(&*p))))
+}
+
+/// Run each job, catching a panic as its message so one provider can't take the others down.
+fn run_jobs(jobs: Jobs) -> JobResults {
     jobs.into_iter()
-        .map(|job| catch_unwind(AssertUnwindSafe(job)).ok())
+        .map(|(i, job)| {
+            (
+                i,
+                catch_unwind(AssertUnwindSafe(job)).map_err(|p| panic_message(&*p)),
+            )
+        })
         .collect()
 }
 
@@ -554,24 +949,25 @@ fn due(last: Option<Instant>, every: Duration, now: Instant) -> bool {
     last.is_none_or(|t| now.saturating_duration_since(t) >= every)
 }
 
-/// Whether a live row replaces the index row with its id in the session list. Claude Code keeps a
-/// desktop row under another host session as it is (ccsession `_same_session`); for the other
-/// providers an id is one session.
-fn same_session(p: Provider, index: &Session, live: &Session) -> bool {
-    match p {
-        Provider::ClaudeCode => claude_code::same_session(index, live),
-        _ => true,
-    }
-}
-
-/// The owners of `sessions`, one per session, against one process table.
+/// The owners of `sessions`, one per session, against one process table; all null (and the
+/// error) when the provider panicked.
 fn owners_of(
-    p: &dyn SessionProvider,
-    sessions: &[&Session],
+    slot: &Slot,
     procs: &[ProcInfo],
-) -> Vec<Option<SessionOwner>> {
-    let mut out: Vec<Option<SessionOwner>> = p
-        .owners(sessions, procs)
+    sessions: &[&Session],
+) -> (Vec<Option<SessionOwner>>, Option<ProviderError>) {
+    if sessions.is_empty() {
+        return (Vec::new(), None);
+    }
+    let (owners, e) = match catch_unwind(AssertUnwindSafe(|| slot.provider.owners(sessions, procs)))
+    {
+        Ok(o) => (o, None),
+        Err(p) => (
+            Vec::new(),
+            Some(ProviderError::Panicked(panic_message(&*p))),
+        ),
+    };
+    let mut out: Vec<Option<SessionOwner>> = owners
         .into_iter()
         .map(|o| {
             let o = o?;
@@ -582,7 +978,7 @@ fn owners_of(
         })
         .collect();
     out.resize(sessions.len(), None);
-    out
+    (out, e)
 }
 
 fn now_ms() -> i64 {
@@ -599,9 +995,10 @@ mod tests {
     use std::sync::{Condvar, Mutex};
 
     use super::*;
+    use crate::model::SessionKind;
     use crate::model::tests::sample_session;
     use crate::platform::ProcStart;
-    use crate::providers::{IndexDelta, Owner, ProseEntry, ProviderError, ResumeCmd, apply_ready};
+    use crate::providers::{IndexDelta, Owner, ProseEntry, ResumeCmd, apply_ready};
 
     /// A process table the test sets, counting reads.
     #[derive(Default)]
@@ -663,8 +1060,14 @@ mod tests {
     /// What the fake provider returns, and what it was asked.
     #[derive(Default)]
     struct ProvState {
+        /// Report as Claude Code (default: opencode).
+        claude: bool,
+        needs_procs: bool,
         live: Vec<LiveSession>,
         live_fails: bool,
+        live_panics: bool,
+        /// Index jobs panic while set.
+        index_panics: bool,
         /// Returned by the next index job; otherwise an empty delta.
         next_delta: Option<IndexDelta>,
         /// Index jobs wait for it.
@@ -678,7 +1081,11 @@ mod tests {
 
     impl SessionProvider for FakeProvider {
         fn provider(&self) -> Provider {
-            Provider::Opencode
+            if self.0.lock().unwrap().claude {
+                Provider::ClaudeCode
+            } else {
+                Provider::Opencode
+            }
         }
         fn live(
             &mut self,
@@ -687,14 +1094,24 @@ mod tests {
         ) -> Result<Vec<LiveSession>, ProviderError> {
             let mut st = self.0.lock().unwrap();
             st.live_calls += 1;
+            if st.live_panics {
+                drop(st);
+                panic!("live blew up");
+            }
             if st.live_fails {
                 return Err(ProviderError::Format("broken".into()));
             }
             Ok(st.live.clone())
         }
+        fn live_needs_procs(&self) -> bool {
+            self.0.lock().unwrap().needs_procs
+        }
         fn index_job(&mut self, scan: Scan) -> IndexJob {
             let mut st = self.0.lock().unwrap();
             st.index_calls.push(scan);
+            if st.index_panics {
+                return Box::new(|| panic!("scan blew up"));
+            }
             let delta = st.next_delta.take().unwrap_or(IndexDelta {
                 full: scan == Scan::Full,
                 ..IndexDelta::default()
@@ -771,30 +1188,43 @@ mod tests {
         engine: Engine,
         plat: Arc<PlatState>,
         prov: Arc<Mutex<ProvState>>,
+        logged: Arc<Mutex<Vec<String>>>,
         t0: Instant,
     }
 
     impl Rig {
         /// Index jobs inline; the prime's scan finds a, b, c.
         fn new() -> Rig {
+            Self::with(|_| {})
+        }
+
+        fn with(set: impl FnOnce(&mut ProvState)) -> Rig {
             let plat = Arc::new(PlatState::default());
             *plat.table.lock().unwrap() = Some(vec![proc(7)]);
             let prov = Arc::new(Mutex::new(ProvState::default()));
-            prov.lock().unwrap().next_delta = delta(
-                true,
-                vec![session("a", 1), session("b", 3), session("c", 2)],
-                &[],
-            );
+            {
+                let mut st = prov.lock().unwrap();
+                st.next_delta = delta(
+                    true,
+                    vec![session("a", 1), session("b", 3), session("c", 2)],
+                    &[],
+                );
+                set(&mut st);
+            }
             let mut engine = Engine::with_providers(
                 FakePlatform(Arc::clone(&plat)),
                 vec![Box::new(FakeProvider(Arc::clone(&prov)))],
             );
             engine.set_machine("box");
             engine.set_inline_index(true);
+            let logged = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&logged);
+            engine.set_log(move |l| sink.lock().unwrap().push(l.to_owned()));
             Rig {
                 engine,
                 plat,
                 prov,
+                logged,
                 t0: Instant::now(),
             }
         }
@@ -831,9 +1261,26 @@ mod tests {
             let snap = self.engine.snapshot();
             snap.live
                 .iter()
-                .chain(snap.sessions.iter())
+                .chain(snap.sessions.iter().map(|r| &**r))
                 .map(|r| r.owner.as_ref().unwrap().pid)
                 .collect()
+        }
+
+        fn logged(&self) -> Vec<String> {
+            self.logged.lock().unwrap().clone()
+        }
+
+        /// Tick until the index thread's scan is merged (real time, at most 5 s), from `ms` on
+        /// one ms per tick. The ms of the merging tick.
+        fn until_merged(&mut self, mut ms: u64) -> u64 {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while self.engine.indexing() {
+                assert!(Instant::now() < deadline, "the scan never finished");
+                std::thread::sleep(Duration::from_millis(5));
+                self.tick(ms);
+                ms += 1;
+            }
+            ms - 1
         }
     }
 
@@ -863,7 +1310,7 @@ mod tests {
         assert_eq!(snap.sessions[0].status, Some(LiveStatus::Busy));
         assert_eq!(snap.sessions[0].session.pid, Some(4242));
         assert_eq!(snap.sessions[1].status, None);
-        for row in snap.live.iter().chain(snap.sessions.iter()) {
+        for row in snap.live.iter().chain(snap.sessions.iter().map(|r| &**r)) {
             assert_eq!(row.session.machine, "box");
             assert_eq!(
                 row.owner,
@@ -875,6 +1322,18 @@ mod tests {
         }
         // The full index is due at once.
         assert_eq!(r.engine.next_due(), Some(r.t0));
+    }
+
+    #[test]
+    fn a_second_prime_changes_nothing() {
+        let mut r = Rig::new();
+        let first = r.engine.prime(r.t0);
+        r.tick(0);
+        let before = (r.calls(), r.engine.next_due());
+        let again = r.engine.prime(r.at(100));
+        assert!(Arc::ptr_eq(&again, &r.engine.snapshot()));
+        assert!(again.same_rows(&first));
+        assert_eq!((r.calls(), r.engine.next_due()), before);
     }
 
     #[test]
@@ -904,6 +1363,24 @@ mod tests {
         r.tick(10_500);
         assert_eq!(r.reads(), 2);
         assert_eq!(r.engine.next_due(), Some(r.at(11_000)));
+    }
+
+    #[test]
+    fn a_provider_that_reads_the_process_table_gets_it_every_two_seconds() {
+        let mut r = Rig::with(|st| st.needs_procs = true);
+        r.engine.prime(r.t0);
+        r.tick(0);
+        assert_eq!(r.reads(), 1);
+        r.tick(500);
+        r.tick(1500);
+        assert_eq!(r.reads(), 1);
+        // Read before the live read, so a process started since shows up in this tick's rows.
+        *r.plat.table.lock().unwrap() = Some(vec![proc(5), proc(7)]);
+        r.tick(2000);
+        assert_eq!(r.reads(), 2);
+        assert_eq!(r.engine.procs(), &[proc(5), proc(7)]);
+        r.tick(4000);
+        assert_eq!(r.reads(), 3);
     }
 
     #[test]
@@ -939,17 +1416,32 @@ mod tests {
     }
 
     #[test]
-    fn owners_are_resolved_in_one_batch_per_row_set() {
+    fn owners_are_resolved_only_for_new_rows_or_a_new_table() {
         let mut r = Rig::new();
         r.prov().live = vec![live("a", LiveStatus::Idle)];
         r.engine.prime(r.t0);
-        // Prime: live rows twice, the index once.
-        assert_eq!(r.prov().owner_batches, 3);
+        // Prime: the live row, then the index rows.
+        assert_eq!(r.prov().owner_batches, 2);
+        r.tick(0);
+        r.prov().owner_batches = 0;
+        // Unchanged live reads and empty scans resolve nothing.
+        for ms in (500..=8500).step_by(500) {
+            r.tick(ms);
+        }
+        assert_eq!(r.prov().owner_batches, 0);
+        // A status change keeps the row's owner.
+        r.prov().live = vec![live("a", LiveStatus::Busy)];
+        assert!(r.tick(9_000));
+        assert_eq!(r.prov().owner_batches, 0);
+        // A new pid is resolved.
+        r.prov().live[0].session.pid = Some(4243);
+        assert!(r.tick(9_500));
+        assert_eq!(r.prov().owner_batches, 1);
+        // A new table: index and live rows, one batch each.
         r.prov().owner_batches = 0;
         *r.plat.table.lock().unwrap() = Some(vec![proc(3)]);
-        r.tick(10_000);
-        // The empty full-index delta, the live read, then index and live rows for the new table.
-        assert_eq!(r.prov().owner_batches, 4);
+        assert!(r.tick(10_000));
+        assert_eq!(r.prov().owner_batches, 2);
         assert!(r.owner_pids().iter().all(|p| *p == Some(3)));
     }
 
@@ -990,10 +1482,56 @@ mod tests {
         r.prov().next_delta = delta(false, vec![session("a", 5), session("d", 4)], &["c"]);
         assert!(r.tick(4000));
         assert_eq!(r.ids(), ["a", "d", "b"]);
+        // Unchanged rows are shared with the previous snapshot.
+        let before = r.engine.snapshot();
+        r.prov().next_delta = delta(false, vec![session("d", 6)], &[]);
+        assert!(r.tick(6000));
+        let after = r.engine.snapshot();
+        let b = |s: &Snapshot, id: &str| {
+            Arc::clone(s.sessions.iter().find(|r| r.session.id == id).unwrap())
+        };
+        assert!(Arc::ptr_eq(&b(&before, "b"), &b(&after, "b")));
         // A full scan replaces everything.
         r.prov().next_delta = delta(true, vec![session("z", 1)], &[]);
-        assert!(r.engine.index_now(r.at(4100)));
+        assert_eq!(r.engine.index_now(r.at(6100)), Ok(true));
         assert_eq!(r.ids(), ["z"]);
+    }
+
+    #[test]
+    fn a_live_row_stands_in_for_its_index_row_by_id() {
+        // Claude Code: a desktop transcript resumed in a terminal is another session by
+        // `same_session` (kind code, live row without the record's host session id), yet
+        // ccsessiond's view shows the live row under the id.
+        let mut r = Rig::with(|st| {
+            st.claude = true;
+            let desktop = Session {
+                provider: Provider::ClaudeCode,
+                kind: SessionKind::Code,
+                host_session_id: Some("local_x".into()),
+                ..session("a", 1)
+            };
+            st.next_delta = delta(true, vec![desktop], &[]);
+            let mut terminal = live("a", LiveStatus::Waiting);
+            terminal.session.provider = Provider::ClaudeCode;
+            terminal.session.kind = SessionKind::Cli;
+            terminal.session.host_session_id = None;
+            st.live = vec![terminal];
+        });
+        let snap = r.engine.prime(r.t0);
+        let index_row = Session {
+            provider: Provider::ClaudeCode,
+            kind: SessionKind::Code,
+            host_session_id: Some("local_x".into()),
+            ..session("a", 1)
+        };
+        assert!(!crate::providers::claude_code::same_session(
+            &index_row,
+            &snap.live[0].session
+        ));
+        assert_eq!(snap.sessions.len(), 1);
+        assert_eq!(*snap.sessions[0], snap.live[0]);
+        assert_eq!(snap.sessions[0].status, Some(LiveStatus::Waiting));
+        assert_eq!(snap.sessions[0].session.kind, SessionKind::Cli);
     }
 
     #[test]
@@ -1016,70 +1554,156 @@ mod tests {
         assert_eq!(r.ids(), ["a", "b", "c"]);
         assert_eq!(r.engine.next_due(), Some(r.at(1500)));
         gate.open();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut ms = 1500;
-        while r.engine.indexing() {
-            assert!(Instant::now() < deadline, "the scan never finished");
-            std::thread::sleep(Duration::from_millis(5));
-            r.tick(ms);
-            ms += 1;
-        }
+        let merged = r.until_merged(1500);
         assert_eq!(r.ids(), ["a", "d", "b", "c"]);
-        // The next scan is due INDEX_POLL after the merge.
-        let merged = ms - 1;
+        // The next scan is due INDEX_POLL after the merge, on the same thread.
         r.prov().gate = None;
         r.tick(merged + 1999);
         assert_eq!(r.calls().0.len(), 2);
         r.tick(merged + 2000);
         assert_eq!(r.calls().0.len(), 3);
+        r.until_merged(merged + 2001);
+        assert!(r.engine.errors().is_empty(), "{:?}", r.engine.errors());
     }
 
     #[test]
-    fn a_panicking_index_job_is_reported_and_the_rows_kept() {
-        struct Panics;
-        impl SessionProvider for Panics {
-            fn provider(&self) -> Provider {
-                Provider::Agy
-            }
-            fn live(
-                &mut self,
-                _: &dyn Platform,
-                _: &[ProcInfo],
-            ) -> Result<Vec<LiveSession>, ProviderError> {
-                Ok(vec![])
-            }
-            fn index_job(&mut self, _: Scan) -> IndexJob {
-                Box::new(|| panic!("scan failed"))
-            }
-            fn apply_index(&mut self, r: IndexResult) -> Result<IndexDelta, ProviderError> {
-                apply_ready(r)
-            }
-            fn prose(&self, _: &str) -> Result<Vec<ProseEntry>, ProviderError> {
-                Ok(vec![])
-            }
-            fn owner(&self, _: &Session, _: &[ProcInfo]) -> Option<Owner> {
-                None
-            }
-            fn resume_cmd(&self, _: &Session) -> Option<ResumeCmd> {
-                None
-            }
-        }
-        let prov = Arc::new(Mutex::new(ProvState::default()));
-        prov.lock().unwrap().next_delta = delta(true, vec![session("a", 1)], &[]);
-        let mut engine = Engine::with_providers(
-            FakePlatform(Arc::new(PlatState::default())),
-            vec![Box::new(FakeProvider(prov)), Box::new(Panics)],
-        );
-        let snap = engine.prime(Instant::now());
-        assert_eq!(snap.sessions.len(), 1, "the other provider's rows are in");
+    fn a_hung_index_scan_is_reported_and_not_waited_for() {
+        let mut r = Rig::new();
+        r.engine.set_inline_index(false);
+        r.engine.set_index_timeout(Duration::from_millis(50));
+        r.engine.prime(r.t0);
+        let gate = Arc::new(Gate::default());
+        r.prov().gate = Some(Arc::clone(&gate));
+        r.prov().next_delta = delta(false, vec![session("d", 4)], &[]);
+        let t = Instant::now();
+        let err = r.engine.index_now(r.at(0)).unwrap_err();
+        assert!(t.elapsed() < Duration::from_secs(5));
+        assert!(err.contains("still running"), "{err}");
+        assert!(r.engine.indexing());
+        // Ticks go on, live reads included, and start no other scan.
+        r.prov().live = vec![live("a", LiveStatus::Idle)];
+        assert!(r.tick(500));
+        r.tick(5000);
+        assert_eq!(r.calls().0, [Live, Changed]);
+        assert_eq!(r.engine.errors().len(), 1, "{:?}", r.engine.errors());
+        // It comes back: merged, the report cleared.
+        gate.open();
+        r.until_merged(5001);
+        assert!(r.ids().contains(&"d".to_owned()));
+        assert!(r.engine.errors().is_empty(), "{:?}", r.engine.errors());
+    }
+
+    #[test]
+    fn a_tick_notices_a_scan_running_past_the_timeout() {
+        let mut r = Rig::new();
+        r.engine.set_inline_index(false);
+        r.engine.prime(r.t0);
+        let gate = Arc::new(Gate::default());
+        r.prov().gate = Some(Arc::clone(&gate));
+        r.tick(0);
+        r.tick(59_500);
+        assert!(r.engine.errors().is_empty());
+        r.tick(60_000);
         assert_eq!(
-            engine.errors(),
-            ["agy index: unexpected format: index scan panicked"]
+            r.engine.errors(),
+            ["engine index: scan still running after 60s; not waiting for it"]
+        );
+        assert_eq!(r.logged().len(), 1);
+        r.tick(60_500);
+        assert_eq!(r.logged().len(), 1, "reported once");
+        gate.open();
+        r.until_merged(60_501);
+    }
+
+    #[test]
+    fn no_index_thread_scans_in_place_and_stays_reported() {
+        let mut r = Rig::new();
+        r.engine.set_inline_index(false);
+        r.engine.spawn = || Err(std::io::Error::other("no threads"));
+        r.engine.prime(r.t0);
+        assert_eq!(r.ids(), ["b", "c", "a"], "scanned in place");
+        r.tick(0);
+        assert!(!r.engine.indexing());
+        assert_eq!(
+            r.engine.errors(),
+            ["engine index thread: can't start, scanning in place: no threads"]
+        );
+        // A thread at last: the report clears.
+        r.engine.spawn = spawn_worker;
+        r.tick(2000);
+        r.until_merged(2001);
+        assert!(r.engine.errors().is_empty(), "{:?}", r.engine.errors());
+    }
+
+    #[test]
+    fn a_panicking_index_job_is_reported_and_backs_off() {
+        let mut r = Rig::new();
+        r.engine.prime(r.t0);
+        r.tick(0);
+        r.prov().index_panics = true;
+        r.tick(2000);
+        assert_eq!(
+            r.engine.errors(),
+            ["opencode index: panicked: scan blew up"]
+        );
+        assert_eq!(r.ids(), ["b", "c", "a"], "the rows are kept");
+        // Paused 4 s, then 8 s, 16 s: one log line per pause.
+        let scans = |r: &Rig| r.calls().0.len();
+        assert_eq!(scans(&r), 3);
+        r.tick(4000);
+        assert_eq!(scans(&r), 3);
+        r.tick(6000);
+        assert_eq!(scans(&r), 4);
+        r.tick(10_000);
+        assert_eq!(scans(&r), 4);
+        r.tick(14_000);
+        assert_eq!(scans(&r), 5);
+        assert_eq!(
+            r.logged(),
+            [
+                "[engine] opencode index: panicked: scan blew up; next scan in 4 s",
+                "[engine] opencode index: panicked: scan blew up; next scan in 8 s",
+                "[engine] opencode index: panicked: scan blew up; next scan in 16 s",
+            ]
+        );
+        // Recovered: scans every INDEX_POLL again.
+        r.prov().index_panics = false;
+        r.tick(30_000);
+        assert!(r.engine.errors().is_empty());
+        r.tick(32_000);
+        assert_eq!(scans(&r), 7);
+    }
+
+    #[test]
+    fn panicking_provider_calls_are_contained_and_logged() {
+        let mut r = Rig::new();
+        r.prov().live = vec![live("a", LiveStatus::Busy)];
+        r.engine.prime(r.t0);
+        r.tick(0);
+        r.prov().live_panics = true;
+        for ms in (500..=2000).step_by(500) {
+            r.tick(ms);
+        }
+        assert_eq!(r.engine.errors(), ["opencode live: panicked: live blew up"]);
+        assert_eq!(
+            r.logged(),
+            [
+                "[engine] opencode live: panicked: live blew up (panic 1)",
+                "[engine] opencode live: panicked: live blew up (panic 2)",
+                "[engine] opencode live: panicked: live blew up (panic 4)",
+            ]
+        );
+        r.prov().live_panics = false;
+        r.tick(2500);
+        assert!(r.engine.errors().is_empty());
+        assert_eq!(
+            r.logged().last().unwrap(),
+            "[engine] opencode live: ok again"
         );
     }
 
     #[test]
-    fn a_failing_provider_keeps_its_rows_and_reports_the_error() {
+    fn a_failing_provider_keeps_its_rows_for_a_grace_period() {
         let mut r = Rig::new();
         r.prov().live = vec![live("a", LiveStatus::Busy)];
         r.engine.prime(r.t0);
@@ -1095,9 +1719,22 @@ mod tests {
             r.engine.errors(),
             ["opencode live: unexpected format: broken"]
         );
+        assert_eq!(
+            r.logged(),
+            ["[engine] opencode live: unexpected format: broken"]
+        );
+        for ms in (1000..5000).step_by(500) {
+            assert!(!r.tick(ms), "{ms}");
+        }
+        assert_eq!(r.engine.snapshot().live.len(), 1);
+        // LIVE_GRACE after the last good read: dropped, the index row is plain again.
+        assert!(r.tick(5000));
+        let snap = r.engine.snapshot();
+        assert!(snap.live.is_empty());
+        assert!(snap.sessions.iter().all(|r| r.status.is_none()));
+        assert_eq!(r.logged().len(), 1, "logged once");
         r.prov().live_fails = false;
-        assert!(r.tick(1000));
-        assert!(r.engine.snapshot().live.is_empty());
+        assert!(!r.tick(5500));
         assert!(r.engine.errors().is_empty());
     }
 
