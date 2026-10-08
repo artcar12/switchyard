@@ -121,6 +121,9 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then bundles=deb; else bundles=app; fi
           npm run tauri build -- --ci --bundles "$bundles" -- --locked
           if [ "$RUNNER_OS" = macOS ]; then
-            test -x target/release/bundle/macos/Switchyard.app/Contents/MacOS/claude-open
-            launchctl plist __TEXT,__info_plist target/release/bundle/macos/Switchyard.app/Contents/MacOS/claude-open
+            app=target/release/bundle/macos/Switchyard.app
+            test -x "$app/Contents/MacOS/claude-open"
+            launchctl plist __TEXT,__info_plist "$app/Contents/MacOS/claude-open" \
+              | grep -F '"CFBundleIdentifier" = "com.artcar12.switchyard.claude-open";'
+            plutil -extract NSAppleEventsUsageDescription raw -o - "$app/Contents/Info.plist"
           fi
