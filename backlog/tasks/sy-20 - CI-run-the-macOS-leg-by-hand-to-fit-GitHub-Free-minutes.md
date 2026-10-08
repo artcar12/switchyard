@@ -22,9 +22,9 @@ GitHub Actions on the artcar12 account stopped starting jobs (failed payment / s
 <!-- AC:BEGIN -->
 - [ ] #1 Ubuntu job still runs on push to main and on pull_request to main with fmt, clippy, UI build and tests, cargo build/test, generated-types check and the release build
 - [ ] #2 macOS leg (all checks, including the claude-open sidecar build and the unsigned .app bundle check) runs only on workflow_dispatch
-- [ ] #3 Workflow header says why macOS is manual and what a PR no longer proves
+- [x] #3 Workflow header says why macOS is manual and what a PR no longer proves
 - [ ] #4 Pushes and PRs that touch only docs/, backlog/, spikes/, README.md, CLAUDE.md or LICENSE do not start CI
-- [ ] #5 Workflow YAML validated (actionlint or equivalent)
+- [x] #5 Workflow YAML validated (actionlint or equivalent)
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -50,4 +50,6 @@ Options weighed:
 Measured (last 30 days, 69 runs, all push): 35 of 69 head commits touched only docs/backlog/spikes/README/CLAUDE.md, so paths-ignore would have skipped about half the Linux runs too.
 
 Review (fresh context): no AC defects. Applied: rust-cache save-if also on workflow_dispatch, since macOS runs only by hand and would otherwise always start cold (caches unused 7 days are evicted anyway). Noted, not changed: a branch cut before this merges has no workflow_dispatch trigger, so `gh workflow run CI --ref <old-branch>` returns 422 until rebased. If the repo goes public (free macOS minutes) or gets required status checks, revisit: a required macos-latest check would never report on PRs, and paths-ignore would leave docs-only PRs waiting on a required ubuntu check.
+
+PR artcar12/switchyard#1 run 37784476890 (pull_request): matrix produced only ubuntu-24.04 (no macOS job), but the job was not started: "recent account payments have failed or your spending limit needs to be increased". AC1 (Ubuntu checks pass), AC2 (macOS on dispatch) and AC4 (docs-only skip) stay open until minutes reset and this is on main; dispatch needs the trigger on the default branch. AC3 checked by reading the header; AC5 by actionlint 1.7.7 (clean).
 <!-- SECTION:NOTES:END -->
