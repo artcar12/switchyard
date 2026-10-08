@@ -13,7 +13,7 @@ Machine for the Mac items: Intel Mac (i9-9980HK, x86_64), macOS 26.7.1, Rust 1.9
 | S3 Linux WebKitGTK | Latitude: both skins and the dashboard render on the default renderer; the tray icon, its count label and its menu work. **Animated skins cost 17–22% of one core** (still mode 0.23%, dashboard 0.57%). Native Wayland ignores move, on-top and centre (resize works); XWayland honours all four. A native GTK skin menu works from a worker thread, not from inside a WebKit signal. | Nothing; SY-4 done |
 | R1 opencode / agy formats | Done. Both have meaningful `live()`, `index()`, `prose()`, `resume_cmd()`; `owner()` folds into `live()`. 16 fixtures, 42/42 checker cases pass. opencode non-bash waiting needs a decision. | Decision (opencode waiting) |
 | R2 Claude desktop on Linux | Collector + deep-link test ready, smoke-tested. Mac drift found (`needs_action` vs `needs_user`, new live-file fields). | Latitude run (`spikes/r2-linux-desktop/LATITUDE.md`) |
-| R3 terminal resume | Mac done: `open <script>.command` with a self-deleting `/bin/sh` script; correct cwd and argv in Terminal and iTerm. No config.json override needed on Mac. | Latitude run (`sh spikes/r3-terminal/linux-test.sh`) |
+| R3 terminal resume | Done on both. Mac: `open <script>.command` (Terminal, iTerm). Linux: `x-terminal-emulator -e <script>` → GNOME Terminal, exact cwd and argv, start ≤ 1 s. No config.json override needed. A GNOME-launched terminal lacks nvm-installed `claude`/`opencode` on PATH, so absolute agent paths are required (already in the builder). | Nothing |
 
 ## Setup notes
 
@@ -264,6 +264,8 @@ Machine: Dell Latitude 5580, i7-7820HQ (4C/8T), Intel HD 630 + GeForce 940MX (hy
 
 Starship splits 12.2% WebKitWebProcess, 10.1% the app's UI process (compositing), 0% network process. GNOME Shell's own share isn't counted.
 
+**Renderer check** (deck, animated, 60 s, same build): default 17.11% (web 8.66 + UI 8.45); `WEBKIT_DISABLE_DMABUF_RENDERER=1` 56.56% (web 51.64 + UI 4.92); `WEBKIT_DISABLE_COMPOSITING_MODE=1` 56.59%. Both fallbacks paint on the CPU in the web process at about 3.3× the cost, so the default renderer's 17% is the floor: no renderer flag reduces it. Display 60 Hz.
+
 **Window-behaviour detail.** On native Wayland every getter is useless as evidence: `outer_position` stays (0,0) through three `set_position` calls, and `is_always_on_top` reads false after `set_always_on_top(true)`. Under XWayland the positions are reported (move 1 landed at 66,40, not 40,40, so 26 px off in x), and `is_always_on_top` still reads false while the panel visibly stayed on top. The flag is not evidence on either backend.
 
 **Added during the run (Arthur's request):** session-tiles' bottom control strip (`ui/strip.css`, `ui/strip.js`): show all, pinned and dormant switches, status knob, standby slider, an ANIM switch and a skin button. The skin button pops a native GTK menu (`popup_menu_at`) listing the 7 session-tiles skins, with the 5 unported ones greyed out. Spec §2/§5 and SY-8 now carry it.
@@ -427,7 +429,7 @@ Files: `spikes/r2-linux-desktop/` `collect.py`, `COMPARE.md`, `LATITUDE.md`, `ma
 
 ## R3: open the default terminal with a command in a cwd (SY-7)
 
-**Verdict.** macOS: tested, passes in Terminal and iTerm. Linux: **pending** Arthur's run of `linux-test.sh` on the Latitude. v1 doesn't need a configurable terminal command in config.json (Linux provisional until the run).
+**Verdict.** Both OSes pass. macOS: Terminal and iTerm. Linux (Latitude, 2026-10-07): every available launcher ran the script in GNOME Terminal with exact cwd and argv. v1 doesn't need a configurable terminal command in config.json.
 
 ### Approach (both OSes)
 
@@ -473,25 +475,25 @@ Test inputs: cwd `cwd it's "q" $HOME \`id\` ü-日本 (x)`; the .command file in
 - Optional, in `mac-test.sh`: explicit `-a Terminal`, `noexec` (mode 644, should fail), the iTerm cold-start dialog text, and `minenv` (probably identical to `default`, since `open` doesn't pass the caller's environment to the terminal). Not needed for the AC.
 - Not tested: a cwd under `~/Documents` or `~/Desktop` (the terminal may need its own TCC folder permission there); terminals other than Terminal and iTerm registering for `.command`.
 
-### Linux (pending; Ubuntu 24.04, GNOME 46, Wayland)
+### Linux (tested 2026-10-07; Ubuntu 24.04.5, GNOME 46 Wayland, GNOME Terminal 3.52.0 / VTE 0.76.0, GLib 2.80.0)
 
-`linux-test.sh` uses the same builder and a fake agent, and prints a table (case, launcher state, seconds, cwd, argv, PATH, host process):
+Raw output: `spikes/r3-terminal/linux-result.txt`. Launchers present: `x-terminal-emulator` → `/usr/bin/gnome-terminal.wrapper` (Debian alternative), `gnome-terminal`, `gio`. Absent: `xdg-terminal-exec`, `ptyxis`, `kgx`, Flatpak. gsettings `default-applications.terminal exec` = `'x-terminal-emulator'`.
 
-| Case | Command |
-|---|---|
-| `xte` | `xdg-terminal-exec SCRIPT` |
-| `xte-dir` | `xdg-terminal-exec --dir=CWD AGENT ARGS…` |
-| `x-te` / `x-te-argv` | `x-terminal-emulator -e SCRIPT` / `-e AGENT ARGS…` |
-| `gt` | `gnome-terminal -- SCRIPT` |
-| `gt-argv` | `gnome-terminal --working-directory=CWD -- AGENT ARGS…` |
-| `gt-sessenv` | `systemd-run --user --collect -- gnome-terminal -- SCRIPT` (PATH as a GNOME-launched app sees it) |
-| `gio` | `gio launch X.desktop` with `Terminal=true` |
-| `ptyxis` | `ptyxis --new-window -- SCRIPT` (or the Flatpak) |
-| `kgx` | `kgx -- SCRIPT` |
+| Case | Command | Result | Start (s) | cwd | argv | claude/opencode/agy on PATH |
+|---|---|---|---|---|---|---|
+| `xte`, `xte-dir` | `xdg-terminal-exec …` | absent | | | | |
+| `x-te` | `x-terminal-emulator -e SCRIPT` | ok | 1 | ok | ok | y/y/y |
+| `x-te-argv` | `x-terminal-emulator -e AGENT ARGS…` | ok | 0 | ok | ok | y/y/y |
+| `gt` | `gnome-terminal -- SCRIPT` | ok | 0 | ok | ok | y/y/y |
+| `gt-argv` | `gnome-terminal --working-directory=CWD -- AGENT ARGS…` | ok | 0 | ok | ok | y/y/y |
+| `gt-sessenv` | `systemd-run --user --collect -- gnome-terminal -- SCRIPT` | ok | 0 | ok | ok | **-/-/y** |
+| `gio` | `gio launch X.desktop` (`Terminal=true`) | ok | 0 | ok | ok | y/y/y |
+| `ptyxis`, `kgx` | | absent | | | | |
 
-Caveat: every case except `gt-sessenv` is launched from Arthur's interactive terminal and inherits its environment, so `y/y/y` on PATH there doesn't prove what a GNOME-launched Switchyard sees; `gt-sessenv` is the meaningful row, and there's no equivalent for `xdg-terminal-exec`. This is why the builder uses absolute agent paths. Unverified: Debian's `x-terminal-emulator` wrapper may shell-split a lone `-e` argument, so a script path with spaces could break there (`$XDG_RUNTIME_DIR` has none).
-
-It also records `/etc/os-release`, the GLib version, the `x-terminal-emulator` alternative and the GNOME terminal gsettings. (The agent's stand-in `gnome-terminal` plumbing check predates the `//` fix and left no artefact; treat it as unverified.)
+- Every case ran in GNOME Terminal; windows closed on their own after the fake agent exited; no dialogs (Arthur).
+- The script path had no spaces (`$XDG_RUNTIME_DIR`), so whether the Debian wrapper shell-splits a lone `-e` argument is still untested. Switchyard's script path never contains spaces, so it doesn't matter.
+- **`gt-sessenv` is the row that matters:** a terminal started from GNOME's session environment, as a GNOME-launched Switchyard would start it, has `agy` on PATH but **not `claude` or `opencode`** (both installed under nvm). This confirms spec §3 "Finding `claude`": resolve the absolute path in Switchyard (nvm locations, then `$SHELL -lc`), never rely on the terminal's PATH. The builder already puts the absolute path in argv[0].
+- Spawn order for Linux stands as specified: `xdg-terminal-exec` if present (absent on stock 24.04), else `x-terminal-emulator -e SCRIPT`, else `gnome-terminal -- SCRIPT`.
 
 ### Command builder (spec-ready)
 
@@ -507,13 +509,13 @@ script = "#!/bin/sh\n"
 - Location: Mac `$TMPDIR/switchyard/resume-<session-id>.command`; Linux `$XDG_RUNTIME_DIR/switchyard/resume-<session-id>.sh`. Dir 0700, file 0700, O_EXCL with a counter on clash. Raw bytes (`OsStr`).
 - Quote every word; reject NUL. Never `sh -c "<string>"`, never AppleScript `do script`.
 - argv[0] is the absolute provider path (spec §3 "Finding claude").
-- Spawn: macOS `["/usr/bin/open", script]`. Linux (pending), first on PATH: `xdg-terminal-exec script`, `x-terminal-emulator -e script`, `gnome-terminal -- script`. Measured start delays are 5 s (Terminal) to 15 s (iTerm warm) and ~111 s (iTerm cold, behind a dialog), so the script's existence is a progress signal, not a timeout: show "opening…" while it exists, never auto-retry (a retry could resume the same session twice), and only after ~2 min say "terminal hasn't started". Known blind spot: the script is gone once `exec` runs, so an agent that exits at once (bad id) looks like success.
+- Spawn: macOS `["/usr/bin/open", script]`. Linux (tested), first on PATH: `xdg-terminal-exec script`, `x-terminal-emulator -e script`, `gnome-terminal -- script`. Measured start delays are 5 s (Terminal) to 15 s (iTerm warm) and ~111 s (iTerm cold, behind a dialog), so the script's existence is a progress signal, not a timeout: show "opening…" while it exists, never auto-retry (a retry could resume the same session twice), and only after ~2 min say "terminal hasn't started". Known blind spot: the script is gone once `exec` runs, so an agent that exits at once (bad id) looks like success.
 - After the agent exits the window follows the terminal's preference (Terminal keeps it, iTerm closes it).
 
 ### config.json
 
 - Mac: not needed; `open` honours the user's `.command` association.
-- Linux: provisionally not needed; confirm from the run.
+- Linux: not needed; `x-terminal-emulator` follows the Debian alternative, which is how a user picks a terminal there.
 - Optional (not built; spec is locked): a one-placeholder argv override, e.g. `"terminal": ["open","-a","iTerm","{script}"]`.
 
 ### Spec gaps found (listed, not changed)
