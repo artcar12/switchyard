@@ -1,4 +1,4 @@
-// Appearance: the panel's skin, its animations and (macOS) overlay mode, stored by the backend; the dashboard's
+// Appearance: the panel's skin, its animations, (macOS) overlay mode and start at login, stored by the backend; the dashboard's
 // light/dark theme, kept in the app's local storage.
 import type { Skin } from '../api';
 import { Switch } from '../components/ui';
@@ -7,8 +7,8 @@ import { Field, Loading, SaveBar, SectionHead } from './parts';
 import { edit, settingsStore, value } from './store';
 
 const SKINS: [Skin, string][] = [['dj_deck', 'DJ Deck'], ['starship', 'Starship']];
-const KEYS = ['skin', 'animations', 'overlay'] as const;
-const LABELS = { skin: 'Skin', animations: 'Animations', overlay: 'Overlay' };
+export const APPEARANCE_KEYS = ['skin', 'animations', 'overlay', 'autostart'] as const;
+const LABELS = { skin: 'Skin', animations: 'Animations', overlay: 'Overlay', autostart: 'Start at login' };
 
 export function Appearance() {
   const st = useStore(settingsStore);
@@ -31,9 +31,12 @@ export function Appearance() {
             <Field label="Overlay" hint="macOS: the panel floats above other windows on every Space and doesn't take focus. Linux shows a normal window.">
               <Switch on={v.overlay} onToggle={() => edit('overlay', !v.overlay)} label={v.overlay ? 'On' : 'Off'} />
             </Field>
+            <Field label="Start at login" hint="Starts Switchyard, with its tray icon and panel, when you log in.">
+              <Switch on={v.autostart} onToggle={() => edit('autostart', !v.autostart)} label={v.autostart ? 'On' : 'Off'} />
+            </Field>
           </div>
         )}
-        <SaveBar keys={[...KEYS]} labels={LABELS} />
+        <SaveBar keys={[...APPEARANCE_KEYS]} labels={LABELS} />
       </section>
 
       <section class="panel sec" aria-labelledby="sec-theme">

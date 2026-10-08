@@ -771,7 +771,7 @@ fn prose_splits_universal_newlines() {
     let text = format!("{}\r\n{}\r{}", a.trim_end(), b.trim_end(), c.trim_end());
     fs::write(tx.join("s-p.jsonl"), text + "\n").unwrap();
     let mut p = ClaudeCode::new(&config(&Value::Null, h));
-    p.index(Scan::Changed).unwrap();
+    let indexed = p.index(Scan::Changed).unwrap().sessions;
     let prose: Vec<String> = p
         .prose("s-p")
         .unwrap()
@@ -779,6 +779,9 @@ fn prose_splits_universal_newlines() {
         .map(|e| e.text)
         .collect();
     assert_eq!(prose, ["first", "second", "third"]);
+    // The detached source reads the same turns.
+    let source = p.prose_source(&indexed[0]).unwrap();
+    assert_eq!(source.read().unwrap(), p.prose("s-p").unwrap());
 }
 
 /// A FIFO where a transcript, live file or desktop record should be is skipped, not read (a read

@@ -6,13 +6,13 @@ import { useEffect } from 'preact/hooks';
 import type { Settings as SettingsT } from '../api';
 import { href } from '../router';
 import { dataVersion, useStore } from '../state';
-import { Appearance } from '../settings/Appearance';
+import { Appearance, APPEARANCE_KEYS } from '../settings/Appearance';
 import { LIVE_KEYS, LiveStatus } from '../settings/LiveStatus';
 import { changedKeys, isDirty, loadSettings, openConfigFile, settingsStore } from '../settings/store';
 
 const SECTIONS: [string, string][] = [['appearance', 'Appearance'], ['live', 'Live status']];
 /** Which settings keys each tab edits (for its unsaved dot). */
-const TAB_KEYS: Record<string, (keyof SettingsT)[]> = { appearance: ['skin', 'animations', 'overlay'], live: LIVE_KEYS };
+const TAB_KEYS: Record<string, (keyof SettingsT)[]> = { appearance: [...APPEARANCE_KEYS], live: LIVE_KEYS };
 
 function ConfigNote() {
   return (

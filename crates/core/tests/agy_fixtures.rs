@@ -251,6 +251,13 @@ fn the_idle_fixture_has_the_last_prompt_and_reply() {
     assert!(!prose[0].text.contains("USER_REQUEST"));
     assert!(s.last_reply.is_some() && s.last_prompt.is_some());
     assert!(p.prose("not-a-session").unwrap().is_empty());
+    // The detached source reads the same turns; an unknown session has none.
+    assert_eq!(p.prose_source(&s).unwrap().read().unwrap(), prose);
+    let unknown = switchyard_core::model::Session {
+        id: "not-a-session".into(),
+        ..s.clone()
+    };
+    assert!(p.prose_source(&unknown).is_none());
 }
 
 /// Idle, busy (running and background shell), waiting, and ended (no process: index only).

@@ -26,6 +26,7 @@ fn desktop(owner: Option<SessionOwner>) -> Row {
         owner,
         record: None,
         resume: None,
+        prose: None,
     }
 }
 
@@ -49,6 +50,7 @@ fn cli(argv: &[&str], cwd: &str) -> Row {
             cwd: cwd.into(),
             argv: argv.iter().map(|a| (*a).to_owned()).collect(),
         }),
+        prose: None,
     }
 }
 

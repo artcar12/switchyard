@@ -81,6 +81,29 @@ pub struct ProseEntry {
     pub at: Option<i64>,
 }
 
+/// Where a session's turns are, detached from its provider (`SessionProvider::prose_source`), so
+/// another thread can read them while the engine owns the provider: the engine puts it on the
+/// session's rows (`engine::Row::prose`) and the api's session detail reads it off the async
+/// runtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProseSource {
+    pub provider: Provider,
+    /// Claude Code and agy: the session's transcript; opencode: its DB.
+    pub path: PathBuf,
+    pub id: String,
+}
+
+impl ProseSource {
+    /// The session's turns, as its provider's `prose` reads them.
+    pub fn read(&self) -> Result<Vec<ProseEntry>, ProviderError> {
+        match self.provider {
+            Provider::ClaudeCode => claude_code::prose_at(&self.path),
+            Provider::Opencode => opencode::prose_at(&self.path, &self.id),
+            Provider::Agy => agy::prose_at(&self.path),
+        }
+    }
+}
+
 /// The app instance that owns a session (Claude desktop: which account's process to route Open
 /// to). opencode and agy fold the owning pid into `live()` instead (R1).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -284,6 +307,12 @@ pub trait SessionProvider: Send {
 
     /// The text of a session's turns. Empty when the id is unknown.
     fn prose(&self, id: &str) -> Result<Vec<ProseEntry>, ProviderError>;
+
+    /// Where `prose` reads a session's turns, for a reader on another thread (`ProseSource`).
+    /// None when the provider doesn't know the session's turns (the default).
+    fn prose_source(&self, _of: &Session) -> Option<ProseSource> {
+        None
+    }
 
     /// The app instance that owns a session, if this provider routes Open through one.
     fn owner(&self, of: &Session, procs: &[ProcInfo]) -> Option<Owner>;

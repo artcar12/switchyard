@@ -52,8 +52,8 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use super::{
-    IndexDelta, IndexJob, IndexResult, Owner, ProseEntry, ProseRole, ProviderError, ResumeCmd,
-    Scan, SessionProvider, program, resume_in_cwd,
+    IndexDelta, IndexJob, IndexResult, Owner, ProseEntry, ProseRole, ProseSource, ProviderError,
+    ResumeCmd, Scan, SessionProvider, program, resume_in_cwd,
 };
 use crate::classify::base_class;
 use crate::model::{
@@ -501,31 +501,22 @@ impl SessionProvider for ClaudeCode {
         out
     }
 
-    /// ccsessiond `prose`: user prompts and assistant prose, without tool calls, results,
-    /// thinking, command or system entries, or API error notices.
+    /// ccsessiond `prose` over the session's transcript (`prose_at`).
     fn prose(&self, id: &str) -> Result<Vec<ProseEntry>, ProviderError> {
-        let Some(path) = self.rows.get(id).and_then(|r| r.transcript.as_ref()) else {
-            return Ok(Vec::new());
-        };
-        let mut r = BufReader::new(super::open_regular(path)?);
-        let mut raw = Vec::new();
-        let mut out = Vec::new();
-        loop {
-            raw.clear();
-            if r.read_until(b'\n', &mut raw)? == 0 {
-                break;
-            }
-            // Python's text mode: universal newlines, so a lone `\r` also ends a line.
-            let chunk = String::from_utf8_lossy(&raw);
-            let chunk = chunk.strip_suffix('\n').unwrap_or(&chunk);
-            let chunk = chunk.strip_suffix('\r').unwrap_or(chunk);
-            for line in chunk.split('\r') {
-                if let Some(entry) = prose_entry(line) {
-                    out.push(entry);
-                }
-            }
+        match self.rows.get(id).and_then(|r| r.transcript.as_deref()) {
+            Some(path) => prose_at(path),
+            None => Ok(Vec::new()),
         }
-        Ok(out)
+    }
+
+    /// The session's transcript, when it has one.
+    fn prose_source(&self, of: &Session) -> Option<ProseSource> {
+        let path = self.rows.get(&of.id)?.transcript.clone()?;
+        Some(ProseSource {
+            provider: Provider::ClaudeCode,
+            path,
+            id: of.id.clone(),
+        })
     }
 
     /// ccsession `owner.resolve` for one session: the record's data dir, and that instance's
@@ -572,6 +563,30 @@ impl SessionProvider for ClaudeCode {
     fn record(&self, of: &Session) -> Option<PathBuf> {
         self.desktop.get(&of.id).map(|m| m.path.clone())
     }
+}
+
+/// ccsessiond `prose` over one transcript: user prompts and assistant prose, without tool calls,
+/// results, thinking, command or system entries, or API error notices.
+pub(crate) fn prose_at(path: &Path) -> Result<Vec<ProseEntry>, ProviderError> {
+    let mut r = BufReader::new(super::open_regular(path)?);
+    let mut raw = Vec::new();
+    let mut out = Vec::new();
+    loop {
+        raw.clear();
+        if r.read_until(b'\n', &mut raw)? == 0 {
+            break;
+        }
+        // Python's text mode: universal newlines, so a lone `\r` also ends a line.
+        let chunk = String::from_utf8_lossy(&raw);
+        let chunk = chunk.strip_suffix('\n').unwrap_or(&chunk);
+        let chunk = chunk.strip_suffix('\r').unwrap_or(chunk);
+        for line in chunk.split('\r') {
+            if let Some(entry) = prose_entry(line) {
+                out.push(entry);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// One transcript line as `prose` keeps it: a user prompt or assistant prose, else `None`.

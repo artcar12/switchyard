@@ -1,0 +1,8 @@
+{
+  "body": {
+    "code": "open_unavailable",
+    "error": "opening needs the Switchyard app"
+  },
+  "request": "POST /api/config/open",
+  "status": 501
+}

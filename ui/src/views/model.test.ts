@@ -1,0 +1,154 @@
+import { describe, expect, it } from 'vitest';
+import type { LiveResponse, LiveRow, LiveStatus, OpenItem, Project, ProseTurn, SessionDetail, SessionRow } from '../api';
+import { dayLabel } from '../format';
+import { branchCounts, drawerView, idleHidden, needs, omittedNote, projectList, shownLive, timeline, turnRuns } from './model';
+
+const NOW = Date.UTC(2026, 9, 8, 12, 0, 0);
+const MIN = 60_000;
+const DAY = 86_400_000;
+
+function session(id: string, over: Partial<SessionRow> = {}): SessionRow {
+  return {
+    status: null, project_key: 'proj', meta: null, id, provider: 'claude_code', machine: 'm', account: 'a', instance: null,
+    account_id: null, kind: 'cli', class: 'personal', project: 'proj', project_source: 'cwd', cwd: '/p/proj', branch: null,
+    title: `title ${id}`, summary: null, needs_user: null, needs_action_text: null, first_prompt: null, last_prompt: null,
+    last_reply: null, created: null, last: null, turns: 1, archived: false, dormant: false, outcome: 'ok', error_kind: null,
+    api_status: null, resets_at: null, prs: [], host_session_id: null, entrypoint: null, pid: null, started: null,
+    status_since: null, waiting_for: null, ...over,
+  };
+}
+const live = (id: string, status: LiveStatus, sinceMin: number, over: Partial<LiveRow> = {}): LiveRow =>
+  ({ ...session(id, { status_since: NOW - sinceMin * MIN }), status, stale: false, ...over });
+const item = (text: string, kind: OpenItem['kind'], since: string | null): OpenItem =>
+  ({ text, kind, since, waiting_on: null, project_key: 'proj' });
+const resp = (sessions: LiveRow[], open_items: OpenItem[] = []): LiveResponse => ({ now: NOW, sessions, open_items, pinned: [] });
+
+function project(key: string, over: Partial<Project> = {}): Project {
+  return {
+    key, class: 'personal', override: null, project: key, sessions: 1, first: null, last: null, accounts: {}, providers: {},
+    prs: [], open_prs: 0, live: {}, latest: null, meta: null, topic: null, ...over,
+  };
+}
+const meta = (over: Partial<NonNullable<Project['meta']>>) => ({ pinned: false, done: false, tags: [], note: '', updated: null, ...over });
+
+describe('needs', () => {
+  it('lists waiting and errored live sessions, longest wait first, then undated items', () => {
+    const d = resp(
+      [
+        live('busy', 'busy', 50), live('w-new', 'waiting', 2), live('err', 'error', 30), live('w-old', 'waiting', 40),
+        live('w-stale', 'waiting', 90, { stale: true }), live('idle', 'idle', 100),
+      ],
+      [item('pick a format', 'task', null), item('choose a host', 'decision', null), item('old task', 'task', new Date(NOW - 60 * MIN).toISOString())],
+    );
+    const got = needs(d).map((n) => ('s' in n ? `${n.kind}:${n.s.id}` : `${n.kind}:${n.it.text}`));
+    expect(got).toEqual(['task:old task', 'wait:w-old', 'err:err', 'wait:w-new', 'decision:choose a host', 'task:pick a format']);
+  });
+
+  it('falls back to last activity when the status has no start', () => {
+    const d = resp([live('a', 'waiting', 0, { status_since: null, last: NOW - 5 * MIN })]);
+    expect(needs(d)[0].since).toBe(NOW - 5 * MIN);
+  });
+
+  it('is empty when nothing waits', () => {
+    expect(needs(resp([live('b', 'busy', 1), live('i', 'idle', 1)]))).toEqual([]);
+  });
+});
+
+describe('the live list', () => {
+  it('hides idle sessions quiet for longer than the setting, not pinned or other ones', () => {
+    const rows = [
+      live('quiet', 'idle', 31), live('fresh', 'idle', 29), live('busy-long', 'busy', 120),
+      live('pinned', 'idle', 120, { meta: meta({ pinned: true }) }),
+      live('by-last', 'idle', 0, { status_since: null, last: NOW - 60 * MIN }),
+      live('no-time', 'idle', 0, { status_since: null, last: null }),
+    ];
+    const { shown, hidden } = shownLive(rows, NOW, 1800);
+    expect(shown.map((s) => s.id)).toEqual(['fresh', 'busy-long', 'pinned', 'no-time']);
+    expect(hidden).toBe(2);
+  });
+
+  it('hides nothing before the settings load', () => {
+    expect(idleHidden(live('quiet', 'idle', 600), NOW, undefined)).toBe(false);
+    expect(shownLive([live('q', 'idle', 600)], NOW, null).hidden).toBe(0);
+  });
+});
+
+describe('projectList', () => {
+  const all = [
+    project('beta', { last: NOW - DAY, sessions: 9 }),
+    project('alpha', { last: NOW - 2 * DAY, sessions: 9 }),
+    project('gamma', { last: NOW, sessions: 1, meta: meta({ tags: ['x'] }) }),
+    project('pinned-old', { last: 1, sessions: 2, meta: meta({ pinned: true }) }),
+    project('done', { last: NOW, meta: meta({ done: true, tags: ['x'] }) }),
+    project('work', { class: 'work', last: NOW }),
+  ];
+  const keys = (ps: Project[]) => ps.map((p) => p.key);
+
+  it('puts pins first, then sorts by recency, sessions or name', () => {
+    expect(keys(projectList(all, 'personal', { sort: 'recent' }))).toEqual(['pinned-old', 'gamma', 'beta', 'alpha']);
+    expect(keys(projectList(all, 'personal', { sort: 'sessions' }))).toEqual(['pinned-old', 'alpha', 'beta', 'gamma']);
+    expect(keys(projectList(all, 'personal', { sort: 'name' }))).toEqual(['pinned-old', 'alpha', 'beta', 'gamma']);
+  });
+
+  it('filters by class, done and tag', () => {
+    expect(keys(projectList(all, 'work', { sort: 'recent' }))).toEqual(['work']);
+    expect(keys(projectList(all, 'personal', { sort: 'recent', tag: 'x' }))).toEqual(['gamma']);
+    expect(keys(projectList(all, 'personal', { sort: 'recent', tag: 'x', showDone: true }))).toEqual(['done', 'gamma']); // same last: by name
+  });
+});
+
+describe('the project timeline', () => {
+  it('groups sessions by day of last activity, newest first, undated last', () => {
+    const rows = [
+      session('a', { last: NOW - 10 * MIN }), session('b', { last: NOW - 20 * MIN }),
+      session('c', { last: NOW - 3 * DAY }), session('d', { last: null }),
+    ];
+    const days = timeline(rows, NOW);
+    expect(days.map(([l, rs]) => [l, rs.map((r) => r.id)])).toEqual([
+      [dayLabel(NOW - 10 * MIN, NOW), ['a', 'b']],
+      [dayLabel(NOW - 3 * DAY, NOW), ['c']],
+      ['No date', ['d']],
+    ]);
+    expect(days[0][0].startsWith('Today')).toBe(true);
+  });
+
+  it('counts branches, most used first', () => {
+    const rows = ['main', 'feat', 'main', null, 'b-two', 'feat', 'main'].map((b, i) => session(`s${i}`, { branch: b }));
+    expect(branchCounts(rows)).toEqual([['main', 3], ['feat', 2], ['b-two', 1]]);
+    expect(branchCounts(rows, 1)).toEqual([['main', 3]]);
+  });
+});
+
+describe('the session drawer', () => {
+  const turn = (role: ProseTurn['role'], text: string): ProseTurn => ({ role, text, clipped: false, at: null });
+  const detail = (id: string, over: Partial<SessionRow> = {}): SessionDetail => ({
+    session: session(id, over), override: 'work', prose: [], prose_omitted: 0, prose_error: null,
+  });
+
+  it('lays the fetched row over the one it was opened with, and the live row over both', () => {
+    const base = { id: 's1', title: 'from the list', turns: 1 };
+    const got = drawerView(base, detail('s1', { title: 'fetched', turns: 7, status: 'idle' }), undefined);
+    expect([got.s.title, got.s.turns, got.status]).toEqual(['fetched', 7, 'idle']);
+    const lv = live('s1', 'waiting', 1, { title: 'live title' });
+    expect(drawerView(base, detail('s1'), lv).status).toBe('waiting');
+    expect(drawerView(base, detail('s1'), lv).s.title).toBe('live title');
+    expect(drawerView(base, detail('s1'), { ...lv, stale: true }).status).toBe('stale');
+  });
+
+  it('ignores a detail fetched for another session, and keeps the fetched meta', () => {
+    const got = drawerView({ id: 's2', title: 'mine' }, detail('s1', { title: 'other' }), undefined);
+    expect([got.s.title, got.status]).toEqual(['mine', 'ended']);
+    const m = meta({ pinned: true });
+    const withMeta = drawerView({ id: 's1' }, detail('s1', { meta: m }), live('s1', 'busy', 1, { meta: null }));
+    expect(withMeta.s.meta).toEqual(m);
+  });
+
+  it('says how many turns were left out, and groups turns by speaker', () => {
+    expect(omittedNote(0)).toBeNull();
+    expect(omittedNote(1)).toBe('1 earlier turn not shown');
+    expect(omittedNote(12)).toBe('12 earlier turns not shown');
+    const runs = turnRuns([turn('user', 'a'), turn('assistant', 'b'), turn('assistant', 'c'), turn('user', 'd')]);
+    expect(runs.map((r) => r.map((t) => t.text).join(''))).toEqual(['a', 'bc', 'd']);
+    expect(turnRuns([])).toEqual([]);
+  });
+});

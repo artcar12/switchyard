@@ -11,7 +11,7 @@ export const LIVE_LABELS: Record<Key, string> = { stale_after_s: 'Stale threshol
 type Unit = { u: string; mul: number };
 const FIELDS: { k: Key; hint: string; units: Unit[]; min: number; max: number }[] = [
   { k: 'stale_after_s', hint: 'A live session shows as stale when its status hasn’t updated for this long.', units: [{ u: 's', mul: 1 }, { u: 'min', mul: 60 }], min: 15, max: 86400 },
-  { k: 'hide_idle_after_s', hint: 'Idle sessions quiet for longer drop off the panel and the dashboard.', units: [{ u: 'min', mul: 60 }, { u: 'h', mul: 3600 }], min: 60, max: 7 * 86400 },
+  { k: 'hide_idle_after_s', hint: 'Idle sessions quiet for longer drop off the dashboard’s live list. Pinned ones stay; the panel has its own standby slider.', units: [{ u: 'min', mul: 60 }, { u: 'h', mul: 3600 }], min: 60, max: 7 * 86400 },
 ];
 
 export function fmtSecs(s: unknown): string {

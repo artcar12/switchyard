@@ -1,0 +1,7 @@
+{
+  "body": {
+    "error": "no such project: no such"
+  },
+  "request": "GET /api/projects/no%20such",
+  "status": 404
+}

@@ -63,7 +63,8 @@ use crate::constants::{INDEX_POLL, LIVE_POLL, PROCS_POLL};
 use crate::model::{Config, LiveSession, LiveStatus, Provider, Session};
 use crate::platform::{Platform, ProcInfo, host_name};
 use crate::providers::{
-    self, IndexJob, IndexResult, ProviderError, ResumeCmd, Scan, SessionProvider, panic_message,
+    self, IndexJob, IndexResult, ProseSource, ProviderError, ResumeCmd, Scan, SessionProvider,
+    panic_message,
 };
 
 /// Between process-table reads when a provider finds its live sessions in the table: a new
@@ -110,6 +111,10 @@ pub struct Row {
     /// open route; a live row's from its live session. Not serialised, as `record`.
     #[serde(skip)]
     pub resume: Option<ResumeCmd>,
+    /// Where the session's turns are (`SessionProvider::prose_source`), for the api's session
+    /// detail; a live row's from its live session. Not serialised, as `record`.
+    #[serde(skip)]
+    pub prose: Option<ProseSource>,
 }
 
 /// What the engine publishes, and what `switchyard --once --json` prints.
@@ -835,18 +840,25 @@ impl Engine {
             .iter()
             .map(|s| caught(|| provider.resume_cmd(s)).ok().flatten())
             .collect();
+        let proses: Vec<Option<ProseSource>> = sessions
+            .iter()
+            .map(|s| caught(|| provider.prose_source(s)).ok().flatten())
+            .collect();
         if delta.full {
             changed |= !slot.index.is_empty();
             slot.index.clear();
         }
-        let extras = records.into_iter().zip(resumes);
-        for ((session, owner), (record, resume)) in sessions.into_iter().zip(owners).zip(extras) {
+        let extras = records.into_iter().zip(resumes).zip(proses);
+        for ((session, owner), ((record, resume), prose)) in
+            sessions.into_iter().zip(owners).zip(extras)
+        {
             let row = Row {
                 session,
                 status: None,
                 owner,
                 record,
                 resume,
+                prose,
             };
             if slot
                 .index
@@ -1065,6 +1077,9 @@ impl Engine {
                 owner: owner.clone(),
                 record: s.index.get(&l.session.id).and_then(|r| r.record.clone()),
                 resume: caught(|| s.provider.resume_cmd(&l.session)).ok().flatten(),
+                prose: caught(|| s.provider.prose_source(&l.session))
+                    .ok()
+                    .flatten(),
             })
             .collect();
         // ccsessiond's view: the live read replaces the row with its id.
@@ -1411,6 +1426,13 @@ mod tests {
         }
         fn record(&self, of: &Session) -> Option<PathBuf> {
             Some(format!("/records/{}.json", of.id).into())
+        }
+        fn prose_source(&self, of: &Session) -> Option<ProseSource> {
+            Some(ProseSource {
+                provider: Provider::ClaudeCode,
+                path: format!("/transcripts/{}.jsonl", of.id).into(),
+                id: of.id.clone(),
+            })
         }
     }
 
@@ -1968,9 +1990,22 @@ mod tests {
         assert_eq!(argv(&snap.sessions[0]), ["b", "Some(4242)"]);
         let ended = snap.sessions.iter().find(|r| r.status.is_none()).unwrap();
         assert_eq!(argv(ended)[1], "None");
-        // `record` and `resume` aren't serialised: the snapshot JSON is unchanged.
+        // Every row says where its turns are, a live row with no index row too.
+        let prose = |row: &Row| row.prose.clone().map(|p| p.path.display().to_string());
+        assert_eq!(
+            prose(&snap.live[1]).as_deref(),
+            Some("/transcripts/z.jsonl")
+        );
+        assert!(
+            snap.sessions
+                .iter()
+                .all(|r| prose(r).as_deref()
+                    == Some(&*format!("/transcripts/{}.jsonl", r.session.id)))
+        );
+        // `record`, `resume` and `prose` aren't serialised: the snapshot JSON is unchanged.
         let v = serde_json::to_value(&*snap.sessions[0]).unwrap();
         assert!(v.get("record").is_none() && v.get("resume").is_none());
+        assert!(v.get("prose").is_none());
     }
 
     #[test]

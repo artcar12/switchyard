@@ -15,8 +15,12 @@
 //! - `POST /api/sessions/{id}/open` opens the session where it lives, and `POST /api/config/open`
 //!   the config file, both through the host (`crate::open` decides and runs). Refusals carry an
 //!   error status and a `code` (the table in `crate::open`).
-//! - The project, search and facet routes answer with empty, well-typed bodies until phase 6;
-//!   summary is a stub.
+//! - `/api/projects` and `/api/projects/{key}` fold the snapshot's sessions into projects, with
+//!   their meta from the store (`projects`).
+//! - `GET /api/sessions/{id}` is one session for the drawer, with its turns read from its
+//!   provider, clipped and bounded (`session`).
+//! - The search and facet routes answer with empty, well-typed bodies until phase 6; summary is
+//!   a stub.
 //!
 //! ## Actions that need the app
 //!
@@ -32,12 +36,15 @@
 //! (`project_key: null`). The api makes keys (`project_key`); the UI only passes back the
 //! `project_key` it was given, URL-encoded in paths.
 
+mod projects;
+mod session;
 mod types;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+pub use session::{PROSE_MAX_CHARS, PROSE_MAX_TURNS, PROSE_TURN_CLIP};
 pub use types::*;
 
 use crate::engine::{Reindex, Row, Snapshot};
@@ -54,6 +61,7 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/projects/{key}"),
     ("POST", "/api/projects/{key}/summary"),
     ("GET", "/api/sessions"),
+    ("GET", "/api/sessions/{id}"),
     ("POST", "/api/sessions/{id}/open"),
     ("POST", "/api/sessions/{id}/archive"),
     ("GET", "/api/search"),
@@ -180,14 +188,16 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
             ok(&r)
         }),
         "/api/projects" => only(&method, &["GET"], || {
-            if let Some(c) = query_param(query, "class")
-                && parse_class(&c).is_none()
-            {
-                return error(400, format!("class must be work or personal, not {c:?}"));
-            }
-            ok(&ProjectsResponse {
-                projects: Vec::new(),
-            })
+            let class = match query_param(query, "class").filter(|c| !c.is_empty()) {
+                None => None,
+                Some(c) => match parse_class(&c) {
+                    Some(c) => Some(c),
+                    None => {
+                        return error(400, format!("class must be work or personal, not {c:?}"));
+                    }
+                },
+            };
+            ok(&projects::projects(ctx, class))
         }),
         "/api/sessions" => only(&method, &["GET"], || match sessions(ctx, query) {
             Ok(r) => ok(&r),
@@ -292,8 +302,9 @@ fn dynamic(ctx: &Ctx, method: &str, route: &str, body: Option<&Value>) -> ApiRes
             return only(method, &["POST"], || ok(&OkResponse { ok: true }));
         }
         if let Some(key) = segment(rest) {
-            return only(method, &["GET"], || {
-                error(404, format!("no such project: {key}"))
+            return only(method, &["GET"], || match projects::project(ctx, &key) {
+                Some(p) => ok(&p),
+                None => error(404, format!("no such project: {key}")),
             });
         }
     }
@@ -310,6 +321,14 @@ fn dynamic(ctx: &Ctx, method: &str, route: &str, body: Option<&Value>) -> ApiRes
         .and_then(segment);
     if let Some(id) = archive_id {
         return only(method, &["POST"], || archive(ctx, &id, body));
+    }
+    if let Some(id) = route.strip_prefix("/api/sessions/").and_then(segment) {
+        return only(method, &["GET"], || {
+            match session::session_detail(ctx, &id) {
+                Some(d) => ok(&d),
+                None => coded(404, "not_found", format!("no such session: {id}")),
+            }
+        });
     }
     error(404, format!("no such route: {route}"))
 }
@@ -763,6 +782,7 @@ mod tests {
             owner: None,
             record: None,
             resume: None,
+            prose: None,
         }
     }
 
@@ -975,11 +995,12 @@ mod tests {
                 assert_eq!((*method, path.as_str()), ("POST", "/api/config/open"));
             }
             if r.status == 404 {
-                // An unknown project; archiving or opening a session the (empty) snapshot
-                // doesn't hold.
+                // An unknown project; reading, archiving or opening a session the (empty)
+                // snapshot doesn't hold.
                 assert!(
                     [
                         ("GET", "/api/projects/some%2Fkey"),
+                        ("GET", "/api/sessions/abc%20def"),
                         ("POST", "/api/sessions/abc%20def/archive"),
                         ("POST", "/api/sessions/abc%20def/open")
                     ]

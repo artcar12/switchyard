@@ -1,0 +1,124 @@
+// The dashboard views' pure logic, kept apart from the components so it can be tested without a
+// DOM: the Needs-you strip, the live list's idle cutoff, project sorting, the project timeline and
+// the drawer's merge of what it has for a session.
+import type {
+  AnySession, LiveResponse, LiveRow, OpenItem, Project, ProseTurn, RowStatus, SessionDetail, SessionRow,
+} from '../api';
+import { dayLabel, toMs } from '../format';
+
+// ---- Needs you: live sessions waiting or in error, and open items from project summaries.
+
+export type Need =
+  | { kind: 'wait'; since: number | null; s: LiveRow }
+  | { kind: 'err'; since: number | null; s: LiveRow }
+  | { kind: 'decision' | 'task'; since: number | null; it: OpenItem };
+
+/** Waiting and errored live sessions (stale ones left out: their status may be gone), then open
+ *  items. Longest wait first; items with no date go last, decisions ahead of tasks. */
+export function needs(d: LiveResponse): Need[] {
+  const out: Need[] = [];
+  for (const s of d.sessions) {
+    if (s.stale) continue;
+    const since = s.status_since ?? s.last ?? null;
+    if (s.status === 'waiting') out.push({ kind: 'wait', since, s });
+    else if (s.status === 'error') out.push({ kind: 'err', since, s });
+  }
+  for (const it of d.open_items) {
+    out.push({ kind: it.kind === 'decision' ? 'decision' : 'task', since: toMs(it.since), it });
+  }
+  const rank = { wait: 0, err: 0, decision: 1, task: 2 } as const;
+  return out.sort((a, b) => {
+    if (a.since != null && b.since != null) return a.since - b.since;
+    if (a.since != null) return -1;
+    if (b.since != null) return 1;
+    return rank[a.kind] - rank[b.kind];
+  });
+}
+
+// ---- Live sessions: idle ones quiet for longer than the Live status setting drop off.
+
+/** Whether an idle session has been quiet for longer than `hideIdleS` seconds (since its status
+ *  began, else its last activity). Pinned sessions and sessions in any other status stay. */
+export function idleHidden(s: LiveRow, now: number, hideIdleS: number | null | undefined): boolean {
+  if (s.status !== 'idle' || !hideIdleS || s.meta?.pinned) return false;
+  const since = s.status_since ?? s.last;
+  return since != null && now - since > hideIdleS * 1000;
+}
+
+/** The live sessions the dashboard shows, and how many idle ones it left out. */
+export function shownLive(sessions: LiveRow[], now: number, hideIdleS: number | null | undefined): { shown: LiveRow[]; hidden: number } {
+  const shown = sessions.filter((s) => !idleHidden(s, now, hideIdleS));
+  return { shown, hidden: sessions.length - shown.length };
+}
+
+// ---- Projects list.
+
+export type ProjectSort = 'recent' | 'name' | 'sessions';
+
+/** One class's projects, done ones only when asked, only `tag` when given; pinned first, then by
+ *  `sort` (most recent, name, or most sessions), ties by name. */
+export function projectList(all: Project[], cls: string, opts: { sort: ProjectSort; tag?: string; showDone?: boolean }): Project[] {
+  const name = (p: Project) => (p.project || p.key).toLowerCase();
+  return all
+    .filter((p) => p.class === cls && (opts.showDone || !p.meta?.done) && (!opts.tag || !!p.meta?.tags.includes(opts.tag)))
+    .sort((a, b) => {
+      const pa = a.meta?.pinned ? 0 : 1, pb = b.meta?.pinned ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      let d = 0;
+      if (opts.sort === 'sessions') d = b.sessions - a.sessions;
+      else if (opts.sort === 'recent') d = (b.last ?? 0) - (a.last ?? 0);
+      return d || name(a).localeCompare(name(b));
+    });
+}
+
+// ---- Project page: sessions over time.
+
+/** The sessions grouped by day of last activity, in the order given (newest first from the api);
+ *  sessions with no date go under "No date". */
+export function timeline(sessions: SessionRow[], now = Date.now()): [string, SessionRow[]][] {
+  const days: [string, SessionRow[]][] = [];
+  for (const s of sessions) {
+    const label = s.last ? dayLabel(s.last, now) : 'No date';
+    const found = days.find(([l]) => l === label);
+    if (found) found[1].push(s);
+    else days.push([label, [s]]);
+  }
+  return days;
+}
+
+/** Branches by how many sessions used them, most first (ties by name), at most `max`. */
+export function branchCounts(sessions: SessionRow[], max = 12): [string, number][] {
+  const n = new Map<string, number>();
+  for (const s of sessions) if (s.branch) n.set(s.branch, (n.get(s.branch) || 0) + 1);
+  return [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, max);
+}
+
+// ---- Session drawer.
+
+/** What the drawer shows for a session: the row it was opened with, the detail fetched for it
+ *  (when it is this session's), and the live row on top; and its status pill. */
+export function drawerView(base: AnySession, detail: SessionDetail | null, live: LiveRow | undefined): { s: AnySession; status: RowStatus } {
+  const full = detail && detail.session.id === base.id ? detail.session : null;
+  const s: AnySession = { ...base, ...(full || {}), ...(live || {}) };
+  // The fetched meta is newer than the row's, the live row's included.
+  if (full) s.meta = full.meta;
+  const status: RowStatus = live ? (live.stale ? 'stale' : live.status) : (full?.status ?? 'ended');
+  return { s, status };
+}
+
+/** "3 earlier turns not shown" and the like; null when every turn is shown. */
+export function omittedNote(n: number): string | null {
+  if (n <= 0) return null;
+  return `${n.toLocaleString()} earlier turn${n === 1 ? '' : 's'} not shown`;
+}
+
+/** Turns grouped into runs by the same role, so consecutive replies read as one block. */
+export function turnRuns(turns: ProseTurn[]): ProseTurn[][] {
+  const runs: ProseTurn[][] = [];
+  for (const t of turns) {
+    const last = runs[runs.length - 1];
+    if (last && last[0].role === t.role) last.push(t);
+    else runs.push([t]);
+  }
+  return runs;
+}

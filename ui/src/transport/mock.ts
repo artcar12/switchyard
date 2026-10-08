@@ -1,13 +1,14 @@
 // Dev-only transport for a plain browser (`npm run dev`): a made-up machine with live sessions in
 // every status, dormant desktop sessions, pins and an archived session, so the panel and the
-// dashboard's live views have something to draw. All names and text are invented. `?mock=empty`
+// dashboard's live views, project pages and session drawer (with a made-up conversation) have
+// something to draw. All names and text are invented. `?mock=empty`
 // gives the empty snapshot instead, so every page shows its empty state.
 // Writes (settings, pins, archive) are kept in memory for the tab's lifetime and announced with a
 // `changed` event; nothing is sent anywhere. In the console, `__mock.set(id, status)` changes a
 // session's status and `__mock.sessions()` lists the ids.
 import type {
-  Facets, LiveResponse, LiveRow, LiveStatus, Meta, MetaRequest, MetaResponse, OkResponse, Pinned,
-  ProjectsResponse, SearchResponse, SessionRow, SessionsResponse, Settings,
+  Facets, LiveResponse, LiveRow, LiveStatus, Meta, MetaRequest, MetaResponse, OkResponse, Pinned, Project, ProjectDetail, ProseTurn,
+  ProjectsResponse, SearchResponse, SessionDetail, SessionRow, SessionsResponse, Settings,
 } from '../api';
 import { DEFAULT_SETTINGS } from '../settings/defaults';
 import { TransportError, type Method, type Transport } from './types';
@@ -75,7 +76,14 @@ function fakeSessions(t0: number): Row[] {
       cwd: '/home/dev/Projects/notes-sync', title: 'Design the sync protocol', last: ago(130), created: ago(2000) }),
     base('s-cli-old', { project: 'trail-maps', cwd: '/home/dev/Projects/trail-maps', title: 'Fix the CI cache key',
       last: ago(95), created: ago(140), entrypoint: 'cli' }),
-  ];
+  ].map((r): Row => {
+    // Two work projects; a couple of PRs on the garden planner.
+    const work = r.project === 'trail-maps' || r.project === 'notes-sync';
+    const prs = r.id === 's-wait-perm' || r.id === 's-dorm-1'
+      ? [{ number: 14, url: null, repo: 'dev/garden-planner', state: r.id === 's-dorm-1' ? 'merged' : 'open', branch: 'frost-dates' }]
+      : [];
+    return { ...r, class: work ? 'work' : r.class, account: work && r.kind === 'cli' ? 'work' : r.account, prs };
+  });
 }
 
 export function mockTransport(): Transport {
@@ -122,14 +130,70 @@ export function mockTransport(): Transport {
     return { total, sessions: out.slice(offset, offset + limit).map(withMeta) };
   };
 
+  // Projects folded from the rows, as the core does (crates/core api/projects.rs), simplified.
+  const projectMeta = new Map<string, Meta>();
+  if (!empty) projectMeta.set('garden-planner', { pinned: true, done: false, tags: ['home'], note: '', updated: Date.now() });
+  const byLast = (a: Row, b: Row) => (b.last ?? -1) - (a.last ?? -1);
+  const project = (key: string): Project | null => {
+    const mine = rows.filter((r) => r.project === key).sort(byLast);
+    if (!mine.length) return null;
+    const tally = <K extends string>(f: (r: Row) => K | null) => {
+      const out: Partial<Record<K, number>> = {};
+      for (const r of mine) { const k = f(r); if (k != null) out[k] = (out[k] ?? 0) + 1; }
+      return out;
+    };
+    const prs = mine.flatMap((r) => r.prs);
+    const n = mine[0];
+    return {
+      key, class: n.class, override: null, project: key, sessions: mine.length,
+      first: Math.min(...mine.map((r) => r.created ?? r.last ?? Infinity)),
+      last: Math.max(...mine.map((r) => r.last ?? 0)) || null,
+      accounts: tally((r) => r.account), providers: tally((r) => r.provider), prs,
+      open_prs: prs.filter((p) => p.state === 'open').length, live: tally((r) => r.status),
+      latest: { id: n.id, title: n.title, summary: n.summary, last_prompt: n.last_prompt },
+      meta: projectMeta.get(key) ?? null, topic: null,
+    } as Project;
+  };
+  const projects = (query: string): ProjectsResponse => {
+    const cls = new URLSearchParams(query).get('class');
+    const keys = [...new Set(rows.map((r) => r.project).filter((p): p is string => !!p))];
+    const all = keys.map(project).filter((p): p is Project => !!p && (!cls || p.class === cls));
+    return { projects: all.sort((a, b) => (b.last ?? 0) - (a.last ?? 0)) };
+  };
+  const detail = (id: string): SessionDetail => {
+    const r = rows.find((x) => x.id === id);
+    if (!r) throw new TransportError(404, `no such session: ${id}`, { error: `no such session: ${id}`, code: 'not_found' });
+    const at = (m: number) => (r.last ?? Date.now()) - m * MIN;
+    const prose: ProseTurn[] = [
+      { role: 'user', text: r.title ? `${r.title}.` : 'Have a look at this.', clipped: false, at: at(30) },
+      { role: 'assistant', text: 'I read the relevant files first, then I will propose a change.', clipped: false, at: at(29) },
+      { role: 'assistant', text: 'Here is the plan:\n1. Add the data.\n2. Wire it into the view.\n3. Add tests.', clipped: false, at: at(28) },
+      { role: 'user', text: 'Go ahead.', clipped: false, at: at(10) },
+      { role: 'assistant', text: 'Done. '.repeat(40) + '…', clipped: true, at: at(2) },
+    ];
+    return {
+      session: withMeta(r), override: null, prose: r.provider === 'agy' ? [] : prose,
+      prose_omitted: r.provider === 'claude_code' ? 12 : 0,
+      prose_error: r.provider === 'agy' ? "could not read the session's turns: i/o error: made up for the preview" : null,
+    };
+  };
+
   const route = (method: Method, path: string, body: unknown): unknown => {
     const [p0, query = ''] = path.split('?');
     const p = p0.replace(/^\/api(?=\/)/, '');
     if (method === 'GET') {
       if (p === '/live') return { now: Date.now(), sessions: liveRows(), open_items: [], pinned: pinned() } satisfies LiveResponse;
-      if (p === '/projects') return { projects: [] } satisfies ProjectsResponse;
-      if (p.startsWith('/projects/')) throw new TransportError(404, 'No such project');
+      if (p === '/projects') return projects(query);
+      if (p.startsWith('/projects/')) {
+        const key = decodeURIComponent(p.slice('/projects/'.length));
+        const pr = project(key);
+        if (!pr) throw new TransportError(404, `no such project: ${key}`);
+        return {
+          project: pr, sessions: rows.filter((r) => r.project === key).sort(byLast).map(withMeta),
+        } satisfies ProjectDetail;
+      }
       if (p === '/sessions') return sessions(query);
+      if (p.startsWith('/sessions/')) return detail(decodeURIComponent(p.slice('/sessions/'.length)));
       if (p === '/search') return { projects: [], sessions: [] } satisfies SearchResponse;
       if (p === '/facets') return { accounts: [], providers: [], projects: [], tags: [] } satisfies Facets;
       if (p === '/settings') return settings;
@@ -142,11 +206,11 @@ export function mockTransport(): Transport {
     if (method === 'POST') {
       if (p === '/meta') {
         const b = body as MetaRequest;
-        const prev = meta.get(b.ref) ?? { pinned: false, done: false, tags: [], note: '', updated: null };
+        const prev = (b.kind === 'session' ? meta : projectMeta).get(b.ref) ?? { pinned: false, done: false, tags: [], note: '', updated: null };
         const m: Meta = {
           pinned: b.pinned ?? prev.pinned, done: b.done ?? prev.done, tags: b.tags ?? prev.tags, note: b.note ?? prev.note, updated: Date.now(),
         };
-        if (b.kind === 'session') meta.set(b.ref, m);
+        (b.kind === 'session' ? meta : projectMeta).set(b.ref, m);
         changed('meta');
         return { ok: true, meta: m } satisfies MetaResponse;
       }

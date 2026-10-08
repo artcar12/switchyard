@@ -27,8 +27,8 @@ use rusqlite::Connection;
 
 use super::claude_code::{project_of, pytext};
 use super::{
-    IndexDelta, IndexJob, IndexResult, Owner, ProseEntry, ProseRole, ProviderError, ResumeCmd,
-    Scan, SessionProvider, program, resume_in_cwd,
+    IndexDelta, IndexJob, IndexResult, Owner, ProseEntry, ProseRole, ProseSource, ProviderError,
+    ResumeCmd, Scan, SessionProvider, program, resume_in_cwd,
 };
 use crate::classify::base_class;
 use crate::constants::{PROMPT_CLIP, TITLE_CLIP};
@@ -554,31 +554,18 @@ impl SessionProvider for Opencode {
             .unwrap_or_default()
     }
 
-    /// User prompts and assistant prose (`text` parts, synthetic ones skipped), oldest first.
+    /// User prompts and assistant prose (`prose_at`).
     fn prose(&self, id: &str) -> Result<Vec<ProseEntry>, ProviderError> {
-        let mut db = DbSlot::default();
-        let Some(conn) = db.get(&self.db_path)? else {
-            return Ok(Vec::new());
-        };
-        let mut out = Vec::new();
-        for m in store::messages(conn, id).map_err(sql_error)? {
-            for (text, synthetic) in store::texts(conn, &m.id).map_err(sql_error)? {
-                let text = text.trim();
-                if synthetic || text.is_empty() {
-                    continue;
-                }
-                out.push(ProseEntry {
-                    role: if m.user {
-                        ProseRole::User
-                    } else {
-                        ProseRole::Assistant
-                    },
-                    text: text.to_owned(),
-                    at: Some(m.created),
-                });
-            }
-        }
-        Ok(out)
+        prose_at(&self.db_path, id)
+    }
+
+    /// The store and the session's id.
+    fn prose_source(&self, of: &Session) -> Option<ProseSource> {
+        Some(ProseSource {
+            provider: Provider::Opencode,
+            path: self.db_path.clone(),
+            id: of.id.clone(),
+        })
     }
 
     /// Not meaningful for opencode: the pid folds into `live()`.
@@ -590,4 +577,32 @@ impl SessionProvider for Opencode {
     fn resume_cmd(&self, s: &Session) -> Option<ResumeCmd> {
         resume_in_cwd(s, self.resume_argv(s)?)
     }
+}
+
+/// A session's user prompts and assistant prose in the store at `db` (`text` parts, synthetic
+/// ones skipped), oldest first. Empty without a store.
+pub(crate) fn prose_at(db: &Path, id: &str) -> Result<Vec<ProseEntry>, ProviderError> {
+    let mut slot = DbSlot::default();
+    let Some(conn) = slot.get(db)? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for m in store::messages(conn, id).map_err(sql_error)? {
+        for (text, synthetic) in store::texts(conn, &m.id).map_err(sql_error)? {
+            let text = text.trim();
+            if synthetic || text.is_empty() {
+                continue;
+            }
+            out.push(ProseEntry {
+                role: if m.user {
+                    ProseRole::User
+                } else {
+                    ProseRole::Assistant
+                },
+                text: text.to_owned(),
+                at: Some(m.created),
+            });
+        }
+    }
+    Ok(out)
 }

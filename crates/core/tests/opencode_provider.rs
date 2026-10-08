@@ -831,12 +831,15 @@ fn the_store_is_read_only_with_or_without_wal() {
     assert_eq!(before[1].1, None, "-wal left");
     let mut p = Opencode::new(&home.cfg);
     assert!(p.live_needs_procs());
-    assert_eq!(p.index(Scan::Changed).unwrap().sessions.len(), 1);
+    let indexed = p.index(Scan::Changed).unwrap().sessions;
+    assert_eq!(indexed.len(), 1);
     let live = p
         .live_at(&platform, &[kid.row(&["opencode", "-s", sid])], now)
         .unwrap();
     assert_eq!(live.len(), 1);
     assert!(!p.prose(sid).unwrap().is_empty());
+    let source = p.prose_source(&indexed[0]).unwrap();
+    assert_eq!(source.read().unwrap(), p.prose(sid).unwrap());
     assert_eq!(files(&home.db()), before, "the store's files changed");
 
     // opencode back: the WAL is read in place.

@@ -3,7 +3,7 @@
 import { transport } from './transport';
 import type {
   ArchiveRequest, Class, Facets, LiveResponse, LiveRow, LiveStatus, MetaRequest, MetaResponse, OkResponse, OpenResponse,
-  OverrideRequest, ProjectDetail, ProjectsResponse, SearchResponse, SessionRow, SessionsResponse, Settings,
+  OverrideRequest, ProjectDetail, ProjectsResponse, SearchResponse, SessionDetail, SessionRow, SessionsResponse, Settings,
 } from './types/generated';
 
 // Wire types are generated from the core (types/generated, do not edit); re-exported here so views
@@ -33,6 +33,8 @@ export const api = {
   project: (key: string) => t.request<ProjectDetail>('GET', `/api/projects/${enc(key)}`),
   sessions: (params: Record<string, string>) =>
     t.request<SessionsResponse>('GET', '/api/sessions?' + new URLSearchParams(params)),
+  /** One session for the drawer: its row, its project's class flip and its newest turns. */
+  session: (id: string) => t.request<SessionDetail>('GET', `/api/sessions/${enc(id)}`),
   search: (q: string) => t.request<SearchResponse>('GET', '/api/search?q=' + enc(q)),
   facets: () => t.request<Facets>('GET', '/api/facets'),
   setMeta: (body: MetaRequest) =>

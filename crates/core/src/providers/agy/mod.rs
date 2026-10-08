@@ -37,8 +37,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::claude_code::{clip, project_of};
 use super::{
-    IndexDelta, IndexJob, IndexResult, Owner, ProseEntry, ProseRole, ProviderError, ResumeCmd,
-    Scan, SessionProvider, program, resume_in_cwd,
+    IndexDelta, IndexJob, IndexResult, Owner, ProseEntry, ProseRole, ProseSource, ProviderError,
+    ResumeCmd, Scan, SessionProvider, program, resume_in_cwd,
 };
 use crate::classify::base_class;
 use crate::constants::{PROMPT_CLIP, TITLE_CLIP};
@@ -663,18 +663,16 @@ impl SessionProvider for Agy {
         if !self.sessions.contains_key(id) {
             return Ok(Vec::new());
         }
-        Ok(store::read_prose(&self.ctx.transcript(id))?
-            .into_iter()
-            .map(|(user, text, at)| ProseEntry {
-                role: if user {
-                    ProseRole::User
-                } else {
-                    ProseRole::Assistant
-                },
-                text,
-                at,
-            })
-            .collect())
+        prose_at(&self.ctx.transcript(id))
+    }
+
+    /// The session's `transcript.jsonl`, for a session the index knows.
+    fn prose_source(&self, of: &Session) -> Option<ProseSource> {
+        self.sessions.contains_key(&of.id).then(|| ProseSource {
+            provider: Provider::Agy,
+            path: self.ctx.transcript(&of.id),
+            id: of.id.clone(),
+        })
     }
 
     /// Not meaningful for agy: the lock holder's pid folds into `live()`.
@@ -686,6 +684,22 @@ impl SessionProvider for Agy {
     fn resume_cmd(&self, s: &Session) -> Option<ResumeCmd> {
         resume_in_cwd(s, resume_argv(&self.ctx.cfg, &s.id))
     }
+}
+
+/// The user prompts and model replies of a `transcript.jsonl`, in order.
+pub(crate) fn prose_at(transcript: &Path) -> Result<Vec<ProseEntry>, ProviderError> {
+    Ok(store::read_prose(transcript)?
+        .into_iter()
+        .map(|(user, text, at)| ProseEntry {
+            role: if user {
+                ProseRole::User
+            } else {
+                ProseRole::Assistant
+            },
+            text,
+            at,
+        })
+        .collect())
 }
 
 #[cfg(test)]
