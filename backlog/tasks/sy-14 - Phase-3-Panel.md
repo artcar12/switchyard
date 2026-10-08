@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-10-08 06:33'
-updated_date: '2026-10-08 06:45'
+updated_date: '2026-10-08 07:42'
 labels:
   - phase-3
   - panel
@@ -28,3 +28,9 @@ The panel is the main tool (spec §1). Phase 3 replaces session-tiles on the Mac
 - [ ] #2 Idle CPU measured with 5 live sessions, at most 3% of one core on the Mac, recorded in the ticket
 - [ ] #3 Arthur's phase 3 checks are listed in SY-12
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Idle CPU, release bundle at 4d709ee, launched with open -g -n (default settings: DJ Deck, animations on, overlay off), 20 s settle, 60 s window, app plus its WebKit helpers by responsible pid (spikes/s1-mac-overlay/target/tools/respkids): 1.88% and 1.25% of one core with 4 live sessions (5 weren't running); WindowServer 0.2%. Caveat: a background launch may leave the panel occluded, which lets WebKit throttle animations; the visible case is covered by S1 (0.08% for the skins) and Arthur's day of use (SY-12).
+<!-- SECTION:NOTES:END -->
