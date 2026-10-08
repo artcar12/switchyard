@@ -1,9 +1,9 @@
 name: CI
 
 # Spec §5 phase 1 gate: build, test, clippy and the UI build on macOS and Ubuntu 24.04.
-# No secrets, no signing, no release. The app is compiled (cargo build), not bundled:
-# bundles are built locally with `npm ci && npm run tauri build` (README), and macOS
-# signing (rcodesign post-build) arrives in phase 4.
+# No secrets, no signing, no release. The last step runs the release path from the repo
+# root (`npm ci && npm run tauri build`, README) so the bundled build is checked too; its
+# output isn't uploaded. macOS signing (rcodesign post-build) arrives in phase 4.
 
 on:
   push:
@@ -47,7 +47,9 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: ui/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            ui/package-lock.json
 
       # Spec §7 list plus pkg-config, curl, ca-certificates (S3: a bare 24.04 fails without them).
       # libxdo-dev and file are on Tauri 2's prerequisite list; S3 found libxdo-dev unneeded
@@ -60,7 +62,9 @@ jobs:
             build-essential pkg-config curl ca-certificates file \
             libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev
 
-      # Before cargo: the Tauri crate (app/) embeds ui/dist at compile time.
+      # Typecheck and bundle the UI. A plain `cargo build` of app/ doesn't need ui/dist: without
+      # the custom-protocol feature it is a dev build whose windows load the Vite dev server.
+      # `npm run tauri build` (last step) turns that feature on and embeds ui/dist.
       - name: UI build
         working-directory: ui
         run: |
@@ -91,3 +95,12 @@ jobs:
             git diff -- ui/src/types/generated
             exit 1
           fi
+
+      # The release path (README): root npm ci (also installs ui/), then tauri build, which
+      # rebuilds ui/dist and compiles app/ in release with ui/dist embedded. Linux bundles a .deb
+      # (no AppImage: that downloads linuxdeploy); macOS bundles the unsigned .app.
+      - name: Release build (npm run tauri build)
+        run: |
+          npm ci
+          if [ "$RUNNER_OS" = Linux ]; then bundles=deb; else bundles=app; fi
+          npm run tauri build -- --ci --bundles "$bundles" -- --locked

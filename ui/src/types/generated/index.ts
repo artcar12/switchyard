@@ -2,6 +2,7 @@
 
 export type * from './ApiErrorBody';
 export type * from './ApiResponse';
+export type * from './ArchiveRequest';
 export type * from './Class';
 export type * from './Facets';
 export type * from './LiveResponse';

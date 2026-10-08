@@ -27,7 +27,7 @@ sudo apt-get install -y build-essential pkg-config curl ca-certificates \
 npm ci && npm run tauri build
 ```
 
-Run it from the repo root (the root `npm ci` also installs `ui/`). `npm run tauri dev` runs it against the Vite dev server.
+Run it from the repo root (the root `npm ci` also installs `ui/`). `npm run dev` runs a debug build against the Vite dev server, as "Switchyard Dev" with its own identifier (`com.artcar12.switchyard.dev`), so it never collides with an installed Switchyard and never changes start at login.
 
 Install from the bundle in `target/release/bundle/` (macOS: `macos/Switchyard.app`; Linux: `deb/`). Autostart is off by default; turn it on in Settings.
 
@@ -36,12 +36,15 @@ The macOS build is unsigned for now. Signing (a post-build `rcodesign` step with
 ### Checks (what CI runs)
 
 ```sh
-(cd ui && npm ci && npm run build)   # first: the app crate embeds ui/dist
+(cd ui && npm ci && npm run build)   # typecheck and bundle the UI
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --workspace
 cargo test --workspace
+npm ci && npm run tauri build -- --bundles app   # Linux: --bundles deb
 ```
+
+A plain `cargo build` of `app/` doesn't need `ui/dist`: without Tauri's custom-protocol feature it is a dev build whose windows load the Vite dev server. `npm run tauri build` turns that feature on and embeds `ui/dist`.
 
 ### TS types
 

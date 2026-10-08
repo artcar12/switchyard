@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use ts_rs::{Config, ExportError, TS};
 
 use crate::api::{
-    ApiErrorBody, ApiResponse, Facets, LiveResponse, MetaRequest, MetaResponse, OkResponse,
-    OpenResponse, OverrideRequest, ProjectDetail, ProjectsResponse, SearchResponse,
+    ApiErrorBody, ApiResponse, ArchiveRequest, Facets, LiveResponse, MetaRequest, MetaResponse,
+    OkResponse, OpenResponse, OverrideRequest, ProjectDetail, ProjectsResponse, SearchResponse,
     SessionsResponse,
 };
 use crate::model::{Session, Settings};
@@ -53,6 +53,7 @@ fn write_all(dir: &Path) -> Result<(), ExportError> {
     MetaRequest::export_all(&cfg)?;
     MetaResponse::export_all(&cfg)?;
     OverrideRequest::export_all(&cfg)?;
+    ArchiveRequest::export_all(&cfg)?;
     OpenResponse::export_all(&cfg)?;
     OkResponse::export_all(&cfg)?;
     ApiErrorBody::export_all(&cfg)?;

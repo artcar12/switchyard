@@ -204,6 +204,14 @@ pub struct MetaResponse {
     pub meta: UserMeta,
 }
 
+/// POST /api/sessions/{id}/archive: set or clear a Claude desktop record's archive flag (spec §3
+/// Archive). Answered with `OkResponse`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveRequest {
+    pub archived: bool,
+}
+
 /// POST /api/override: the per-project class flip. `class` is required (the router rejects a
 /// body without it); an explicit `null` clears the flip.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

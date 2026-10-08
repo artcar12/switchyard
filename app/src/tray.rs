@@ -51,13 +51,14 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Show `n` as the waiting count. Phase 3 calls this from the engine's snapshots.
+/// Show `n` as the waiting count: beside the icon when above 0, always in the tooltip. Phase 3 calls
+/// this from the engine's snapshots.
 pub fn set_waiting_count<R: Runtime>(app: &AppHandle<R>, n: usize) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         log!("[tray] set_waiting_count({n}): no tray");
         return;
     };
-    let title = tray.set_title(Some(n.to_string()));
+    let title = tray.set_title((n > 0).then(|| n.to_string()));
     let tooltip = tray.set_tooltip(Some(format!("Switchyard: {n} waiting")));
     if let Err(e) = title.and(tooltip) {
         log!("[tray] set_waiting_count({n}) failed: {e}");
