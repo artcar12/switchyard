@@ -22,6 +22,9 @@ use crate::platform::{Platform, ProcInfo};
 pub mod agy;
 pub mod claude_code;
 pub mod opencode;
+pub mod prose_tail;
+
+pub use prose_tail::{ProseTail, TailLimits};
 
 /// How much `index` reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +82,55 @@ pub struct ProseEntry {
     pub text: String,
     /// Epoch ms, when known.
     pub at: Option<i64>,
+}
+
+/// Where a session's turns are, detached from its provider (`SessionProvider::prose_source`), so
+/// another thread can read them while the engine owns the provider: the engine puts it on the
+/// session's rows (`engine::Row::prose`) and the api's session detail reads it off the async
+/// runtime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProseSource {
+    pub provider: Provider,
+    /// Claude Code and agy: the session's transcript; opencode: its DB. With `search`, the dir
+    /// the transcript is looked for in.
+    pub path: PathBuf,
+    pub id: String,
+    /// Claude Code, a session the index has no transcript for yet (live, not indexed): `path` is
+    /// `<claude_dir>/projects`, and the transcript is `*/<id>.jsonl` under it, looked for when read.
+    pub search: bool,
+}
+
+impl ProseSource {
+    /// The session's newest turns as its provider's `prose` reads them, within `limits`
+    /// (`prose_tail`). A transcript that isn't there (yet) has no turns.
+    pub fn read_tail(&self, limits: TailLimits) -> Result<ProseTail, ProviderError> {
+        match self.provider {
+            Provider::ClaudeCode => {
+                let found;
+                let path = if self.search {
+                    found = claude_code::find_transcript(&self.path, &self.id);
+                    match &found {
+                        Some(p) => p,
+                        None => return Ok(ProseTail::default()),
+                    }
+                } else {
+                    &self.path
+                };
+                Ok(prose_tail::jsonl_tail(
+                    path,
+                    limits,
+                    claude_code::prose_line,
+                )?)
+            }
+            Provider::Opencode => opencode::prose_tail(&self.path, &self.id, limits),
+            Provider::Agy => Ok(prose_tail::jsonl_tail(&self.path, limits, agy::prose_line)?),
+        }
+    }
+}
+
+/// Whether `id` can name a file: not empty, no path separator, not `.` or `..`.
+pub(crate) fn file_safe_id(id: &str) -> bool {
+    !id.is_empty() && !id.contains('/') && id != "." && id != ".."
 }
 
 /// The app instance that owns a session (Claude desktop: which account's process to route Open
@@ -284,6 +336,12 @@ pub trait SessionProvider: Send {
 
     /// The text of a session's turns. Empty when the id is unknown.
     fn prose(&self, id: &str) -> Result<Vec<ProseEntry>, ProviderError>;
+
+    /// Where `prose` reads a session's turns, for a reader on another thread (`ProseSource`).
+    /// None when the provider doesn't know the session's turns (the default).
+    fn prose_source(&self, _of: &Session) -> Option<ProseSource> {
+        None
+    }
 
     /// The app instance that owns a session, if this provider routes Open through one.
     fn owner(&self, of: &Session, procs: &[ProcInfo]) -> Option<Owner>;

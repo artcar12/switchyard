@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'preact/hooks';
-import { api, type AnySession, type Cls, type Meta } from '../api';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { api, type AnySession, type Meta, type ProseTurn, type SessionDetail } from '../api';
 import { saveMeta } from '../actions';
 import { ClassChip, CopyBtn, PrChip, StatusPill, Star, TagEditor, useEscape } from '../components/ui';
 import { ClsToggle, OpenBtn, ProjectLink, errorLine } from '../components/session';
 import { clock, dateTime, ago } from '../format';
 import { dataVersion, drawerStore, liveStore, useStore } from '../state';
+import { detailKey, drawerView, isFor, omittedNote, showsLiveError, turnRuns, withRowOf } from './model';
 
 const EMPTY_META: Meta = { pinned: false, done: false, tags: [], note: '', updated: null };
 
@@ -14,46 +15,58 @@ const Mv = ({ v }: { v: string }) => (
 );
 
 function Outcome({ s }: { s: AnySession }) {
-  if (s.outcome == null) return <span class="faint">not reported</span>;
-  if (s.outcome === 'ok') return <span>ok</span>;
-  if (s.outcome === 'interrupted') return <span>interrupted</span>;
-  return <span class="outcome-err">error · {errorLine(s, clock)}</span>;
+  if (s.outcome === 'error') return <span class="outcome-err">error · {errorLine(s, clock)}</span>;
+  return <span>{s.outcome ?? '—'}</span>;
 }
 
 export function SessionDrawer() {
   const base = useStore(drawerStore);
-  useStore(liveStore);
+  const liveData = useStore(liveStore).data;
   const ver = useStore(dataVersion);
-  const [loaded, setLoaded] = useState<{ row: AnySession; override: Cls | null } | null>(null);
+  const [detail, setDetail] = useState<SessionDetail | null>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const close = () => drawerStore.set(null);
   useEscape(!!base, close);
+  const liveRow = base ? liveData?.sessions.find((x) => x.id === base.id && (!base.provider || x.provider === base.provider)) : undefined;
+  // Only the detail fetched for this session counts (the drawer can switch sessions while a fetch is out).
+  const mine = base && isFor(detail, base) ? detail : null;
+  const key = base ? detailKey(base.id, base.provider, liveRow, mine?.session) : null;
+  // The key the held turns were read for.
+  const readFor = useRef<string | null>(null);
 
-  // The list rows don't carry everything (no single-session route yet), so fill in from the project's rows.
+  // The full row, the project's flip and the session's turns (GET /api/sessions/{id}), read again
+  // only when this session's own row moves: each read goes through its transcript.
   useEffect(() => {
-    if (!base) { setLoaded(null); return; }
+    setLoadErr(null);
+    if (!base) { setDetail(null); readFor.current = null; return; }
+    if (key === readFor.current) return;
     let off = false;
-    const key = base.project_key;
-    if (key) {
-      api.project(key).then((r) => {
-        const row = r.sessions.find((x) => x.id === base.id);
-        if (!off && row) setLoaded({ row, override: r.project.override ?? null });
-      }).catch(() => {});
-    }
+    const live = liveRow;
+    api.session(base.id, base.provider).then((d) => {
+      if (off) return;
+      // A live session's key comes from its live row; another's from the row just read.
+      readFor.current = live ? key : detailKey(base.id, base.provider, undefined, d.session);
+      setDetail(d);
+    }).catch((e) => { if (!off) setLoadErr((e as Error).message || 'failed'); });
     return () => { off = true; };
-  }, [base?.id, ver]);
+  }, [key]);
 
-  // Only the row fetched for this session counts (the drawer can switch sessions while a fetch is out).
-  const full = loaded && base && loaded.row.id === base.id ? loaded.row : null;
-  const override = full ? loaded!.override : null;
-  useEffect(() => { setNote(full?.meta?.note ?? base?.meta?.note ?? ''); }, [base?.id, full?.meta?.note]);
+  // Any other data change (meta, the project's flip): the row without its turns.
+  useEffect(() => {
+    if (!base || !ver) return;
+    let off = false;
+    api.session(base.id, base.provider, false).then((d) => { if (!off) setDetail((held) => withRowOf(held, d)); })
+      .catch(() => { /* the held detail stays */ });
+    return () => { off = true; };
+  }, [ver]);
+
+  useEffect(() => { setNote(mine?.session.meta?.note ?? base?.meta?.note ?? ''); }, [base?.id, mine?.session.meta?.note]);
 
   if (!base) return null;
-  const liveRow = liveStore.get().data?.sessions.find((x) => x.id === base.id);
-  const s: AnySession = { ...base, ...(full || {}), ...(liveRow || {}) };
-  if (full?.meta !== undefined) s.meta = full.meta;
+  const { s, status } = drawerView(base, mine, liveRow);
+  const override = mine?.override ?? null;
   const meta = s.meta || EMPTY_META;
-  const status = liveRow ? (liveRow.stale ? 'stale' : liveRow.status) : 'ended';
   const pkey = s.project_key ?? null;
   const branches = [...new Set([s.branch, ...(s.prs || []).map((p) => p.branch)].filter(Boolean))] as string[];
 
@@ -93,7 +106,7 @@ export function SessionDrawer() {
             <dt>Last activity</dt><dd>{dateTime(s.last)} <span class="faint">· {ago(s.last)}</span></dd>
             <dt>Turns</dt><dd>{s.turns ?? '—'}</dd>
             <dt>Outcome</dt><dd><Outcome s={s} /></dd>
-            {status === 'error' && s.outcome == null && <><dt>Live error</dt><dd class="outcome-err">{errorLine(s, clock)}</dd></>}
+            {showsLiveError(status, s) && <><dt>Error</dt><dd class="outcome-err">{errorLine(s, clock)}</dd></>}
             <dt>Branches</dt><dd>{branches.length ? branches.map((b) => <span key={b} class="badge sm">{b}</span>) : '—'}</dd>
             <dt>PRs</dt><dd>{s.prs?.length ? s.prs.map((p, i) => <PrChip key={i} pr={p} />) : '—'}</dd>
             <dt>Tags</dt>
@@ -113,12 +126,62 @@ export function SessionDrawer() {
           </div>
 
           {s.summary && <Block label="Summary" text={s.summary} sum />}
-          {s.first_prompt && <Block label="First prompt" text={s.first_prompt} />}
-          {s.last_prompt && s.last_prompt !== s.first_prompt && <Block label="Last prompt" text={s.last_prompt} />}
-          {s.last_reply && <Block label="Last reply" text={s.last_reply} />}
+          <Conversation detail={mine} loadErr={loadErr} s={s} />
         </div>
       </aside>
     </>
+  );
+}
+
+/** The session's turns from its provider; until they come (or if they can't be read), the
+ *  prompts and reply the row carries. */
+function Conversation({ detail, loadErr, s }: { detail: SessionDetail | null; loadErr: string | null; s: AnySession }) {
+  const fallback = (
+    <>
+      {s.first_prompt && <Block label="First prompt" text={s.first_prompt} />}
+      {s.last_prompt && s.last_prompt !== s.first_prompt && <Block label="Last prompt" text={s.last_prompt} />}
+      {s.last_reply && <Block label="Last reply" text={s.last_reply} />}
+    </>
+  );
+  if (!detail) {
+    return (
+      <>
+        {loadErr && <span class="faint xsmall">Couldn't load the conversation: {loadErr}</span>}
+        {fallback}
+      </>
+    );
+  }
+  if (detail.prose_error || !detail.prose.length) {
+    return (
+      <>
+        <span class="faint xsmall">{detail.prose_error ? `The conversation couldn't be read: ${detail.prose_error}` : 'No conversation to show.'}</span>
+        {fallback}
+      </>
+    );
+  }
+  const omitted = omittedNote(detail.prose_omitted);
+  return (
+    <div style="display:flex;flex-direction:column;gap:10px" aria-label="Conversation">
+      <span class="eyebrow">Conversation</span>
+      {omitted && <span class="faint xsmall">{omitted}</span>}
+      {turnRuns(detail.prose).map((run, i) => <Run key={i} run={run} />)}
+    </div>
+  );
+}
+
+function Run({ run }: { run: ProseTurn[] }) {
+  const user = run[0].role === 'user';
+  const at = run[0].at;
+  return (
+    <div style="display:flex;flex-direction:column;gap:4px">
+      <span class="faint xsmall">{user ? 'You' : 'Agent'}{at ? ` · ${clock(at)}` : ''}</span>
+      {run.map((t, i) => (
+        <p key={i} class={`text-block${user ? '' : ' sum'}`}>
+          {t.text}
+          {t.clipped && <span class="faint xsmall"> (cut)</span>}
+        </p>
+      ))}
+    </div>
   );
 }
 

@@ -27,8 +27,9 @@ use rusqlite::Connection;
 
 use super::claude_code::{project_of, pytext};
 use super::{
-    IndexDelta, IndexJob, IndexResult, Owner, ProseEntry, ProseRole, ProviderError, ResumeCmd,
-    Scan, SessionProvider, program, resume_in_cwd,
+    IndexDelta, IndexJob, IndexResult, Owner, ProseEntry, ProseRole, ProseSource, ProseTail,
+    ProviderError, ResumeCmd, Scan, SessionProvider, TailLimits, program, prose_tail,
+    resume_in_cwd,
 };
 use crate::classify::base_class;
 use crate::constants::{PROMPT_CLIP, TITLE_CLIP};
@@ -554,31 +555,19 @@ impl SessionProvider for Opencode {
             .unwrap_or_default()
     }
 
-    /// User prompts and assistant prose (`text` parts, synthetic ones skipped), oldest first.
+    /// User prompts and assistant prose (`prose_at`).
     fn prose(&self, id: &str) -> Result<Vec<ProseEntry>, ProviderError> {
-        let mut db = DbSlot::default();
-        let Some(conn) = db.get(&self.db_path)? else {
-            return Ok(Vec::new());
-        };
-        let mut out = Vec::new();
-        for m in store::messages(conn, id).map_err(sql_error)? {
-            for (text, synthetic) in store::texts(conn, &m.id).map_err(sql_error)? {
-                let text = text.trim();
-                if synthetic || text.is_empty() {
-                    continue;
-                }
-                out.push(ProseEntry {
-                    role: if m.user {
-                        ProseRole::User
-                    } else {
-                        ProseRole::Assistant
-                    },
-                    text: text.to_owned(),
-                    at: Some(m.created),
-                });
-            }
-        }
-        Ok(out)
+        prose_at(&self.db_path, id)
+    }
+
+    /// The store and the session's id.
+    fn prose_source(&self, of: &Session) -> Option<ProseSource> {
+        Some(ProseSource {
+            provider: Provider::Opencode,
+            path: self.db_path.clone(),
+            id: of.id.clone(),
+            search: false,
+        })
     }
 
     /// Not meaningful for opencode: the pid folds into `live()`.
@@ -590,6 +579,86 @@ impl SessionProvider for Opencode {
     fn resume_cmd(&self, s: &Session) -> Option<ResumeCmd> {
         resume_in_cwd(s, self.resume_argv(s)?)
     }
+}
+
+/// A session's user prompts and assistant prose in the store at `db` (`text` parts, synthetic
+/// ones skipped), oldest first. Empty without a store.
+pub(crate) fn prose_at(db: &Path, id: &str) -> Result<Vec<ProseEntry>, ProviderError> {
+    let mut slot = DbSlot::default();
+    let Some(conn) = slot.get(db)? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for m in store::messages(conn, id).map_err(sql_error)? {
+        let texts = store::texts(conn, &m.id).map_err(sql_error)?;
+        out.extend(message_prose(texts, &m));
+    }
+    Ok(out)
+}
+
+/// `prose_at` within `limits`, for the drawer: messages read newest first until enough turns are
+/// in, each part cut in the store (`store::texts_clipped`). The turns of the messages left unread
+/// are counted by the store; when every message was read, the count is what was read.
+pub(crate) fn prose_tail(
+    db: &Path,
+    id: &str,
+    limits: TailLimits,
+) -> Result<ProseTail, ProviderError> {
+    let mut slot = DbSlot::default();
+    let Some(conn) = slot.get(db)? else {
+        return Ok(ProseTail::default());
+    };
+    // Each message's turns, newest message first; and the store's count over the messages read.
+    let mut newest: Vec<Vec<ProseEntry>> = Vec::new();
+    let (mut kept, mut counted_read) = (0, 0);
+    let mut unread = false;
+    let chars = limits.turn_chars.saturating_add(2);
+    store::messages_newest_first(conn, id, |m| {
+        if kept >= limits.turns {
+            unread = true;
+            return Ok(false);
+        }
+        let turns = message_prose(store::texts_clipped(conn, &m.id, chars)?, &m);
+        counted_read += store::message_text_count(conn, &m.id)?;
+        kept += turns.len();
+        newest.push(turns);
+        Ok(true)
+    })
+    .map_err(sql_error)?;
+    let older_unread = if unread {
+        store::text_count(conn, id)
+            .map_err(sql_error)?
+            .saturating_sub(counted_read)
+    } else {
+        0
+    };
+    let all: Vec<ProseEntry> = newest.into_iter().rev().flatten().collect();
+    let total = all.len() + older_unread;
+    let older = all.len().saturating_sub(limits.turns);
+    let entries: Vec<ProseEntry> = all
+        .into_iter()
+        .skip(older)
+        .map(|e| prose_tail::clip(e, limits.turn_chars))
+        .collect();
+    Ok(ProseTail { total, entries })
+}
+
+/// One message's turns from its `text` parts: trimmed, synthetic and blank ones skipped.
+fn message_prose(texts: Vec<(String, bool)>, m: &store::Msg) -> Vec<ProseEntry> {
+    let role = if m.user {
+        ProseRole::User
+    } else {
+        ProseRole::Assistant
+    };
+    texts
+        .into_iter()
+        .filter(|(text, synthetic)| !synthetic && !text.trim().is_empty())
+        .map(|(text, _)| ProseEntry {
+            role,
+            text: text.trim().to_owned(),
+            at: Some(m.created),
+        })
+        .collect()
 }
 
 #[cfg(test)]

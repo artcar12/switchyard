@@ -1,35 +1,13 @@
-import type { LiveRow, LiveResponse, OpenItem } from '../api';
+import { useEffect } from 'preact/hooks';
+import type { LiveRow, LiveResponse } from '../api';
 import { saveMeta } from '../actions';
 import { AccountBadge, ClassChip, Empty, PrChip, Skel, Star, StatusPill } from '../components/ui';
 import { OpenBtn, ProjectLink, errorLine } from '../components/session';
-import { ago, clock, toMs, waitAge } from '../format';
+import { ago, clock, waitAge } from '../format';
 import { href } from '../router';
-import { drawerStore, liveStore, useStore } from '../state';
-
-type Need =
-  | { kind: 'wait'; since: number | null; s: LiveRow }
-  | { kind: 'err'; since: number | null; s: LiveRow }
-  | { kind: 'decision' | 'task'; since: number | null; it: OpenItem };
-
-function needs(d: LiveResponse): Need[] {
-  const out: Need[] = [];
-  for (const s of d.sessions) {
-    if (s.stale) continue;
-    if (s.status === 'waiting') out.push({ kind: 'wait', since: s.status_since ?? s.last ?? null, s });
-    else if (s.status === 'error') out.push({ kind: 'err', since: s.status_since ?? s.last ?? null, s });
-  }
-  for (const it of d.open_items) {
-    out.push({ kind: it.kind === 'decision' ? 'decision' : 'task', since: toMs(it.since), it });
-  }
-  // Longest wait first; open items with no date go last, decisions ahead of other items.
-  const rank = { wait: 0, err: 0, decision: 1, task: 2 } as const;
-  return out.sort((a, b) => {
-    if (a.since != null && b.since != null) return a.since - b.since;
-    if (a.since != null) return -1;
-    if (b.since != null) return 1;
-    return rank[a.kind] - rank[b.kind];
-  });
-}
+import { loadSettings, settingsStore } from '../settings/store';
+import { dataVersion, drawerStore, liveStore, useStore } from '../state';
+import { needs, shownLive, type Need } from './model';
 
 function Counts({ d }: { d: LiveResponse }) {
   const live = d.sessions.filter((s) => !s.stale);
@@ -136,6 +114,10 @@ function LiveCard({ s, now }: { s: LiveRow; now: number }) {
 
 export function Dashboard() {
   const live = useStore(liveStore);
+  const ver = useStore(dataVersion);
+  // The Live status tab's "hide idle after" applies to the live list.
+  const hideIdleS = useStore(settingsStore).saved?.hide_idle_after_s;
+  useEffect(() => { loadSettings(); }, [ver]);
   const d = live.data;
   if (!d) {
     return (
@@ -155,6 +137,7 @@ export function Dashboard() {
   }
   const now = live.lastOk && d.now ? d.now + (Date.now() - live.lastOk) : Date.now();
   const list = needs(d);
+  const { shown, hidden } = shownLive(d.sessions, now, hideIdleS);
   return (
     <div class="page">
       <div class="page-head">
@@ -175,11 +158,16 @@ export function Dashboard() {
       <section style="display:flex;flex-direction:column;gap:10px" aria-label="Live sessions">
         <div class="section-head">
           <span class="n">Live sessions</span>
-          <span class="faint small">{d.sessions.filter((s) => !s.stale).length} live</span>
+          <span class="faint small">
+            {d.sessions.filter((s) => !s.stale).length} live
+            {hidden > 0 && <> · <a href={href('settings', 'live')} title="Live status settings">{hidden} quiet idle hidden</a></>}
+          </span>
           <span class="rule" />
         </div>
-        {d.sessions.length ? (
-          <div class="grid-cards">{d.sessions.map((s) => <LiveCard key={s.id} s={s} now={now} />)}</div>
+        {shown.length ? (
+          <div class="grid-cards">{shown.map((s) => <LiveCard key={s.id} s={s} now={now} />)}</div>
+        ) : hidden ? (
+          <Empty title="Only quiet idle sessions"><span class="d">Idle sessions quiet for longer than the Live status setting are hidden.</span></Empty>
         ) : (
           <Empty title="No live sessions"><span class="d">Sessions from Claude Code, opencode and agy show up here while they run.</span></Empty>
         )}

@@ -1,0 +1,7 @@
+{
+  "body": {
+    "error": "class must be work or personal, not \"other\""
+  },
+  "request": "GET /api/projects?class=other",
+  "status": 400
+}

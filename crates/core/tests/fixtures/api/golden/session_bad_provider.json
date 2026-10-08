@@ -1,0 +1,7 @@
+{
+  "body": {
+    "error": "unknown provider: \"other\""
+  },
+  "request": "GET /api/sessions/s-wait?provider=other",
+  "status": 400
+}

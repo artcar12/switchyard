@@ -1,0 +1,16 @@
+{
+  "body": {
+    "meta": {
+      "done": true,
+      "note": "",
+      "pinned": true,
+      "tags": [
+        "docs"
+      ],
+      "updated": 0
+    },
+    "ok": true
+  },
+  "request": "POST /api/meta",
+  "status": 200
+}
