@@ -380,6 +380,7 @@ mod tests {
             home: "/home/u".into(),
             claude_config_dir: None,
             xdg_config_home: None,
+            xdg_data_home: None,
         })
     }
 

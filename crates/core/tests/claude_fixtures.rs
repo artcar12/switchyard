@@ -80,11 +80,20 @@ fn json_files() -> Vec<PathBuf> {
     out
 }
 
-/// Everything the scrub check reads: the fixtures, their README and the generator.
+/// Everything the scrub check reads: the fixtures, their README and the generator, and the
+/// opencode fixtures (phase 0 R1).
 fn scrubbed_files() -> Vec<PathBuf> {
     let mut out = json_files();
     out.push(root().join("README.md"));
     out.push(generator());
+    let opencode = root().with_file_name("opencode");
+    let mut oc: Vec<PathBuf> = fs::read_dir(&opencode)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    oc.sort();
+    assert!(!oc.is_empty(), "{}: no fixtures", opencode.display());
+    out.extend(oc);
     out
 }
 

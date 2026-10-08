@@ -74,6 +74,7 @@ fn engine(home: &Path) -> Engine {
         home: home.to_path_buf(),
         claude_config_dir: None,
         xdg_config_home: None,
+        xdg_data_home: None,
     });
     cfg.claude_dir = home.join(".claude");
     cfg.projects_root = home.join("Projects");

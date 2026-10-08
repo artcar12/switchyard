@@ -26,6 +26,9 @@ pub struct Paths {
     pub claude_config_dir: Option<PathBuf>,
     /// `XDG_CONFIG_HOME`, if set and non-empty (Linux: where the Claude desktop data dir lives).
     pub xdg_config_home: Option<PathBuf>,
+    /// `XDG_DATA_HOME`, if set and non-empty (opencode's store on both OSes; Linux: the app's data
+    /// dir).
+    pub xdg_data_home: Option<PathBuf>,
 }
 
 impl Paths {
@@ -35,6 +38,7 @@ impl Paths {
             std::env::var_os("HOME"),
             std::env::var_os("CLAUDE_CONFIG_DIR"),
             std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("XDG_DATA_HOME"),
         )
     }
 
@@ -42,13 +46,22 @@ impl Paths {
         home: Option<OsString>,
         claude: Option<OsString>,
         xdg: Option<OsString>,
+        xdg_data: Option<OsString>,
     ) -> Option<Paths> {
         let nonempty = |v: Option<OsString>| v.filter(|v| !v.is_empty()).map(PathBuf::from);
         Some(Paths {
             home: nonempty(home)?,
             claude_config_dir: nonempty(claude),
             xdg_config_home: nonempty(xdg),
+            xdg_data_home: nonempty(xdg_data),
         })
+    }
+
+    /// `${XDG_DATA_HOME:-~/.local/share}`.
+    fn xdg_data(&self) -> PathBuf {
+        self.xdg_data_home
+            .clone()
+            .unwrap_or_else(|| self.home.join(".local").join("share"))
     }
 }
 
@@ -68,6 +81,14 @@ pub struct Config {
     /// `${XDG_CONFIG_HOME:-~/.config}` (phase 0 R2). A desktop main process without
     /// `--user-data-dir` uses `<claude_data_root>/Claude`.
     pub claude_data_root: PathBuf,
+    /// opencode's data dir (its `opencode.db` and `log/`, phase 0 R1). Default
+    /// `${XDG_DATA_HOME:-~/.local/share}/opencode` on both OSes, as opencode itself.
+    pub opencode_dir: PathBuf,
+    /// The private cwd summary runs use (spec §2 Summaries): sessions there, and processes running
+    /// there, are never user sessions. Default `summaries` in the release app's data dir (macOS
+    /// `~/Library/Application Support/com.artcar12.switchyard`, Linux
+    /// `${XDG_DATA_HOME:-~/.local/share}/com.artcar12.switchyard`).
+    pub summary_dir: PathBuf,
     /// Repo names that classify as work; any other repo is personal.
     pub work_repos: Vec<String>,
     /// Account label by desktop instance (data dir name). Unlisted instances keep their name.
@@ -126,6 +147,8 @@ impl Config {
             claude_dir: PathBuf::new(),
             claude_data_dirs: None,
             claude_data_root: PathBuf::new(),
+            opencode_dir: PathBuf::new(),
+            summary_dir: PathBuf::new(),
             work_repos: Vec::new(),
             instance_accounts: BTreeMap::new(),
             cli_account: "cli".to_owned(),
@@ -161,6 +184,16 @@ impl Config {
         } else {
             expand(&self.claude_data_root)
         };
+        self.opencode_dir = if self.opencode_dir.as_os_str().is_empty() {
+            paths.xdg_data().join("opencode")
+        } else {
+            expand(&self.opencode_dir)
+        };
+        self.summary_dir = if self.summary_dir.as_os_str().is_empty() {
+            default_summary_dir(paths, cfg!(target_os = "linux"))
+        } else {
+            expand(&self.summary_dir)
+        };
         if let Some(dirs) = self.claude_data_dirs.as_mut() {
             for d in dirs {
                 *d = expand(d);
@@ -185,12 +218,28 @@ fn default_claude_data_root(paths: &Paths, linux: bool) -> PathBuf {
     }
 }
 
+/// `summaries` in the release app's data dir (Tauri's `app_data_dir()` for its identifier).
+fn default_summary_dir(paths: &Paths, linux: bool) -> PathBuf {
+    let root = if linux {
+        paths.xdg_data()
+    } else {
+        paths.home.join("Library").join("Application Support")
+    };
+    root.join("com.artcar12.switchyard").join("summaries")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn paths(claude: Option<&str>) -> Paths {
-        Paths::from_vars(Some("/home/u".into()), claude.map(OsString::from), None).unwrap()
+        Paths::from_vars(
+            Some("/home/u".into()),
+            claude.map(OsString::from),
+            None,
+            None,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -229,11 +278,13 @@ mod tests {
 
     #[test]
     fn paths_need_a_home() {
-        assert_eq!(Paths::from_vars(None, None, None), None);
-        assert_eq!(Paths::from_vars(Some("".into()), None, None), None);
+        assert_eq!(Paths::from_vars(None, None, None, None), None);
+        assert_eq!(Paths::from_vars(Some("".into()), None, None, None), None);
         assert_eq!(paths(Some("")).claude_config_dir, None);
-        let p = Paths::from_vars(Some("/h".into()), None, Some("".into())).unwrap();
+        let p =
+            Paths::from_vars(Some("/h".into()), None, Some("".into()), Some("".into())).unwrap();
         assert_eq!(p.xdg_config_home, None);
+        assert_eq!(p.xdg_data_home, None);
     }
 
     #[test]
@@ -262,5 +313,30 @@ mod tests {
             Some(vec![PathBuf::from("/home/u/a"), PathBuf::from("/b")])
         );
         assert_eq!(c.claude_data_root, PathBuf::from("/home/u/r"));
+    }
+
+    #[test]
+    fn opencode_and_summary_dirs_follow_xdg_data_home() {
+        let mut p = paths(None);
+        let c = Config::defaults(&p);
+        assert_eq!(
+            c.opencode_dir,
+            PathBuf::from("/home/u/.local/share/opencode")
+        );
+        assert_eq!(
+            default_summary_dir(&p, true),
+            PathBuf::from("/home/u/.local/share/com.artcar12.switchyard/summaries")
+        );
+        assert_eq!(
+            default_summary_dir(&p, false),
+            PathBuf::from("/home/u/Library/Application Support/com.artcar12.switchyard/summaries")
+        );
+        p.xdg_data_home = Some("/x/data".into());
+        let c = Config::defaults(&p);
+        assert_eq!(c.opencode_dir, PathBuf::from("/x/data/opencode"));
+        let text = r#"{"opencode_dir": "~/oc", "summary_dir": "~/s"}"#;
+        let c = Config::parse(text, &p).unwrap();
+        assert_eq!(c.opencode_dir, PathBuf::from("/home/u/oc"));
+        assert_eq!(c.summary_dir, PathBuf::from("/home/u/s"));
     }
 }

@@ -187,6 +187,7 @@ fn config(case: &Value, home: &Path) -> Config {
         home: home.to_path_buf(),
         claude_config_dir: None,
         xdg_config_home: None,
+        xdg_data_home: None,
     });
     cfg.claude_dir = home.join(".claude");
     cfg.projects_root = home.join("Projects");
@@ -501,6 +502,7 @@ fn records_under_the_os_default_data_root() {
             home: h.clone(),
             claude_config_dir: None,
             xdg_config_home: xdg.then(|| h.join("xdg")),
+            xdg_data_home: None,
         };
         let cfg = Config::defaults(&paths);
         let root = match (cfg!(target_os = "linux"), xdg) {

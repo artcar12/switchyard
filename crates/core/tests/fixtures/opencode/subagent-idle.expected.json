@@ -1,0 +1,30 @@
+{
+  "opencode_version": "1.18.32",
+  "session": "ses_ee82371d3ffec3lvOngDfAeHEq",
+  "now_ms": 1791401900000,
+  "captured": "final state; child session ses_ee82335e5ffeRnKNOXpYdS0yPZ is not a tile",
+  "timing": {
+    "now_ms": "chosen: any time after completion",
+    "process.start_ms": "approximate: first opencode.log line of the process's run (process start is at most ~1 s earlier) (run 8d4b36aa, 19:34:24.397Z)"
+  },
+  "cases": [
+    {
+      "name": "live",
+      "process": {
+        "start_ms": 1791401664397
+      },
+      "expect": {
+        "status": "idle",
+        "outcome": "completed"
+      }
+    },
+    {
+      "name": "no owning process",
+      "process": null,
+      "expect": {
+        "status": "idle"
+      }
+    }
+  ],
+  "note": "now_ms / process.start_ms are epoch ms; `timing` says which are measured and which approximate or chosen. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
+}

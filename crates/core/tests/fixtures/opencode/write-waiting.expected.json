@@ -1,0 +1,45 @@
+{
+  "opencode_version": "1.18.32",
+  "session": "ses_ee7fff2b7ffec3KUxgT7CMk3D0",
+  "now_ms": 1791404172482,
+  "captured": "live: write tool permission prompt on screen 10 s after the part started",
+  "timing": {
+    "now_ms": "measured",
+    "process.start_ms": "measured: proc_pidinfo start time of the TUI process"
+  },
+  "cases": [
+    {
+      "name": "live + log shows `asking id=per_\u2026` for this run after the part started",
+      "process": {
+        "start_ms": 1791403973498
+      },
+      "log": [
+        "timestamp=2026-10-07T20:15:53.769Z level=INFO run=94bf344c message=loop session.id=ses_ee7fff2b7ffec3KUxgT7CMk3D0 step=0",
+        "timestamp=2026-10-07T20:15:53.866Z level=INFO run=94bf344c message=process session.id=ses_ee7fff2b7ffec3KUxgT7CMk3D0 messageID=msg_118021baf001jloa56ySorvUCP",
+        "timestamp=2026-10-07T20:16:02.497Z level=INFO run=94bf344c message=evaluated permission=edit pattern={{CWD_REL}}/note.txt action.permission=edit action.action=ask action.pattern=*",
+        "timestamp=2026-10-07T20:16:02.497Z level=INFO run=94bf344c message=asking id=per_118023dc1001yt4SKT6mc4Ju7b permission=edit patterns=\"[\\\"{{CWD_REL}}/note.txt\\\"]\""
+      ],
+      "expect": {
+        "status": "waiting",
+        "waiting_for": "permission"
+      }
+    },
+    {
+      "name": "live, no log available: storage alone cannot tell (write has no metadata while running)",
+      "process": {
+        "start_ms": 1791403973498
+      },
+      "expect": {
+        "status": "busy"
+      }
+    },
+    {
+      "name": "no owning process",
+      "process": null,
+      "expect": {
+        "status": "idle"
+      }
+    }
+  ],
+  "note": "now_ms / process.start_ms are epoch ms; `timing` says which are measured and which approximate or chosen. process null = no live opencode process owns the session. log = opencode.log lines (optional input). Rules: opencode.md \u00a74; reference: tools/check_status.py."
+}
