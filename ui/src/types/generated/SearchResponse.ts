@@ -3,6 +3,6 @@ import type { ProjectHit } from "./ProjectHit";
 import type { SessionHit } from "./SessionHit";
 
 /**
- * GET /api/search
+ * GET /api/search: sessions best match first, and projects whose name matches.
  */
 export type SearchResponse = { projects: Array<ProjectHit>, sessions: Array<SessionHit>, };

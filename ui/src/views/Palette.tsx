@@ -4,41 +4,51 @@ import { openSession } from '../actions';
 import { ClassChip, Hl, SearchIcon, Snippet } from '../components/ui';
 import { age } from '../format';
 import { href, navigate } from '../router';
-import { drawerStore, paletteStore, useStore } from '../state';
+import { dataVersion, drawerStore, paletteStore, useStore } from '../state';
 
 type Item =
   | { g: 'Projects'; key: string; p: SearchResponse['projects'][number] }
   | { g: 'Sessions'; key: string; s: SearchResponse['sessions'][number] };
 
+/** Results for `q`, and the query they answer. A new query waits for typing to pause and shows
+ *  loading; a data change (`dataVersion`, throttled) refetches the same query quietly, keeping
+ *  the results shown until the new ones arrive (or if that fetch fails). */
 export function useSearch(q: string) {
-  const [res, setRes] = useState<SearchResponse | null>(null);
+  const version = useStore(dataVersion);
+  const [found, setFound] = useState<{ of: string; res: SearchResponse } | null>(null);
   const [loading, setLoading] = useState(false);
+  const asked = useRef('');
   useEffect(() => {
     const qq = q.trim();
-    if (!qq) { setRes(null); return; }
+    if (!qq) { asked.current = ''; setFound(null); setLoading(false); return; }
+    const fresh = qq !== asked.current;
+    asked.current = qq;
     let off = false;
-    setLoading(true);
+    if (fresh) setLoading(true);
     const t = setTimeout(() => {
-      api.search(qq).then((r) => { if (!off) setRes(r); }).catch(() => { if (!off) setRes({ projects: [], sessions: [] }); })
+      api.search(qq)
+        .then((res) => { if (!off) setFound({ of: qq, res }); })
+        .catch(() => { if (!off) setFound((f) => (f?.of === qq ? f : { of: qq, res: { projects: [], sessions: [] } })); })
         .finally(() => { if (!off) setLoading(false); });
-    }, 140);
+    }, fresh ? 140 : 0);
     return () => { off = true; clearTimeout(t); };
-  }, [q]);
-  return { res, loading };
+  }, [q, version]);
+  return { res: found?.res ?? null, of: found?.of ?? '', loading };
 }
 
 export function flatten(r: SearchResponse | null): Item[] {
   if (!r) return [];
   return [
     ...r.projects.map((p): Item => ({ g: 'Projects', key: 'p:' + p.key, p })),
-    ...r.sessions.map((s): Item => ({ g: 'Sessions', key: 's:' + s.id, s })),
+    // The same id can come from two providers.
+    ...r.sessions.map((s): Item => ({ g: 'Sessions', key: 's:' + s.provider + ':' + s.id, s })),
   ];
 }
 
 export function activate(it: Item) {
   if (it.g === 'Projects') navigate(href('project', it.p.key));
-  // A search hit carries no project key, so the drawer shows the hit as it is.
-  else drawerStore.set({ ...it.s, project_key: null });
+  // The drawer shows the hit as it is (with its project key) and reads it by id and provider.
+  else drawerStore.set(it.s);
 }
 
 export function Palette() {
@@ -47,8 +57,10 @@ export function Palette() {
   const [i, setI] = useState(0);
   const inRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const { res, loading } = useSearch(open ? q : '');
+  const { res, of, loading } = useSearch(open ? q : '');
   const items = flatten(res);
+  // The selection as of the last render: a refetch of the same query keeps that hit selected.
+  const shown = useRef<{ of: string; key?: string }>({ of: '' });
 
   useEffect(() => { if (open) setI(0); else setQ(''); }, [open]);
   // Focus as soon as the input is in the DOM, and again next frame in case the opening keystroke steals it.
@@ -58,7 +70,11 @@ export function Palette() {
     const id = requestAnimationFrame(() => inRef.current?.focus());
     return () => cancelAnimationFrame(id);
   }, [open]);
-  useEffect(() => { setI(0); }, [res]);
+  useEffect(() => {
+    const at = of === shown.current.of ? items.findIndex((x) => x.key === shown.current.key) : -1;
+    setI(Math.max(0, at));
+  }, [res]);
+  useEffect(() => { shown.current = { of, key: items[i]?.key }; });
   useEffect(() => {
     listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
   }, [i]);
@@ -108,7 +124,7 @@ export function Palette() {
           <button class="x-btn phone-only" aria-label="Close" onClick={close}>×</button>
         </div>
         <div class="pal-list" ref={listRef} role="listbox">
-          {!q.trim() && <div class="pal-group faint small">Type to search titles, prompts and summaries.</div>}
+          {!q.trim() && <div class="pal-group faint small">Type to search titles, prompts, summaries, tags and notes.</div>}
           {q.trim() && !loading && res && !items.length && <div class="pal-group faint small">No matches for "{q}".</div>}
           {items.map((it, idx) => {
             const head = it.g !== lastG ? <div class="pal-group eyebrow" key={'g' + it.g}>{it.g}</div> : null;

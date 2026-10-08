@@ -2,8 +2,13 @@
 import type { Class } from "./Class";
 import type { Provider } from "./Provider";
 
-export type SessionHit = { id: string, provider: Provider, class: Class, project: string | null, title: string | null, last: number | null, 
+export type SessionHit = { id: string, provider: Provider, class: Class, project: string | null, 
 /**
- * FTS5 snippet around the match.
+ * See `api::project_key`; null when the session has no project.
+ */
+project_key: string | null, title: string | null, last: number | null, 
+/**
+ * FTS5 snippet around the best match, on one line, each matched token between U+0002 and
+ * U+0003 (`store::SNIPPET_OPEN`, `SNIPPET_CLOSE`).
  */
 snippet: string, };

@@ -22,8 +22,8 @@
 //! - `GET /api/sessions/{id}?provider=` is one session for the drawer, with its turns read from
 //!   its provider, clipped and bounded (`session`). `provider` (optional) picks between two
 //!   agents' sessions with the same id; `prose=0` leaves the turns out (no read).
-//! - The search and facet routes answer with empty, well-typed bodies until phase 6; summary is
-//!   a stub.
+//! - `/api/search` and `/api/facets` answer from the store's search index (`search`), which the
+//!   app keeps in step with the snapshot. Summary is a stub.
 //!
 //! ## Actions that need the app
 //!
@@ -40,6 +40,7 @@
 //! `project_key` it was given, URL-encoded in paths.
 
 mod projects;
+mod search;
 mod session;
 mod types;
 
@@ -217,20 +218,8 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
             Ok(r) => ok(&r),
             Err(e) => e,
         }),
-        "/api/search" => only(&method, &["GET"], || {
-            ok(&SearchResponse {
-                projects: Vec::new(),
-                sessions: Vec::new(),
-            })
-        }),
-        "/api/facets" => only(&method, &["GET"], || {
-            ok(&Facets {
-                accounts: Vec::new(),
-                providers: Vec::new(),
-                projects: Vec::new(),
-                tags: Vec::new(),
-            })
-        }),
+        "/api/search" => only(&method, &["GET"], || search::search(ctx, query)),
+        "/api/facets" => only(&method, &["GET"], || search::facets(ctx)),
         "/api/meta" => only(&method, &["POST"], || {
             let req: MetaRequest = match parse(body) {
                 Ok(r) => r,
