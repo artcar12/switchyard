@@ -24,10 +24,12 @@ sudo apt-get install -y build-essential pkg-config curl ca-certificates \
 ### Build the app
 
 ```sh
-cd ui && npm ci && npm run tauri build
+npm ci && npm run tauri build
 ```
 
-Install from the bundle in `target/release/bundle/`. Autostart is off by default; turn it on in Settings.
+Run it from the repo root (the root `npm ci` also installs `ui/`). `npm run tauri dev` runs it against the Vite dev server.
+
+Install from the bundle in `target/release/bundle/` (macOS: `macos/Switchyard.app`; Linux: `deb/`). Autostart is off by default; turn it on in Settings.
 
 The macOS build is unsigned for now. Signing (a post-build `rcodesign` step with a local key, no keychain change) arrives in phase 4.
 

@@ -1,6 +1,5 @@
 # Switchyard workspace (spec §3).
-# Members: crates/core (no Tauri) and crates/cli (the `switchyard` binary).
-# app/ (the Tauri 2 shell) joins the members list when it is added.
+# Members: crates/core (no Tauri), crates/cli (the `switchyard` binary) and app (the Tauri 2 shell).
 #
 # TS types for the UI are generated from crates/core's model with ts-rs:
 #   cargo test -p switchyard-core export_bindings
@@ -8,7 +7,7 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/cli"]
+members = ["crates/core", "crates/cli", "app"]
 
 [workspace.package]
 version = "0.1.0"
