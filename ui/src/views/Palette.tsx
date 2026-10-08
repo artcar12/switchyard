@@ -37,7 +37,8 @@ export function flatten(r: SearchResponse | null): Item[] {
 
 export function activate(it: Item) {
   if (it.g === 'Projects') navigate(href('project', it.p.key));
-  else drawerStore.set({ ...it.s, project_key: `${it.s.class}:${it.s.project || '-'}` });
+  // A search hit carries no project key, so the drawer shows the hit as it is.
+  else drawerStore.set({ ...it.s, project_key: null });
 }
 
 export function Palette() {

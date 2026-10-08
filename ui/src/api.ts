@@ -23,7 +23,8 @@ export interface Meta {
 /** GET /live session: the live row, with index fields merged in by the backend. */
 export type LiveRow = Live & {
   stale: boolean;
-  project_key: string;
+  /** The project's key, opaque to the UI; null when the session has no project. */
+  project_key: string | null;
   meta: Meta | null;
   kind?: Session['kind'];
 };
@@ -51,7 +52,8 @@ export type SessionRow = Pick<
   | 'first_prompt' | 'last_prompt' | 'last_reply' | 'created' | 'last' | 'turns' | 'archived' | 'prs'
   | 'host_session_id' | 'status'
 > & {
-  project_key: string;
+  /** The project's key, opaque to the UI; null when the session has no project. */
+  project_key: string | null;
   meta: Meta | null;
   outcome?: Session['outcome'];
   error_kind?: string | null;
@@ -127,7 +129,8 @@ export type OpenResponse =
   | { ok: false; error: string; detail?: string | null };
 
 /** GET /settings, PUT /settings. Only what the two settings tabs edit; the rest is in the config file. */
-export type Skin = 'dj-deck' | 'starship';
+/** Wire values follow the core's serde snake_case. */
+export type Skin = 'dj_deck' | 'starship';
 export interface Settings {
   /** Appearance */
   skin: Skin;

@@ -2,9 +2,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { api, type AnySession, type Cls, type Meta } from '../api';
 import { saveMeta } from '../actions';
 import { ClassChip, CopyBtn, PrChip, StatusPill, Star, TagEditor, useEscape } from '../components/ui';
-import { ClsToggle, OpenBtn, errorLine, keyOf, projectKeyOf } from '../components/session';
+import { ClsToggle, OpenBtn, ProjectLink, errorLine } from '../components/session';
 import { clock, dateTime, ago } from '../format';
-import { href } from '../router';
 import { dataVersion, drawerStore, liveStore, useStore } from '../state';
 
 const EMPTY_META: Meta = { pinned: false, done: false, tags: [], note: '' };
@@ -34,7 +33,7 @@ export function SessionDrawer() {
   useEffect(() => {
     if (!base) { setLoaded(null); return; }
     let off = false;
-    const key = base.project_key || (base.class ? keyOf(base) : null);
+    const key = base.project_key;
     if (key) {
       api.project(key).then((r) => {
         const row = r.sessions.find((x) => x.id === base.id);
@@ -55,7 +54,7 @@ export function SessionDrawer() {
   if (full?.meta !== undefined) s.meta = full.meta;
   const meta = s.meta || EMPTY_META;
   const status = liveRow ? (liveRow.stale ? 'stale' : liveRow.status) : 'ended';
-  const pkey = projectKeyOf(s);
+  const pkey = s.project_key ?? null;
   const branches = [...new Set([s.branch, ...(s.prs || []).map((p) => p.branch)].filter(Boolean))] as string[];
 
   return (
@@ -73,14 +72,14 @@ export function SessionDrawer() {
           </div>
           <h2>{s.title || '(untitled)'}</h2>
           <div class="repo-line">
-            <a href={href('project', pkey)} onClick={close}>{s.project || '(no project)'}</a>
+            <ProjectLink pkey={pkey} onClick={close}>{s.project || '(no project)'}</ProjectLink>
             {s.branch && <><span class="sep">/</span><span>{s.branch}</span></>}
           </div>
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
             <OpenBtn s={s} sm={false} />
             <Star on={meta.pinned} onToggle={() => saveMeta('session', s.id, { pinned: !meta.pinned }, true)} />
             <span style="flex:1" />
-            <ClsToggle pkey={pkey} cls={s.class} override={override} big />
+            {pkey && <ClsToggle pkey={pkey} cls={s.class} override={override} big />}
           </div>
         </div>
         <div class="dr-body">

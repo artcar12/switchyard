@@ -2,7 +2,7 @@ import type { Settings } from '../api';
 
 /** What the UI shows before the backend answers, and what the dev mock starts with. */
 export const DEFAULT_SETTINGS: Settings = {
-  skin: 'dj-deck',
+  skin: 'dj_deck',
   overlay: false,
   animations: true,
   stale_after_s: 90,

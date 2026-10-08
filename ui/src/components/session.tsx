@@ -1,8 +1,13 @@
 // Session controls shared by the dashboard, sessions table, project timeline and drawer.
+import type { ComponentChildren } from 'preact';
 import { openSession, reclassify } from '../actions';
-import type { AnySession, Cls } from '../api';
+import type { Cls } from '../api';
+import { href } from '../router';
 
-export const keyOf = (s: { class?: Cls | null; project?: string | null }) => `${s.class || 'personal'}:${s.project || '-'}`;
+/** A link to the project page when the row has a project key (keys come from the backend only). */
+export function ProjectLink({ pkey, children, onClick }: { pkey: string | null | undefined; children: ComponentChildren; onClick?: (e: MouseEvent) => void }) {
+  return pkey ? <a href={href('project', pkey)} onClick={onClick}>{children}</a> : <span>{children}</span>;
+}
 
 /** Open: a desktop session in its Claude instance, a CLI session resumed in a terminal. */
 export function OpenBtn({ s, sm = true }: { s: { id: string }; sm?: boolean }) {
@@ -12,9 +17,6 @@ export function OpenBtn({ s, sm = true }: { s: { id: string }; sm?: boolean }) {
     </button>
   );
 }
-
-/** The project a session row belongs to: the backend's key when the row carries one. */
-export const projectKeyOf = (s: Pick<AnySession, 'class' | 'project' | 'project_key'>) => s.project_key || keyOf(s);
 
 /** W/P toggle for a project (the per-project flip), with a "manual" marker that clears the override. */
 export function ClsToggle({ pkey, cls, override, big }: { pkey: string; cls: Cls | null | undefined; override?: Cls | null; big?: boolean }) {

@@ -1,7 +1,7 @@
 import type { LiveRow, LiveResponse, OpenItem } from '../api';
 import { saveMeta } from '../actions';
 import { AccountBadge, ClassChip, Empty, PrChip, Skel, Star, StatusPill } from '../components/ui';
-import { OpenBtn, errorLine } from '../components/session';
+import { OpenBtn, ProjectLink, errorLine } from '../components/session';
 import { ago, clock, toMs, waitAge } from '../format';
 import { href } from '../router';
 import { drawerStore, liveStore, useStore } from '../state';
@@ -68,7 +68,7 @@ function NeedRow({ n, now }: { n: Need; now: number }) {
           <button class="need-title" onClick={() => drawerStore.set(s)}>{s.title || s.project || s.id.slice(0, 8)}</button>
           <div class="repo-line">
             <ClassChip cls={s.class} />
-            <a href={href('project', s.project_key)}>{s.project || '(no project)'}</a>
+            <ProjectLink pkey={s.project_key}>{s.project || '(no project)'}</ProjectLink>
             {s.branch && <><span class="sep">/</span><span>{s.branch}</span></>}
             <AccountBadge account={s.account} sm />
           </div>
@@ -125,7 +125,7 @@ function LiveCard({ s, now }: { s: LiveRow; now: number }) {
       </div>
       <button class="title" onClick={() => drawerStore.set(s)}>{s.title || '(untitled)'}</button>
       <div class="repo-line">
-        <a href={href('project', s.project_key)}>{s.project || '(no project)'}</a>
+        <ProjectLink pkey={s.project_key}>{s.project || '(no project)'}</ProjectLink>
         {s.branch && <><span class="sep">/</span><span>{s.branch}</span></>}
         {(s.prs || []).slice(0, 3).map((p, i) => <PrChip key={i} pr={p} />)}
       </div>

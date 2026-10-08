@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { api, type Facets, type SessionRow } from '../api';
 import { reclassify, saveMeta } from '../actions';
 import { ClassChip, Empty, PrChip, SearchIcon, Skel, StatusPill, useEscape } from '../components/ui';
-import { ClsToggle, OpenBtn, projectKeyOf } from '../components/session';
+import { ClsToggle, OpenBtn, ProjectLink } from '../components/session';
 import { age, ago } from '../format';
 import { href, navigate } from '../router';
 import { dataVersion, drawerStore, liveStore, toast, useStore } from '../state';
@@ -132,7 +132,9 @@ export function Sessions({ q }: { q: URLSearchParams }) {
     }
     if (what === 'work' || what === 'personal') {
       // The class is per project: flip each selected session's project once.
-      for (const k of new Set(selected.map((r) => projectKeyOf(r)))) await reclassify(k, what, true);
+      // Sessions without a project have nothing to flip.
+      const keys = new Set(selected.map((r) => r.project_key).filter((k): k is string => !!k));
+      for (const k of keys) await reclassify(k, what, true);
     }
     toast(`Updated ${selected.length} session${selected.length === 1 ? '' : 's'}`);
     setSel(new Set());
@@ -228,8 +230,8 @@ export function Sessions({ q }: { q: URLSearchParams }) {
                           {r.outcome && r.outcome !== 'ok' && <span class={`tg${r.outcome === 'error' ? ' outcome-err' : ''}`}>{r.outcome}</span>}
                         </div>
                       </td>
-                      <td><ClsToggle pkey={projectKeyOf(r)} cls={r.class} /></td>
-                      <td class="m"><a href={href('project', `${r.class}:${r.project || '-'}`)} onClick={(e) => e.stopPropagation()}>{r.project || '—'}</a></td>
+                      <td>{r.project_key ? <ClsToggle pkey={r.project_key} cls={r.class} /> : <ClassChip cls={r.class} />}</td>
+                      <td class="m"><ProjectLink pkey={r.project_key} onClick={(e) => e.stopPropagation()}>{r.project || '—'}</ProjectLink></td>
                       <td class="m" style="max-width:130px;overflow:hidden;text-overflow:ellipsis">{r.branch || '—'}</td>
                       <td class="m">{r.account}</td>
                       <td><span style="display:inline-flex;gap:4px;align-items:center">{(r.prs || []).slice(0, 1).map((p, i) => <PrChip key={i} pr={p} />)}{(r.prs?.length || 0) > 1 && <span class="faint xsmall">+{r.prs!.length - 1}</span>}</span></td>

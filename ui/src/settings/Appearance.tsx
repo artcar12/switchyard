@@ -6,7 +6,7 @@ import { setTheme, themeStore, useStore, type Theme } from '../state';
 import { Field, Loading, SaveBar, SectionHead } from './parts';
 import { edit, settingsStore, value } from './store';
 
-const SKINS: [Skin, string][] = [['dj-deck', 'DJ Deck'], ['starship', 'Starship']];
+const SKINS: [Skin, string][] = [['dj_deck', 'DJ Deck'], ['starship', 'Starship']];
 const KEYS = ['skin', 'overlay'] as const;
 const LABELS = { skin: 'Skin', overlay: 'Overlay' };
 
