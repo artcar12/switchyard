@@ -1,10 +1,10 @@
 //! Switchyard's Tauri 2 shell (spec §3 app/): tray, single instance, autostart, the panel and
-//! dashboard windows, and the commands the UI calls.
+//! dashboard windows, and the one command the UI calls.
 //!
-//! The UI talks to the core through one command, `api(method, path, body)`, which forwards to
-//! `switchyard_core::api::api` and returns its `{ status, body }` envelope unchanged
-//! (ui/src/transport/tauri.ts unwraps it). `open(id)` and `archive(id, flag)` are phase 4 stubs.
-//! The `changed` event tells the UI to refetch.
+//! The UI talks to the core through `api(method, path, body)`, which forwards to
+//! `switchyard_core::api::api` and returns its `{ status, body }` envelope (ui/src/transport/tauri.ts
+//! unwraps it). Every action, open and archive included, is a route on that seam; there are no
+//! per-action commands. The `changed` event tells the UI to refetch.
 //!
 //! macOS activation: phase 1 stays a Regular app (Dock icon, app menu, Cmd-Tab), because the
 //! dashboard is an ordinary window and the panel isn't the non-activating overlay yet (phase 3).
@@ -12,17 +12,19 @@
 //! the app frontmost before `setup`, so a login-item or background launch stays behind the
 //! frontmost app, while a launch from Finder or the Dock is brought forward by LaunchServices.
 
+mod autostart;
 pub mod log;
 mod tray;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
-use switchyard_core::api::{ApiResponse, OkResponse, OpenResponse};
+use switchyard_core::api::ApiResponse;
 use tauri::ipc::Invoke;
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Emitter, Manager, Runtime, Webview, WindowEvent};
+use tauri::{AppHandle, Emitter, EventTarget, Manager, Runtime, Webview, WindowEvent};
 
 pub use tray::set_waiting_count;
 
@@ -38,22 +40,6 @@ pub const CHANGED: &str = "changed";
 const LOGGED_API_CALLS: usize = 32;
 static API_CALLS: AtomicUsize = AtomicUsize::new(0);
 
-/// A command failure, shaped as the UI's transport reads it: an HTTP-style status and a message.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct CommandError {
-    pub status: u16,
-    pub error: String,
-}
-
-impl CommandError {
-    fn not_implemented(what: &str, phase: u8) -> Self {
-        CommandError {
-            status: 501,
-            error: format!("{what} is not implemented yet (phase {phase})"),
-        }
-    }
-}
-
 /// One REST-shaped call into the core (spec §3 transport seam).
 #[tauri::command]
 async fn api<R: Runtime>(
@@ -63,7 +49,8 @@ async fn api<R: Runtime>(
     path: String,
     body: Option<Value>,
 ) -> ApiResponse {
-    let res = switchyard_core::api::api(&method, &path, body.as_ref());
+    let mut res = switchyard_core::api::api(&method, &path, body.as_ref());
+    autostart::patch_settings(&app, &method, &path, &mut res);
     if API_CALLS.fetch_add(1, Ordering::Relaxed) < LOGGED_API_CALLS {
         log!(
             "[api] {}: {method} {path} -> {}",
@@ -71,46 +58,21 @@ async fn api<R: Runtime>(
             res.status
         );
     }
-    if res.status == 200
-        && method.eq_ignore_ascii_case("PUT")
-        && is_settings(&path)
-        && let Some(on) = res.body.get("autostart").and_then(Value::as_bool)
-    {
-        sync_autostart(&app, on);
-    }
     res
-}
-
-fn is_settings(path: &str) -> bool {
-    let route = path.split('?').next().unwrap_or(path);
-    route.trim_end_matches('/') == "/api/settings"
-}
-
-/// Open a session in its owning app or a terminal. Phase 4.
-#[tauri::command]
-async fn open(id: String) -> Result<OpenResponse, CommandError> {
-    let _ = id;
-    Err(CommandError::not_implemented("open", 4))
-}
-
-/// Set or clear a Claude desktop record's archive flag. Phase 4.
-#[tauri::command]
-async fn archive(id: String, flag: bool) -> Result<OkResponse, CommandError> {
-    let _ = (id, flag);
-    Err(CommandError::not_implemented("archive", 4))
 }
 
 /// The app's command handler, shared by `run` and the tests.
 pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
-    tauri::generate_handler![api, open, archive]
+    tauri::generate_handler![api]
 }
 
-/// Tell every window to refetch. `source` says why (logged and passed as the payload).
+#[derive(Clone, Serialize)]
+struct Changed<'a> {
+    source: &'a str,
+}
+
+/// Tell every window to refetch. `source` says why (passed as the payload).
 pub fn emit_changed<R: Runtime>(app: &AppHandle<R>, source: &str) {
-    #[derive(Clone, Serialize)]
-    struct Changed<'a> {
-        source: &'a str,
-    }
     if let Err(e) = app.emit(CHANGED, Changed { source }) {
         log!("[event] {CHANGED} ({source}) failed: {e}");
     }
@@ -128,40 +90,28 @@ pub fn show_window<R: Runtime>(app: &AppHandle<R>, label: &str) {
     }
 }
 
-/// Turn start-at-login on or off (Settings `autostart`, spec §7; off by default). Settings are not
-/// stored yet, so this runs only when the UI saves settings; it acts only on a change.
-fn sync_autostart<R: Runtime>(app: &AppHandle<R>, on: bool) {
-    use tauri_plugin_autostart::{AutoLaunchManager, ManagerExt};
-    if app.try_state::<AutoLaunchManager>().is_none() {
-        return;
-    }
-    let launcher = app.autolaunch();
-    match launcher.is_enabled() {
-        Ok(cur) if cur == on => {}
-        Ok(_) => {
-            let r = if on {
-                launcher.enable()
-            } else {
-                launcher.disable()
-            };
-            log!("[autostart] set {on}: {r:?}");
-        }
-        Err(e) => log!("[autostart] state unknown: {e}"),
-    }
+/// Single instance needs a D-Bus session bus on Linux; without one the plugin can't start, so it is
+/// left out there (logged) rather than taking the app down.
+fn single_instance_available() -> bool {
+    !cfg!(target_os = "linux") || std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
 }
 
 pub fn run() {
     log!("[app] start: switchyard {}", switchyard_core::VERSION);
 
-    let builder = tauri::Builder::default();
+    let mut builder = tauri::Builder::default();
     // Must be the first plugin: a second launch hands its argv to this process and exits.
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-        log!(
-            "[single-instance] second launch ({} args): focusing the dashboard",
-            argv.len()
-        );
-        show_window(app, DASHBOARD);
-    }));
+    if single_instance_available() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            log!(
+                "[single-instance] second launch ({} args): focusing the dashboard",
+                argv.len()
+            );
+            show_window(app, DASHBOARD);
+        }));
+    } else {
+        log!("[single-instance] no DBUS_SESSION_BUS_ADDRESS: running without single instance");
+    }
     #[cfg(target_os = "macos")]
     let builder = builder.activate_ignoring_other_apps(false);
 
@@ -181,15 +131,30 @@ pub fn run() {
             }
         })
         .on_page_load(|webview, payload| {
-            if payload.event() == PageLoadEvent::Finished {
-                log!("[window] {}: loaded {}", webview.label(), payload.url());
+            if payload.event() != PageLoadEvent::Finished {
+                return;
             }
+            let label = webview.label().to_owned();
+            log!("[window] {label}: loaded {}", payload.url());
+            // One `changed` per page load, a moment later so the page's listener (registered
+            // asynchronously at mount) is in place; the page refetches. Phase 2's engine snapshots
+            // take over from here.
+            let app = webview.app_handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(1));
+                let target = EventTarget::webview_window(label.as_str());
+                if let Err(e) = app.emit_to(target, CHANGED, Changed { source: "load" }) {
+                    log!("[event] {CHANGED} to {label} failed: {e}");
+                }
+            });
         })
         .setup(|app| {
             match app.path().app_log_dir().map(|d| log::open(&d)) {
                 Ok(Ok(path)) => log!(
-                    "[app] switchyard {} logging to {}",
+                    "[app] {} {} ({}) logging to {}",
+                    app.package_info().name,
                     switchyard_core::VERSION,
+                    app.config().identifier,
                     path.display()
                 ),
                 Ok(Err(e)) => log!("[app] no log file: {e}"),
@@ -198,6 +163,13 @@ pub fn run() {
             for label in [DASHBOARD, PANEL] {
                 let found = app.get_webview_window(label).is_some();
                 log!("[window] {label}: created={found}");
+            }
+            // Always on top on macOS only; on Linux the panel is a normal window (spec §2).
+            #[cfg(target_os = "macos")]
+            if let Some(panel) = app.get_webview_window(PANEL)
+                && let Err(e) = panel.set_always_on_top(true)
+            {
+                log!("[window] {PANEL}: always on top failed: {e}");
             }
             let handle = app.handle();
             match tray::build(handle) {
@@ -213,7 +185,6 @@ pub fn run() {
                 live.status,
                 live.body
             );
-            emit_changed(handle, "startup");
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -234,6 +205,8 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use serde_json::{Value, json};
     use tauri::ipc::{CallbackFn, InvokeBody};
     use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
@@ -264,21 +237,25 @@ mod tests {
         .map(|b| b.deserialize::<Value>().expect("json response"))
     }
 
+    fn call(method: &str, path: &str, body: Value) -> Value {
+        invoke(
+            "api",
+            json!({ "method": method, "path": path, "body": body }),
+        )
+        .expect("api command")
+    }
+
     #[test]
     fn api_live_round_trip_returns_the_empty_snapshot() {
-        let res = invoke(
-            "api",
-            json!({ "method": "GET", "path": "/api/live", "body": null }),
-        )
-        .expect("api command");
+        let res = call("GET", "/api/live", Value::Null);
         // Exactly the envelope ui/src/transport/tauri.ts unwraps: { status, body }.
-        let keys: Vec<&str> = res
+        let keys: BTreeSet<&str> = res
             .as_object()
             .expect("object")
             .keys()
             .map(String::as_str)
             .collect();
-        assert_eq!(keys, ["body", "status"]);
+        assert_eq!(keys, BTreeSet::from(["body", "status"]));
         assert_eq!(res["status"], 200);
         let body = &res["body"];
         assert!(body["now"].as_i64().is_some_and(|n| n > 0), "{body}");
@@ -289,24 +266,22 @@ mod tests {
 
     #[test]
     fn api_passes_errors_through_in_the_envelope() {
-        let res = invoke(
-            "api",
-            json!({ "method": "GET", "path": "/api/nope", "body": null }),
-        )
-        .expect("api command");
+        let res = call("GET", "/api/nope", Value::Null);
         assert_eq!(res["status"], 404);
         assert!(res["body"]["error"].is_string(), "{res}");
     }
 
     #[test]
-    fn open_and_archive_are_not_implemented() {
-        for (cmd, args) in [
-            ("open", json!({ "id": "s1" })),
-            ("archive", json!({ "id": "s1", "flag": true })),
-        ] {
-            let err = invoke(cmd, args).expect_err(cmd);
-            assert_eq!(err["status"], 501, "{cmd}: {err}");
-            assert!(err["error"].is_string(), "{cmd}: {err}");
+    fn actions_go_through_the_api_seam() {
+        let res = call(
+            "POST",
+            "/api/sessions/s1/archive",
+            json!({ "archived": true }),
+        );
+        assert_eq!(res["status"], 200, "{res}");
+        assert_eq!(res["body"], json!({ "ok": true }));
+        for cmd in ["open", "archive"] {
+            assert!(invoke(cmd, json!({ "id": "s1" })).is_err(), "{cmd}");
         }
     }
 }

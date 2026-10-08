@@ -28,8 +28,7 @@
         "width": 360,
         "height": 560,
         "minWidth": 280,
-        "minHeight": 240,
-        "alwaysOnTop": true
+        "minHeight": 240
       }
     ],
     "security": {

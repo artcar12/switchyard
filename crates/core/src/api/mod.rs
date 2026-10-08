@@ -5,6 +5,12 @@
 //! Writes are validated and echoed but not stored; actions (open, summary, open config) are stubs.
 //! Phase 2 wires in the engine and the store.
 //!
+//! ## Actions that need the app
+//!
+//! Every UI action goes through this one seam; the app has no per-action commands. Actions the
+//! core can't do on its own (open a session, open the config file) will be served through a host
+//! trait the app implements and passes into `api()` (phase 4). Until then those routes are stubs.
+//!
 //! ## Project keys
 //!
 //! A project key is the project's name: the repo directory under `Config::projects_root`, with
@@ -32,6 +38,7 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/projects/{key}/summary"),
     ("GET", "/api/sessions"),
     ("POST", "/api/sessions/{id}/open"),
+    ("POST", "/api/sessions/{id}/archive"),
     ("GET", "/api/search"),
     ("GET", "/api/facets"),
     ("POST", "/api/meta"),
@@ -141,12 +148,12 @@ pub fn api(method: &str, path: &str, body: Option<&Value>) -> ApiResponse {
             _ => not_allowed(&["GET", "PUT"]),
         },
         "/api/config/open" => only(&method, &["POST"], || ok(&OkResponse { ok: true })),
-        _ => dynamic(&method, route),
+        _ => dynamic(&method, route, body),
     }
 }
 
 /// Routes with a key or id in the path. Keys and ids are single URL-encoded segments.
-fn dynamic(method: &str, route: &str) -> ApiResponse {
+fn dynamic(method: &str, route: &str, body: Option<&Value>) -> ApiResponse {
     let segment = |s: &str| (!s.is_empty() && !s.contains('/')).then(|| percent_decode(s, false));
     if let Some(rest) = route.strip_prefix("/api/projects/") {
         if rest.strip_suffix("/summary").and_then(segment).is_some() {
@@ -171,6 +178,18 @@ fn dynamic(method: &str, route: &str) -> ApiResponse {
                 error: "not implemented yet".to_owned(),
                 detail: None,
             })
+        });
+    }
+    let archive_id = route
+        .strip_prefix("/api/sessions/")
+        .and_then(|r| r.strip_suffix("/archive"))
+        .and_then(segment);
+    if archive_id.is_some() {
+        // Archiving lands in phase 4 (set_archived on the desktop record); the stub validates the
+        // body and accepts it.
+        return only(method, &["POST"], || match parse::<ArchiveRequest>(body) {
+            Ok(_) => ok(&OkResponse { ok: true }),
+            Err(e) => e,
         });
     }
     error(404, format!("no such route: {route}"))
@@ -308,6 +327,7 @@ mod tests {
                 .replace("{id}", "abc%20def");
             let body = match path.as_str() {
                 "/api/meta" => Some(json!({ "kind": "session", "ref": "x" })),
+                p if p.ends_with("/archive") => Some(json!({ "archived": true })),
                 "/api/override" => Some(json!({ "key": "k", "class": null })),
                 "/api/settings" => Some(serde_json::to_value(Settings::default()).unwrap()),
                 _ => None,
@@ -370,6 +390,16 @@ mod tests {
         assert!(s.ok);
         let c: OkResponse = typed(api("POST", "/api/config/open", None));
         assert!(c.ok);
+        let archive = |body: Option<Value>| api("POST", "/api/sessions/abc/archive", body.as_ref());
+        let a: OkResponse = typed(archive(Some(json!({ "archived": false }))));
+        assert!(a.ok);
+        assert_eq!(archive(None).status, 400);
+        assert_eq!(archive(Some(json!({}))).status, 400);
+        assert_eq!(
+            archive(Some(json!({ "archived": true, "x": 1 }))).status,
+            400
+        );
+        assert_eq!(api("GET", "/api/sessions/abc/archive", None).status, 405);
     }
 
     #[test]
