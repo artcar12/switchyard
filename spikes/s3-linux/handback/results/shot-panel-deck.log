@@ -1,0 +1,19 @@
+[+   0.00] opts Opts { page: "panel", skin: Some("deck"), anim: true, skins_url: "skins.html", on_top: false, pos: None, window_test: false, tray: false, quit_after: Some(18), dash_route: None }
+[+   0.00] env XDG_SESSION_TYPE=wayland
+[+   0.00] env XDG_CURRENT_DESKTOP=ubuntu:GNOME
+[+   0.00] env WAYLAND_DISPLAY=wayland-0
+[+   0.00] env DISPLAY=:0
+[+   0.00] env GDK_BACKEND=<unset>
+[+   0.00] env WEBKIT_DISABLE_DMABUF_RENDERER=<unset>
+[+   0.00] env WEBKIT_DISABLE_COMPOSITING_MODE=<unset>
+[+   0.00] tauri 2.12.1 on linux x86_64
+[+   0.08] [panel] url App("skins.html?skin=deck")
+[+   0.26] [panel] created: outer_position=Ok((0, 0)) inner_position=Ok((26, 23)) outer_size=Ok((0, 0)) scale=Ok(1.0)
+[+   0.26] [panel] created: always_on_top=Ok(false) visible=Ok(true) focused=Ok(false) minimized=Ok(false) monitor=Ok(Some((Some("0x06cb"), 1920, 1080)))
+[+   0.27] [panel] event Moved(0, 0)
+[+   0.27] [panel] event Resized(472x689)
+[+   0.30] [panel] event Focused(true)
+[+   0.30] [panel] event Moved(0, 0)
+[+   0.30] [panel] event Resized(472x689)
+[+   0.74] [panel] page loaded
+[+   5.74] [panel] probe {"skin":"deck","anim":"on","cssAnimationsRunning":11,"rafPerSec":0,"visibility":"visible"} => OK

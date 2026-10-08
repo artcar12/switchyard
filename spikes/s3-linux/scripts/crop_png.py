@@ -4,6 +4,7 @@ Used by shots.sh for the tray shot: keeps the top bar's right end and the menu u
 rest of the screen (terminal prompt, other windows).
 
   scripts/crop_png.py FILE [--width-frac 0.45] [--height-frac 0.5]
+  scripts/crop_png.py FILE --box X,Y,W,H     any rectangle (e.g. a window and its popup menu)
 """
 import argparse
 import struct
@@ -52,6 +53,7 @@ def main():
     ap.add_argument("file")
     ap.add_argument("--width-frac", type=float, default=0.45)
     ap.add_argument("--height-frac", type=float, default=0.5)
+    ap.add_argument("--box", help="X,Y,W,H in pixels instead of the top-right corner")
     a = ap.parse_args()
     data = open(a.file, "rb").read()
     ihdr, idat = None, b""
@@ -65,13 +67,19 @@ def main():
         raise SystemExit(f"unsupported PNG (depth {depth}, type {ctype}, interlace {interlace}); crop it by hand")
     bpp = 3 if ctype == 2 else 4
     rows = unfilter(zlib.decompress(idat), w, h, bpp)
-    cw, ch = int(w * a.width_frac), int(h * a.height_frac)
-    x0 = w - cw
-    raw = b"".join(b"\0" + bytes(r[x0 * bpp:]) for r in rows[:ch])
+    if a.box:
+        x0, y0, cw, ch = (int(v) for v in a.box.split(","))
+        if not (0 <= x0 < w and 0 <= y0 < h and cw > 0 and ch > 0):
+            raise SystemExit(f"box {a.box} is outside the {w}x{h} image")
+        cw, ch = min(cw, w - x0), min(ch, h - y0)
+    else:
+        cw, ch = int(w * a.width_frac), int(h * a.height_frac)
+        x0, y0 = w - cw, 0
+    raw = b"".join(b"\0" + bytes(r[x0 * bpp:(x0 + cw) * bpp]) for r in rows[y0:y0 + ch])
     out = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", cw, ch, 8, ctype, 0, 0, 0))
            + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
     open(a.file, "wb").write(out)
-    print(f"cropped {a.file} to the top-right {cw}x{ch} of {w}x{h}")
+    print(f"cropped {a.file} to {cw}x{ch} at {x0},{y0} of {w}x{h}")
 
 
 if __name__ == "__main__":

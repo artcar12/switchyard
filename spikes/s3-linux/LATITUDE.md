@@ -16,7 +16,7 @@ bash scripts/renderer.sh default
 bash scripts/run.sh --label render
 ```
 Look:
-- Panel: 5 tiles animating in the DJ Deck skin (the real S1 port). Click the title (SESSION DECK) to cycle DJ Deck → Starship → both → blank. The log shows `[panel] probe ... => OK` about 5 s after it opens.
+- Panel: 5 tiles animating ("deck"). Change skin with the palette button at the bottom right (a native menu; only DJ Deck and Starship Console are ported). Clicking the header title also cycles S1's test modes (starship, both, blank). There are no skin keys on the S1 page (the old `s`/`a` keys were the placeholder's); animation off is covered by the "static" CPU run in step 3. The log shows `[panel] probe ... => OK` about 5 s after it opens.
 - Dashboard: claude-dash on mock data. Click Work, a project, Sessions; Ctrl+K search.
 - Top bar: tray icon with a "2" beside it. Click it to get the menu; "Waiting count +1" should make it 3.
 - Anything broken (blank window, missing fonts, glitches, jank)? Note it.

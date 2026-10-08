@@ -1,0 +1,9 @@
+# S3 CPU, label=both, 2026-10-07 22:15:43, window 60.0 s, root pid 82610
+# session=wayland GDK_BACKEND=<unset> cores=8 loadavg=0.82 0.91 1.16
+# WEBKIT_DISABLE_DMABUF_RENDERER=<unset> WEBKIT_DISABLE_COMPOSITING_MODE=<unset>
+   cpu%      pid  process
+  10.40    82649  WebKitWebProces (WebKitWebProcess)
+  10.08    82610  s3-linux (s3-linux)
+   0.48    82643  WebKitWebProces (WebKitWebProcess)
+   0.00    82624  WebKitNetworkPr (WebKitNetworkProcess)
+TOTAL 20.96% of one core (2.62% of the machine, 8 cores)

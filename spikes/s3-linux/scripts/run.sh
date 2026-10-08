@@ -3,7 +3,7 @@
 #   scripts/run.sh [--x11] [--label NAME] [--build-only] [app flags...]
 #   --x11   run under XWayland (GDK_BACKEND=x11); "-x11" is appended to the label
 # App flags: --page panel|dashboard|both  --skin NAME  --anim on|off  --skins-url PATH|file://URL
-#            --on-top  --pos X,Y  --window-test  --no-tray  --quit-after SECS
+#            --on-top  --pos X,Y  --window-test  --no-tray  --quit-after SECS  --dash-route ROUTE
 # Renderer: whatever scripts/renderer.sh last chose (results/webkit.env) is applied and logged.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
