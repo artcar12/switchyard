@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { LiveResponse, LiveRow, LiveStatus, OpenItem, Project, ProseTurn, SessionDetail, SessionRow } from '../api';
 import { dayLabel } from '../format';
-import { branchCounts, drawerView, idleHidden, needs, omittedNote, projectList, shownLive, timeline, turnRuns } from './model';
+import {
+  branchCounts, detailKey, drawerView, idleHidden, needs, omittedNote, projectList, showsLiveError, shownLive, timeline, turnRuns, withRowOf,
+} from './model';
 
 const NOW = Date.UTC(2026, 9, 8, 12, 0, 0);
 const MIN = 60_000;
@@ -141,6 +143,34 @@ describe('the session drawer', () => {
     const m = meta({ pinned: true });
     const withMeta = drawerView({ id: 's1' }, detail('s1', { meta: m }), live('s1', 'busy', 1, { meta: null }));
     expect(withMeta.s.meta).toEqual(m);
+  });
+
+  it('fetches again only when the session’s own row moves', () => {
+    const lv = live('s1', 'busy', 3, { last: NOW - MIN, turns: 4 });
+    const k = detailKey('s1', 'claude_code', lv);
+    expect(detailKey('s1', 'claude_code', { ...lv, title: 'renamed', meta: meta({ pinned: true }) })).toBe(k);
+    expect(detailKey('s1', 'claude_code', { ...lv, last: NOW })).not.toBe(k);
+    expect(detailKey('s1', 'claude_code', { ...lv, status: 'waiting' })).not.toBe(k);
+    expect(detailKey('s1', 'claude_code', { ...lv, turns: 5 })).not.toBe(k);
+    expect(detailKey('s1', 'claude_code', undefined)).not.toBe(k); // it ended
+    expect(detailKey('s1', 'agy', lv)).not.toBe(k);
+    expect(detailKey('s2', 'claude_code', undefined)).toBe(detailKey('s2', 'claude_code', undefined));
+  });
+
+  it('lays a row fetched without turns over the held detail, keeping its turns', () => {
+    const held: SessionDetail = { ...detail('s1'), prose: [turn('user', 'hi')], prose_omitted: 3, prose_error: null };
+    const fresh: SessionDetail = { ...detail('s1', { meta: meta({ pinned: true }) }), override: null };
+    const got = withRowOf(held, fresh)!;
+    expect([got.prose, got.prose_omitted, got.override, got.session.meta?.pinned]).toEqual([held.prose, 3, null, true]);
+    expect(withRowOf(null, fresh)).toBeNull();
+    expect(withRowOf(held, detail('s2'))).toBe(held);
+    expect(withRowOf(held, detail('s1', { provider: 'agy' }))).toBe(held);
+  });
+
+  it('shows the live error when the outcome doesn’t already', () => {
+    expect(showsLiveError('error', session('a', { outcome: 'ok', error_kind: 'rate_limit' }))).toBe(true);
+    expect(showsLiveError('error', session('a', { outcome: 'error' }))).toBe(false);
+    expect(showsLiveError('busy', session('a', { outcome: 'ok' }))).toBe(false);
   });
 
   it('says how many turns were left out, and groups turns by speaker', () => {

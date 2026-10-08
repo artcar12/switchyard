@@ -25,7 +25,7 @@ use switchyard_core::model::{Config, LiveStatus, Paths, Session, SessionKind};
 use switchyard_core::platform::{NativePlatform, Platform, ProcInfo, ProcPath, ProcStart, native};
 use switchyard_core::providers::claude_code::pyjson::{self, Json};
 use switchyard_core::providers::claude_code::{ClaudeCode, same_session};
-use switchyard_core::providers::{Scan, SessionProvider};
+use switchyard_core::providers::{Scan, SessionProvider, TailLimits};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude")
@@ -779,9 +779,24 @@ fn prose_splits_universal_newlines() {
         .map(|e| e.text)
         .collect();
     assert_eq!(prose, ["first", "second", "third"]);
-    // The detached source reads the same turns.
+    // The detached source reads the same turns, and only the newest within its limits.
     let source = p.prose_source(&indexed[0]).unwrap();
-    assert_eq!(source.read().unwrap(), p.prose("s-p").unwrap());
+    let all = source
+        .read_tail(TailLimits {
+            turns: usize::MAX,
+            turn_chars: usize::MAX - 1,
+            line_bytes: usize::MAX,
+        })
+        .unwrap();
+    assert_eq!((all.entries, all.total), (p.prose("s-p").unwrap(), 3));
+    let two = TailLimits {
+        turns: 2,
+        turn_chars: 3,
+        line_bytes: 1 << 20,
+    };
+    let tail = source.read_tail(two).unwrap();
+    let texts: Vec<&str> = tail.entries.iter().map(|e| e.text.as_str()).collect();
+    assert_eq!((texts, tail.total), (vec!["seco", "thir"], 3));
 }
 
 /// A FIFO where a transcript, live file or desktop record should be is skipped, not read (a read

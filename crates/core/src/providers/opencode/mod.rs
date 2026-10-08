@@ -27,8 +27,9 @@ use rusqlite::Connection;
 
 use super::claude_code::{project_of, pytext};
 use super::{
-    IndexDelta, IndexJob, IndexResult, Owner, ProseEntry, ProseRole, ProseSource, ProviderError,
-    ResumeCmd, Scan, SessionProvider, program, resume_in_cwd,
+    IndexDelta, IndexJob, IndexResult, Owner, ProseEntry, ProseRole, ProseSource, ProseTail,
+    ProviderError, ResumeCmd, Scan, SessionProvider, TailLimits, program, prose_tail,
+    resume_in_cwd,
 };
 use crate::classify::base_class;
 use crate::constants::{PROMPT_CLIP, TITLE_CLIP};
@@ -565,6 +566,7 @@ impl SessionProvider for Opencode {
             provider: Provider::Opencode,
             path: self.db_path.clone(),
             id: of.id.clone(),
+            search: false,
         })
     }
 
@@ -588,21 +590,60 @@ pub(crate) fn prose_at(db: &Path, id: &str) -> Result<Vec<ProseEntry>, ProviderE
     };
     let mut out = Vec::new();
     for m in store::messages(conn, id).map_err(sql_error)? {
-        for (text, synthetic) in store::texts(conn, &m.id).map_err(sql_error)? {
-            let text = text.trim();
-            if synthetic || text.is_empty() {
-                continue;
-            }
-            out.push(ProseEntry {
-                role: if m.user {
-                    ProseRole::User
-                } else {
-                    ProseRole::Assistant
-                },
-                text: text.to_owned(),
-                at: Some(m.created),
-            });
-        }
+        out.extend(message_prose(conn, &m).map_err(sql_error)?);
     }
     Ok(out)
+}
+
+/// `prose_at` within `limits`, for the drawer: messages read newest first until enough turns
+/// are in, each turn clipped; the total is counted by the store.
+pub(crate) fn prose_tail(
+    db: &Path,
+    id: &str,
+    limits: TailLimits,
+) -> Result<ProseTail, ProviderError> {
+    let mut slot = DbSlot::default();
+    let Some(conn) = slot.get(db)? else {
+        return Ok(ProseTail::default());
+    };
+    // Each message's turns, newest message first.
+    let mut newest: Vec<Vec<ProseEntry>> = Vec::new();
+    let mut kept = 0;
+    store::messages_newest_first(conn, id, |m| {
+        let turns = message_prose(conn, &m)?;
+        kept += turns.len();
+        newest.push(turns);
+        Ok(kept < limits.turns)
+    })
+    .map_err(sql_error)?;
+    let all: Vec<ProseEntry> = newest.into_iter().rev().flatten().collect();
+    let older = all.len().saturating_sub(limits.turns);
+    let entries: Vec<ProseEntry> = all
+        .into_iter()
+        .skip(older)
+        .map(|e| prose_tail::clip(e, limits.turn_chars))
+        .collect();
+    let counted = store::text_count(conn, id).map_err(sql_error)?;
+    Ok(ProseTail {
+        total: counted.max(entries.len()),
+        entries,
+    })
+}
+
+/// One message's turns: its `text` parts, trimmed, synthetic and blank ones skipped.
+fn message_prose(conn: &Connection, m: &store::Msg) -> rusqlite::Result<Vec<ProseEntry>> {
+    let role = if m.user {
+        ProseRole::User
+    } else {
+        ProseRole::Assistant
+    };
+    Ok(store::texts(conn, &m.id)?
+        .into_iter()
+        .filter(|(text, synthetic)| !synthetic && !text.trim().is_empty())
+        .map(|(text, _)| ProseEntry {
+            role,
+            text: text.trim().to_owned(),
+            at: Some(m.created),
+        })
+        .collect())
 }

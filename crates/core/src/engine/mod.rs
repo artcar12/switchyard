@@ -1432,6 +1432,7 @@ mod tests {
                 provider: Provider::ClaudeCode,
                 path: format!("/transcripts/{}.jsonl", of.id).into(),
                 id: of.id.clone(),
+                search: false,
             })
         }
     }

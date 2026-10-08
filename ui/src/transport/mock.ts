@@ -160,8 +160,11 @@ export function mockTransport(): Transport {
     const all = keys.map(project).filter((p): p is Project => !!p && (!cls || p.class === cls));
     return { projects: all.sort((a, b) => (b.last ?? 0) - (a.last ?? 0)) };
   };
-  const detail = (id: string): SessionDetail => {
-    const r = rows.find((x) => x.id === id);
+  const detail = (id: string, query: string): SessionDetail => {
+    const q = new URLSearchParams(query);
+    const provider = q.get('provider');
+    const withProse = q.get('prose') !== '0';
+    const r = rows.find((x) => x.id === id && (!provider || x.provider === provider));
     if (!r) throw new TransportError(404, `no such session: ${id}`, { error: `no such session: ${id}`, code: 'not_found' });
     const at = (m: number) => (r.last ?? Date.now()) - m * MIN;
     const prose: ProseTurn[] = [
@@ -172,9 +175,9 @@ export function mockTransport(): Transport {
       { role: 'assistant', text: 'Done. '.repeat(40) + '…', clipped: true, at: at(2) },
     ];
     return {
-      session: withMeta(r), override: null, prose: r.provider === 'agy' ? [] : prose,
-      prose_omitted: r.provider === 'claude_code' ? 12 : 0,
-      prose_error: r.provider === 'agy' ? "could not read the session's turns: i/o error: made up for the preview" : null,
+      session: withMeta(r), override: null, prose: !withProse || r.provider === 'agy' ? [] : prose,
+      prose_omitted: withProse && r.provider === 'claude_code' ? 12 : 0,
+      prose_error: withProse && r.provider === 'agy' ? "could not read the session's turns: i/o error: made up for the preview" : null,
     };
   };
 
@@ -193,7 +196,7 @@ export function mockTransport(): Transport {
         } satisfies ProjectDetail;
       }
       if (p === '/sessions') return sessions(query);
-      if (p.startsWith('/sessions/')) return detail(decodeURIComponent(p.slice('/sessions/'.length)));
+      if (p.startsWith('/sessions/')) return detail(decodeURIComponent(p.slice('/sessions/'.length)), query);
       if (p === '/search') return { projects: [], sessions: [] } satisfies SearchResponse;
       if (p === '/facets') return { accounts: [], providers: [], projects: [], tags: [] } satisfies Facets;
       if (p === '/settings') return settings;

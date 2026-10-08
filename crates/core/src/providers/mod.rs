@@ -22,6 +22,9 @@ use crate::platform::{Platform, ProcInfo};
 pub mod agy;
 pub mod claude_code;
 pub mod opencode;
+pub mod prose_tail;
+
+pub use prose_tail::{ProseTail, TailLimits};
 
 /// How much `index` reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,20 +91,46 @@ pub struct ProseEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProseSource {
     pub provider: Provider,
-    /// Claude Code and agy: the session's transcript; opencode: its DB.
+    /// Claude Code and agy: the session's transcript; opencode: its DB. With `search`, the dir
+    /// the transcript is looked for in.
     pub path: PathBuf,
     pub id: String,
+    /// Claude Code, a session the index has no transcript for yet (live, not indexed): `path` is
+    /// `<claude_dir>/projects`, and the transcript is `*/<id>.jsonl` under it, looked for when read.
+    pub search: bool,
 }
 
 impl ProseSource {
-    /// The session's turns, as its provider's `prose` reads them.
-    pub fn read(&self) -> Result<Vec<ProseEntry>, ProviderError> {
+    /// The session's newest turns as its provider's `prose` reads them, within `limits`
+    /// (`prose_tail`). A transcript that isn't there (yet) has no turns.
+    pub fn read_tail(&self, limits: TailLimits) -> Result<ProseTail, ProviderError> {
         match self.provider {
-            Provider::ClaudeCode => claude_code::prose_at(&self.path),
-            Provider::Opencode => opencode::prose_at(&self.path, &self.id),
-            Provider::Agy => agy::prose_at(&self.path),
+            Provider::ClaudeCode => {
+                let found;
+                let path = if self.search {
+                    found = claude_code::find_transcript(&self.path, &self.id);
+                    match &found {
+                        Some(p) => p,
+                        None => return Ok(ProseTail::default()),
+                    }
+                } else {
+                    &self.path
+                };
+                Ok(prose_tail::jsonl_tail(
+                    path,
+                    limits,
+                    claude_code::prose_line,
+                )?)
+            }
+            Provider::Opencode => opencode::prose_tail(&self.path, &self.id, limits),
+            Provider::Agy => Ok(prose_tail::jsonl_tail(&self.path, limits, agy::prose_line)?),
         }
     }
+}
+
+/// Whether `id` can name a file: not empty, no path separator, not `.` or `..`.
+pub(crate) fn file_safe_id(id: &str) -> bool {
+    !id.is_empty() && !id.contains('/') && id != "." && id != ".."
 }
 
 /// The app instance that owns a session (Claude desktop: which account's process to route Open

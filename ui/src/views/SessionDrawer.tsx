@@ -5,7 +5,7 @@ import { ClassChip, CopyBtn, PrChip, StatusPill, Star, TagEditor, useEscape } fr
 import { ClsToggle, OpenBtn, ProjectLink, errorLine } from '../components/session';
 import { clock, dateTime, ago } from '../format';
 import { dataVersion, drawerStore, liveStore, useStore } from '../state';
-import { drawerView, omittedNote, turnRuns } from './model';
+import { detailKey, drawerView, omittedNote, showsLiveError, turnRuns, withRowOf } from './model';
 
 const EMPTY_META: Meta = { pinned: false, done: false, tags: [], note: '', updated: null };
 
@@ -21,29 +21,41 @@ function Outcome({ s }: { s: AnySession }) {
 
 export function SessionDrawer() {
   const base = useStore(drawerStore);
-  useStore(liveStore);
+  const liveData = useStore(liveStore).data;
   const ver = useStore(dataVersion);
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const close = () => drawerStore.set(null);
   useEscape(!!base, close);
+  const liveRow = base ? liveData?.sessions.find((x) => x.id === base.id && (!base.provider || x.provider === base.provider)) : undefined;
+  const key = base ? detailKey(base.id, base.provider, liveRow) : null;
 
-  // The full row, the project's flip and the session's turns (GET /api/sessions/{id}).
+  // The full row, the project's flip and the session's turns (GET /api/sessions/{id}), read again
+  // only when this session's own row moves: each read goes through its transcript.
   useEffect(() => {
-    if (!base) { setDetail(null); setLoadErr(null); return; }
+    setLoadErr(null);
+    if (!base) { setDetail(null); return; }
     let off = false;
-    api.session(base.id).then((d) => { if (!off) { setDetail(d); setLoadErr(null); } })
+    api.session(base.id, base.provider).then((d) => { if (!off) setDetail(d); })
       .catch((e) => { if (!off) setLoadErr((e as Error).message || 'failed'); });
     return () => { off = true; };
-  }, [base?.id, ver]);
+  }, [key]);
+
+  // Any other data change (meta, the project's flip): the row without its turns.
+  useEffect(() => {
+    if (!base || !ver) return;
+    let off = false;
+    api.session(base.id, base.provider, false).then((d) => { if (!off) setDetail((held) => withRowOf(held, d)); })
+      .catch(() => { /* the held detail stays */ });
+    return () => { off = true; };
+  }, [ver]);
 
   // Only the detail fetched for this session counts (the drawer can switch sessions while a fetch is out).
   const mine = detail && base && detail.session.id === base.id ? detail : null;
   useEffect(() => { setNote(mine?.session.meta?.note ?? base?.meta?.note ?? ''); }, [base?.id, mine?.session.meta?.note]);
 
   if (!base) return null;
-  const liveRow = liveStore.get().data?.sessions.find((x) => x.id === base.id);
   const { s, status } = drawerView(base, mine, liveRow);
   const override = mine?.override ?? null;
   const meta = s.meta || EMPTY_META;
@@ -86,6 +98,7 @@ export function SessionDrawer() {
             <dt>Last activity</dt><dd>{dateTime(s.last)} <span class="faint">· {ago(s.last)}</span></dd>
             <dt>Turns</dt><dd>{s.turns ?? '—'}</dd>
             <dt>Outcome</dt><dd><Outcome s={s} /></dd>
+            {showsLiveError(status, s) && <><dt>Error</dt><dd class="outcome-err">{errorLine(s, clock)}</dd></>}
             <dt>Branches</dt><dd>{branches.length ? branches.map((b) => <span key={b} class="badge sm">{b}</span>) : '—'}</dd>
             <dt>PRs</dt><dd>{s.prs?.length ? s.prs.map((p, i) => <PrChip key={i} pr={p} />) : '—'}</dd>
             <dt>Tags</dt>

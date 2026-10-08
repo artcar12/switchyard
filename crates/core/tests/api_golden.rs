@@ -126,6 +126,7 @@ fn snapshot(now: i64) -> Snapshot {
         provider: Provider::ClaudeCode,
         path: fixtures().join("transcript.jsonl"),
         id: "s-wait".into(),
+        search: false,
     });
 
     let mut tidy = session("s-tidy", Some("garden-planner"), 90);
@@ -136,6 +137,11 @@ fn snapshot(now: i64) -> Snapshot {
     tidy.entrypoint = None;
     let mut seeds = session("s-seeds", Some("garden-planner"), 2 * 1440);
     seeds.title = Some("Seed list import".into());
+    // #9 again, recorded without its url: one PR.
+    seeds.prs = vec![Pr {
+        url: None,
+        ..pr(9, "merged")
+    }];
     seeds.archived = true;
     seeds.outcome = Outcome::Interrupted;
 
@@ -170,12 +176,21 @@ fn snapshot(now: i64) -> Snapshot {
     fresh.turns = 0;
     fresh.branch = None;
 
-    // A session whose turns can't be read.
+    // A session whose transcript is gone: no turns.
     let mut gone = row(session("s-gone", Some("bike-log"), 600), None);
     gone.prose = Some(ProseSource {
         provider: Provider::ClaudeCode,
         path: fixtures().join("no-such-transcript.jsonl"),
         id: "s-gone".into(),
+        search: false,
+    });
+    // A session whose turns can't be read: its "transcript" is a directory.
+    let mut loose = row(loose, None);
+    loose.prose = Some(ProseSource {
+        provider: Provider::ClaudeCode,
+        path: fixtures(),
+        id: "s-loose".into(),
+        search: false,
     });
 
     let live_rows = vec![
@@ -190,7 +205,7 @@ fn snapshot(now: i64) -> Snapshot {
         wait_row,
         row(err, Some(LiveStatus::Error)),
         row(tidy, None),
-        row(loose, None),
+        loose,
         gone,
         row(seeds, None),
     ];
@@ -245,11 +260,16 @@ fn normalise(case: &str, mut body: Value) -> Value {
 }
 
 fn check(case: &str, method: &str, path: &str, body: Option<Value>) {
+    check_aged(case, method, path, body, 0);
+}
+
+/// `check` against a snapshot whose last live read was `age` ms ago.
+fn check_aged(case: &str, method: &str, path: &str, body: Option<Value>, age: i64) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64;
-    let snap = snapshot(now);
+    let snap = snapshot(now - age);
     let store = store();
     let ctx = Ctx::new(&snap).with_store(Some(&store));
     let res = api(&ctx, method, path, body.as_ref());
@@ -295,6 +315,8 @@ fn projects() {
         "/api/projects?class=other",
         None,
     );
+    // The live rows stale (no live read for ten minutes): no live counts.
+    check_aged("projects_stale", "GET", "/api/projects", None, 10 * MIN);
 }
 
 #[test]
@@ -318,8 +340,38 @@ fn sessions() {
 fn session_detail() {
     check("session", "GET", "/api/sessions/s-wait", None);
     check("session_no_prose", "GET", "/api/sessions/s-tidy", None);
-    check("session_unreadable", "GET", "/api/sessions/s-gone", None);
+    check(
+        "session_missing_transcript",
+        "GET",
+        "/api/sessions/s-gone",
+        None,
+    );
+    check("session_unreadable", "GET", "/api/sessions/s-loose", None);
     check("session_unknown", "GET", "/api/sessions/s-nope", None);
+    check(
+        "session_provider",
+        "GET",
+        "/api/sessions/s-wait?provider=claude_code",
+        None,
+    );
+    check(
+        "session_other_provider",
+        "GET",
+        "/api/sessions/s-wait?provider=agy",
+        None,
+    );
+    check(
+        "session_without_prose",
+        "GET",
+        "/api/sessions/s-wait?provider=claude_code&prose=0",
+        None,
+    );
+    check(
+        "session_bad_provider",
+        "GET",
+        "/api/sessions/s-wait?provider=other",
+        None,
+    );
 }
 
 #[test]

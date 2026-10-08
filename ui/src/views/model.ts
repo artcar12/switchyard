@@ -106,6 +106,27 @@ export function drawerView(base: AnySession, detail: SessionDetail | null, live:
   return { s, status };
 }
 
+/** When the drawer fetches the session again: when it opens, and when its own row moves (new
+ *  activity, another status, more turns, or it ends). Not on every data bump: each fetch reads the
+ *  session's turns from its provider. */
+export function detailKey(id: string, provider: string | null | undefined, live: LiveRow | undefined): string {
+  const row = live ? [live.last, live.status, live.status_since, live.turns].join('|') : 'ended';
+  return [provider ?? '', id, row].join('\n');
+}
+
+/** A detail fetched without its turns (meta, the project's flip) laid over the one held, keeping
+ *  the held turns; nothing held for that session yet: nothing to lay it over. */
+export function withRowOf(held: SessionDetail | null, fresh: SessionDetail): SessionDetail | null {
+  if (!held || held.session.id !== fresh.session.id || held.session.provider !== fresh.session.provider) return held;
+  return { ...fresh, prose: held.prose, prose_omitted: held.prose_omitted, prose_error: held.prose_error };
+}
+
+/** Whether the drawer shows a live error line: the session is in error now and its outcome
+ *  (which says error and the same details) doesn't already. */
+export function showsLiveError(status: RowStatus, s: AnySession): boolean {
+  return status === 'error' && s.outcome !== 'error';
+}
+
 /** "3 earlier turns not shown" and the like; null when every turn is shown. */
 export function omittedNote(n: number): string | null {
   if (n <= 0) return null;

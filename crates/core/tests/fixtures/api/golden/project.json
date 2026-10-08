@@ -193,7 +193,15 @@
         "project_key": "garden-planner",
         "project_source": "cwd",
         "provider": "claude_code",
-        "prs": [],
+        "prs": [
+          {
+            "branch": "feature-9",
+            "number": 9,
+            "repo": "dev/garden-planner",
+            "state": "merged",
+            "url": null
+          }
+        ],
         "resets_at": null,
         "started": null,
         "status": null,

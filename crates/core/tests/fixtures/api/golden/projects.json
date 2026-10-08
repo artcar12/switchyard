@@ -41,6 +41,34 @@
       },
       {
         "accounts": {
+          "personal": 2
+        },
+        "class": "personal",
+        "first": 1772321400000,
+        "key": "bike-log",
+        "last": 1772359140000,
+        "latest": {
+          "id": "s-fresh",
+          "last_prompt": null,
+          "summary": null,
+          "title": null
+        },
+        "live": {
+          "idle": 1
+        },
+        "meta": null,
+        "open_prs": 0,
+        "override": null,
+        "project": "bike-log",
+        "providers": {
+          "claude_code": 2
+        },
+        "prs": [],
+        "sessions": 2,
+        "topic": null
+      },
+      {
+        "accounts": {
           "main": 1,
           "personal": 2
         },
@@ -88,34 +116,6 @@
           }
         ],
         "sessions": 3,
-        "topic": null
-      },
-      {
-        "accounts": {
-          "personal": 2
-        },
-        "class": "personal",
-        "first": 1772321400000,
-        "key": "bike-log",
-        "last": 1772323200000,
-        "latest": {
-          "id": "s-gone",
-          "last_prompt": null,
-          "summary": null,
-          "title": null
-        },
-        "live": {
-          "idle": 1
-        },
-        "meta": null,
-        "open_prs": 0,
-        "override": null,
-        "project": "bike-log",
-        "providers": {
-          "claude_code": 2
-        },
-        "prs": [],
-        "sessions": 2,
         "topic": null
       }
     ]

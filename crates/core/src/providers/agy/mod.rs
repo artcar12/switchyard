@@ -666,12 +666,14 @@ impl SessionProvider for Agy {
         prose_at(&self.ctx.transcript(id))
     }
 
-    /// The session's `transcript.jsonl`, for a session the index knows.
+    /// The session's `transcript.jsonl`, live sessions the index doesn't know yet included (one
+    /// not written yet has no turns).
     fn prose_source(&self, of: &Session) -> Option<ProseSource> {
-        self.sessions.contains_key(&of.id).then(|| ProseSource {
+        super::file_safe_id(&of.id).then(|| ProseSource {
             provider: Provider::Agy,
             path: self.ctx.transcript(&of.id),
             id: of.id.clone(),
+            search: false,
         })
     }
 
@@ -700,6 +702,23 @@ pub(crate) fn prose_at(transcript: &Path) -> Result<Vec<ProseEntry>, ProviderErr
             at,
         })
         .collect())
+}
+
+/// The turns of one `transcript.jsonl` line, for the drawer's bounded read (`prose_tail`).
+pub(crate) fn prose_line(raw: &[u8], out: &mut dyn FnMut(ProseEntry)) {
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(raw)
+        && let Some((user, text, at)) = store::line_prose(&v)
+    {
+        out(ProseEntry {
+            role: if user {
+                ProseRole::User
+            } else {
+                ProseRole::Assistant
+            },
+            text,
+            at,
+        });
+    }
 }
 
 #[cfg(test)]

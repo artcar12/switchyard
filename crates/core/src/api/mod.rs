@@ -17,8 +17,9 @@
 //!   error status and a `code` (the table in `crate::open`).
 //! - `/api/projects` and `/api/projects/{key}` fold the snapshot's sessions into projects, with
 //!   their meta from the store (`projects`).
-//! - `GET /api/sessions/{id}` is one session for the drawer, with its turns read from its
-//!   provider, clipped and bounded (`session`).
+//! - `GET /api/sessions/{id}?provider=` is one session for the drawer, with its turns read from
+//!   its provider, clipped and bounded (`session`). `provider` (optional) picks between two
+//!   agents' sessions with the same id; `prose=0` leaves the turns out (no read).
 //! - The search and facet routes answer with empty, well-typed bodies until phase 6; summary is
 //!   a stub.
 //!
@@ -289,12 +290,12 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
             Ok(()) => ok(&OkResponse { ok: true }),
             Err(e) => refused(&e),
         }),
-        _ => dynamic(ctx, &method, route, body),
+        _ => dynamic(ctx, &method, route, query, body),
     }
 }
 
 /// Routes with a key or id in the path. Keys and ids are single URL-encoded segments.
-fn dynamic(ctx: &Ctx, method: &str, route: &str, body: Option<&Value>) -> ApiResponse {
+fn dynamic(ctx: &Ctx, method: &str, route: &str, query: &str, body: Option<&Value>) -> ApiResponse {
     let segment = |s: &str| (!s.is_empty() && !s.contains('/')).then(|| percent_decode(s, false));
     if let Some(rest) = route.strip_prefix("/api/projects/") {
         if rest.strip_suffix("/summary").and_then(segment).is_some() {
@@ -324,7 +325,15 @@ fn dynamic(ctx: &Ctx, method: &str, route: &str, body: Option<&Value>) -> ApiRes
     }
     if let Some(id) = route.strip_prefix("/api/sessions/").and_then(segment) {
         return only(method, &["GET"], || {
-            match session::session_detail(ctx, &id) {
+            let provider = match query_param(query, "provider").filter(|p| !p.is_empty()) {
+                None => None,
+                Some(p) => match serde_json::from_value(Value::String(p.clone())) {
+                    Ok(p) => Some(p),
+                    Err(_) => return error(400, format!("unknown provider: {p:?}")),
+                },
+            };
+            let with_prose = query_param(query, "prose").as_deref() != Some("0");
+            match session::session_detail(ctx, &id, provider, with_prose) {
                 Some(d) => ok(&d),
                 None => coded(404, "not_found", format!("no such session: {id}")),
             }
@@ -433,6 +442,11 @@ fn pinned(ctx: &Ctx) -> Vec<Pinned> {
     }
 }
 
+/// Whether the snapshot's live rows are stale: its last live read is older than `stale_after_s`.
+fn live_stale(snapshot: &Snapshot, now: i64, settings: &Settings) -> bool {
+    now.saturating_sub(snapshot.at) > i64::from(settings.stale_after_s) * 1000
+}
+
 /// A store write that failed: logged, and answered 500.
 fn store_failed(store: &Store, what: &str, e: &crate::store::StoreError) -> ApiResponse {
     store.log(&format!("[store] {what}: write failed: {e}"));
@@ -445,7 +459,7 @@ fn store_failed(store: &Store, what: &str, e: &crate::store::StoreError) -> ApiR
 /// read is older than `stale_after_s` (the engine stalled), as claude-dash marked a machine that
 /// stopped reporting.
 fn live(snapshot: &Snapshot, now: i64, settings: &Settings) -> LiveResponse {
-    let stale = now.saturating_sub(snapshot.at) > i64::from(settings.stale_after_s) * 1000;
+    let stale = live_stale(snapshot, now, settings);
     let mut sessions: Vec<LiveRow> = snapshot
         .live
         .iter()

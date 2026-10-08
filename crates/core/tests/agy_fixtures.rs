@@ -17,7 +17,7 @@ use serde_json::Value;
 use switchyard_core::model::{Config, LiveStatus, Paths, Provider, SessionKind};
 use switchyard_core::platform::{Platform, ProcInfo, ProcPath, ProcStart, native};
 use switchyard_core::providers::agy::Agy;
-use switchyard_core::providers::{Scan, SessionProvider};
+use switchyard_core::providers::{Scan, SessionProvider, TailLimits};
 
 const STATES: [&str; 5] = [
     "background-task",
@@ -251,13 +251,36 @@ fn the_idle_fixture_has_the_last_prompt_and_reply() {
     assert!(!prose[0].text.contains("USER_REQUEST"));
     assert!(s.last_reply.is_some() && s.last_prompt.is_some());
     assert!(p.prose("not-a-session").unwrap().is_empty());
-    // The detached source reads the same turns; an unknown session has none.
-    assert_eq!(p.prose_source(&s).unwrap().read().unwrap(), prose);
+    // The detached source reads the same turns; a session with no transcript (yet) has none.
+    let all = p
+        .prose_source(&s)
+        .unwrap()
+        .read_tail(TailLimits {
+            turns: usize::MAX,
+            turn_chars: usize::MAX - 1,
+            line_bytes: usize::MAX,
+        })
+        .unwrap();
+    assert_eq!((&all.entries, all.total), (&prose, prose.len()));
     let unknown = switchyard_core::model::Session {
         id: "not-a-session".into(),
         ..s.clone()
     };
-    assert!(p.prose_source(&unknown).is_none());
+    let none = p
+        .prose_source(&unknown)
+        .unwrap()
+        .read_tail(TailLimits {
+            turns: usize::MAX,
+            turn_chars: usize::MAX - 1,
+            line_bytes: usize::MAX,
+        })
+        .unwrap();
+    assert_eq!((none.entries.len(), none.total), (0, 0));
+    let odd = switchyard_core::model::Session {
+        id: "../x".into(),
+        ..s.clone()
+    };
+    assert!(p.prose_source(&odd).is_none());
 }
 
 /// Idle, busy (running and background shell), waiting, and ended (no process: index only).

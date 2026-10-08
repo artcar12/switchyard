@@ -266,6 +266,41 @@ pub(crate) fn messages(conn: &Connection, sid: &str) -> rusqlite::Result<Vec<Msg
     st.query_map([sid], msg)?.collect()
 }
 
+/// A session's messages newest first, each to `each` until it answers false.
+pub(crate) fn messages_newest_first(
+    conn: &Connection,
+    sid: &str,
+    mut each: impl FnMut(Msg) -> rusqlite::Result<bool>,
+) -> rusqlite::Result<()> {
+    let mut st = conn.prepare_cached(&format!(
+        "SELECT {MSG_COLS} FROM message WHERE session_id = ?1 \
+         ORDER BY time_created DESC, id DESC"
+    ))?;
+    for m in st.query_map([sid], msg)? {
+        if !each(m?)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// How many turns `texts` gives over a session's messages once synthetic and blank parts are
+/// left out (blank as SQLite's `trim` of ASCII whitespace sees it).
+pub(crate) fn text_count(conn: &Connection, sid: &str) -> rusqlite::Result<usize> {
+    let mut st = conn.prepare_cached(
+        "SELECT count(*) FROM part WHERE message_id IN \
+         (SELECT id FROM message WHERE session_id = ?1) \
+         AND json_extract(data, '$.type') = 'text' \
+         AND typeof(json_extract(data, '$.text')) = 'text' \
+         AND trim(json_extract(data, '$.text'), ' ' || char(9, 10, 11, 12, 13)) <> '' \
+         AND NOT CASE typeof(json_extract(data, '$.synthetic')) \
+           WHEN 'null' THEN 0 WHEN 'text' THEN json_extract(data, '$.synthetic') <> '' \
+           ELSE json_extract(data, '$.synthetic') <> 0 END",
+    )?;
+    let n: i64 = st.query_row([sid], |r| r.get(0))?;
+    Ok(usize::try_from(n).unwrap_or(0))
+}
+
 /// A `tool` part's state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ToolPart {

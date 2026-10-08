@@ -34,7 +34,15 @@ export const api = {
   sessions: (params: Record<string, string>) =>
     t.request<SessionsResponse>('GET', '/api/sessions?' + new URLSearchParams(params)),
   /** One session for the drawer: its row, its project's class flip and its newest turns. */
-  session: (id: string) => t.request<SessionDetail>('GET', `/api/sessions/${enc(id)}`),
+  /** One session for the drawer; `provider` picks between two agents' sessions with the same id.
+   *  Without `prose` the core leaves the turns out and doesn't read them. */
+  session: (id: string, provider?: string | null, prose = true) => {
+    const q = new URLSearchParams();
+    if (provider) q.set('provider', provider);
+    if (!prose) q.set('prose', '0');
+    const qs = q.toString();
+    return t.request<SessionDetail>('GET', `/api/sessions/${enc(id)}${qs ? `?${qs}` : ''}`);
+  },
   search: (q: string) => t.request<SearchResponse>('GET', '/api/search?q=' + enc(q)),
   facets: () => t.request<Facets>('GET', '/api/facets'),
   setMeta: (body: MetaRequest) =>

@@ -25,7 +25,7 @@ use switchyard_core::engine::Engine;
 use switchyard_core::model::{Config, LiveStatus, Outcome, Paths, Provider};
 use switchyard_core::platform::{NativePlatform, Platform, ProcInfo, ProcPath, ProcStart, native};
 use switchyard_core::providers::opencode::{self, LogTail, Opencode};
-use switchyard_core::providers::{self, Scan, SessionProvider};
+use switchyard_core::providers::{self, Scan, SessionProvider, TailLimits};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode")
@@ -839,7 +839,25 @@ fn the_store_is_read_only_with_or_without_wal() {
     assert_eq!(live.len(), 1);
     assert!(!p.prose(sid).unwrap().is_empty());
     let source = p.prose_source(&indexed[0]).unwrap();
-    assert_eq!(source.read().unwrap(), p.prose(sid).unwrap());
+    let prose = p.prose(sid).unwrap();
+    let all = source
+        .read_tail(TailLimits {
+            turns: usize::MAX,
+            turn_chars: usize::MAX - 1,
+            line_bytes: usize::MAX,
+        })
+        .unwrap();
+    assert_eq!((&all.entries, all.total), (&prose, prose.len()));
+    let one = TailLimits {
+        turns: 1,
+        turn_chars: 4_000,
+        line_bytes: 1 << 20,
+    };
+    let tail = source.read_tail(one).unwrap();
+    assert_eq!(
+        (&tail.entries[..], tail.total),
+        (&prose[prose.len() - 1..], prose.len())
+    );
     assert_eq!(files(&home.db()), before, "the store's files changed");
 
     // opencode back: the WAL is read in place.

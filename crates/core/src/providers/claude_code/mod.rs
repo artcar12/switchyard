@@ -509,12 +509,14 @@ impl SessionProvider for ClaudeCode {
         }
     }
 
-    /// The session's transcript, when it has one.
+    /// The session's transcript; for one the index has no transcript for (a live session not
+    /// indexed yet), `<claude_dir>/projects` to look for it in when read.
     fn prose_source(&self, of: &Session) -> Option<ProseSource> {
-        let path = self.rows.get(&of.id)?.transcript.clone()?;
+        let known = self.rows.get(&of.id).and_then(|r| r.transcript.clone());
         Some(ProseSource {
             provider: Provider::ClaudeCode,
-            path,
+            search: known.is_none(),
+            path: known.unwrap_or_else(|| self.cfg.claude_dir.join("projects")),
             id: of.id.clone(),
         })
     }
@@ -576,17 +578,41 @@ pub(crate) fn prose_at(path: &Path) -> Result<Vec<ProseEntry>, ProviderError> {
         if r.read_until(b'\n', &mut raw)? == 0 {
             break;
         }
-        // Python's text mode: universal newlines, so a lone `\r` also ends a line.
-        let chunk = String::from_utf8_lossy(&raw);
-        let chunk = chunk.strip_suffix('\n').unwrap_or(&chunk);
-        let chunk = chunk.strip_suffix('\r').unwrap_or(chunk);
-        for line in chunk.split('\r') {
-            if let Some(entry) = prose_entry(line) {
-                out.push(entry);
-            }
-        }
+        prose_line(raw.strip_suffix(b"\n").unwrap_or(&raw), &mut |e| {
+            out.push(e)
+        });
     }
     Ok(out)
+}
+
+/// The turns of one transcript line (its newline removed), for `prose_at` and the drawer's
+/// bounded read (`prose_tail`).
+pub(crate) fn prose_line(raw: &[u8], out: &mut dyn FnMut(ProseEntry)) {
+    // Python's text mode: universal newlines, so a lone `\r` also ends a line.
+    let chunk = String::from_utf8_lossy(raw);
+    let chunk = chunk.strip_suffix('\r').unwrap_or(&chunk);
+    for line in chunk.split('\r') {
+        if let Some(entry) = prose_entry(line) {
+            out(entry);
+        }
+    }
+}
+
+/// A session's transcript under `projects` (`<claude_dir>/projects`): `<dir>/<id>.jsonl` in the
+/// first project dir that has it. None when there is none, or `id` can't name a file.
+pub(crate) fn find_transcript(projects: &Path, id: &str) -> Option<PathBuf> {
+    if !super::file_safe_id(id) {
+        return None;
+    }
+    let name = format!("{id}.jsonl");
+    let mut dirs: Vec<PathBuf> = fs::read_dir(projects)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect();
+    dirs.sort();
+    dirs.into_iter()
+        .map(|d| d.join(&name))
+        .find(|p| fs::metadata(p).is_ok_and(|m| m.is_file()))
 }
 
 /// One transcript line as `prose` keeps it: a user prompt or assistant prose, else `None`.

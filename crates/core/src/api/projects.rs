@@ -7,17 +7,22 @@
 //!
 //! - `class`: the newest session's (the engine classifies every session of a project alike, flip
 //!   included); `override`: the per-project flip (`class_override`).
-//! - `sessions`, `first` (earliest `created`, else `last`), `last` (latest `last`), `accounts` and
-//!   `providers` (session counts), `live` (live sessions per status).
-//! - `prs`: every PR the sessions mention, once each (by url, else repo and number), newest
-//!   session's first; `open_prs` counts the open ones.
-//! - `latest`: the newest session (by `last`, nulls last).
+//! - A session's activity is its `last`; a live session's is the latest of its `last`,
+//!   `status_since` and `started`, else the snapshot's time (a session that just started has no
+//!   `last` yet but is the newest there is).
+//! - `sessions`, `first` (earliest `created`, else activity), `last` (latest activity),
+//!   `accounts` and `providers` (session counts), `live` (live sessions per status; none while
+//!   the live rows are stale, as `/api/live` marks them).
+//! - `prs`: every PR the sessions mention, once each (by repo and number when both are known,
+//!   else by url, else by number), newest session's first, a url another mention has filled in;
+//!   `open_prs` counts the open ones.
+//! - `latest` and `class`: the newest session (by activity, nulls last).
 //! - `topic`: none until phase 7 writes summaries.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{Ctx, Project, ProjectDetail, ProjectLatest, ProjectsResponse, SessionRow};
-use super::{cmp_nulls_last, project_key, session_meta};
+use super::{cmp_nulls_last, live_stale, now_ms, project_key, session_meta};
 use crate::engine::Row;
 use crate::model::{Class, MetaKind, Pr};
 use crate::store::MetaMap;
@@ -25,9 +30,10 @@ use crate::store::MetaMap;
 /// GET /api/projects: every project, most recent first (ties by key), only `class` when given.
 pub(super) fn projects(ctx: &Ctx, class: Option<Class>) -> ProjectsResponse {
     let meta = ctx.all_meta();
+    let stale = live_stale(ctx.snapshot, now_ms(), &ctx.settings());
     let mut projects: Vec<Project> = grouped(ctx)
         .into_iter()
-        .map(|(key, rows)| fold(ctx, &meta, key, &rows))
+        .map(|(key, rows)| fold(ctx, &meta, stale, key, &rows))
         .filter(|p| class.is_none_or(|c| p.class == c))
         .collect();
     projects.sort_by(|a, b| cmp_nulls_last(a.last, b.last, true).then_with(|| a.key.cmp(&b.key)));
@@ -38,6 +44,7 @@ pub(super) fn projects(ctx: &Ctx, class: Option<Class>) -> ProjectsResponse {
 pub(super) fn project(ctx: &Ctx, key: &str) -> Option<ProjectDetail> {
     let rows = grouped(ctx).remove(key)?;
     let meta = ctx.all_meta();
+    let stale = live_stale(ctx.snapshot, now_ms(), &ctx.settings());
     let sessions = rows
         .iter()
         .map(|r| SessionRow {
@@ -48,7 +55,7 @@ pub(super) fn project(ctx: &Ctx, key: &str) -> Option<ProjectDetail> {
         })
         .collect();
     Some(ProjectDetail {
-        project: fold(ctx, &meta, key.to_owned(), &rows),
+        project: fold(ctx, &meta, stale, key.to_owned(), &rows),
         sessions,
     })
 }
@@ -60,7 +67,7 @@ pub(super) fn class_override(_ctx: &Ctx, _key: &str) -> Option<Class> {
 }
 
 /// Every session the snapshot knows (index rows, then live rows with no index row), by project
-/// key, each project's newest first (by `last`, nulls last; ties keep the snapshot's order).
+/// key, each project's newest first (by `activity`, nulls last; ties keep the snapshot's order).
 fn grouped<'a>(ctx: &Ctx<'a>) -> HashMap<String, Vec<&'a Row>> {
     let snapshot = ctx.snapshot;
     let indexed: HashSet<(_, &str)> = snapshot
@@ -79,36 +86,61 @@ fn grouped<'a>(ctx: &Ctx<'a>) -> HashMap<String, Vec<&'a Row>> {
         }
     }
     for rows in out.values_mut() {
-        rows.sort_by(|a, b| cmp_nulls_last(a.session.last, b.session.last, true));
+        rows.sort_by(|a, b| {
+            cmp_nulls_last(activity(a, snapshot.at), activity(b, snapshot.at), true)
+        });
     }
     out
 }
 
+/// A session's last activity (see the module docs); `at` is the snapshot's time.
+fn activity(r: &Row, at: i64) -> Option<i64> {
+    let s = &r.session;
+    if r.status.is_none() {
+        return s.last;
+    }
+    [s.last, s.status_since, s.started]
+        .into_iter()
+        .flatten()
+        .max()
+        .or(Some(at))
+}
+
 /// One project from its sessions, newest first.
-fn fold(ctx: &Ctx, meta: &MetaMap, key: String, rows: &[&Row]) -> Project {
+fn fold(ctx: &Ctx, meta: &MetaMap, stale: bool, key: String, rows: &[&Row]) -> Project {
+    let at = ctx.snapshot.at;
     let newest = rows.first().map(|r| &r.session);
     let mut accounts = BTreeMap::new();
     let mut providers = BTreeMap::new();
     let mut prs: Vec<Pr> = Vec::new();
-    let mut seen_prs = HashSet::new();
+    let mut seen_prs: HashMap<String, usize> = HashMap::new();
     for r in rows {
         let s = &r.session;
         *accounts.entry(s.account.clone()).or_insert(0) += 1;
         *providers.entry(s.provider).or_insert(0) += 1;
         for pr in &s.prs {
-            let id = match (&pr.url, &pr.repo, pr.number) {
-                (Some(url), _, _) => format!("url {url}"),
-                (None, repo, Some(n)) => format!("pr {} {n}", repo.as_deref().unwrap_or("")),
+            let id = match (&pr.repo, pr.number, &pr.url) {
+                (Some(repo), Some(n), _) => format!("pr {repo} {n}"),
+                (_, _, Some(url)) => format!("url {url}"),
+                (None, Some(n), None) => format!("pr  {n}"),
                 // Nothing to tell it apart by: kept as it is.
                 _ => format!("row {}", prs.len()),
             };
-            if seen_prs.insert(id) {
-                prs.push(pr.clone());
+            match seen_prs.get(&id) {
+                Some(&i) => {
+                    if prs[i].url.is_none() {
+                        prs[i].url.clone_from(&pr.url);
+                    }
+                }
+                None => {
+                    seen_prs.insert(id, prs.len());
+                    prs.push(pr.clone());
+                }
             }
         }
     }
     let mut live = BTreeMap::new();
-    for r in &ctx.snapshot.live {
+    for r in ctx.snapshot.live.iter().filter(|_| !stale) {
         if let Some(status) = r.status
             && r.session.project.as_deref() == Some(key.as_str())
         {
@@ -123,9 +155,9 @@ fn fold(ctx: &Ctx, meta: &MetaMap, key: String, rows: &[&Row]) -> Project {
         sessions: count(rows.len()),
         first: rows
             .iter()
-            .filter_map(|r| r.session.created.or(r.session.last))
+            .filter_map(|r| r.session.created.or(activity(r, at)))
             .min(),
-        last: rows.iter().filter_map(|r| r.session.last).max(),
+        last: rows.iter().filter_map(|r| activity(r, at)).max(),
         accounts,
         providers,
         open_prs: count(open_prs),
