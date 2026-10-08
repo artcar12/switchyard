@@ -1,11 +1,14 @@
-//! macOS: sysctl `kinfo_proc` (pid, ppid, start time; readable for every process, as `ps` uses
-//! it), `KERN_PROCARGS2` (argv), `proc_pidpath` (exe), `proc_pidinfo` `PROC_PIDVNODEPATHINFO`
-//! (cwd) and `PROC_PIDLISTFDS` + `proc_pidfdinfo` `PROC_PIDFDVNODEPATHINFO` (open files).
+//! macOS: sysctl `kinfo_proc` (pid, ppid, start time, zombie state; readable for every process,
+//! as `ps` uses it), `KERN_PROCARGS2` (argv), `proc_pidpath` (exe), `proc_pidinfo`
+//! `PROC_PIDVNODEPATHINFO` (cwd) and `PROC_PIDLISTFDS` + `proc_pidfdinfo`
+//! `PROC_PIDFDVNODEPATHINFO` (open files).
 //!
 //! argv, cwd and open files are same-user only (measured 2026-10-08: `PROC_PIDTBSDINFO` and
 //! `PROC_PIDVNODEPATHINFO` refused 349 of 1173 processes, all owned by root or `_` service
-//! users; sysctl `kinfo_proc` answered all). Refusals yield `None` / empty fields.
+//! users; sysctl `kinfo_proc` answered all). Refusals yield `None` / empty fields. A zombie's
+//! argv and fds can't be read either; `kinfo_proc` tells it apart, and it gets `Some(empty)`.
 
+use std::cell::RefCell;
 use std::ffi::{OsString, c_int, c_void};
 use std::mem::size_of;
 use std::os::unix::ffi::OsStringExt;
@@ -13,7 +16,7 @@ use std::path::PathBuf;
 use std::ptr;
 use std::sync::OnceLock;
 
-use super::{Platform, ProcInfo, ProcStart, c_pid, pid_alive};
+use super::{Platform, ProcInfo, ProcPath, ProcStart, c_pid, pid_alive, trim_trailing_empty};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MacPlatform;
@@ -27,20 +30,22 @@ impl Platform for MacPlatform {
         kinfo(pid).map(|k| k.start)
     }
 
-    fn process_table(&self) -> Vec<ProcInfo> {
-        let mut argbuf = Vec::new();
-        all_kinfo()
+    fn process_table(&self) -> Option<Vec<ProcInfo>> {
+        let mut rows: Vec<ProcInfo> = all_kinfo()?
             .into_iter()
             .filter(|k| k.pid != 0) // kernel_task: no argv, exe or cwd, and never a session
             .map(|k| ProcInfo {
                 pid: k.pid,
                 ppid: k.ppid,
                 start: Some(k.start),
-                args: procargs2(k.pid, &mut argbuf).unwrap_or_default(),
+                args: arguments(k).unwrap_or_default(),
                 exe: exe(k.pid),
                 cwd: cwd(k.pid),
             })
-            .collect()
+            .collect();
+        rows.sort_unstable_by_key(|r| r.pid);
+        rows.dedup_by_key(|r| r.pid);
+        Some(rows)
     }
 
     fn parent_pid(&self, pid: u32) -> Option<u32> {
@@ -48,7 +53,15 @@ impl Platform for MacPlatform {
     }
 
     fn arguments(&self, pid: u32) -> Option<Vec<String>> {
-        procargs2(pid, &mut Vec::new())
+        arguments(kinfo(pid)?)
+    }
+
+    fn exe(&self, pid: u32) -> Option<ProcPath> {
+        exe(pid)
+    }
+
+    fn cwd(&self, pid: u32) -> Option<ProcPath> {
+        cwd(pid)
     }
 
     fn open_files(&self, pid: u32) -> Option<Vec<PathBuf>> {
@@ -73,10 +86,11 @@ fn sysctl(mib: &mut [c_int], buf: Option<&mut [u8]>) -> Option<usize> {
 
 /// The fields we use from `struct kinfo_proc` (sys/sysctl.h), which libc doesn't bind. Read at
 /// fixed offsets of the 648-byte LP64 layout (same on x86_64 and arm64); the
-/// `kinfo_offsets_match_proc_bsdinfo` test cross-checks them against `proc_bsdinfo`.
+/// `kinfo_offsets_match_proc_bsdinfo` and `zombie_flag_from_kinfo` tests cross-check them.
 const KINFO_PROC_SIZE: usize = 648;
 const KP_STARTTIME_SEC: usize = 0; // kp_proc.p_un.p_starttime.tv_sec: i64
 const KP_STARTTIME_USEC: usize = 8; // kp_proc.p_un.p_starttime.tv_usec: i32
+const KP_STAT: usize = 36; // kp_proc.p_stat: char (SZOMB = 5)
 const KP_PID: usize = 40; // kp_proc.p_pid: i32
 const KP_PPID: usize = 560; // kp_eproc.e_ppid: i32
 
@@ -84,6 +98,7 @@ const KP_PPID: usize = 560; // kp_eproc.e_ppid: i32
 struct Kinfo {
     pid: u32,
     ppid: u32,
+    zombie: bool,
     start: ProcStart,
 }
 
@@ -95,8 +110,9 @@ fn parse_kinfo(b: &[u8]) -> Option<Kinfo> {
     Some(Kinfo {
         pid: u32::try_from(i32_at(KP_PID)?).ok()?,
         ppid: u32::try_from(i32_at(KP_PPID)?).ok()?,
+        zombie: u32::from(*b.get(KP_STAT)?) == libc::SZOMB,
         start: ProcStart {
-            epoch_ms: sec * 1000 + usec / 1000,
+            epoch_ms: Some(sec * 1000 + usec / 1000),
             ticks: None,
         },
     })
@@ -114,21 +130,20 @@ fn kinfo(pid: u32) -> Option<Kinfo> {
     parse_kinfo(&buf).filter(|k| k.pid == pid)
 }
 
-/// Every process's `kinfo_proc`, in one call (as `ps -A`).
-fn all_kinfo() -> Vec<Kinfo> {
+/// Every process's `kinfo_proc`, in one call (as `ps -A`). None when the sysctl keeps failing.
+fn all_kinfo() -> Option<Vec<Kinfo>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_ALL];
     for _ in 0..3 {
-        let Some(need) = sysctl(&mut mib, None) else {
-            return Vec::new();
-        };
+        let need = sysctl(&mut mib, None)?;
         // Room for processes started between the two calls; ENOMEM (too small) retries.
         let mut buf = vec![0u8; need + need / 8 + 16 * KINFO_PROC_SIZE];
         if let Some(n) = sysctl(&mut mib, Some(&mut buf)) {
             let (rows, _) = buf[..n].as_chunks::<KINFO_PROC_SIZE>();
-            return rows.iter().filter_map(|r| parse_kinfo(r)).collect();
+            let all: Vec<Kinfo> = rows.iter().filter_map(|r| parse_kinfo(r)).collect();
+            return (!all.is_empty()).then_some(all);
         }
     }
-    Vec::new()
+    None
 }
 
 // ---------------------------------------------------------------- argv
@@ -146,30 +161,62 @@ fn argmax() -> usize {
     })
 }
 
-/// argv of `pid` via `KERN_PROCARGS2`, reusing `buf` across calls. Same-user processes only
-/// (others give EINVAL/EPERM → None).
-fn procargs2(pid: u32, buf: &mut Vec<u8>) -> Option<Vec<String>> {
-    let p = c_pid(pid)?;
-    buf.resize(argmax(), 0);
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, p];
-    let n = sysctl(&mut mib, Some(buf))?;
-    parse_procargs2(&buf[..n])
+thread_local! {
+    /// One `argmax`-sized `KERN_PROCARGS2` buffer per thread, allocated and zeroed once.
+    static ARGBUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// argv of the process `k` describes. Same-user only (others give EINVAL/EPERM → None); a
+/// zombie has none (→ Some(empty)).
+fn arguments(k: Kinfo) -> Option<Vec<String>> {
+    let p = c_pid(k.pid)?;
+    let read = ARGBUF.with_borrow_mut(|buf| {
+        if buf.len() != argmax() {
+            buf.resize(argmax(), 0);
+        }
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, p];
+        let n = sysctl(&mut mib, Some(buf))?;
+        parse_procargs2(&buf[..n])
+    });
+    match read {
+        Some(args) => Some(args),
+        None if k.zombie => Some(Vec::new()),
+        None => None,
+    }
 }
 
 /// `KERN_PROCARGS2` layout: `int argc`, the exec path, NUL padding, then argc NUL-terminated
-/// strings (then the environment, which is ignored).
+/// strings (then the environment, which is ignored). Exactly argc strings are read, empty ones
+/// included (an empty argv[0] is legal); trailing empty ones are then dropped to match Linux.
+///
+/// The kernel pads the exec path (with its NUL) to a multiple of 8 bytes (xnu
+/// `exec_extract_strings`; measured 2026-10-08: 30/30 processes over 10 path lengths, with empty
+/// and non-empty argv[0]), so argv starts there even when argv[0] is empty. `ps`'s "skip every
+/// NUL" would swallow an empty argv[0] and read an environment entry as the last argument.
+/// If the padding isn't all NUL there (never seen), fall back to skipping NULs.
 fn parse_procargs2(b: &[u8]) -> Option<Vec<String>> {
     let argc = usize::try_from(i32::from_ne_bytes(b.get(..4)?.try_into().ok()?)).ok()?;
     let rest = &b[4..];
     let path_end = rest.iter().position(|&c| c == 0)?;
-    let start = rest[path_end..].iter().position(|&c| c != 0)? + path_end;
-    Some(
-        rest[start..]
-            .split(|&c| c == 0)
-            .take(argc)
-            .map(|a| String::from_utf8_lossy(a).into_owned())
-            .collect(),
-    )
+    let aligned = (path_end + 1).next_multiple_of(8);
+    let start = match rest.get(path_end..aligned) {
+        Some(pad) if pad.iter().all(|&c| c == 0) => aligned,
+        _ => rest[path_end..]
+            .iter()
+            .position(|&c| c != 0)
+            .map_or(rest.len(), |i| path_end + i),
+    };
+    let mut args = Vec::with_capacity(argc.min(4096));
+    let mut tail = &rest[start..];
+    for _ in 0..argc {
+        if tail.is_empty() {
+            break;
+        }
+        let end = tail.iter().position(|&c| c == 0).unwrap_or(tail.len());
+        args.push(String::from_utf8_lossy(&tail[..end]).into_owned());
+        tail = tail.get(end + 1..).unwrap_or_default();
+    }
+    Some(trim_trailing_empty(args))
 }
 
 // ---------------------------------------------------------------- exe, cwd
@@ -184,38 +231,56 @@ fn vip_path(v: &libc::vnode_info_path) -> Option<PathBuf> {
     path_from(v.vip_path.iter().flatten().map(|&c| c as u8))
 }
 
-fn exe(pid: u32) -> Option<PathBuf> {
+/// macOS can't tell a deleted exe or cwd from a live one: the kernel keeps the old name.
+fn proc_path(path: PathBuf) -> ProcPath {
+    ProcPath {
+        path,
+        deleted: false,
+    }
+}
+
+fn exe(pid: u32) -> Option<ProcPath> {
     let p = c_pid(pid)?;
     let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     let cap = u32::try_from(buf.len()).ok()?;
     // SAFETY: `buf` is valid for `cap` writable bytes; proc_pidpath writes at most that many.
     let n = unsafe { libc::proc_pidpath(p, buf.as_mut_ptr().cast(), cap) };
     let n = usize::try_from(n).ok().filter(|&n| n > 0)?;
-    path_from(buf[..n].iter().copied())
+    path_from(buf[..n].iter().copied()).map(proc_path)
 }
 
-fn cwd(pid: u32) -> Option<PathBuf> {
+fn cwd(pid: u32) -> Option<ProcPath> {
     let p = c_pid(pid)?;
     // SAFETY: proc_vnodepathinfo is plain integers and char arrays; all-zero is a valid value.
     let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
     let size = c_int::try_from(size_of::<libc::proc_vnodepathinfo>()).ok()?;
-    // SAFETY: `info` is valid for `size` writable bytes.
-    let n = unsafe {
-        libc::proc_pidinfo(
-            p,
-            libc::PROC_PIDVNODEPATHINFO,
-            0,
-            ptr::from_mut(&mut info).cast(),
-            size,
-        )
-    };
-    if n != size {
+    let n = pidinfo(
+        p,
+        libc::PROC_PIDVNODEPATHINFO,
+        ptr::from_mut(&mut info).cast(),
+        size,
+    )?;
+    if n != size as usize {
         return None;
     }
-    vip_path(&info.pvi_cdir)
+    vip_path(&info.pvi_cdir).map(proc_path)
 }
 
 // ---------------------------------------------------------------- open files
+
+/// `proc_pidinfo` that tells an error from an empty answer: libproc returns 0 for both, and
+/// only errno differs. `buf` must be null (size query) or valid for `size` writable bytes.
+fn pidinfo(pid: libc::pid_t, flavor: c_int, buf: *mut c_void, size: c_int) -> Option<usize> {
+    // SAFETY: __error returns this thread's errno slot; clearing it is always allowed.
+    unsafe { *libc::__error() = 0 };
+    // SAFETY: the caller guarantees `buf` is null or valid for `size` writable bytes.
+    let n = unsafe { libc::proc_pidinfo(pid, flavor, 0, buf, size) };
+    match usize::try_from(n) {
+        Ok(0) if std::io::Error::last_os_error().raw_os_error() != Some(0) => None,
+        Ok(n) => Some(n),
+        Err(_) => None,
+    }
+}
 
 /// `proc_pidfdinfo` flavor and result (sys/proc_info.h); libc binds neither.
 const PROC_PIDFDVNODEPATHINFO: c_int = 2;
@@ -238,14 +303,15 @@ struct VnodeFdInfoWithPath {
 const _: () = assert!(size_of::<VnodeFdInfoWithPath>() == 1200);
 
 /// Paths of `pid`'s open vnode fds (files and directories; sockets, pipes and the like are
-/// skipped). None when the fd list is unreadable (gone, another user's, or no fds at all:
-/// libproc returns 0 for both).
+/// skipped). None when the fd list is refused (gone, another user's); Some(empty) for a zombie
+/// or a process with no such fds.
 fn open_files(pid: u32) -> Option<Vec<PathBuf>> {
     let p = c_pid(pid)?;
+    let refused = || kinfo(pid).filter(|k| k.zombie).map(|_| Vec::new());
     let entry = size_of::<libc::proc_fdinfo>();
-    // SAFETY: a null buffer asks for the byte size the fd list needs.
-    let need = unsafe { libc::proc_pidinfo(p, libc::PROC_PIDLISTFDS, 0, ptr::null_mut(), 0) };
-    let need = usize::try_from(need).ok().filter(|&n| n > 0)?;
+    let Some(need) = pidinfo(p, libc::PROC_PIDLISTFDS, ptr::null_mut(), 0) else {
+        return refused();
+    };
     let cap = need / entry + 16; // room for fds opened between the two calls
     let mut fds = vec![
         libc::proc_fdinfo {
@@ -255,10 +321,9 @@ fn open_files(pid: u32) -> Option<Vec<PathBuf>> {
         cap
     ];
     let bytes = c_int::try_from(cap * entry).ok()?;
-    // SAFETY: `fds` is valid for `bytes` writable bytes; the kernel writes whole entries.
-    let got =
-        unsafe { libc::proc_pidinfo(p, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), bytes) };
-    let got = usize::try_from(got).ok().filter(|&n| n > 0)?;
+    let Some(got) = pidinfo(p, libc::PROC_PIDLISTFDS, fds.as_mut_ptr().cast(), bytes) else {
+        return refused();
+    };
     fds.truncate(got / entry);
 
     let size = c_int::try_from(size_of::<VnodeFdInfoWithPath>()).ok()?;
@@ -290,39 +355,60 @@ fn open_files(pid: u32) -> Option<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
+    use std::process::{Child, Command};
+
+    /// Kills and reaps the child on drop, so a failing assertion leaves no `sleep` behind.
+    struct Reap(Child);
+
+    impl Drop for Reap {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn sleeper() -> Reap {
+        Reap(Command::new("sleep").arg("30").spawn().unwrap())
+    }
 
     fn bsdinfo(pid: u32) -> libc::proc_bsdinfo {
         // SAFETY: proc_bsdinfo is plain integers and char arrays; all-zero is valid.
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
         let size = size_of::<libc::proc_bsdinfo>() as c_int;
-        // SAFETY: `info` is valid for `size` writable bytes.
-        let n = unsafe {
-            libc::proc_pidinfo(
-                pid as c_int,
-                libc::PROC_PIDTBSDINFO,
-                0,
-                ptr::from_mut(&mut info).cast(),
-                size,
-            )
-        };
-        assert_eq!(n, size);
+        let n = pidinfo(
+            pid as c_int,
+            libc::PROC_PIDTBSDINFO,
+            ptr::from_mut(&mut info).cast(),
+            size,
+        );
+        assert_eq!(n, Some(size as usize));
         info
     }
 
     #[test]
     fn kinfo_offsets_match_proc_bsdinfo() {
-        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
-        for pid in [std::process::id(), child.id()] {
+        let kid = sleeper();
+        for pid in [std::process::id(), kid.0.id()] {
             let k = kinfo(pid).unwrap();
             let b = bsdinfo(pid);
             assert_eq!(k.pid, b.pbi_pid);
             assert_eq!(k.ppid, b.pbi_ppid);
+            assert!(!k.zombie);
             let ms = b.pbi_start_tvsec as i64 * 1000 + b.pbi_start_tvusec as i64 / 1000;
-            assert_eq!(k.start.epoch_ms, ms);
+            assert_eq!(k.start.epoch_ms, Some(ms));
         }
-        child.kill().unwrap();
-        child.wait().unwrap();
+    }
+
+    #[test]
+    fn zombie_flag_from_kinfo() {
+        let mut kid = sleeper();
+        let pid = kid.0.id();
+        kid.0.kill().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !kinfo(pid).unwrap().zombie && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(kinfo(pid).unwrap().zombie);
     }
 
     /// `secs` (UTC) as C asctime without the newline: `"Thu Oct  8 04:17:36 2026"`.
@@ -364,8 +450,8 @@ mod tests {
     /// which is what `ps -o lstart` prints in UTC. Check our start time renders the same.
     #[test]
     fn start_time_truncated_to_seconds_is_ps_lstart_in_utc() {
-        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
-        for pid in [std::process::id(), child.id()] {
+        let kid = sleeper();
+        for pid in [std::process::id(), kid.0.id()] {
             let out = Command::new("ps")
                 .args(["-o", "lstart=", "-p", &pid.to_string()])
                 .env("TZ", "UTC0")
@@ -373,21 +459,47 @@ mod tests {
                 .output()
                 .unwrap();
             let lstart = String::from_utf8(out.stdout).unwrap();
-            let ms = kinfo(pid).unwrap().start.epoch_ms;
+            let ms = kinfo(pid).unwrap().start.epoch_ms.unwrap();
             assert_eq!(asctime_utc(ms.div_euclid(1000)), lstart.trim(), "pid {pid}");
         }
-        child.kill().unwrap();
-        child.wait().unwrap();
+    }
+
+    fn procargs(argc: i32, body: &[u8]) -> Option<Vec<String>> {
+        let mut b = argc.to_ne_bytes().to_vec();
+        b.extend_from_slice(body);
+        parse_procargs2(&b)
     }
 
     #[test]
     fn procargs2_parsing() {
-        let mut b = 2i32.to_ne_bytes().to_vec();
-        b.extend_from_slice(b"/bin/x\0\0\0\0x\0a b\0HOME=/h\0");
-        assert_eq!(parse_procargs2(&b), Some(vec!["x".into(), "a b".into()]));
-        let mut b = 0i32.to_ne_bytes().to_vec();
-        b.extend_from_slice(b"/bin/x\0\0ENV=1\0");
-        assert_eq!(parse_procargs2(&b), Some(vec![]));
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // "/bin/x" + NUL padding to 8 bytes, then argv, then the environment.
+        assert_eq!(
+            procargs(2, b"/bin/x\0\0x\0a b\0HOME=/h\0"),
+            Some(v(&["x", "a b"]))
+        );
+        assert_eq!(procargs(0, b"/bin/x\0\0ENV=1\0"), Some(v(&[])));
+        // An empty argv[0] right after the padding is an argument, not more padding, so argc
+        // stops before the environment.
+        assert_eq!(
+            procargs(2, b"/bin/x\0\0\0\x330\0ENV=1\0"),
+            Some(v(&["", "30"]))
+        );
+        assert_eq!(
+            procargs(2, b"/bin/sleep\0\0\0\0\0\0\0\x330\0A=1\0"),
+            Some(v(&["", "30"]))
+        );
+        // Empty args inside argv are kept and counted against argc.
+        assert_eq!(
+            procargs(3, b"/bin/x\0\0x\0\0y\0ENV=1\0"),
+            Some(v(&["x", "", "y"]))
+        );
+        // Trailing empty args are dropped, and argc stops the read before the env.
+        assert_eq!(procargs(3, b"/bin/x\0\0x\0\0\0ENV=1\0"), Some(v(&["x"])));
+        // Every argument empty, nothing after the padding.
+        assert_eq!(procargs(2, b"/bin/x\0\0\0\0"), Some(v(&[])));
+        // Truncated padding: fall back to skipping NULs.
+        assert_eq!(procargs(1, b"/bin/x\0x"), Some(v(&["x"])));
         assert_eq!(parse_procargs2(b"\x01\0"), None);
     }
 }

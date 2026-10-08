@@ -1,35 +1,41 @@
-//! Linux: `/proc/<pid>/{stat,cmdline,exe,cwd,fd}` and `btime` from `/proc/stat`. Start time is
-//! `stat` field 22 (ticks since boot), compared exactly with the live file's `procStart`
+//! Linux: `/proc/<pid>/{stat,status,cmdline,exe,cwd,fd}` and `btime` from `/proc/stat`. Start
+//! time is `stat` field 22 (ticks since boot), compared exactly with the live file's `procStart`
 //! (phase 0 R2).
 //!
 //! `exe`, `cwd` and `fd/` are readable only for the user's own processes; others give `None`.
+//! `/proc/<tid>` also answers for non-leader thread ids, which `process_table` never lists, so
+//! the per-pid calls check `Tgid` first and treat such ids as no process.
 //!
 //! Also compiled into the macOS test build (see `platform/mod.rs`), hence the dead-code allowance
 //! off Linux.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use super::{Platform, ProcInfo, ProcStart, c_pid, pid_alive};
+use super::{Platform, ProcInfo, ProcPath, ProcStart, c_pid, pid_alive, trim_trailing_empty};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LinuxPlatform;
 
 impl Platform for LinuxPlatform {
     fn is_alive(&self, pid: u32) -> bool {
-        pid_alive(pid)
+        // An unreadable status (hidepid, or a race with exit) leaves the answer to kill(2).
+        pid_alive(pid) && tgid(pid).is_none_or(|t| t == pid)
     }
 
     fn start_time(&self, pid: u32) -> Option<ProcStart> {
-        stat(pid).map(|s| proc_start(s.starttime))
+        leader(pid)?;
+        stat(pid).map(|s| proc_start(s.starttime, btime()))
     }
 
-    fn process_table(&self) -> Vec<ProcInfo> {
-        let Ok(dir) = fs::read_dir("/proc") else {
-            return Vec::new();
-        };
+    fn process_table(&self) -> Option<Vec<ProcInfo>> {
+        let dir = fs::read_dir("/proc").ok()?;
+        let boot = btime(); // once per table: every row uses the same estimate
+        // /proc lists thread group leaders only, so no Tgid check is needed here.
         let mut out: Vec<ProcInfo> = dir
             .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
             .filter_map(|pid| {
@@ -38,33 +44,46 @@ impl Platform for LinuxPlatform {
                 Some(ProcInfo {
                     pid,
                     ppid: s.ppid,
-                    start: Some(proc_start(s.starttime)),
+                    start: Some(proc_start(s.starttime, boot)),
                     args: cmdline(pid).unwrap_or_default(),
-                    exe: link(&proc_path(pid, "exe")),
-                    cwd: link(&proc_path(pid, "cwd")),
+                    exe: link(&proc_path(pid, "exe")).map(strip_deleted),
+                    cwd: link(&proc_path(pid, "cwd")).map(strip_deleted),
                 })
             })
             .collect();
         out.sort_unstable_by_key(|r| r.pid);
-        out
+        (!out.is_empty()).then_some(out)
     }
 
     fn parent_pid(&self, pid: u32) -> Option<u32> {
+        leader(pid)?;
         stat(pid).map(|s| s.ppid)
     }
 
     fn arguments(&self, pid: u32) -> Option<Vec<String>> {
+        leader(pid)?;
         cmdline(pid)
     }
 
+    fn exe(&self, pid: u32) -> Option<ProcPath> {
+        leader(pid)?;
+        link(&proc_path(pid, "exe")).map(strip_deleted)
+    }
+
+    fn cwd(&self, pid: u32) -> Option<ProcPath> {
+        leader(pid)?;
+        link(&proc_path(pid, "cwd")).map(strip_deleted)
+    }
+
     /// Targets of `/proc/<pid>/fd/*` that are paths. Sockets, pipes and anon inodes
-    /// (`socket:[…]`, `pipe:[…]`, `anon_inode:…`) are skipped; a deleted file keeps the kernel's
-    /// ` (deleted)` suffix.
+    /// (`socket:[…]`, `pipe:[…]`, `anon_inode:…`) are skipped; ` (deleted)` is stripped.
     fn open_files(&self, pid: u32) -> Option<Vec<PathBuf>> {
+        leader(pid)?;
         let dir = fs::read_dir(proc_path(pid, "fd")).ok()?;
         Some(
             dir.filter_map(|e| link(&e.ok()?.path()))
                 .filter(|p| p.is_absolute())
+                .map(|p| strip_deleted(p).path)
                 .collect(),
         )
     }
@@ -76,6 +95,42 @@ fn proc_path(pid: u32, leaf: &str) -> PathBuf {
 
 fn link(p: &Path) -> Option<PathBuf> {
     fs::read_link(p).ok()
+}
+
+/// The kernel appends ` (deleted)` to the link target of an unlinked file or directory (an
+/// upgraded binary, a removed worktree).
+fn strip_deleted(p: PathBuf) -> ProcPath {
+    const SUFFIX: &[u8] = b" (deleted)";
+    match p.as_os_str().as_bytes().strip_suffix(SUFFIX) {
+        Some(kept) if !kept.is_empty() => ProcPath {
+            path: PathBuf::from(OsString::from_vec(kept.to_vec())),
+            deleted: true,
+        },
+        _ => ProcPath {
+            path: p,
+            deleted: false,
+        },
+    }
+}
+
+/// `Tgid` from `/proc/<pid>/status`, or None when unreadable.
+fn tgid(pid: u32) -> Option<u32> {
+    c_pid(pid)?;
+    parse_tgid(&fs::read_to_string(proc_path(pid, "status")).ok()?)
+}
+
+fn parse_tgid(status: &str) -> Option<u32> {
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("Tgid:"))?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// `Some(())` when `pid` is a thread group leader (a process, not another thread's id).
+fn leader(pid: u32) -> Option<()> {
+    (tgid(pid)? == pid).then_some(())
 }
 
 /// The `/proc/<pid>/stat` fields we use.
@@ -113,27 +168,28 @@ fn parse_btime(s: &str) -> Option<i64> {
         .ok()
 }
 
+/// Read on every call, not cached: the kernel recomputes it when the wall clock is stepped.
 fn btime() -> Option<i64> {
-    static BTIME: OnceLock<Option<i64>> = OnceLock::new();
-    *BTIME.get_or_init(|| parse_btime(&fs::read_to_string("/proc/stat").ok()?))
+    parse_btime(&fs::read_to_string("/proc/stat").ok()?)
 }
 
 fn clk_tck() -> u64 {
     static HZ: OnceLock<u64> = OnceLock::new();
-    // SAFETY: sysconf only reads a system constant.
     *HZ.get_or_init(|| {
+        // SAFETY: sysconf only reads a system constant.
         let n = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
         u64::try_from(n).ok().filter(|&n| n > 0).unwrap_or(100)
     })
 }
 
-/// `ticks` is authoritative (it is what Claude writes as `procStart`); `epoch_ms` is derived from
-/// whole-second `btime`, so it can be off by up to a second.
-fn proc_start(ticks: u64) -> ProcStart {
-    let since_boot_ms =
-        i64::try_from(u128::from(ticks) * 1000 / u128::from(clk_tck())).unwrap_or(i64::MAX);
+/// `ticks` is authoritative (it is what Claude writes as `procStart`); `epoch_ms` is an estimate
+/// (see `ProcStart::epoch_ms`), None without a `btime`.
+fn proc_start(ticks: u64, btime: Option<i64>) -> ProcStart {
+    let since_boot_ms = i64::try_from(u128::from(ticks) * 1000 / u128::from(clk_tck())).ok();
     ProcStart {
-        epoch_ms: btime().unwrap_or(0) * 1000 + since_boot_ms,
+        epoch_ms: btime
+            .zip(since_boot_ms)
+            .and_then(|(b, s)| b.checked_mul(1000)?.checked_add(s)),
         ticks: Some(ticks),
     }
 }
@@ -143,16 +199,20 @@ fn cmdline(pid: u32) -> Option<Vec<String>> {
     Some(split_cmdline(&fs::read(proc_path(pid, "cmdline")).ok()?))
 }
 
-/// NUL-separated argv, with the trailing NUL. Empty for kernel threads and zombies. A process
-/// that rewrote its title (Electron, phase 0 R2) may give one NUL-free string: kept as is.
+/// NUL-separated argv. Empty for kernel threads and zombies. A process that rewrote its title
+/// (Chromium/Electron, phase 0 R2) may give one NUL-free string padded with NULs: the padding
+/// goes, the string is kept as is. Trailing empty arguments are dropped (as on macOS).
 fn split_cmdline(b: &[u8]) -> Vec<String> {
-    let b = b.strip_suffix(b"\0").unwrap_or(b);
-    if b.is_empty() {
+    let end = b.iter().rposition(|&c| c != 0).map_or(0, |i| i + 1);
+    if end == 0 {
         return Vec::new();
     }
-    b.split(|&c| c == 0)
-        .map(|a| String::from_utf8_lossy(a).into_owned())
-        .collect()
+    trim_trailing_empty(
+        b[..end]
+            .split(|&c| c == 0)
+            .map(|a| String::from_utf8_lossy(a).into_owned())
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -181,17 +241,79 @@ mod tests {
     }
 
     #[test]
-    fn btime_and_cmdline_parsing() {
+    fn btime_and_tgid_parsing() {
         let s = "cpu  1 2 3\nintr 5\nctxt 9\nbtime 1791400000\nprocesses 77\n";
         assert_eq!(parse_btime(s), Some(1_791_400_000));
         assert_eq!(parse_btime("cpu 1\n"), None);
+        let status =
+            "Name:\tsleep\nUmask:\t0022\nState:\tS (sleeping)\nTgid:\t4242\nNgid:\t0\nPid:\t4243\n";
+        assert_eq!(parse_tgid(status), Some(4242));
+        assert_eq!(parse_tgid("Name:\tx\n"), None);
+    }
+
+    #[test]
+    fn epoch_estimate_is_none_without_btime() {
+        let hz = clk_tck();
+        let s = proc_start(5 * hz, Some(1_000));
+        assert_eq!(s.epoch_ms, Some(1_005_000));
+        assert_eq!(s.ticks, Some(5 * hz));
+        assert_eq!(proc_start(5 * hz, None).epoch_ms, None);
+        assert_eq!(proc_start(u64::MAX, Some(i64::MAX)).epoch_ms, None);
+    }
+
+    #[test]
+    fn cmdline_splitting() {
         assert_eq!(split_cmdline(b"sleep\x0030\x00"), ["sleep", "30"]);
         assert_eq!(split_cmdline(b"a\x00\x00b\x00"), ["a", "", "b"]);
+        assert_eq!(split_cmdline(b"a\x00b\x00\x00\x00"), ["a", "b"]);
+        // A rewritten title: one string, NUL padding after it.
+        let mut title = b"/usr/lib/app --type=renderer --x".to_vec();
+        title.resize(title.len() + 40, 0);
+        assert_eq!(split_cmdline(&title), ["/usr/lib/app --type=renderer --x"]);
         assert_eq!(
             split_cmdline(b"/usr/lib/app --type=x"),
             ["/usr/lib/app --type=x"]
         );
         assert!(split_cmdline(b"").is_empty());
+        assert!(split_cmdline(b"\x00\x00").is_empty());
+    }
+
+    #[test]
+    fn deleted_suffix_is_stripped() {
+        assert_eq!(
+            strip_deleted("/usr/lib/claude-desktop/claude-desktop (deleted)".into()),
+            ProcPath {
+                path: "/usr/lib/claude-desktop/claude-desktop".into(),
+                deleted: true
+            }
+        );
+        assert_eq!(
+            strip_deleted("/home/u/wt".into()),
+            ProcPath {
+                path: "/home/u/wt".into(),
+                deleted: false
+            }
+        );
+        assert!(!strip_deleted(" (deleted)".into()).deleted);
+    }
+
+    /// Kills and reaps the child and removes its directory on drop, so a failing assertion
+    /// leaves nothing behind.
+    #[cfg(target_os = "linux")]
+    struct Cleanup {
+        child: Option<std::process::Child>,
+        dir: PathBuf,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Some(c) = self.child.as_mut() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            let _ = fs::remove_dir_all(&self.dir);
+        }
     }
 
     /// A real process whose comm has spaces and parentheses: a copy of `sleep` under such a name.
@@ -205,14 +327,17 @@ mod tests {
             .into_iter()
             .find(|p| Path::new(p).exists())
             .expect("sleep binary");
-        let dir = std::env::temp_dir().join(format!("switchyard-comm-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("a) (b c");
+        let mut guard = Cleanup {
+            child: None,
+            dir: std::env::temp_dir().join(format!("switchyard-comm-{}", std::process::id())),
+        };
+        fs::create_dir_all(&guard.dir).unwrap();
+        let exe = guard.dir.join("a) (b c");
         fs::copy(sleep, &exe).unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
         // Exec of a just-written binary can hit ETXTBSY while another test thread's fork still
         // holds the copy's write fd; retry briefly.
-        let mut child = (0..50)
+        let child = (0..50)
             .find_map(|_| match Command::new(&exe).arg("30").spawn() {
                 Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
                     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -222,20 +347,42 @@ mod tests {
             })
             .expect("spawn kept failing with ETXTBSY");
         let pid = child.id();
+        guard.child = Some(child);
 
         let raw = fs::read_to_string(proc_path(pid, "stat")).unwrap();
         let p = LinuxPlatform;
-        let got = (p.start_time(pid), p.parent_pid(pid));
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = fs::remove_dir_all(&dir);
-
-        let (start, ppid) = got;
-        assert_eq!(ppid, Some(std::process::id()));
-        let ticks = start.expect("start time").ticks.expect("ticks");
+        assert_eq!(p.parent_pid(pid), Some(std::process::id()));
+        let ticks = p.start_time(pid).expect("start time").ticks.expect("ticks");
         // Independently: split on the comm we know, then field 22 is the 20th after it.
         let (_, after) = raw.split_once("(a) (b c) ").expect("comm as named");
         let field22 = after.split_whitespace().nth(22 - 3).unwrap();
         assert_eq!(ticks.to_string(), field22);
+    }
+
+    /// A non-leader thread id answers under /proc/<tid> but is not a process.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn thread_ids_are_not_processes() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let t = std::thread::spawn(move || {
+            // SAFETY: gettid has no preconditions.
+            tx.send(unsafe { libc::gettid() }).unwrap();
+            let _ = done_rx.recv();
+        });
+        let tid = u32::try_from(rx.recv().unwrap()).unwrap();
+        let p = LinuxPlatform;
+        let answers = (
+            p.is_alive(tid),
+            p.start_time(tid),
+            p.parent_pid(tid),
+            p.arguments(tid),
+            p.exe(tid),
+            p.open_files(tid),
+        );
+        drop(done_tx);
+        t.join().unwrap();
+        assert_ne!(tid, std::process::id());
+        assert_eq!(answers, (false, None, None, None, None, None));
     }
 }
