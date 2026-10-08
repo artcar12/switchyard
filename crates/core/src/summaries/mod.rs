@@ -15,17 +15,21 @@
 //!    `RUN_MARKER` file) and writes the prompt there (`prompt.txt`, mode 0600);
 //! 3. runs the template's program in that dir, the prompt on its stdin, the placeholders filled as
 //!    single arguments, in its own process group, which is killed when the program ends, however it
-//!    ends, so nothing it started in the background outlives the run. `SUMMARY_WAIT` bounds the
+//!    ends, so nothing left in that group outlives the run (a process that leaves the group, with
+//!    `setsid` say, escapes it). `SUMMARY_WAIT` bounds the
 //!    whole run from step 1: the program gets what is left (and is killed after that);
 //! 4. reads the reply (`reply`) into a `Topic`, hands it to `Runner::save` (the store), and
 //!    removes the private dir: always, after a failure too (it holds session text; the failure's
 //!    code and stderr excerpt are what's kept for debugging). Run dirs left by a crash are removed
-//!    by a later run once their marker is older than twice `SUMMARY_WAIT`; nothing else under
-//!    `summary_dir` is ever removed.
+//!    by a later run once their marker is older than twice `SUMMARY_WAIT`, never a dir a run of
+//!    this process still holds; nothing else under `summary_dir` is ever removed.
 //!
 //! One run per project at a time: a second request while one runs is refused with
-//! `already_running`, and starts nothing. A run still going `STUCK_MARGIN` past its limit (a hang
-//! before its program started) counts as a `timeout` failure, and a new one may start. A run that worked clears the project's last failure; a
+//! `already_running`, and starts nothing. A run still going `STUCK_MARGIN` past its limit outside
+//! its program (a hang before the program started, or in the store) counts as a `timeout`
+//! failure, and a new one may start; while its program runs it never does (the spawner's own
+//! limit stops it). Both are measured on the monotonic clock (`Instant`), which on macOS stands
+//! still while the machine sleeps. A run that worked clears the project's last failure; a
 //! run that failed keeps it (`status`) until the next run starts. `Runner::done` is called after
 //! every run (the app emits `changed`).
 //!
@@ -67,12 +71,12 @@ pub mod prompt;
 pub mod reply;
 pub mod template;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -148,30 +152,53 @@ pub struct Runner {
     pub wait: Duration,
 }
 
-/// A project's run state. `id` tells a run's own state from a later run's.
+/// A project's run state. `id` tells a run's own state from a later run's; `since` is when it
+/// started on `Shared::now`'s clock; `in_program` is set while its program runs.
 enum Run {
-    Running { started: i64, id: u64 },
+    Running {
+        started: i64,
+        id: u64,
+        since: Instant,
+        in_program: Arc<AtomicBool>,
+    },
     Failed(SummaryFailure),
 }
 
-/// How long past `Runner::wait` a run may still show as running. The program's own limit covers
-/// only the program; a hang before it starts (reading a transcript on a stuck mount, the login
-/// shell's agent search) could otherwise keep the project "running", refusing every Re-run, until
-/// the app restarts. Past it the run counts as failed (`timeout`) and a new one may start; the
-/// stuck thread's result, if it ever comes, is dropped once a newer run has started.
-const STUCK_MARGIN: Duration = if cfg!(test) {
-    Duration::from_millis(300)
-} else {
-    Duration::from_secs(60)
-};
+/// How long past `Runner::wait` a run outside its program may still show as running. The
+/// program's own limit covers only the program; a hang before it starts (reading a transcript on a
+/// stuck mount, the login shell's agent search) or in the store could otherwise keep the project
+/// "running", refusing every Re-run, until the app restarts. Past it the run counts as failed
+/// (`timeout`) and a new one may start; the stuck thread's result, if it ever comes, is not
+/// recorded once a newer run has started.
+const STUCK_MARGIN: Duration = Duration::from_secs(60);
+
+/// The names of the run dirs this process's runs still hold (`remove_stale` never touches them).
+type LiveDirs = Arc<Mutex<HashSet<OsString>>>;
 
 struct Shared {
     runner: Runner,
     runs: Mutex<HashMap<String, Run>>,
     seq: AtomicU64,
+    live_dirs: LiveDirs,
+    /// Held across a run's last ownership check and its save, so a run given up as stuck can't
+    /// store over a newer run's summary (the newer run saves after it). Never held with `runs`
+    /// across the save: status calls don't wait for the store.
+    save_lock: Mutex<()>,
+    /// Added to the clock (tests move time on with it).
+    skew_ms: AtomicU64,
 }
 
 impl Shared {
+    /// Now, on the run limit's clock (monotonic).
+    fn now(&self) -> Instant {
+        Instant::now() + Duration::from_millis(self.skew_ms.load(Ordering::Relaxed))
+    }
+
+    /// Whether `id` is still `key`'s current run.
+    fn owns(&self, key: &str, id: u64) -> bool {
+        matches!(self.runs().get(key), Some(Run::Running { id: i, .. }) if *i == id)
+    }
+
     fn runs(&self) -> MutexGuard<'_, HashMap<String, Run>> {
         self.runs.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -194,27 +221,41 @@ impl Summaries {
                 runner,
                 runs: Mutex::default(),
                 seq: AtomicU64::new(0),
+                live_dirs: Arc::default(),
+                save_lock: Mutex::new(()),
+                skew_ms: AtomicU64::new(0),
             }),
         }
+    }
+
+    /// Move this `Summaries`' clock on by `by` (tests).
+    #[cfg(test)]
+    fn advance(&self, by: Duration) {
+        let ms = u64::try_from(by.as_millis()).unwrap_or(u64::MAX);
+        self.shared.skew_ms.fetch_add(ms, Ordering::Relaxed);
     }
 
     /// The run in progress for `key` (when it started), and the last run's failure. A run past
     /// its limit and `STUCK_MARGIN` is a `timeout` failure.
     pub fn status(&self, key: &str) -> (Option<i64>, Option<SummaryFailure>) {
         match self.shared.runs().get(key) {
-            Some(Run::Running { started, .. }) if self.stuck(*started) => {
-                (None, Some(self.stuck_failure(*started)))
-            }
+            Some(Run::Running {
+                started,
+                since,
+                in_program,
+                ..
+            }) if self.stuck(*since, in_program) => (None, Some(self.stuck_failure(*started))),
             Some(Run::Running { started, .. }) => (Some(*started), None),
             Some(Run::Failed(f)) => (None, Some(f.clone())),
             None => (None, None),
         }
     }
 
-    /// A run that started at `started` is past its limit and `STUCK_MARGIN`.
-    fn stuck(&self, started: i64) -> bool {
-        let limit = self.shared.runner.wait + STUCK_MARGIN;
-        now_ms().saturating_sub(started) > i64::try_from(limit.as_millis()).unwrap_or(i64::MAX)
+    /// A run that started at `since` is past its limit and `STUCK_MARGIN`, outside its program.
+    fn stuck(&self, since: Instant, in_program: &AtomicBool) -> bool {
+        !in_program.load(Ordering::SeqCst)
+            && self.shared.now().saturating_duration_since(since)
+                > self.shared.runner.wait + STUCK_MARGIN
     }
 
     fn stuck_failure(&self, started: i64) -> SummaryFailure {
@@ -238,8 +279,10 @@ impl Summaries {
     pub fn start(&self, job: Job) -> Result<i64, RunError> {
         let shared = &self.shared;
         let mut runs = shared.runs();
-        if let Some(Run::Running { started, .. }) = runs.get(&job.key)
-            && !self.stuck(*started)
+        if let Some(Run::Running {
+            since, in_program, ..
+        }) = runs.get(&job.key)
+            && !self.stuck(*since, in_program)
         {
             return Err(RunError::new(
                 409,
@@ -259,7 +302,16 @@ impl Summaries {
         };
         let started = now_ms();
         let seq = shared.seq.fetch_add(1, Ordering::Relaxed);
-        runs.insert(job.key.clone(), Run::Running { started, id: seq });
+        let in_program = Arc::new(AtomicBool::new(false));
+        runs.insert(
+            job.key.clone(),
+            Run::Running {
+                started,
+                id: seq,
+                since: shared.now(),
+                in_program: Arc::clone(&in_program),
+            },
+        );
         drop(runs);
         let thread = Arc::clone(shared);
         let key = job.key.clone();
@@ -278,24 +330,29 @@ impl Summaries {
                         provider,
                         &template,
                         &job,
-                        seq,
-                        deadline,
+                        Turn {
+                            seq,
+                            deadline,
+                            in_program: &in_program,
+                            live: &shared.live_dirs,
+                        },
                     )
                 }))
                 .unwrap_or_else(|_| Err(RunError::new(500, "run_failed", "the run panicked")));
                 // Stored and recorded only while the project's state is still this run's: a run
-                // given up as stuck and followed by a newer one drops its result.
+                // given up as stuck and followed by a newer one drops its result. The save lock
+                // (not `runs`) is held across the check and the save.
+                let dropped = |shared: &Shared| {
+                    shared.log(&format!(
+                        "[summary] {}: a run given up ended after {:.1} s; dropped",
+                        provider.as_str(),
+                        t.elapsed().as_secs_f64()
+                    ));
+                };
                 let outcome = {
-                    let mut runs = shared.runs();
-                    let own =
-                        matches!(runs.get(&job.key), Some(Run::Running { id, .. }) if *id == seq);
-                    if !own {
-                        drop(runs);
-                        shared.log(&format!(
-                            "[summary] {}: a run given up ended after {:.1} s; dropped",
-                            provider.as_str(),
-                            t.elapsed().as_secs_f64()
-                        ));
+                    let _saving = shared.save_lock.lock().unwrap_or_else(|p| p.into_inner());
+                    if !shared.owns(&job.key, seq) {
+                        dropped(&shared);
                         return;
                     }
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -307,6 +364,14 @@ impl Summaries {
                     .unwrap_or_else(|_| {
                         Err(RunError::new(500, "store_failed", "storing it panicked"))
                     });
+                    let mut runs = shared.runs();
+                    let own =
+                        matches!(runs.get(&job.key), Some(Run::Running { id, .. }) if *id == seq);
+                    if !own {
+                        drop(runs);
+                        dropped(&shared);
+                        return;
+                    }
                     match &outcome {
                         Ok(()) => runs.remove(&job.key),
                         Err(e) => runs.insert(job.key.clone(), Run::Failed(failure(e))),
@@ -369,6 +434,15 @@ fn plan(cfg: &Config, sources: &[Source]) -> Result<(Provider, Template), RunErr
     Ok((provider, template))
 }
 
+/// A run's own bookkeeping: its number, its deadline, the flag set while its program runs, and
+/// the live dirs set its dir goes in.
+struct Turn<'a> {
+    seq: u64,
+    deadline: Instant,
+    in_program: &'a AtomicBool,
+    live: &'a LiveDirs,
+}
+
 /// One run, on its own thread (steps 1 to 4 of the module docs, short of the store).
 fn run(
     runner: &Runner,
@@ -376,21 +450,31 @@ fn run(
     provider: Provider,
     template: &Template,
     job: &Job,
-    seq: u64,
-    deadline: Instant,
+    turn: Turn<'_>,
 ) -> Result<Topic, RunError> {
+    let Turn {
+        seq,
+        deadline,
+        in_program,
+        live,
+    } = turn;
     let max = usize::try_from(cfg.max_input_chars).unwrap_or(usize::MAX);
     let prompt = prompt::build(&job.key, &job.sources, max);
     let failed =
         |what: &str, e: &io::Error| RunError::new(500, "run_failed", format!("{what}: {e}"));
-    remove_stale(&cfg.summary_dir, runner.wait);
-    let dir = RunDir::create(&cfg.summary_dir, seq)
+    remove_stale(&cfg.summary_dir, runner.wait, live);
+    let dir = RunDir::create(&cfg.summary_dir, seq, live)
         .map_err(|e| failed("couldn't make the run's private dir", &e))?;
     let prompt_file = dir.0.join(PROMPT_FILE);
     write_private(&prompt_file, prompt.text.as_bytes())
         .map_err(|e| failed("couldn't write the prompt", &e))?;
-    let program = (runner.resolve)(provider, &template.program)
-        .map_err(|e| RunError::new(503, "binary_missing", e))?;
+    let program = (runner.resolve)(provider, &template.program).map_err(|e| {
+        RunError::new(
+            503,
+            "binary_missing",
+            format!("{e}{}", other_hint(provider)),
+        )
+    })?;
     let name = program
         .file_name()
         .unwrap_or(OsStr::new("the program"))
@@ -422,10 +506,12 @@ fn run(
     if left.is_zero() {
         return Err(timeout());
     }
-    let ran = runner
-        .spawner
-        .run(&cmd, left, OnTimeout::Kill)
-        .map_err(|e| start_failed(&program, &e))?;
+    // While the program runs, the run is never given up as stuck: the spawner's limit (on the
+    // same clock) stops it, so a new run can't start beside a live program.
+    in_program.store(true, Ordering::SeqCst);
+    let ran = runner.spawner.run(&cmd, left, OnTimeout::Kill);
+    in_program.store(false, Ordering::SeqCst);
+    let ran = ran.map_err(|e| start_failed(provider, &program, &e))?;
     let stdout = match ran {
         Ran::TimedOut => return Err(timeout()),
         Ran::Exited {
@@ -448,6 +534,8 @@ fn run(
             return Err(RunError::new(502, "exit_nonzero", detail));
         }
     };
+    // `>=`: the spawner keeps at most OUTPUT_CAP bytes, so a reply that fills it can't be told
+    // from one it cut.
     if stdout.len() >= OUTPUT_CAP {
         return Err(RunError::new(
             502,
@@ -483,17 +571,29 @@ fn run(
 
 /// The error for a program that couldn't be started: not there (`binary_missing`), not
 /// executable (`not_executable`), anything else (`start_failed`).
-fn start_failed(program: &Path, e: &io::Error) -> RunError {
-    let (status, code) = match e.kind() {
-        io::ErrorKind::NotFound => (503, "binary_missing"),
-        io::ErrorKind::PermissionDenied => (503, "not_executable"),
-        _ => (500, "start_failed"),
+fn start_failed(provider: Provider, program: &Path, e: &io::Error) -> RunError {
+    let (status, code, hint) = match e.kind() {
+        io::ErrorKind::NotFound => (503, "binary_missing", other_hint(provider)),
+        io::ErrorKind::PermissionDenied => (503, "not_executable", ""),
+        _ => (500, "start_failed", ""),
     };
     RunError::new(
         status,
         code,
-        format!("{} didn't start: {e}", program.display()),
+        format!("{} didn't start: {e}{hint}", program.display()),
     )
+}
+
+/// What to do when Claude Code's program isn't found: it runs every summary while its template is
+/// set, so the way to another provider is to turn it off.
+fn other_hint(provider: Provider) -> &'static str {
+    match provider {
+        Provider::ClaudeCode => {
+            "; to summarise with another provider, set summary_templates.claude_code to \"\" \
+             (and set that provider's template) in the config file"
+        }
+        Provider::Opencode | Provider::Agy => "",
+    }
 }
 
 /// The dir under `Config::summary_dir` that holds the run dirs. It is Switchyard's own, so a
@@ -504,13 +604,15 @@ pub const RUNS_DIR: &str = "switchyard-runs";
 /// The file each run dir gets first. Only dirs holding it are ever removed as left behind.
 pub const RUN_MARKER: &str = ".switchyard-run";
 
-/// A run's private dir, removed (with everything in it) when dropped.
-struct RunDir(PathBuf);
+/// A run's private dir, in the live set while it exists; removed (with everything in it) when
+/// dropped.
+struct RunDir(PathBuf, LiveDirs);
 
 impl RunDir {
     /// A new dir `run-<pid>-<seq>-<n>` under `<summary_dir>/switchyard-runs` (both made, 0700,
-    /// if missing), mode 0700, never one that exists already, holding the `RUN_MARKER` file.
-    fn create(summary_dir: &Path, seq: u64) -> io::Result<RunDir> {
+    /// if missing), mode 0700, never one that exists already, holding the `RUN_MARKER` file, its
+    /// name in `live`.
+    fn create(summary_dir: &Path, seq: u64, live: &LiveDirs) -> io::Result<RunDir> {
         let root = summary_dir.join(RUNS_DIR);
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -518,10 +620,14 @@ impl RunDir {
             .create(&root)?;
         let pid = std::process::id();
         for n in 0..100 {
-            let dir = root.join(format!("run-{pid}-{seq}-{n}"));
+            let name = format!("run-{pid}-{seq}-{n}");
+            let dir = root.join(&name);
             match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
                 Ok(()) => {
-                    let made = RunDir(dir);
+                    live.lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(name.into());
+                    let made = RunDir(dir, Arc::clone(live));
                     write_private(&made.0.join(RUN_MARKER), b"")?;
                     return Ok(made);
                 }
@@ -539,6 +645,12 @@ impl RunDir {
 impl Drop for RunDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        if let Some(name) = self.0.file_name() {
+            self.1
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(name);
+        }
     }
 }
 
@@ -554,14 +666,22 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Remove run dirs left by a run that never got to remove its own (Switchyard quit or crashed
 /// meanwhile): only under `<summary_dir>/switchyard-runs`, only real dirs (not links) named
-/// `run-*` that hold the `RUN_MARKER` file, and only once the marker is older than twice `wait`
-/// (a live run's is younger).
-fn remove_stale(summary_dir: &Path, wait: Duration) {
+/// `run-*` that hold the `RUN_MARKER` file, never one in `live` (this process's runs hold them,
+/// however old: the marker's age is wall-clock time, which a machine's sleep moves on), and only
+/// once the marker is older than twice `wait`.
+fn remove_stale(summary_dir: &Path, wait: Duration, live: &LiveDirs) {
     let Ok(entries) = std::fs::read_dir(summary_dir.join(RUNS_DIR)) else {
         return;
     };
     let limit = wait * 2;
     for e in entries.flatten() {
+        if live
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&e.file_name())
+        {
+            continue;
+        }
         let path = e.path();
         let is_run = e
             .file_name()

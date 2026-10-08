@@ -49,6 +49,8 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
       if (data.summary.failure) toast(`Summary failed: ${data.summary.failure.error}`, true);
       else toast('Summary updated');
     }
+    // A run started (here or in another window) or ended: an older refusal no longer applies.
+    if (sumRunning || wasRunning.current) setRefused(null);
     wasRunning.current = sumRunning;
     if (!sumRunning) return;
     const t = setTimeout(() => setTick((n) => n + 1), SUMMARY_POLL_MS);

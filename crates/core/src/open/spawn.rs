@@ -30,8 +30,9 @@ pub struct Cmd {
     pub cwd: Option<PathBuf>,
     /// A file it reads as its stdin (opened read-only when it starts).
     pub stdin: Option<PathBuf>,
-    /// With `OnTimeout::Kill`: kill its whole process group however the run ends, an exit too,
-    /// so nothing it started in the background outlives it (summary runs).
+    /// With `OnTimeout::Kill`: end its process group however the run ends, an exit too, so
+    /// nothing left in that group outlives it (summary runs). A process that leaves the group
+    /// (`setsid`, `setpgid`) is out of reach.
     pub kill_group: bool,
 }
 
@@ -210,35 +211,81 @@ impl Spawner for SystemSpawner {
     }
 }
 
-/// The child's exit status once it has exited, after its process group was killed: the exit is
-/// seen without reaping the child (`waitid` with `WNOWAIT`), so its pid, which is the group's id,
-/// can't be reused before `killpg` runs; then it is reaped. `None` while it runs.
+/// How long what is left of a run's process group gets after SIGTERM, once the program itself
+/// has exited, before SIGKILL.
+const GROUP_TERM_GRACE: Duration = Duration::from_millis(2000);
+
+/// The child's exit status once it has exited, after the rest of its process group was ended:
+/// the exit is seen without reaping the child (`waitid` with `WNOWAIT`, retried on `EINTR`), so
+/// its pid, which is the group's id, can't be reused before the SIGTERM; then it is reaped, and
+/// whatever is still in the group gets `GROUP_TERM_GRACE`, then SIGKILL. Only the group: a
+/// process that left it (`setsid`, `setpgid`) is not reached. Should `waitid` fail otherwise, the
+/// child is reaped with `try_wait` and the group still ended (it can't have been reused while a
+/// member lives). `None` while it runs.
 fn exited_then_group_killed(child: &mut Child) -> io::Result<Option<std::process::ExitStatus>> {
     let pid: libc::id_t = child.id();
+    let group = libc::pid_t::try_from(pid).ok();
     // SAFETY: an all-zero siginfo_t is a valid value for waitid to fill in.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    // SAFETY: `info` is a valid, writable siginfo_t; WNOWAIT leaves the child to be reaped below.
-    let r = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            pid,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        )
+    let r = loop {
+        // SAFETY: `info` is a valid, writable siginfo_t; WNOWAIT leaves the child to be reaped
+        // below.
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if r != 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        break r;
     };
     if r != 0 {
-        return child.try_wait();
+        let status = child.try_wait()?;
+        if status.is_some()
+            && let Some(g) = group
+        {
+            end_group(g, false);
+        }
+        return Ok(status);
     }
     // SAFETY: waitid filled `info`; si_pid is 0 when the child hasn't exited (WNOHANG).
     if unsafe { info.si_pid() } == 0 {
         return Ok(None);
     }
-    if let Ok(group) = libc::pid_t::try_from(pid) {
+    if let Some(g) = group {
         // SAFETY: killpg has no memory preconditions; the group is the child's own
         // (`process_group(0)`), and the unreaped child keeps its id from being reused.
-        unsafe { libc::killpg(group, libc::SIGKILL) };
+        unsafe { libc::killpg(g, libc::SIGTERM) };
     }
-    child.wait().map(Some)
+    let status = child.wait()?;
+    if let Some(g) = group {
+        end_group(g, true);
+    }
+    Ok(Some(status))
+}
+
+/// End what is left of process group `group` once its leader is reaped: SIGTERM (unless `termed`
+/// already), up to `GROUP_TERM_GRACE` for it to empty, then SIGKILL.
+fn end_group(group: libc::pid_t, termed: bool) {
+    // SAFETY: killpg has no memory preconditions; the group is a run's own, and its id isn't
+    // reused while any member lives.
+    if !termed && unsafe { libc::killpg(group, libc::SIGTERM) } != 0 {
+        return;
+    }
+    let deadline = Instant::now() + GROUP_TERM_GRACE;
+    // SAFETY: as above; signal 0 only checks that a member is left.
+    while unsafe { libc::killpg(group, 0) } == 0 {
+        if Instant::now() >= deadline {
+            // SAFETY: as above.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// A new temp file, already unlinked: only the open handles reach it. `mkstemp` picks an

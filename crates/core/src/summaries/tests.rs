@@ -78,15 +78,6 @@ fn rig_with(
     answer: Answer,
     save: impl Fn(&str, &Topic) -> Result<(), String> + Send + Sync + 'static,
 ) -> Rig {
-    rig_full(cfg_edit, answer, save, Duration::from_secs(5))
-}
-
-fn rig_full(
-    cfg_edit: impl Fn(&mut Config) + Send + Sync + 'static,
-    answer: Answer,
-    save: impl Fn(&str, &Topic) -> Result<(), String> + Send + Sync + 'static,
-    wait: Duration,
-) -> Rig {
     let dir = Dir::new("rig");
     let home = dir.0.clone();
     let (tx, rx) = mpsc::channel();
@@ -119,7 +110,7 @@ fn rig_full(
             let _ = tx.lock().unwrap().send(key.to_owned());
         }),
         log: Box::new(|_| {}),
-        wait,
+        wait: Duration::from_secs(5),
     });
     Rig {
         dir,
@@ -429,6 +420,14 @@ fn failures_during_the_run_have_codes_and_leave_no_dir() {
         failed(&r, job("g", &[Provider::ClaudeCode])),
         (0, "binary_missing".into())
     );
+    // Claude Code runs every summary while its template is set: say how to use another.
+    let f = r.summaries.status("g").1.unwrap();
+    assert!(
+        f.error
+            .contains(r#"set summary_templates.claude_code to """#),
+        "{}",
+        f.error
+    );
     // The store refuses.
     let r = rig_with(
         |_| {},
@@ -442,55 +441,99 @@ fn failures_during_the_run_have_codes_and_leave_no_dir() {
 }
 
 #[test]
-fn a_run_stuck_past_its_limit_is_a_timeout_and_its_late_result_is_dropped() {
+fn a_run_whose_program_runs_is_never_given_up_and_keeps_its_dir() {
     let (go_tx, go_rx) = mpsc::channel::<()>();
     let go = Mutex::new(go_rx);
-    let calls = Arc::new(AtomicU64::new(0));
-    let counted = Arc::clone(&calls);
-    // The first call hangs (as a stuck transcript read would, past the program's own limit);
-    // later ones answer at once.
-    let r = rig_full(
+    let dir: Arc<Mutex<Option<PathBuf>>> = Arc::default();
+    let seen = Arc::clone(&dir);
+    let r = rig(
         |_| {},
-        Box::new(move |_| {
-            if counted.fetch_add(1, Ordering::Relaxed) == 0 {
-                let _ = go.lock().unwrap().recv_timeout(Duration::from_secs(10));
-                exited("Late words.")
-            } else {
-                exited("Fresh words.")
-            }
+        Box::new(move |cmd| {
+            *seen.lock().unwrap() = cmd.cwd.clone();
+            let _ = go.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            exited("Words.")
         }),
-        |_, _| Ok(()),
-        Duration::from_millis(100),
     );
     let started = r
         .summaries
         .start(job("garden", &[Provider::ClaudeCode]))
         .unwrap();
-    assert_eq!(r.summaries.status("garden").0, Some(started));
-    assert_eq!(
-        r.summaries
-            .start(job("garden", &[Provider::ClaudeCode]))
-            .unwrap_err()
-            .code,
-        "already_running"
+    while dir.lock().unwrap().is_none() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let run_dir = dir.lock().unwrap().clone().unwrap();
+    // Far past the limit (as after a long sleep, were the clocks mixed): still running, a new
+    // run is refused, and the stale sweep leaves its dir alone however old its marker.
+    r.summaries.advance(Duration::from_secs(3600));
+    assert_eq!(r.summaries.status("garden"), (Some(started), None));
+    let e = r
+        .summaries
+        .start(job("garden", &[Provider::ClaudeCode]))
+        .unwrap_err();
+    assert_eq!(e.code, "already_running");
+    remove_stale(
+        &r.summary_dir(),
+        Duration::ZERO,
+        &r.summaries.shared.live_dirs,
     );
-    // Past the limit and the margin: a timeout, and a new run may start.
-    std::thread::sleep(Duration::from_millis(100) + STUCK_MARGIN + Duration::from_millis(100));
+    assert!(run_dir.join(RUN_MARKER).is_file());
+    go_tx.send(()).unwrap();
+    assert_eq!(r.wait(), "garden");
+    assert_eq!(r.summaries.status("garden"), (None, None));
+    assert!(!run_dir.exists());
+    assert!(r.summaries.shared.live_dirs.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_run_stuck_outside_its_program_is_a_timeout_and_cant_store_over_a_newer_one() {
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let go = Mutex::new(go_rx);
+    let answers = Arc::new(AtomicU64::new(0));
+    let saves = Arc::new(AtomicU64::new(0));
+    // The first run hangs in the store, after its program.
+    let r = rig_with(
+        |_| {},
+        Box::new(move |_| {
+            if answers.fetch_add(1, Ordering::Relaxed) == 0 {
+                exited("Late words.")
+            } else {
+                exited("Fresh words.")
+            }
+        }),
+        move |_, _| {
+            if saves.fetch_add(1, Ordering::Relaxed) == 0 {
+                let _ = go.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            }
+            Ok(())
+        },
+    );
+    r.summaries
+        .start(job("garden", &[Provider::ClaudeCode]))
+        .unwrap();
+    // Status calls don't wait for the store, for this project or another.
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(r.summaries.status("garden").0.is_some());
+    assert_eq!(r.summaries.status("shed"), (None, None));
+    // Not yet past the limit and the margin, then past it: a timeout, and a new run may start.
+    r.summaries.advance(Duration::from_secs(4) + STUCK_MARGIN);
+    assert!(r.summaries.status("garden").0.is_some());
+    r.summaries.advance(Duration::from_secs(2));
     let (running, failure) = r.summaries.status("garden");
     assert_eq!(running, None);
     assert_eq!(failure.unwrap().code, "timeout");
     r.summaries
         .start(job("garden", &[Provider::ClaudeCode]))
         .unwrap();
+    // The newer run's save waits for the stuck one's, so its summary is the one kept.
+    std::thread::sleep(Duration::from_millis(100));
+    go_tx.send(()).unwrap();
     assert_eq!(r.wait(), "garden");
     assert_eq!(r.summaries.status("garden"), (None, None));
-    // The stuck run ends late: its result is dropped, the newer one stays.
-    go_tx.send(()).unwrap();
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(r.done.try_recv().is_err(), "a dropped run reports nothing");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(r.done.try_recv().is_err(), "the stuck run reports nothing");
     let saved = r.saved.lock().unwrap();
-    assert_eq!(saved.len(), 1);
-    assert_eq!(saved[0].1.summary.as_deref(), Some("Fresh words."));
+    let words: Vec<_> = saved.iter().map(|(_, t)| t.summary.as_deref()).collect();
+    assert_eq!(words, [Some("Late words."), Some("Fresh words.")]);
 }
 
 #[test]
@@ -525,9 +568,11 @@ fn run_dirs_left_behind_are_removed_once_stale() {
     let r = rig(|_| {}, Box::new(|_| exited("ok")));
     let summary_dir = r.summary_dir();
     let runs = summary_dir.join(RUNS_DIR);
-    let left = RunDir::create(&summary_dir, 7).unwrap();
+    let live = LiveDirs::default();
+    let left = RunDir::create(&summary_dir, 7, &live).unwrap();
     let left_path = left.0.clone();
     std::mem::forget(left);
+    live.lock().unwrap().clear();
     std::fs::write(left_path.join("prompt.txt"), "old").unwrap();
     // Not Switchyard's: a run-named dir without the marker (in its dir, or a shared summary dir's
     // own repo), another name, a link to a marked dir.
@@ -538,11 +583,11 @@ fn run_dirs_left_behind_are_removed_once_stale() {
     std::fs::write(runs.join("keep-me").join(RUN_MARKER), "").unwrap();
     std::os::unix::fs::symlink(&left_path, runs.join("run-link")).unwrap();
     // Young: kept.
-    remove_stale(&summary_dir, Duration::from_secs(60));
+    remove_stale(&summary_dir, Duration::from_secs(60), &live);
     assert!(left_path.exists());
     // Older than twice the wait: removed; nothing else is.
     std::thread::sleep(Duration::from_millis(20));
-    remove_stale(&summary_dir, Duration::ZERO);
+    remove_stale(&summary_dir, Duration::ZERO, &live);
     assert!(!left_path.exists());
     for kept in [
         runs.join("run-tracker"),
