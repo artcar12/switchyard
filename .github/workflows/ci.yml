@@ -3,7 +3,9 @@ name: CI
 # Spec §5 phase 1 gate: build, test, clippy and the UI build on macOS and Ubuntu 24.04.
 # No secrets, no signing, no release. The last step runs the release path from the repo
 # root (`npm ci && npm run tauri build`, README) so the bundled build is checked too; its
-# output isn't uploaded. macOS signing (rcodesign post-build) arrives in phase 4.
+# output isn't uploaded. On macOS that build bundles the claude-open sidecar, built from the
+# public session-tiles tag pinned in scripts/session-tiles.json, and stays unsigned: there is no
+# signing key in CI (scripts/tauri.sh says so in the log).
 
 on:
   push:
@@ -101,11 +103,24 @@ jobs:
             exit 1
           fi
 
+      # The Open sidecar (spec §3, §7): a shallow clone of the pinned session-tiles tag (public
+      # repo, checked against the pinned commit), its embedded Info.plist patched to Switchyard's
+      # identity, swift build. Its own step so a failure is easy to spot; the release build below
+      # finds it up to date. Linux has no sidecar.
+      - name: claude-open sidecar (macOS)
+        if: runner.os == 'macOS'
+        run: scripts/build-claude-open.sh
+
       # The release path (README): root npm ci (also installs ui/), then tauri build, which
       # rebuilds ui/dist and compiles app/ in release with ui/dist embedded. Linux bundles a .deb
-      # (no AppImage: that downloads linuxdeploy); macOS bundles the unsigned .app.
+      # (no AppImage: that downloads linuxdeploy); macOS bundles the unsigned .app with
+      # Contents/MacOS/claude-open, checked below.
       - name: Release build (npm run tauri build)
         run: |
           npm ci
           if [ "$RUNNER_OS" = Linux ]; then bundles=deb; else bundles=app; fi
           npm run tauri build -- --ci --bundles "$bundles" -- --locked
+          if [ "$RUNNER_OS" = macOS ]; then
+            test -x target/release/bundle/macos/Switchyard.app/Contents/MacOS/claude-open
+            launchctl plist __TEXT,__info_plist target/release/bundle/macos/Switchyard.app/Contents/MacOS/claude-open
+          fi

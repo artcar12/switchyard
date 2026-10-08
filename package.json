@@ -9,7 +9,7 @@
   },
   "scripts": {
     "postinstall": "npm ci --prefix ui --no-audit --no-fund",
-    "tauri": "TAURI_APP_PATH=app TAURI_FRONTEND_PATH=ui tauri",
+    "tauri": "scripts/tauri.sh",
     "dev": "npm run tauri -- dev --config app/tauri.dev.conf.json"
   },
   "devDependencies": {

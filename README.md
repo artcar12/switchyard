@@ -10,7 +10,13 @@ Layout: `crates/core` (no Tauri), `crates/cli` (the `switchyard` command), `app/
 
 ### Prerequisites
 
-**macOS:** Xcode Command Line Tools (`xcode-select --install`), [rustup](https://rustup.rs) (stable), Node 24.
+**macOS:** Xcode Command Line Tools (`xcode-select --install`, also builds the Swift sidecar), [rustup](https://rustup.rs) (stable), Node 24, `git`, and once per Mac:
+
+```sh
+scripts/setup-signing.sh
+```
+
+It creates the local self-signed signing key as PEM files in `~/.local/share/switchyard-build/signing/` (outside the repo; `SWITCHYARD_BUILD_HOME` moves it) and installs `rcodesign` there if it isn't on `PATH` (`cargo install`, a few minutes). Nothing touches a keychain, trust setting or the keychain search list. Keep the key: the same key on every rebuild means macOS doesn't ask for Automation consent again.
 
 **Linux (Ubuntu 24.04):** rustup (stable), Node 24, and:
 
@@ -31,7 +37,12 @@ Run it from the repo root (the root `npm ci` also installs `ui/`). `npm run dev`
 
 Install from the bundle in `target/release/bundle/` (macOS: `macos/Switchyard.app`; Linux: `deb/`). Autostart is off by default; turn it on in Settings.
 
-The macOS build is unsigned for now. Signing (a post-build `rcodesign` step with a local key, no keychain change) arrives in phase 4.
+**On macOS** `npm run tauri build` (and `npm run dev`) goes through `scripts/tauri.sh`, which also:
+
+- builds the Open sidecar `claude-open` into `app/binaries/` when it is missing or stale (`scripts/build-claude-open.sh --if-stale`) and bundles it as `Contents/MacOS/claude-open`. It is session-tiles' `claude-open` at the tag pinned in `scripts/session-tiles.json`, exported from `~/Projects/session-tiles` (or `SESSION_TILES_REPO`) or cloned from the pinned URL, with its embedded Info.plist patched to Switchyard's own bundle id, name and usage string. Run `scripts/build-claude-open.sh` to rebuild it by hand. `SWITCHYARD_NO_SIDECAR=1` builds without it (Open won't work in that bundle);
+- signs the bundle after it is built (`scripts/sign-macos-app.sh`, rcodesign with the local key): hardened runtime and the apple-events entitlement on the app and on `Contents/MacOS/claude-open`, then `codesign --verify`. Without a key it leaves the bundle unsigned and says so; run `scripts/setup-signing.sh` and build again.
+
+A plain `cargo build` never needs the sidecar: it is added to the Tauri config only by `scripts/tauri.sh`.
 
 ### Checks (what CI runs)
 

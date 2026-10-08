@@ -5,3 +5,7 @@ dist/
 .DS_Store
 .claude/worktrees/
 __pycache__/
+# claude-open sidecar, built by scripts/build-claude-open.sh
+app/binaries/
+# Signing keys live outside the repo (scripts/setup-signing.sh); never commit one.
+*.pem
