@@ -58,12 +58,19 @@ export function discard(keys?: (keyof Settings)[]) {
   settingsStore.set((p) => ({ ...p, draft: keys ? without(p.draft, keys) : {}, saveError: null }));
 }
 
+/** What a save of one tab sends: the whole stored object (the backend replaces it whole), with
+ *  only that tab's edited keys changed. */
+export function saveBody(saved: Settings, draft: Partial<Settings>, keys: (keyof Settings)[]): Settings {
+  const body: Settings = { ...saved };
+  for (const k of keys) if (k in draft) Object.assign(body, { [k]: draft[k] });
+  return body;
+}
+
 /** Saves one tab's keys; edits on the other tab stay a draft. */
 export async function save(keys: (keyof Settings)[]) {
   const s = settingsStore.get();
   if (!s.saved || s.saving) return;
-  const body: Settings = { ...s.saved };
-  for (const k of keys) if (k in s.draft) Object.assign(body, { [k]: s.draft[k] });
+  const body = saveBody(s.saved, s.draft, keys);
   settingsStore.set((p) => ({ ...p, saving: true, saveError: null }));
   try {
     const saved = await api.saveSettings(body);
@@ -73,7 +80,8 @@ export async function save(keys: (keyof Settings)[]) {
     settingsStore.set((p) => ({ ...p, saved, draft: without(p.draft, sent.filter((k) => p.draft[k] === s.draft[k])), saving: false }));
     toast('Saved');
   } catch (err) {
-    const msg = err instanceof ApiError && err.status === 422 ? `Refused: ${err.message}` : (err as Error).message;
+    // The core answers 400 for a value out of bounds.
+    const msg = err instanceof ApiError && err.status === 400 ? `Refused: ${err.message}` : (err as Error).message;
     settingsStore.set((p) => ({ ...p, saving: false, saveError: msg || 'save failed' }));
   }
 }

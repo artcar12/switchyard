@@ -5,8 +5,7 @@ import { Empty, Skel, Star, StatusPill, Switch } from '../components/ui';
 import { ago } from '../format';
 import { href, navigate } from '../router';
 import { dataVersion, useStore } from '../state';
-
-type Sort = 'recent' | 'name' | 'sessions';
+import { projectList, type ProjectSort as Sort } from './model';
 
 export function Projects({ cls }: { cls: Cls }) {
   const ver = useStore(dataVersion);
@@ -24,14 +23,7 @@ export function Projects({ cls }: { cls: Cls }) {
 
   const count = (c: Cls) => (all || []).filter((p) => p.class === c && (showDone || !p.meta?.done)).length;
   const tags = [...new Set((all || []).filter((p) => p.class === cls).flatMap((p) => p.meta?.tags || []))].sort();
-  let list = (all || []).filter((p) => p.class === cls && (showDone || !p.meta?.done) && (!tag || p.meta?.tags.includes(tag)));
-  list = [...list].sort((a, b) => {
-    const pa = a.meta?.pinned ? 0 : 1, pb = b.meta?.pinned ? 0 : 1;
-    if (pa !== pb) return pa - pb;
-    if (sort === 'name') return (a.project || '~').localeCompare(b.project || '~');
-    if (sort === 'sessions') return b.sessions - a.sessions;
-    return (b.last || 0) - (a.last || 0);
-  });
+  const list = projectList(all || [], cls, { sort, tag, showDone });
 
   return (
     <div class="page">
@@ -80,7 +72,7 @@ function ProjectCard({ p }: { p: Project }) {
   return (
     <div class="card proj-card" role="link" tabIndex={0} onClick={go} onKeyDown={(e) => e.key === 'Enter' && go()} style={p.meta?.done ? 'opacity:.7' : undefined}>
       <div style="display:flex;align-items:center;gap:8px">
-        <a class="name" href={href('project', p.key)} style="flex:1;min-width:0" onClick={(e) => e.stopPropagation()}>{p.project || '(no project)'}</a>
+        <a class="name" href={href('project', p.key)} style="flex:1;min-width:0" onClick={(e) => e.stopPropagation()}>{p.project || p.key}</a>
         {p.meta?.done && <span class="pill ended sm">done</span>}
         <Star on={pinned} onToggle={() => saveMeta('project', p.key, { pinned: !pinned }, true)} />
       </div>

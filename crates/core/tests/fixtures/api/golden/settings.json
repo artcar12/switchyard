@@ -1,0 +1,12 @@
+{
+  "body": {
+    "animations": true,
+    "autostart": false,
+    "hide_idle_after_s": 3600,
+    "overlay": false,
+    "skin": "starship",
+    "stale_after_s": 120
+  },
+  "request": "GET /api/settings",
+  "status": 200
+}
