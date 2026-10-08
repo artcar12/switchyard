@@ -378,8 +378,7 @@ pub fn store_provider_path(
 /// `store_provider_path`.
 fn with_provider_path(text: &str, provider: Provider, path: &str) -> Result<String, ConfigError> {
     let err = |what: &str, e: &dyn fmt::Display| ConfigError(format!("{what}: {e}"));
-    let Ordered(mut keys) =
-        serde_json::from_str(text).map_err(|e| err("not a JSON object", &e))?;
+    let Ordered(mut keys) = serde_json::from_str(text).map_err(|e| err("not a JSON object", &e))?;
     let mut paths = serde_json::Map::new();
     let slot = keys.iter().position(|(k, _)| k == "provider_paths");
     if let Some(i) = slot {

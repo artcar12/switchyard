@@ -15,6 +15,8 @@ export type * from './OkResponse';
 export type * from './OpenItem';
 export type * from './OpenItemKind';
 export type * from './OpenResponse';
+export type * from './OpenState';
+export type * from './OpenStatus';
 export type * from './OpenVia';
 export type * from './Outcome';
 export type * from './OverrideRequest';

@@ -224,7 +224,8 @@ fn mac_desktop_runs_claude_open_for_the_owner() {
             ok: true,
             via: OpenVia::Desktop,
             instance: Some("Claude-personal".into()),
-            launched: Some(true)
+            launched: Some(true),
+            pending: None,
         }
     );
     let ran = rig.fake.ran.lock().unwrap().clone();
@@ -632,6 +633,44 @@ fn a_session_is_not_resumed_twice_in_a_row() {
     assert!(!r(30, Some(script.clone())).settled(now), "still waiting");
     assert!(r(RESUME_START_LIMIT.as_secs(), Some(script)).settled(now));
     assert!(r(30, Some("/gone".into())).settled(now));
+}
+
+#[test]
+fn a_resume_is_waiting_until_its_script_is_gone_and_stalled_after_two_minutes() {
+    let rig = Rig::new(Os::Mac, vec![]);
+    rig.dir.exe("bin/claude");
+    let row = cli(&["claude", "--resume", "x"], "/p");
+    let token = rig.opener.open(&row).unwrap().pending.expect("a token");
+    assert_eq!(rig.opener.open_state(&token), Ok(OpenState::Waiting));
+    // Still there after RESUME_START_LIMIT: stalled.
+    let age = |token: &str, d: Duration| {
+        let mut pending = rig.opener.pending.lock().unwrap();
+        pending.get_mut(token).unwrap().at = Instant::now().checked_sub(d).unwrap();
+    };
+    age(&token, RESUME_START_LIMIT);
+    assert_eq!(rig.opener.open_state(&token), Ok(OpenState::Stalled));
+    // The terminal ran it (the script deleted itself): started, late or not.
+    let script = rig.scripts().into_iter().next().unwrap();
+    fs::remove_file(&script).unwrap();
+    assert_eq!(rig.opener.open_state(&token), Ok(OpenState::Started));
+    // Each resume has its own token; unknown ones are 404.
+    let mut other = row.clone();
+    other.session.id = "y".into();
+    let second = rig.opener.open(&other).unwrap().pending.unwrap();
+    assert_ne!(second, token);
+    assert_eq!(rig.opener.open_state(&second), Ok(OpenState::Waiting));
+    let e = rig.opener.open_state("nope").unwrap_err();
+    assert_eq!((e.status, e.code), (404, "not_found"));
+    // Tokens older than STALE_SCRIPT are forgotten at the next resume.
+    age(&token, script::STALE_SCRIPT);
+    other.session.id = "z".into();
+    rig.opener.open(&other).unwrap();
+    assert_eq!(rig.opener.open_state(&token).unwrap_err().code, "not_found");
+    assert_eq!(rig.opener.open_state(&second), Ok(OpenState::Waiting));
+    // Desktop opens have no token.
+    let rig = Rig::new(Os::Linux, vec![]);
+    rig.dir.exe("bin/xdg-open");
+    assert_eq!(rig.opener.open(&desktop(None)).unwrap().pending, None);
 }
 
 #[test]

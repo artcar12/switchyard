@@ -4,8 +4,9 @@ import type { OpenVia } from "./OpenVia";
 /**
  * POST /api/sessions/{id}/open, when it worked. `instance` names the desktop instance the
  * session was routed to (null for a terminal resume, or when claude-open didn't say);
- * `launched` says whether a cold app or a terminal had to be started (null when unknown).
- * Refusals answer with an error status and an `ApiErrorBody` whose `code` is ccsession's (see
- * `open`).
+ * `launched` says whether a cold app or a terminal had to be started (null when unknown);
+ * `pending`, for a terminal resume, is the token `GET /api/opens/{token}` answers for, which
+ * says whether the terminal has run the resume yet (null otherwise). Refusals answer with an
+ * error status and an `ApiErrorBody` whose `code` is ccsession's (see `open`).
  */
-export type OpenResponse = { ok: boolean, via: OpenVia, instance: string | null, launched: boolean | null, };
+export type OpenResponse = { ok: boolean, via: OpenVia, instance: string | null, launched: boolean | null, pending: string | null, };
