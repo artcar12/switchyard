@@ -12,7 +12,7 @@ Machine for the Mac items: Intel Mac (i9-9980HK, x86_64), macOS 26.7.1, Rust 1.9
 | S2 TCC consent | Signed build spawns the sidecar as its own responsible process; probe says an open will prompt (-1744). The A/B rebuild keeps the same DR. **codesign can't use a self-signed identity without a security-setting change; rcodesign works.** The sidecar needs its own plist identity, or it carries Session Tiles'. | Arthur: `run-arthur.sh` (10 min, both Claude instances open): prompt wording, rebuild re-prompt, `tauri dev` |
 | S3 Linux WebKitGTK | Latitude: both skins and the dashboard render on the default renderer; the tray icon, its count label and its menu work. **Animated skins cost 17–22% of one core** (still mode 0.23%, dashboard 0.57%). Native Wayland ignores move, on-top and centre (resize works); XWayland honours all four. A native GTK skin menu works from a worker thread, not from inside a WebKit signal. | Nothing; SY-4 done |
 | R1 opencode / agy formats | Done. Both have meaningful `live()`, `index()`, `prose()`, `resume_cmd()`; `owner()` folds into `live()`. 16 fixtures, 42/42 checker cases pass. opencode non-bash waiting needs a decision. | Decision (opencode waiting) |
-| R2 Claude desktop on Linux | Collector + deep-link test ready, smoke-tested. Mac drift found (`needs_action` vs `needs_user`, new live-file fields). | Latitude run (`spikes/r2-linux-desktop/LATITUDE.md`) |
+| R2 Claude desktop on Linux | Done. Record format matches the Mac (depth 2, same keys); data dir `~/.config/Claude`. `xdg-open claude://…` routes running and cold; when running, GNOME shows a chip instead of raising the window. **`procStart` is a digit string on Linux, so ccsession's liveness check would drop every Linux session**; the port compares against `/proc/<pid>/stat`. Mac drift found (`needs_action` vs `needs_user`, new live-file fields). | Confirm the `procStart` format (one command, Latitude step 3) |
 | R3 terminal resume | Done on both. Mac: `open <script>.command` (Terminal, iTerm). Linux: `x-terminal-emulator -e <script>` → GNOME Terminal, exact cwd and argv, start ≤ 1 s. No config.json override needed. A GNOME-launched terminal lacks nvm-installed `claude`/`opencode` on PATH, so absolute agent paths are required (already in the builder). | Nothing |
 
 ## Setup notes
@@ -394,38 +394,61 @@ Also left, with no CLI to remove them: two project rows and prompt-history entri
 - entries in `cache/last_conversations.json` and `history.jsonl`
 - **3 `trustedWorkspaces` entries in `settings.json`** (temp dirs)
 
-## R2: Claude desktop on Linux (SY-6). Status: results pending (Latitude run)
+## R2: Claude desktop on Linux (SY-6). Status: Latitude run done 2026-10-07
 
 **Built:** `collect.py` (stdlib only, uploads nothing, scrubs its output). It collects:
 - the `~/.config/Claude` layout and JSON key sets (no values or prompts);
 - records at any depth, with the depth reported;
 - the `~/.claude/sessions` live-file fields;
-- `ps -ef --forest` limited to Claude lines, with args scrubbed;
-- the `claude://` handler (xdg-mime, gio, `.desktop` `Exec=`).
+- `ps -ef --forest` limited to Claude lines, args scrubbed;
+- the `claude://` handler.
 
-`collect.py deeplink` sends `claude://claude.ai/epitaxy/<hostSessionId>` with `xdg-open`, detached (stdio to /dev/null, own session), and records:
-- the opener's exit code;
-- running / cold / unclear, decided at send time and waiting out a shutdown;
-- main-process counts;
-- the `lastFocusedAt` change and how long it took;
-- Arthur's answer.
+`collect.py deeplink` sends `claude://claude.ai/epitaxy/<hostSessionId>` with `xdg-open`, detached, and records the opener's exit code, running/cold state, main-process counts, the record's `lastFocusedAt` change and Arthur's answer.
 
-Each run gets a timestamped file. Reviewed output goes into the tracked `linux-snapshot/`. The comparison checklist is `COMPARE.md`, with the Mac column filled in from ccsession and checked against `mac-baseline/` (193/93/2 records, all at depth 2). A Docker smoke test against a fake install passes. It includes a gio-style opener that leaves a child holding its stdio: the deep-link step finishes in about 2 s, against a 20 s hang before the fix.
+Comparison checklist: `COMPARE.md`, Mac column from ccsession + `mac-baseline/`, Linux column from `linux-snapshot/`. Section F lists the differences.
 
-**Mac findings made along the way** (input to the phase 2 port, not Linux differences):
-- `postTurnSummary` has `needs_action`; ccsession reads `needs_user`, which no current record has (drift in ccsession).
+**Linux run** (Latitude, 22:49–22:55):
+- Claude desktop 2.26454.2 `.deb` (no snap or Flatpak), bundled CLI 2.1.293.
+- Ubuntu 24.04.5, GNOME on Wayland.
+- Two desktop Code sessions open.
+- Self-check found no username, hostname, home path, email or UUID; nothing redacted.
+
+| Item | Mac | Linux |
+|---|---|---|
+| Data dir | `~/Library/Application Support/Claude*` (2 instances) | `~/.config/Claude` (1) |
+| Records | `claude-code-sessions/<acct>/<org>/local_<uuid>.json`, depth 2 (286/286) | same, depth 2 (3/3); sessionId = file name 3/3; transcript found 3/3 |
+| Record keys | — | 0 Linux-only keys; Mac-only keys are features unused in the 3 sessions |
+| Live files | `~/.claude/sessions/<pid>.json` + `.key` (108 B) | same + `.key` (140 B, 0600, CLI session too) |
+| Desktop `entrypoint` | `claude-desktop` 14/14 | `claude-desktop` 1/1; `hostSessionId` matches a record 1/1 |
+| `procStart` | UTC asctime; matches `ps -o lstart` 15/15 | **digit string** 2/2 (likely `/proc/<pid>/stat` field 22; confirming); collect.py's "MISMATCH: 2" is its own parse failure |
+| Main process | `…/MacOS/Claude`; `--user-data-dir` names the instance | `/usr/lib/claude-desktop/claude-desktop`, no `--user-data-dir` (helpers carry `--user-data-dir=~/.config/Claude`) |
+| Owner chain | bundled `claude` → `Helpers/disclaimer` → main | bundled `<data dir>/claude-code/2.1.293/<hash>/claude` → main (one hop) |
+| Helpers | renderer 7, gpu 1, utility 6 | zygote 3, gpu 1, utility 6, renderer 2; plus `cowork-linux-helper`, `chrome_crashpad_handler` |
+| `claude://` handler | LaunchServices | `com.anthropic.Claude.desktop`, `Exec=claude-desktop %U` (xdg-mime and gio agree) |
+
+**Port consequences (phase 2/4):**
+- Data-dir discovery under `${XDG_CONFIG_HOME:-~/.config}/Claude`.
+- **Linux liveness must compare `procStart` with `/proc/<pid>/stat`.** ccsession's asctime parse would drop every Linux live session as dead.
+- Desktop main = argv[0] basename `claude-desktop` without `--type=`. A link-started main may carry the URL as an argument.
+- No `--user-data-dir` = the default dir.
+- Open on Linux is `xdg-open claude://…`, no sidecar.
+
+**Unexplained:** only 1 of the 2 open desktop sessions had a live `claude` process (the Mac keeps idle ones; 13 there). One run can't say why.
+
+**Mac findings made along the way** (input to the phase 2 port):
+- `postTurnSummary` has `needs_action`; ccsession reads `needs_user`, which no current record has.
 - New `<pid>.<64hex>.key` files sit beside desktop live files (0600, 108 B; contents not read).
 - Live files have new fields: `name`, `nameSource`, `nameSince`, `messagingSocketPath`, `peerFeatures`, `peerProtocol`, `pidDomain`, `version`, `updatedAt`, `bridgeSessionId`.
 - An `archived-sessions.idx` file sits beside the records.
-- 15 live files (entrypoint `claude-desktop` ×14, `sdk-cli` ×1); `procStart` matches `ps` 15/15. The owner chain is bundled `claude` → `Helpers/disclaimer` → `MacOS/Claude`.
+- 15 live files (entrypoint `claude-desktop` ×14, `sdk-cli` ×1); `procStart` matches `ps` 15/15. Owner chain: bundled `claude` → `Helpers/disclaimer` → `MacOS/Claude`.
 
 | AC | Result |
 |---|---|
-| 1. Linux layout, every difference from the Mac format | PENDING: `linux-snapshot/summary.md` (data dirs, records incl. depth, live files) and the `keys.txt` diff against `mac-baseline/keys.txt` (COMPARE A–C) |
-| 2. claude:// deep links route to the running app, exact command | PENDING: `linux-snapshot/deeplink-running-xdg-*.md`, `deeplink-cold-xdg-*.md`. Command: `xdg-open "claude://claude.ai/epitaxy/<HOST-SESSION-ID>"`. If routing fails, the fallback is terminal resume (R3) |
-| 3. `ps -ef --forest` snapshot saved | PENDING: `linux-snapshot/ps-ef-forest.txt` |
+| 1. Linux layout, every difference from the Mac format | **Done.** Layout and record format match the Mac: path depth 2, file name, every key the reader uses, `entrypoint`, the `hostSessionId` join, transcript location. The differences are in the table above (`COMPARE.md` A–F). |
+| 2. claude:// deep links route to the running app, exact command | **Done.** `xdg-open "claude://claude.ai/epitaxy/<HOST-SESSION-ID>"` (record `sessionId`), exit 0 in 0.0 s both runs.<br>**Running:** no new main; `lastFocusedAt` changed within 2 s, but the window wasn't raised. GNOME showed a notification chip, and clicking it opened Claude on the right session (likely Wayland focus-stealing prevention).<br>**Cold:** 0 → 1 main; Claude started and opened the session; `lastFocusedAt` changed after 10.0 s.<br>The terminal-resume fallback isn't needed for desktop sessions. |
+| 3. `ps -ef --forest` snapshot saved | **Done:** `linux-snapshot/ps-ef-forest.txt` (plus `ps-tree.txt`) |
 
-Files: `spikes/r2-linux-desktop/` `collect.py`, `COMPARE.md`, `LATITUDE.md`, `mac-baseline/`, `test/`.
+Files: `spikes/r2-linux-desktop/` `collect.py`, `COMPARE.md`, `LATITUDE.md`, `mac-baseline/`, `linux-snapshot/`, `test/`.
 
 ## R3: open the default terminal with a command in a cwd (SY-7)
 

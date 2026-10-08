@@ -1,11 +1,11 @@
 ---
 id: SY-6
 title: 'R2: Claude desktop beta on Linux'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-07 18:58'
-updated_date: '2026-10-07 21:37'
+updated_date: '2026-10-08 03:05'
 labels:
   - phase-0
   - research
@@ -22,9 +22,9 @@ Research (spec §6 R2). On the Latitude: the record layout under ~/.config/Claud
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 REPORT.md documents the Linux layout and lists every difference from the Mac format (or states there are none)
-- [ ] #2 REPORT.md states whether claude:// deep links route to the running app, with the exact command tried
-- [ ] #3 A process-tree snapshot (ps -ef --forest) of a running session is saved under spikes/r2-linux-desktop/
+- [x] #1 REPORT.md documents the Linux layout and lists every difference from the Mac format (or states there are none)
+- [x] #2 REPORT.md states whether claude:// deep links route to the running app, with the exact command tried
+- [x] #3 A process-tree snapshot (ps -ef --forest) of a running session is saved under spikes/r2-linux-desktop/
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -33,4 +33,12 @@ Research (spec §6 R2). On the Latitude: the record layout under ~/.config/Claud
 Mac-side prep only until the Latitude is available: spike code and scripts ready to run there.
 
 Collector reviewed and fixed (8519da5): detached deep-link opener (no 20 s hang), records at any depth, timestamped results, hostname scrub, tracked linux-snapshot/. Docker smoke test passes. Waiting on the Latitude run (LATITUDE.md).
+
+Latitude run 2026-10-07 (desktop 2.26454.2 .deb): records/live files match the Mac format (depth 2, same keys); differences in COMPARE.md F. procStart is a digit string on Linux (collect.py's MISMATCH was its own parse failure); exact meaning being confirmed in Latitude step 3. Deep links: running -> record focused in 2 s, window not raised (GNOME chip); cold -> started and opened the session in 10 s.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Linux desktop record and live-file format documented against the Mac (COMPARE.md, REPORT.md R2): same layout and keys; differences are data dir, procStart format, main exe without --user-data-dir, one-hop owner chain. xdg-open claude://claude.ai/epitaxy/<id> routes running and cold. ps -ef --forest saved in linux-snapshot/.
+<!-- SECTION:FINAL_SUMMARY:END -->

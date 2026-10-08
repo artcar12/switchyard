@@ -13,20 +13,32 @@ You are a Claude session on Arthur's Latitude (Ubuntu 24.04, GNOME 46, Wayland),
 - The repo may go public later: no employer names, work ticket IDs, internal URLs, hostnames, usernames, emails, or real prompts/session titles in anything committed. Before committing, review every file and image going into the branch, and redact or drop anything private. Screenshots: check what's visible in them.
 - Don't use the Backlog CLI here; the parent owns the tickets.
 
-## CURRENT STEP (step 2), set by the parent after reviewing S3
+## CURRENT STEP (step 3), set by the parent after reviewing step 2
 
-Step 1 is done: the parent reviewed S3 and merged `latitude-results` into `main`. Keep using the `latitude-results` branch (`git checkout latitude-results && git pull origin main`). **No Backlog or spec edits this time.**
+Steps 1–2 are reviewed and merged into `main`. Stay on `latitude-results` (`git pull origin main` first). No Backlog, spec or spike-code edits. This is a small step: about 5 minutes.
 
-1. **Renderer check on CPU**, to see whether the Linux animation cost depends on the renderer. From `spikes/s3-linux`:
-   ```bash
-   bash scripts/renderer.sh nodmabuf && bash scripts/cpu-all.sh --only deck
-   bash scripts/renderer.sh nocomp && bash scripts/cpu-all.sh --only deck
-   bash scripts/renderer.sh default
+**Why:** on Linux, the `procStart` field in `~/.claude/sessions/<pid>.json` is a string of digits, but on the Mac it is a date. Switchyard uses it to tell a live session from a stale one, so the parent needs to know exactly what the number is.
+
+1. Make sure at least one Claude desktop Code session is open, then run this from any directory. It prints pids and numbers only, with no titles or paths:
+   ```sh
+   btime=$(awk '/^btime/{print $2}' /proc/stat); hz=$(getconf CLK_TCK)
+   for f in ~/.claude/sessions/*.json; do
+     pid=$(basename "$f" .json); [ -r "/proc/$pid/stat" ] || continue
+     ps=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("procStart"), d.get("entrypoint"))' "$f")
+     st=$(sed 's/.*) //' "/proc/$pid/stat" | awk '{print $20}')
+     echo "pid=$pid procStart+entrypoint=$ps stat22=$st btime=$btime hz=$hz stat22_epoch=$((btime + st / hz)) lstart_utc=$(LC_ALL=C TZ=UTC ps -o lstart= -p "$pid")"
+   done
    ```
-   Add both TOTAL lines, with their probe verdicts, to `spikes/latitude-notes.md` under S3. Copy the new `results/cpu-*.txt` files into `handback/results/`.
-2. **Display refresh rate** (Settings → Displays; ask Arthur) into the Machine section of the notes.
-3. **R2 and R3** as described under "Later" below. Fill their parts of the notes (see "Extra information").
-4. Commit and push to `latitude-results`: notes, `spikes/s3-linux/handback/results/`, `spikes/r2-linux-desktop/linux-snapshot/`, `spikes/r3-terminal/linux-result.txt`. Then tell Arthur it's pushed, and stop.
+2. Check whether the desktop main process carries a `claude://` URL in its arguments (it was started by the cold deep link in step 2). This prints only yes/no and the argument count:
+   ```sh
+   for p in $(pgrep -x claude-desktop); do a=$(tr '\0' '\n' < /proc/$p/cmdline); case "$a" in *--type=*) continue;; esac; n=$(printf '%s\n' "$a" | wc -l); case "$a" in *claude://*) u=yes;; *) u=no;; esac; echo "main pid=$p args=$n has_claude_url=$u"; done
+   ```
+3. Ask Arthur: in step 2 he opened 2 desktop sessions, but only 1 had a live `claude` process. Had he closed or stopped one of them, or were both still open and idle? Then, with two desktop sessions open now (one idle), run `ls ~/.claude/sessions/*.json | wc -l` and record how many live files exist.
+4. Paste the outputs and Arthur's answer into `spikes/latitude-notes.md` under a new "Step 3" heading. Commit, push to `latitude-results`, tell Arthur it's pushed, and stop.
+
+## Step 2 (done)
+
+(Renderer CPU check, refresh rate, R2, R3: done and merged.)
 
 ## Step 1 (done): report what you actually did in S3, then stop
 
