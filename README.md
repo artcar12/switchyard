@@ -55,7 +55,18 @@ cargo test --workspace
 npm ci && npm run tauri build -- --bundles app   # Linux: --bundles deb
 ```
 
-Pushes to `main` and PRs run these on Ubuntu 24.04 only; changes that touch only `docs/`, `backlog/`, `spikes/`, `README.md`, `CLAUDE.md` or `LICENSE` skip CI. The macOS leg (the same checks plus the `claude-open` sidecar build and the `.app` bundle check) costs several times the Actions minutes of Linux, so it runs by hand: `gh workflow run CI --ref <branch>` (or Actions > CI > Run workflow), which runs both legs. Run it before a release and after changes to macOS code, the sidecar or bundling. Until then, a green PR says nothing about macOS.
+CI runs these on every push to `main` and every PR, on Ubuntu 24.04 (GitHub-hosted) and on macOS (a self-hosted runner on the owner's Mac, which costs no Actions minutes; the macOS leg also builds the `claude-open` sidecar and checks the `.app` bundle). Changes that touch only `docs/`, `backlog/`, `spikes/`, `README.md`, `CLAUDE.md` or `LICENSE` skip CI. When the Mac is off the macOS job waits; `gh workflow run CI --ref <branch> -f macos_runner=github-hosted` runs it on GitHub's `macos-latest` instead, at macOS minute rates.
+
+### Self-hosted macOS runner
+
+The runner runs this repo's code on the Mac as your user, so it is only for a private repo with no fork PRs. To set it up again (or on another Mac):
+
+1. Download the macOS runner for your architecture from [actions/runner releases](https://github.com/actions/runner/releases) into its own directory outside the repo (for example `~/actions-runner/switchyard`), check its SHA-256 against the release notes and unpack it.
+2. Register it: `./config.sh --unattended --url https://github.com/<owner>/switchyard --token "$(gh api -X POST repos/<owner>/switchyard/actions/runners/registration-token --jq .token)" --name mac-switchyard --labels switchyard --work _work`.
+3. Give jobs their own HOME and a plain PATH, so they don't see your Claude/opencode data, toolchains, Node default or signing key (the bundle then stays unsigned, as on hosted CI): put `LANG=en_US.UTF-8` and `HOME=<runner dir>/home` in the runner's `.env`, `/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` (plus `/opt/homebrew/bin` on Apple silicon) in its `.path`, and `mkdir <runner dir>/home`. Jobs install their own Rust (rustup) and Node 24 there.
+4. Start it at login: `./svc.sh install && ./svc.sh start` (a LaunchAgent; `./svc.sh status`, `./svc.sh stop`, `./svc.sh uninstall`). It needs Xcode or its command-line tools for the sidecar's `swift build`.
+
+To remove it: `./svc.sh uninstall`, then `./config.sh remove --token "$(gh api -X POST repos/<owner>/switchyard/actions/runners/remove-token --jq .token)"`.
 
 A plain `cargo build` of `app/` doesn't need `ui/dist`: without Tauri's custom-protocol feature it is a dev build whose windows load the Vite dev server. `npm run tauri build` turns that feature on and embeds `ui/dist`.
 

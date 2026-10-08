@@ -1,20 +1,24 @@
 name: CI
 
-# Spec §5 phase 1 gate: build, test, clippy and the UI build on Ubuntu 24.04 and (manual runs) macOS.
+# Spec §5 phase 1 gate: build, test, clippy and the UI build on macOS and Ubuntu 24.04.
 # No secrets, no signing, no release. The last step runs the release path from the repo
 # root (`npm ci && npm run tauri build`, README) so the bundled build is checked too; its
 # output isn't uploaded. On macOS that build bundles the claude-open sidecar, built from the
 # public session-tiles tag pinned in scripts/session-tiles.json, and stays unsigned: there is no
 # signing key in CI (scripts/tauri.sh says so in the log).
 #
-# Minutes (SY-20): the repo is private and the account's Actions allowance is GitHub Free, shared
-# with other private repos. macOS minutes count several times a Linux minute (likely 10x), so the
-# macOS leg runs only by hand: Actions > CI > Run workflow (or `gh workflow run CI --ref <branch>`),
-# which runs both legs. Run it before a release and after changes to macOS code, the sidecar
-# (scripts/build-claude-open.sh, scripts/session-tiles.json) or bundling (scripts/tauri.sh,
-# app/tauri.conf.json). Pushes and PRs run Ubuntu only, so a green PR no longer proves macOS:
-# macOS-only breakage (cfg(target_os = "macos") code and its tests, the claude-open sidecar build,
-# the .app bundle check) shows up on the next manual run, or in a local build on the Mac.
+# Minutes (SY-20, SY-21): the repo is private and the account's Actions allowance is GitHub Free,
+# shared with other private repos; macOS minutes count several times a Linux minute. So the macOS
+# leg runs on a self-hosted runner on the owner's Mac (labels self-hosted, macOS, switchyard; setup
+# in the README), which costs no minutes, on every push and PR like the Ubuntu leg. Trade-offs:
+# - The Mac must be on, awake and logged in (the runner is a LaunchAgent). Otherwise the macOS job
+#   waits in the queue, and GitHub fails it after 24 hours.
+# - It runs this repo's code on the owner's machine as the owner's user. Fine for a private repo
+#   with no fork PRs; revisit before the repo goes public or takes outside PRs. The runner sets
+#   HOME to a directory of its own, so jobs don't see the user's sessions, toolchains or signing
+#   key, and the bundle stays unsigned as on a hosted runner.
+# - A manual run (Actions > CI > Run workflow, or `gh workflow run CI -f macos_runner=github-hosted`)
+#   can use GitHub's macos-latest instead, when the Mac is away. That one costs macOS minutes.
 # Changes that touch only docs, backlog, spikes, README.md, CLAUDE.md or LICENSE don't start CI.
 
 on:
@@ -37,12 +41,18 @@ on:
       - CLAUDE.md
       - LICENSE
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: Runner for the macOS leg
+        type: choice
+        options: [self-hosted, github-hosted]
+        default: self-hosted
 
 permissions:
   contents: read
 
 concurrency:
-  # Event in the key: a push to main mustn't cancel a manual (macOS) run on main, or the reverse.
+  # Event in the key: a push to main mustn't cancel a manual run on main, or the reverse.
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
@@ -56,9 +66,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS only on a manual run (header).
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-latest", "ubuntu-24.04"]' || '["ubuntu-24.04"]') }}
-    runs-on: ${{ matrix.os }}
+        os: [macos, ubuntu-24.04]
+    # macOS: the self-hosted Mac unless a manual run asks for GitHub's (header).
+    runs-on: ${{ matrix.os != 'macos' && matrix.os || (inputs.macos_runner == 'github-hosted' && 'macos-latest' || fromJSON('["self-hosted", "macOS", "switchyard"]')) }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -69,9 +79,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          # Private repo: keep cache churn down; PRs reuse main's cache. macOS runs only by hand,
-          # so a manual run also saves, or every macOS run (any branch) would start cold.
-          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+          # Private repo: keep cache churn down; PRs reuse main's cache.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/setup-node@v7
         with:
