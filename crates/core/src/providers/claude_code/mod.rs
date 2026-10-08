@@ -79,6 +79,8 @@ use live::LiveCache;
 pub(crate) use rows::project_of;
 use rows::{Files, Row};
 use transcript::TranscriptScan;
+// Shared with the other providers: ccsession's project rule and clip.
+pub(crate) use {pytext::clip, rows::project_of};
 
 /// What the provider read and failed to read, for health reporting. Nothing here stops a read: a
 /// bad file or line is skipped, or read as it last was.

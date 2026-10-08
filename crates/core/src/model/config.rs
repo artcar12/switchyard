@@ -74,6 +74,9 @@ pub struct Config {
     /// Claude Code's config dir (live files, transcripts). Default `$CLAUDE_CONFIG_DIR`, else
     /// `~/.claude`.
     pub claude_dir: PathBuf,
+    /// agy's CLI store (phase 0 R1): `conversation_summaries.db`, `conversations/`, `presence/`,
+    /// `brain/`. Default `~/.gemini/antigravity-cli`.
+    pub agy_dir: PathBuf,
     /// Claude desktop data dirs to read (ccsession `app_dirs`). Unset (null) reads every
     /// `Claude*` dir under `claude_data_root` that has `claude-code-sessions`.
     pub claude_data_dirs: Option<Vec<PathBuf>>,
@@ -145,6 +148,7 @@ impl Config {
         Config {
             projects_root: PathBuf::new(),
             claude_dir: PathBuf::new(),
+            agy_dir: PathBuf::new(),
             claude_data_dirs: None,
             claude_data_root: PathBuf::new(),
             opencode_dir: PathBuf::new(),
@@ -178,6 +182,11 @@ impl Config {
             }
         } else {
             expand(&self.claude_dir)
+        };
+        self.agy_dir = if self.agy_dir.as_os_str().is_empty() {
+            paths.home.join(".gemini").join("antigravity-cli")
+        } else {
+            expand(&self.agy_dir)
         };
         self.claude_data_root = if self.claude_data_root.as_os_str().is_empty() {
             default_claude_data_root(paths, cfg!(target_os = "linux"))
@@ -396,6 +405,7 @@ mod tests {
         let c = Config::defaults(&paths(None));
         assert_eq!(c.projects_root, PathBuf::from("/home/u/Projects"));
         assert_eq!(c.claude_dir, PathBuf::from("/home/u/.claude"));
+        assert_eq!(c.agy_dir, PathBuf::from("/home/u/.gemini/antigravity-cli"));
         assert!(c.work_repos.is_empty() && c.instance_accounts.is_empty());
         assert_eq!(c.default_class, Class::Personal);
         assert_eq!(c.cli_account, "cli");
