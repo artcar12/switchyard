@@ -5,6 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-10-08 13:38'
+updated_date: '2026-10-08 13:41'
 labels:
   - ci
 dependencies: []
@@ -26,3 +27,19 @@ SY-20 moved the macOS leg to manual runs to save GitHub Free minutes, so PRs sto
 - [ ] #5 A PR run of the macOS leg passes on the self-hosted runner
 - [ ] #6 Workflow header and README describe the runner, its setup and the trade-offs
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Install runner v2.338.0 (osx-x64, SHA-256 checked against release notes) in ~/actions-runner/switchyard, outside the repo; register with label switchyard, name mac-switchyard.
+2. Runner .env sets HOME to <runner>/home and .path to /usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin, so jobs get their own rustup, npm cache and no signing key (unsigned bundle, as hosted), and the user Node 18 default and data dirs stay untouched.
+3. svc.sh install/start: LaunchAgent ~/Library/LaunchAgents/actions.runner.artcar12-switchyard.mac-switchyard.plist.
+4. Workflow: matrix [macos, ubuntu-24.04]; macos runs-on [self-hosted, macOS, switchyard], or macos-latest when a dispatch picks github-hosted. Header, README setup/removal, spec §12.
+5. actionlint, fresh review, PR run on the runner.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Checked before install: tests run the opener against a FakeSpawner (no Terminal windows or Apple Events); data paths come from HOME/XDG env, so the private HOME isolates Claude/opencode data; scripts/tauri.sh signs only when $HOME/.local/share/switchyard-build/signing/key.pem exists, absent in the runner HOME. First PR run: dtolnay/rust-toolchain installed rustup under the runner HOME; no ~/.rustup in the real HOME.
+<!-- SECTION:NOTES:END -->

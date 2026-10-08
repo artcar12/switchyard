@@ -55,16 +55,16 @@ cargo test --workspace
 npm ci && npm run tauri build -- --bundles app   # Linux: --bundles deb
 ```
 
-CI runs these on every push to `main` and every PR, on Ubuntu 24.04 (GitHub-hosted) and on macOS (a self-hosted runner on the owner's Mac, which costs no Actions minutes; the macOS leg also builds the `claude-open` sidecar and checks the `.app` bundle). Changes that touch only `docs/`, `backlog/`, `spikes/`, `README.md`, `CLAUDE.md` or `LICENSE` skip CI. When the Mac is off the macOS job waits; `gh workflow run CI --ref <branch> -f macos_runner=github-hosted` runs it on GitHub's `macos-latest` instead, at macOS minute rates.
+CI runs these on every push to `main` and every PR, on Ubuntu 24.04 (GitHub-hosted) and on macOS (a self-hosted runner on the owner's Mac, which costs no Actions minutes; the macOS leg also builds the `claude-open` sidecar and checks the `.app` bundle). Changes that touch only `docs/`, `backlog/`, `spikes/`, `README.md`, `CLAUDE.md` or `LICENSE` skip CI. When the Mac is off the macOS job waits (GitHub fails it after 24 hours); `gh workflow run CI --ref <branch> -f macos_runner=github-hosted` runs a separate check of both legs with macOS on GitHub's arm64 `macos-latest`, at macOS minute rates and without a Rust cache.
 
 ### Self-hosted macOS runner
 
-The runner runs this repo's code on the Mac as your user, so it is only for a private repo with no fork PRs. To set it up again (or on another Mac):
+The runner runs this repo's code, including npm and crate build scripts, on the Mac as your user, so it is only for a private repo with no fork PRs. Its own HOME redirects default paths; it is not a boundary, and a job can still read anything your user can by absolute path. On an Intel Mac, per-PR macOS CI covers x86_64 only. To set it up again (or on another Mac):
 
 1. Download the macOS runner for your architecture from [actions/runner releases](https://github.com/actions/runner/releases) into its own directory outside the repo (for example `~/actions-runner/switchyard`), check its SHA-256 against the release notes and unpack it.
 2. Register it: `./config.sh --unattended --url https://github.com/<owner>/switchyard --token "$(gh api -X POST repos/<owner>/switchyard/actions/runners/registration-token --jq .token)" --name mac-switchyard --labels switchyard --work _work`.
-3. Give jobs their own HOME and a plain PATH, so they don't see your Claude/opencode data, toolchains, Node default or signing key (the bundle then stays unsigned, as on hosted CI): put `LANG=en_US.UTF-8` and `HOME=<runner dir>/home` in the runner's `.env`, `/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin` (plus `/opt/homebrew/bin` on Apple silicon) in its `.path`, and `mkdir <runner dir>/home`. Jobs install their own Rust (rustup) and Node 24 there.
-4. Start it at login: `./svc.sh install && ./svc.sh start` (a LaunchAgent; `./svc.sh status`, `./svc.sh stop`, `./svc.sh uninstall`). It needs Xcode or its command-line tools for the sidecar's `swift build`.
+3. Point jobs' default paths away from yours, so they don't use your Claude/opencode data, toolchains, Homebrew, Node default, SwiftPM cache or signing key (the bundle then stays unsigned, as on hosted CI). `mkdir <runner dir>/home`; put `LANG=en_US.UTF-8`, `HOME=<runner dir>/home` and `CFFIXED_USER_HOME=<runner dir>/home` in the runner's `.env` (Foundation, and so SwiftPM, ignores `HOME` but honours `CFFIXED_USER_HOME`); put `<runner dir>/home/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin` in its `.path`. Jobs install their own rustup (kept in that HOME) and Node 24; git, swift and the other build tools come from Xcode in `/usr/bin`.
+4. Start it at login: `./svc.sh install && ./svc.sh start` (a LaunchAgent; `./svc.sh status`, `./svc.sh stop`, `./svc.sh uninstall`). After editing `.env` or `.path`, `./svc.sh stop && ./svc.sh start`. It needs Xcode or its command-line tools for the sidecar's `swift build`.
 
 To remove it: `./svc.sh uninstall`, then `./config.sh remove --token "$(gh api -X POST repos/<owner>/switchyard/actions/runners/remove-token --jq .token)"`.
 

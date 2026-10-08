@@ -11,14 +11,21 @@ name: CI
 # shared with other private repos; macOS minutes count several times a Linux minute. So the macOS
 # leg runs on a self-hosted runner on the owner's Mac (labels self-hosted, macOS, switchyard; setup
 # in the README), which costs no minutes, on every push and PR like the Ubuntu leg. Trade-offs:
-# - The Mac must be on, awake and logged in (the runner is a LaunchAgent). Otherwise the macOS job
-#   waits in the queue, and GitHub fails it after 24 hours.
-# - It runs this repo's code on the owner's machine as the owner's user. Fine for a private repo
-#   with no fork PRs; revisit before the repo goes public or takes outside PRs. The runner sets
-#   HOME to a directory of its own, so jobs don't see the user's sessions, toolchains or signing
-#   key, and the bundle stays unsigned as on a hosted runner.
+# - The Mac must be on, awake and logged in (the runner is a LaunchAgent). A job queued while it
+#   isn't waits, and GitHub fails it after 24 hours; a job running when the Mac sleeps fails.
+# - The Mac is Intel, so per-PR macOS CI builds and tests x86_64 only; arm64 is checked only by a
+#   GitHub-hosted run (below).
+# - It runs this repo's code (and its npm and crate build scripts) on the owner's machine as the
+#   owner's user. Fine for a private repo with no fork PRs; revisit before the repo goes public or
+#   takes outside PRs. The runner sets HOME and CFFIXED_USER_HOME to a directory of its own, so
+#   default paths (rustup, npm and SwiftPM caches, Claude/opencode data, the signing key, which
+#   leaves the bundle unsigned as on a hosted runner) resolve there. That redirects defaults; it is
+#   not a boundary: a job can read anything the owner can by absolute path, and the macOS tests
+#   read the live process table.
 # - A manual run (Actions > CI > Run workflow, or `gh workflow run CI -f macos_runner=github-hosted`)
-#   can use GitHub's macos-latest instead, when the Mac is away. That one costs macOS minutes.
+#   runs both legs with macOS on GitHub's arm64 macos-latest, at macOS minute rates and without a
+#   Rust cache (main's is the Mac's x86_64 one). It runs alongside a push or PR run; it doesn't
+#   replace that run's queued self-hosted job.
 # Changes that touch only docs, backlog, spikes, README.md, CLAUDE.md or LICENSE don't start CI.
 
 on:
@@ -62,7 +69,7 @@ env:
 
 jobs:
   build:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.os != 'macos' && matrix.os || (inputs.macos_runner == 'github-hosted' && 'macos-latest' || 'macos (self-hosted)') }}
     strategy:
       fail-fast: false
       matrix:
@@ -81,6 +88,8 @@ jobs:
         with:
           # Private repo: keep cache churn down; PRs reuse main's cache.
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Self-hosted: don't let the post-job cleanup delete the runner's rustup from ~/.cargo/bin.
+          cache-bin: "false"
 
       - uses: actions/setup-node@v7
         with:
