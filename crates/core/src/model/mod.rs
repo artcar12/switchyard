@@ -1,0 +1,110 @@
+//! The data model (spec §3): Session (with provider, machine, class), Topic, UserMeta, Settings,
+//! Config. Every type the UI reads derives `TS`; `cargo test -p switchyard-core export_bindings`
+//! writes them to `ui/src/types/generated/`.
+
+pub mod config;
+pub mod meta;
+pub mod session;
+pub mod settings;
+pub mod topic;
+
+pub use config::{CONFIG_FILE, Config, ConfigError, Paths, TagDef};
+pub use meta::{MetaKind, UserMeta};
+pub use session::{
+    Class, LiveSession, LiveStatus, Outcome, Pr, ProjectSource, Provider, Session, SessionKind,
+};
+pub use settings::{Settings, Skin};
+pub use topic::{OpenItemKind, Topic, TopicItem};
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn sample_session() -> Session {
+        Session {
+            id: "sample-1".into(),
+            provider: Provider::ClaudeCode,
+            machine: "host".into(),
+            account: "cli".into(),
+            kind: SessionKind::Cli,
+            class: Class::Personal,
+            project: Some("switchyard".into()),
+            project_source: ProjectSource::Cwd,
+            cwd: Some("/tmp/switchyard".into()),
+            branch: Some("main".into()),
+            title: None,
+            summary: None,
+            needs_user: None,
+            first_prompt: None,
+            last_prompt: None,
+            last_reply: None,
+            created: Some(1_700_000_000_000),
+            last: Some(1_700_000_100_000),
+            turns: 3,
+            archived: false,
+            dormant: false,
+            outcome: Outcome::Ok,
+            error_kind: None,
+            api_status: None,
+            resets_at: None,
+            prs: vec![],
+            host_session_id: None,
+            entrypoint: Some("cli".into()),
+            pid: None,
+            started: None,
+            status_since: None,
+            waiting_for: None,
+        }
+    }
+
+    #[test]
+    fn session_round_trips_with_snake_case_enums() {
+        let s = sample_session();
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["provider"], "claude_code");
+        assert_eq!(v["class"], "personal");
+        assert_eq!(v["title"], serde_json::Value::Null);
+        assert!(v.get("status").is_none());
+        let back: Session = serde_json::from_value(v).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn live_session_is_one_flat_object_with_a_status() {
+        let live = LiveSession {
+            session: sample_session(),
+            status: LiveStatus::Waiting,
+        };
+        let v = serde_json::to_value(&live).unwrap();
+        assert_eq!(v["status"], "waiting");
+        assert_eq!(v["id"], "sample-1");
+        assert_eq!(serde_json::from_value::<LiveSession>(v).unwrap(), live);
+    }
+
+    #[test]
+    fn settings_reject_unknown_and_missing_fields_and_check_bounds() {
+        let mut v = serde_json::to_value(Settings::default()).unwrap();
+        assert!(Settings::default().validate().is_ok());
+        v["skn"] = "starship".into();
+        assert!(serde_json::from_value::<Settings>(v.clone()).is_err());
+        v.as_object_mut().unwrap().remove("skn");
+        v.as_object_mut().unwrap().remove("autostart");
+        assert!(serde_json::from_value::<Settings>(v).is_err());
+        let s = Settings {
+            stale_after_s: 14,
+            ..Settings::default()
+        };
+        assert!(s.validate().unwrap_err().contains("stale_after_s"));
+        let s = Settings {
+            hide_idle_after_s: 604_801,
+            ..Settings::default()
+        };
+        assert!(s.validate().unwrap_err().contains("hide_idle_after_s"));
+    }
+
+    #[test]
+    fn settings_animation_default_follows_platform() {
+        assert_eq!(Settings::default().animations, !cfg!(target_os = "linux"));
+        assert!(!Settings::default().autostart);
+    }
+}
