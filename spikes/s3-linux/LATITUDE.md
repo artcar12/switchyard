@@ -1,13 +1,15 @@
 # S3 on the Latitude (about 35 min, half of it unattended)
 
-All from `~/Projects/switchyard/spikes/s3-linux`. Nothing is uploaded; apt and rustup download as usual.
+**Done 2026-10-07**: results in `handback/` and `spikes/REPORT.md` S3. Kept for a re-run.
+
+All from the repo's `spikes/s3-linux` (`~/RNProjects/switchyard` on the Latitude). Nothing is uploaded; apt and rustup download as usual.
 
 **1. Setup (once)**
 ```
 sudo bash scripts/setup.sh apt          # sudo: the -dev packages
 bash scripts/setup.sh rust && . ~/.cargo/env
 bash scripts/setup.sh env               # versions -> results/env.txt
-bash scripts/run.sh --build-only        # first build ~5-10 min
+bash scripts/run.sh --build-only        # first build ~2 min on the Latitude
 bash scripts/renderer.sh default
 ```
 
@@ -16,14 +18,16 @@ bash scripts/renderer.sh default
 bash scripts/run.sh --label render
 ```
 Look:
-- Panel: 5 tiles animating ("deck"). Change skin with the palette button at the bottom right (a native menu; only DJ Deck and Starship Console are ported). Clicking the header title also cycles S1's test modes (starship, both, blank). There are no skin keys on the S1 page (the old `s`/`a` keys were the placeholder's); animation off is covered by the "static" CPU run in step 3. The log shows `[panel] probe ... => OK` about 5 s after it opens.
+- Panel: 5 tiles animating ("deck") above session-tiles' control strip. Change skin with the palette button at the bottom right (a native menu; only DJ Deck and Starship Console are ported). The ANIM switch stops every animation. Clicking the header title also cycles S1's test modes (starship, both, blank). There are no skin keys on the S1 page (the old `s`/`a` keys were the placeholder's). The log shows `[panel] probe ... => OK` about 5 s after it opens.
 - Dashboard: claude-dash on mock data. Click Work, a project, Sessions; Ctrl+K search.
 - Top bar: tray icon with a "2" beside it. Click it to get the menu; "Waiting count +1" should make it 3.
 - Anything broken (blank window, missing fonts, glitches, jank)? Note it.
 
 Blank or black window after ~15 s? Quit (tray → Quit, or Ctrl+C), then `bash scripts/renderer.sh nodmabuf` and rerun with `--label render-nodmabuf`. Still blank: `bash scripts/renderer.sh nocomp` and `--label render-nocomp`. The choice sticks for steps 3–4 and is recorded in every log and CPU file. Note which one you needed.
 
-Screenshots: focus a window, press **Alt+Print** (window only, saved at once). Take, in this order: panel deck, panel starship, dashboard home, a project page. Then the tray: move any terminal away from the top-right of the screen, open the tray menu, press **Shift+Print**. Then:
+Screenshots, hands-off (needs `sudo apt install gnome-screenshot`; no prompt on GNOME 46): `bash scripts/autoshot.sh NAME -- <app flags>` starts one view, captures the focused window into `screenshots/NAME.png` and quits, e.g. `autoshot.sh panel-starship -- --page panel --skin starship --no-tray` or `autoshot.sh dashboard-project -- --page dashboard --no-tray --dash-route project/work:switchyard`. Menus need a click, so take those by hand.
+
+By hand: focus a window, press **Alt+Print** (window only, saved at once). Take, in this order: panel deck, panel starship, dashboard home, a project page. Then the tray: move any terminal away from the top-right of the screen, open the tray menu, press **Shift+Print**. Then:
 ```
 bash scripts/shots.sh panel-deck panel-starship dashboard-home dashboard-project tray-menu
 ```
