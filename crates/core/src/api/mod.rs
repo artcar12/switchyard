@@ -127,7 +127,7 @@ impl<'a> Ctx<'a> {
             return MetaMap::new();
         };
         store.all_meta().unwrap_or_else(|e| {
-            store.log(&format!("[store] meta: {e}; answering without it"));
+            store.log_once(&format!("[store] meta: {e}; answering without it"));
             MetaMap::new()
         })
     }
@@ -358,7 +358,7 @@ fn pinned(ctx: &Ctx) -> Vec<Pinned> {
             })
             .collect(),
         Err(e) => {
-            store.log(&format!("[store] pinned: {e}; answering without them"));
+            store.log_once(&format!("[store] pinned: {e}; answering without them"));
             Vec::new()
         }
     }

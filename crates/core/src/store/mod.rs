@@ -10,13 +10,15 @@
 //!   that is missing (added after the DB was written), unknown (dropped since) or no longer valid
 //!   keeps its default, and the bad ones are logged, so one bad value can't reset the others.
 //! - **User meta**: one row per (kind, ref); `tags` is a JSON array. A row is kept once written,
-//!   also when every field is back to its default.
+//!   also when every field is back to its default. `pinned_at` is when it was last pinned (null
+//!   while unpinned), so other edits don't reorder the pins.
 //!
 //! The connection sits behind a mutex, so a `Store` can be shared between threads (the app's
 //! command handlers). Errors are returned; the callers log them and fall back to the defaults
-//! (`settings_or_default`), so a missing or unreadable DB never stops the app.
+//! (`settings_or_default`), so a missing or unreadable DB never stops the app. Problems found on
+//! reads are logged once per distinct line (`log_once`): the live view reads on every refresh.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -44,6 +46,7 @@ const MIGRATIONS: &[&str] = &[
          tags    TEXT NOT NULL DEFAULT '[]',
          note    TEXT NOT NULL DEFAULT '',
          updated INTEGER,
+         pinned_at INTEGER,
          PRIMARY KEY (kind, ref)
      ) WITHOUT ROWID;
      CREATE INDEX user_meta_pinned ON user_meta (pinned) WHERE pinned;",
@@ -104,6 +107,9 @@ impl From<std::io::Error> for StoreError {
 /// Every meta entry, by (kind, ref).
 pub type MetaMap = HashMap<(MetaKind, String), UserMeta>;
 
+/// How many distinct lines `log_once` remembers before it starts afresh.
+const LOGGED_ONCE_MAX: usize = 256;
+
 /// Where `set_log` sends its lines.
 type LogSink = Box<dyn Fn(&str) + Send + Sync>;
 
@@ -112,6 +118,8 @@ pub struct Store {
     /// The DB file; `None` in memory.
     path: Option<PathBuf>,
     log: Option<LogSink>,
+    /// Lines `log_once` has logged.
+    logged: Mutex<HashSet<String>>,
 }
 
 impl fmt::Debug for Store {
@@ -142,6 +150,7 @@ impl Store {
             conn: Mutex::new(conn),
             path,
             log: None,
+            logged: Mutex::new(HashSet::new()),
         };
         store.migrate()?;
         Ok(store)
@@ -162,6 +171,21 @@ impl Store {
         if let Some(log) = &self.log {
             log(line);
         }
+    }
+
+    /// `log`, unless this exact line was logged before (problems found on reads, which repeat on
+    /// every request until fixed).
+    pub fn log_once(&self, line: &str) {
+        {
+            let mut seen = self.logged.lock().unwrap_or_else(|p| p.into_inner());
+            if seen.len() >= LOGGED_ONCE_MAX {
+                seen.clear();
+            }
+            if !seen.insert(line.to_owned()) {
+                return;
+            }
+        }
+        self.log(line);
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
@@ -213,13 +237,13 @@ impl Store {
         let mut current = settings_object(&Settings::default());
         for (key, text) in stored {
             if !current.contains_key(&key) {
-                self.log(&format!("[store] settings: unknown field {key:?} ignored"));
+                self.log_once(&format!("[store] settings: unknown field {key:?} ignored"));
                 continue;
             }
             let value = match serde_json::from_str::<Value>(&text) {
                 Ok(v) => v,
                 Err(e) => {
-                    self.log(&format!(
+                    self.log_once(&format!(
                         "[store] settings: {key} unreadable ({e}); default kept"
                     ));
                     continue;
@@ -231,10 +255,10 @@ impl Store {
                 Ok(s) if s.validate().is_ok() => current = next,
                 Ok(s) => {
                     let e = s.validate().err().unwrap_or_default();
-                    self.log(&format!("[store] settings: {e}; default kept"));
+                    self.log_once(&format!("[store] settings: {e}; default kept"));
                 }
                 Err(e) => {
-                    self.log(&format!(
+                    self.log_once(&format!(
                         "[store] settings: {key} invalid ({e}); default kept"
                     ));
                 }
@@ -247,7 +271,7 @@ impl Store {
     /// `settings`, or the defaults (logged) when the DB can't be read.
     pub fn settings_or_default(&self) -> Settings {
         self.settings().unwrap_or_else(|e| {
-            self.log(&format!("[store] settings: {e}; using the defaults"));
+            self.log_once(&format!("[store] settings: {e}; using the defaults"));
             Settings::default()
         })
     }
@@ -301,11 +325,17 @@ impl Store {
         change(&mut meta);
         meta.updated = Some(now);
         let tags = serde_json::to_string(&meta.tags).unwrap_or_else(|_| "[]".to_owned());
+        // `pinned_at`: now when newly pinned, kept while pinned, null when unpinned.
         tx.execute(
-            "INSERT INTO user_meta (kind, ref, pinned, done, tags, note, updated)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO user_meta (kind, ref, pinned, done, tags, note, updated, pinned_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, CASE WHEN ?3 THEN ?7 END)
              ON CONFLICT (kind, ref) DO UPDATE SET pinned = excluded.pinned, done = excluded.done,
-                 tags = excluded.tags, note = excluded.note, updated = excluded.updated",
+                 tags = excluded.tags, note = excluded.note, updated = excluded.updated,
+                 pinned_at = CASE
+                     WHEN NOT excluded.pinned THEN NULL
+                     WHEN user_meta.pinned THEN user_meta.pinned_at
+                     ELSE excluded.pinned_at
+                 END",
             params![
                 kind_name(kind),
                 reference,
@@ -329,11 +359,11 @@ impl Store {
             .collect())
     }
 
-    /// The pinned projects and sessions, oldest pin first (then by kind and ref).
+    /// The pinned projects and sessions, longest pinned first (then by kind and ref).
     pub fn pinned(&self) -> Result<Vec<(MetaKind, String, UserMeta)>, StoreError> {
         self.meta_rows(
             "SELECT kind, ref, pinned, done, tags, note, updated FROM user_meta WHERE pinned
-             ORDER BY updated, kind, ref",
+             ORDER BY pinned_at, kind, ref",
         )
     }
 
@@ -508,15 +538,31 @@ mod tests {
     }
 
     #[test]
-    fn pinned_lists_the_oldest_pin_first() {
+    fn pinned_lists_the_longest_pinned_first() {
         let store = Store::open_in_memory().unwrap();
         for (r, at) in [("b", 30), ("a", 20), ("c", 10)] {
             store
                 .update_meta(MetaKind::Session, r, at, |m| m.pinned = true)
                 .unwrap();
         }
-        let refs: Vec<String> = store.pinned().unwrap().into_iter().map(|p| p.1).collect();
-        assert_eq!(refs, ["c", "a", "b"]);
+        let refs = || -> Vec<String> { store.pinned().unwrap().into_iter().map(|p| p.1).collect() };
+        assert_eq!(refs(), ["c", "a", "b"]);
+        // Other edits, and pinning again, keep the order.
+        store
+            .update_meta(MetaKind::Session, "c", 40, |m| m.done = true)
+            .unwrap();
+        store
+            .update_meta(MetaKind::Session, "a", 50, |m| m.pinned = true)
+            .unwrap();
+        assert_eq!(refs(), ["c", "a", "b"]);
+        // Unpinned and pinned again: last.
+        store
+            .update_meta(MetaKind::Session, "c", 60, |m| m.pinned = false)
+            .unwrap();
+        store
+            .update_meta(MetaKind::Session, "c", 70, |m| m.pinned = true)
+            .unwrap();
+        assert_eq!(refs(), ["a", "b", "c"]);
     }
 
     #[test]
@@ -547,10 +593,14 @@ mod tests {
                 ..Settings::default()
             }
         );
-        let lines = lines.lock().unwrap().join("\n");
+        let text = lines.lock().unwrap().join("\n");
         for word in ["overlay", "stale_after_s", "animations", "refresh_s"] {
-            assert!(lines.contains(word), "{word} not logged: {lines}");
+            assert!(text.contains(word), "{word} not logged: {text}");
         }
+        // Read again: the same problems aren't logged again.
+        let n = lines.lock().unwrap().len();
+        assert_eq!(store.settings().unwrap().skin, Skin::Starship);
+        assert_eq!(lines.lock().unwrap().len(), n);
     }
 
     #[test]

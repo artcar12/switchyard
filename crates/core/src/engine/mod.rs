@@ -282,6 +282,9 @@ pub struct Engine {
     panics: BTreeMap<ErrorKey, u64>,
     log: Option<LogSink>,
     reindex: Reindex,
+    /// The running scan on the index thread was asked for: its end wakes `run` for the merge.
+    /// A regular scan's end doesn't, so the poll cadence stays as it was.
+    urgent: bool,
 }
 
 impl Engine {
@@ -327,6 +330,7 @@ impl Engine {
             panics: BTreeMap::new(),
             log: None,
             reindex: Reindex::default(),
+            urgent: false,
         }
     }
 
@@ -426,17 +430,23 @@ impl Engine {
             dirty |= d;
             indexed = true;
         }
+        if self.pending.is_none() {
+            self.urgent = false;
+        }
         // A requested scan starts once the running one is merged.
-        if self.pending.is_none() && (self.reindex.take() || due(self.last_index, INDEX_POLL, now))
-        {
+        let asked = self.pending.is_none() && self.reindex.take();
+        if asked || (self.pending.is_none() && due(self.last_index, INDEX_POLL, now)) {
             let ran = if self.inline_index {
                 Some(self.index_inline(Scan::Changed, now))
             } else {
                 self.start_index(Scan::Changed, now)
             };
-            if let Some(d) = ran {
-                dirty |= d;
-                indexed = true;
+            match ran {
+                Some(d) => {
+                    dirty |= d;
+                    indexed = true;
+                }
+                None => self.urgent = asked,
             }
         }
         // After an index merge the live rows are laid over the new index rows at once.
@@ -480,13 +490,17 @@ impl Engine {
 
     /// Prime if needed, then tick until `stop` is set. `publish(snapshot, changed)` gets every
     /// snapshot after a read (`changed`: its rows differ from the previous one's). A tick that
-    /// panics (a bug in the engine itself) is logged and the loop goes on. A `reindex` request
-    /// or a finished index scan cuts the wait short: the tick runs at once.
+    /// panics (a bug in the engine itself) is logged and the loop goes on. A `reindex` request,
+    /// and the end of the scan it started, cut the wait short: the tick runs at once.
     pub fn run(&mut self, stop: &AtomicBool, mut publish: impl FnMut(&Arc<Snapshot>, bool)) {
         while !stop.load(Ordering::Relaxed) {
             let now = Instant::now();
             let woken = match self.next_due() {
-                Some(next) if next > now => self.reindex.wait((next - now).min(LIVE_POLL)),
+                // Woken by a regular scan's end: back to waiting for the next read.
+                Some(next) if next > now => {
+                    self.reindex.wait((next - now).min(LIVE_POLL))
+                        && (self.urgent || self.reindex.asked())
+                }
                 _ => true,
             };
             if woken {

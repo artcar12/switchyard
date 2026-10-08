@@ -82,11 +82,12 @@ async fn api<R: Runtime>(
         switchyard_core::api::api(&ctx, &m, &p, body.as_ref())
     })
     .await;
-    let mut res = answered.unwrap_or_else(|e| {
-        log!("[api] {method} {path}: failed: {e}");
+    // A panic's message may quote session content: neither the log nor the answer repeats it.
+    let mut res = answered.unwrap_or_else(|_| {
+        log!("[api] {method} {path}: the call panicked");
         ApiResponse {
             status: 500,
-            body: serde_json::json!({ "error": format!("the api call failed: {e}") }),
+            body: serde_json::json!({ "error": "the api call failed" }),
         }
     });
     autostart::patch_settings(&app, &method, &path, &mut res);
