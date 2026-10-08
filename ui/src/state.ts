@@ -1,6 +1,6 @@
 // Small app-wide stores. Views subscribe with useStore; nothing here needs a framework beyond hooks.
 import { useEffect, useState } from 'preact/hooks';
-import { api, type AnySession, type LiveResponse } from './api';
+import { api, type AnySession, type Cls, type LiveResponse } from './api';
 import { transport } from './transport';
 
 type Listener = () => void;
@@ -78,6 +78,15 @@ export const dataVersion = createStore(0);
 export function bump() {
   dataVersion.set((n) => n + 1);
   refreshLive();
+}
+
+// ---- the project the project page has loaded (nav highlight, title, back target)
+export interface OpenProject { key: string; project: string | null; class: Cls }
+export const projectStore = createStore<OpenProject | null>(null);
+/** The loaded project, if it is the one with this key. */
+export function loadedProject(key: string): OpenProject | null {
+  const p = projectStore.get();
+  return p && p.key === key ? p : null;
 }
 
 // ---- overlays

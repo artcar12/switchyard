@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'preact/hooks';
-import { api, ApiError, type Project, type SessionRow, type Topic } from '../api';
+import { api, ApiError, type Meta, type Project, type SessionRow, type Topic } from '../api';
 import { saveMeta } from '../actions';
 import { Empty, PrChip, Skel, Star, StatusPill, TagEditor } from '../components/ui';
 import { ClsToggle } from '../components/session';
-import { ago, clock, dayLabel, dateTime, tokens, toMs } from '../format';
+import { ago, clock, dateTime, dayLabel, toMs } from '../format';
 import { href } from '../router';
-import { bump, dataVersion, drawerStore, liveStore, toast, useStore } from '../state';
+import { bump, dataVersion, drawerStore, liveStore, loadedProject, projectStore, toast, useStore } from '../state';
 
 export function ProjectDetail({ pkey }: { pkey: string }) {
   const ver = useStore(dataVersion);
@@ -18,7 +18,12 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
 
   useEffect(() => {
     let off = false;
-    api.project(pkey).then((r) => { if (!off) { setData(r); setErr(null); } })
+    api.project(pkey).then((r) => {
+      if (off) return;
+      setData(r);
+      setErr(null);
+      projectStore.set({ key: r.project.key, project: r.project.project, class: r.project.class });
+    })
       .catch((e) => !off && setErr({ status: e instanceof ApiError ? e.status : 0, msg: e.message }));
     return () => { off = true; };
   }, [pkey, ver]);
@@ -30,7 +35,7 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
       <div class="page narrow">
         <Empty title={err.status === 404 ? 'No such project' : "Couldn't load the project"}>
           <span class="d">{err.msg}</span>
-          <a class="btn" href={href('projects', pkey.split(':')[0])}>Back to projects</a>
+          <a class="btn" href={href('projects', loadedProject(pkey)?.class)}>Back to projects</a>
         </Empty>
       </div>
     );
@@ -44,7 +49,7 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
     );
   }
 
-  const meta = p.meta || { pinned: false, done: false, tags: [], note: '' };
+  const meta: Meta = p.meta || { pinned: false, done: false, tags: [], note: '', updated: null };
   const topic = p.topic;
   const noteVal = note ?? meta.note;
   const liveById = new Map((liveStore.get().data?.sessions || []).map((s) => [s.id, s]));
@@ -104,7 +109,7 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
             <div class="panel-head">
               <h2>Summary</h2>
               <span class="faint xsmall">
-                {topic ? `summarised ${ago(topic.updated)}${topic.tokens ? ' · ' + tokens(topic.tokens) : ''}` : 'no summary yet'}
+                {topic ? `summarised ${ago(topic.updated)}${topic.model ? ' · ' + topic.model : ''}` : 'no summary yet'}
               </span>
               <span style="flex:1" />
               {runErr && <span class="xsmall outcome-err">Last re-run: {runErr}</span>}
@@ -213,11 +218,7 @@ function TopicBody({ t }: { t: Topic }) {
         <div style="display:flex;flex-direction:column;gap:6px">
           <span class="eyebrow">Decisions</span>
           <ul style="margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px">
-            {t.decisions.map((d, i) => {
-              const text = typeof d === 'string' ? d : d.text || d.t || '';
-              const when = typeof d === 'string' ? null : toMs(d.date ?? null);
-              return <li key={i}>{text}{when && <span class="faint xsmall"> · {dateTime(when)}</span>}</li>;
-            })}
+            {t.decisions.map((d, i) => <li key={i}>{d}</li>)}
           </ul>
         </div>
       )}

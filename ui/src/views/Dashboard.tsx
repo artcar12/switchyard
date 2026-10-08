@@ -11,11 +11,6 @@ type Need =
   | { kind: 'err'; since: number | null; s: LiveRow }
   | { kind: 'decision' | 'task'; since: number | null; it: OpenItem };
 
-const projName = (key: string) => {
-  const p = key.split(':').slice(1).join(':');
-  return p === '-' ? '(no project)' : p;
-};
-
 function needs(d: LiveResponse): Need[] {
   const out: Need[] = [];
   for (const s of d.sessions) {
@@ -95,9 +90,8 @@ function NeedRow({ n, now }: { n: Need; now: number }) {
     <div class="need">
       <div class="age"><b>{waited || '—'}</b><span>{waited ? 'open' : 'open item'}</span></div>
       <div class="who">
-        <a class="need-title" href={href('project', it.project_key)}>{projName(it.project_key)}</a>
+        <a class="need-title" href={href('project', it.project_key)}>{it.project_key}</a>
         <div class="repo-line">
-          <ClassChip cls={it.project_key.split(':')[0] as 'work' | 'personal'} />
           {it.waiting_on && <span>waiting on {it.waiting_on}</span>}
         </div>
       </div>

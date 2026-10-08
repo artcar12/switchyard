@@ -5,6 +5,7 @@ export const DEFAULT_SETTINGS: Settings = {
   skin: 'dj_deck',
   overlay: false,
   animations: true,
+  autostart: false,
   stale_after_s: 90,
   hide_idle_after_s: 1800,
 };
