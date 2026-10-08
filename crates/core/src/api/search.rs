@@ -57,6 +57,7 @@ pub(super) fn facets(ctx: &Ctx) -> ApiResponse {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -136,7 +137,7 @@ mod tests {
     fn golden_store(snap: &Snapshot) -> Store {
         let store = Store::open_in_memory().unwrap();
         store
-            .sync_search(&snap.sessions, true, &mut SearchSync::default())
+            .sync_search(&snap.sessions, &full(), &mut SearchSync::default())
             .unwrap();
         for (kind, r, tags) in [
             (MetaKind::Session, "s-fog", vec!["sound", "timers"]),
@@ -149,6 +150,11 @@ mod tests {
                 .unwrap();
         }
         store
+    }
+
+    /// Every provider read in full.
+    fn full() -> BTreeSet<Provider> {
+        Provider::ALL.into_iter().collect()
     }
 
     fn get(snap: &Snapshot, store: Option<&Store>, path: &str) -> (u16, Value) {
@@ -278,7 +284,7 @@ mod tests {
             ..snap.clone()
         };
         store
-            .sync_search(&rest.sessions, true, &mut SearchSync::default())
+            .sync_search(&rest.sessions, &full(), &mut SearchSync::default())
             .unwrap();
         let (_, body) = get(&rest, Some(&store), "/api/facets");
         assert_eq!(body["providers"], json!(["claude_code"]));
@@ -357,7 +363,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let t = Instant::now();
         let r = store
-            .sync_search(&rows, true, &mut SearchSync::default())
+            .sync_search(&rows, &full(), &mut SearchSync::default())
             .unwrap();
         let built = t.elapsed();
         assert_eq!(r.added, 1000);
@@ -366,14 +372,36 @@ mod tests {
             live: vec![],
             sessions: Arc::new(rows),
         };
+        // Debug builds compile SQLite unoptimised too; measured worst there is about 20 ms.
         let bound = if cfg!(debug_assertions) {
-            Duration::from_millis(250)
+            Duration::from_millis(100)
         } else {
             Duration::from_millis(50)
         };
+        // Each query's best of three runs, so one descheduling doesn't fail it.
+        let timed = |path: &str| {
+            let mut best = Duration::MAX;
+            let mut answer = (0, Value::Null);
+            for _ in 0..3 {
+                let t = Instant::now();
+                answer = get(&snap, Some(&store), path);
+                best = best.min(t.elapsed());
+            }
+            (best, answer)
+        };
+        // Multi-word queries: two words of s0000's title (all words must match), and one of them
+        // with a prefix that matches nearly every session.
+        let title = snap.sessions[0].session.title.clone().unwrap();
+        let words: Vec<&str> = title.split(' ').collect();
+        let (w0, w1) = (words[0], words[1]);
+        let both = format!("{w0} {w1}");
+        let w0_ka = format!("{w0} ka");
         let mut worst = Duration::ZERO;
         let mut hits = Vec::new();
+        let mut ranked = Vec::new();
         for q in [
+            both.as_str(),
+            w0_ka.as_str(),
             "kalomir",
             "ka",
             "k",
@@ -385,21 +413,42 @@ mod tests {
             "s",
             "t",
         ] {
-            let t = Instant::now();
-            let (status, body) = get(&snap, Some(&store), &format!("/api/search?q={q}"));
-            let took = t.elapsed();
+            let (took, (status, body)) = timed(&format!("/api/search?q={q}"));
             assert_eq!(status, 200, "{q}");
-            hits.push(body["sessions"].as_array().unwrap().len());
+            let ids: Vec<String> = body["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["id"].as_str().unwrap().to_owned())
+                .collect();
+            hits.push(ids.len());
+            ranked.push(ids);
             worst = worst.max(took);
         }
-        let t = Instant::now();
-        let (status, _) = get(&snap, Some(&store), "/api/facets");
+        let (facets, (status, _)) = timed("/api/facets");
         assert_eq!(status, 200);
-        let facets = t.elapsed();
         eprintln!(
             "search on 1000 sessions: build {built:?}, worst query {worst:?}, facets {facets:?}, hits {hits:?}"
         );
-        assert!(hits[0] > 0 && hits[1] == LIMIT, "{hits:?}");
+        // Ranked: s0000 (both words in its title) first; for "w0 ka*", the sessions with w0 in
+        // their title (weighted most) before those with it in their prompts or summary only.
+        assert_eq!(ranked[0].first().map(String::as_str), Some("s0000"));
+        let in_title = |id: &str| {
+            snap.sessions.iter().any(|r| {
+                r.session.id == id
+                    && r.session
+                        .title
+                        .as_deref()
+                        .unwrap()
+                        .split(' ')
+                        .any(|w| w == w0)
+            })
+        };
+        let order: Vec<bool> = ranked[1].iter().map(|id| in_title(id)).collect();
+        assert!(order.len() >= 5 && order[0], "{order:?}");
+        assert!(order.contains(&false), "{order:?}");
+        assert!(order.windows(2).all(|p| p[0] || !p[1]), "{order:?}");
+        assert!(hits[2] > 0 && hits[3] == LIMIT, "{hits:?}");
         assert!(worst < bound, "worst query {worst:?} (bound {bound:?})");
         assert!(facets < bound, "facets {facets:?} (bound {bound:?})");
     }

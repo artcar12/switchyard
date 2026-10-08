@@ -4,18 +4,25 @@
 //! `unicode61 tokenchars '-_'`). It holds session text (titles, prompts) in Switchyard's own DB by
 //! design; nothing here logs it.
 //!
-//! - **Searched**: title, first and last prompt, project, branch and summary (`Session::summary`,
-//!   the desktop record's post-turn summary; phase 7's project summaries are planned in).
-//! - **Kept in step** (`sync_search`): the app hands it each snapshot whose rows changed, on a
-//!   thread of its own, never the engine's. Rows are diffed by identity, (provider, id): a row
-//!   whose `Arc` is the one seen last time is skipped unhashed, the others are hashed (FNV-1a,
-//!   stable across builds) over their text and their metadata separately, and only what changed
-//!   is written: a row whose text changed is written whole (and indexed again), one whose
-//!   metadata only changed (`last` moves on every turn) gets a plain update the FTS index never
-//!   sees. Rows gone from the snapshot are
-//!   deleted only when the snapshot holds the full index (`complete`; after the prime it holds
-//!   only what the live sessions needed). Writes go in transactions of `CHUNK` rows, so a big
-//!   first build never holds the store's lock (and the api) for long.
+//! - **Searched**: a session's title, first and last prompt, project, branch and summary
+//!   (`Session::summary`, the desktop record's post-turn summary; phase 7's project summaries
+//!   are planned in), and its user meta's tags and note. A project's own tags and note find the
+//!   project (its hit), not each of its sessions. Account and provider are facets, not text.
+//!   Control characters in the text become spaces, so the snippet marks are the only ones.
+//! - **Kept in step with the snapshot** (`sync_search`): the app hands it each snapshot whose
+//!   rows changed, on a thread of its own, never the engine's. Rows are diffed by identity,
+//!   (provider, id): a row whose `Arc` is the one seen last time is skipped unhashed, the others
+//!   are hashed (FNV-1a, fixed across builds) over their text and their facets (account, class)
+//!   separately, and only what changed is written. A row whose text changed is written whole
+//!   (and indexed again); one whose facets or `last` only changed gets a plain update the FTS
+//!   index never sees (`last` moves on every turn of a busy session). Rows gone from the
+//!   snapshot are deleted per provider, only for the providers whose sessions the snapshot holds
+//!   in full (`engine::FullIndex`: after the prime it holds only what the live sessions needed,
+//!   and a provider whose scans fail keeps only what it had). Writes go in transactions of
+//!   `CHUNK` rows, so a big first build never holds the store's lock (and the api) for long.
+//! - **Kept in step with the user meta**: `Store::update_meta` updates the rows of the session
+//!   or project it changes in its own transaction, and rows written by a sync read the meta
+//!   then, in the same statement.
 //! - **Rebuilt**: the search tables are derived data. When one is missing, or `search_state`'s
 //!   `version` isn't `SEARCH_VERSION` (never built, or built by another build), the first sync
 //!   drops them, creates them from `SEARCH_DDL` and fills them from the snapshot. A change to
@@ -23,8 +30,7 @@
 //! - **Queries** (`search`): the user's words are quoted, so FTS5 syntax and special characters
 //!   in them are plain text; every word must match (the last one as a prefix, for search as you
 //!   type). Ranked by bm25 (title and project weigh most), then most recent. Snippets mark the
-//!   matches with `SNIPPET_OPEN` and `SNIPPET_CLOSE` (control characters, which session text
-//!   doesn't hold, so brackets in it stay text).
+//!   matches with `SNIPPET_OPEN` and `SNIPPET_CLOSE`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -35,7 +41,7 @@ use serde_json::Value;
 use super::{Store, StoreError, tags_of};
 use crate::api::{Facets, ProjectHit, SearchResponse, SessionHit};
 use crate::engine::Row;
-use crate::model::{Class, Provider, Session};
+use crate::model::{Class, MetaKind, Provider, Session, UserMeta};
 
 /// The search tables' version: what `SEARCH_DDL` builds and how rows are hashed (`hashes`).
 pub const SEARCH_VERSION: i64 = 1;
@@ -56,46 +62,60 @@ const SEARCH_DDL: &str = "CREATE TABLE search_session (
          project      TEXT,
          branch       TEXT,
          summary      TEXT,
+         tags         TEXT,
+         note         TEXT,
+         project_tags TEXT,
+         project_note TEXT,
          UNIQUE (provider, id)
      );
+     CREATE INDEX search_session_id ON search_session (id);
      CREATE INDEX search_session_project ON search_session (project);
      CREATE VIRTUAL TABLE search_fts USING fts5 (
-         title, first_prompt, last_prompt, project, branch, summary,
+         title, first_prompt, last_prompt, project, branch, summary, tags, note, project_tags,
+         project_note,
          content = 'search_session', content_rowid = 'n',
          tokenize = \"unicode61 tokenchars '-_'\"
      );
      CREATE TRIGGER search_session_ai AFTER INSERT ON search_session BEGIN
-         INSERT INTO search_fts (rowid, title, first_prompt, last_prompt, project, branch, summary)
+         INSERT INTO search_fts (rowid, title, first_prompt, last_prompt, project, branch, summary,
+                                 tags, note, project_tags, project_note)
          VALUES (new.n, new.title, new.first_prompt, new.last_prompt, new.project, new.branch,
-                 new.summary);
+                 new.summary, new.tags, new.note, new.project_tags, new.project_note);
      END;
      CREATE TRIGGER search_session_ad AFTER DELETE ON search_session BEGIN
          INSERT INTO search_fts (search_fts, rowid, title, first_prompt, last_prompt, project,
-                                 branch, summary)
+                                 branch, summary, tags, note, project_tags, project_note)
          VALUES ('delete', old.n, old.title, old.first_prompt, old.last_prompt, old.project,
-                 old.branch, old.summary);
+                 old.branch, old.summary, old.tags, old.note, old.project_tags, old.project_note);
      END;
      CREATE TRIGGER search_session_au
-         AFTER UPDATE OF title, first_prompt, last_prompt, project, branch, summary
+         AFTER UPDATE OF title, first_prompt, last_prompt, project, branch, summary, tags, note,
+                         project_tags, project_note
          ON search_session BEGIN
          INSERT INTO search_fts (search_fts, rowid, title, first_prompt, last_prompt, project,
-                                 branch, summary)
+                                 branch, summary, tags, note, project_tags, project_note)
          VALUES ('delete', old.n, old.title, old.first_prompt, old.last_prompt, old.project,
-                 old.branch, old.summary);
-         INSERT INTO search_fts (rowid, title, first_prompt, last_prompt, project, branch, summary)
+                 old.branch, old.summary, old.tags, old.note, old.project_tags, old.project_note);
+         INSERT INTO search_fts (rowid, title, first_prompt, last_prompt, project, branch, summary,
+                                 tags, note, project_tags, project_note)
          VALUES (new.n, new.title, new.first_prompt, new.last_prompt, new.project, new.branch,
-                 new.summary);
+                 new.summary, new.tags, new.note, new.project_tags, new.project_note);
      END;";
 
 /// Everything `SEARCH_DDL` creates; a sync rebuilds when one is missing.
 const SEARCH_OBJECTS: &[&str] = &[
     "search_session",
+    "search_session_id",
     "search_session_project",
     "search_fts",
     "search_session_ai",
     "search_session_ad",
     "search_session_au",
 ];
+
+/// The FTS columns a session is found by, and those its project is found by.
+const SESSION_COLUMNS: &str = "{title first_prompt last_prompt project branch summary tags note}";
+const PROJECT_COLUMNS: &str = "{project project_tags project_note}";
 
 /// Rows written per transaction.
 const CHUNK: usize = 256;
@@ -109,6 +129,16 @@ const SNIPPET_TOKENS: i64 = 14;
 
 /// The most project hits a search returns.
 const PROJECT_HITS: usize = 8;
+
+/// The user meta's text as a row holds it: tags (space-separated) and note, null when empty,
+/// control characters as spaces. `?1` is the meta's kind, `?2` its ref.
+const META_TAGS: &str = "(SELECT NULLIF(replace(replace(group_concat(j.value, ' '), char(2), ' '),
+                                char(3), ' '), '')
+     FROM user_meta m,
+          json_each(CASE WHEN json_valid(m.tags) THEN m.tags ELSE '[]' END) j
+     WHERE m.kind = ?1 AND m.ref = ?2)";
+const META_NOTE: &str = "(SELECT NULLIF(replace(replace(note, char(2), ' '), char(3), ' '), '')
+     FROM user_meta WHERE kind = ?1 AND ref = ?2)";
 
 /// What a sync knows of the index between calls (one per syncing thread). `Default` knows
 /// nothing: the next sync reads the stored rows' hashes first, and rebuilds if it must.
@@ -132,43 +162,54 @@ pub struct SyncReport {
     /// The search tables were missing or older and were built again.
     pub rebuilt: bool,
     pub added: usize,
+    /// Rows whose text or facets (account, class) changed.
     pub changed: usize,
+    /// Rows whose `last` alone changed.
+    pub moved: usize,
     pub removed: usize,
 }
 
 impl SyncReport {
     /// Whether any row was written or deleted.
     pub fn wrote(&self) -> bool {
-        self.added + self.changed + self.removed > 0
+        self.added + self.changed + self.moved + self.removed > 0
+    }
+
+    /// Whether search results or facets may differ beyond the order of equal hits: rows came,
+    /// went, or changed text or facets.
+    pub fn results_changed(&self) -> bool {
+        self.rebuilt || self.added + self.changed + self.removed > 0
     }
 }
 
-/// A session's hashes: its searched text, and the rest the index keeps.
+/// What the index keeps of a session, as hashes (its text; its facets) and `last`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Hashes {
     meta: i64,
     text: i64,
+    last: Option<i64>,
 }
 
 enum Write {
     /// A new row, or one whose text changed.
     Upsert(Arc<Row>, Hashes),
-    /// A row whose metadata only changed.
+    /// A row whose facets or `last` only changed.
     Meta(Arc<Row>, Hashes),
     Delete(Provider, String),
 }
 
 impl Store {
-    /// Bring the search index in step with `sessions` (a snapshot's `sessions`); `complete`: they
-    /// are the full index, so rows missing from them are deleted. See the module docs. On an
-    /// error `state` is reset, so the next sync starts again from what is stored.
+    /// Bring the search index in step with `sessions` (a snapshot's `sessions`). Rows missing
+    /// from them are deleted for the providers in `full` only (the snapshot holds their sessions
+    /// in full). See the module docs. On an error `state` is reset, so the next sync starts
+    /// again from what is stored.
     pub fn sync_search(
         &self,
         sessions: &[Arc<Row>],
-        complete: bool,
+        full: &BTreeSet<Provider>,
         state: &mut SearchSync,
     ) -> Result<SyncReport, StoreError> {
-        let r = self.sync_inner(sessions, complete, state);
+        let r = self.sync_inner(sessions, full, state);
         if r.is_err() {
             *state = SearchSync::default();
         }
@@ -178,7 +219,7 @@ impl Store {
     fn sync_inner(
         &self,
         sessions: &[Arc<Row>],
-        complete: bool,
+        full: &BTreeSet<Provider>,
         state: &mut SearchSync,
     ) -> Result<SyncReport, StoreError> {
         let mut report = SyncReport::default();
@@ -207,14 +248,18 @@ impl Store {
                 if k.hash == hash {
                     continue;
                 }
-                let text_changed = k.hash.text != hash.text;
-                k.hash = hash;
-                report.changed += 1;
-                writes.push(if text_changed {
-                    Write::Upsert(Arc::clone(row), hash)
+                let was = std::mem::replace(&mut k.hash, hash);
+                if was.text != hash.text {
+                    report.changed += 1;
+                    writes.push(Write::Upsert(Arc::clone(row), hash));
                 } else {
-                    Write::Meta(Arc::clone(row), hash)
-                });
+                    if was.meta != hash.meta {
+                        report.changed += 1;
+                    } else {
+                        report.moved += 1;
+                    }
+                    writes.push(Write::Meta(Arc::clone(row), hash));
+                }
             } else {
                 let hash = hashes(s);
                 by_id.insert(
@@ -229,20 +274,18 @@ impl Store {
                 writes.push(Write::Upsert(Arc::clone(row), hash));
             }
         }
-        if complete {
-            for (provider, by_id) in known.iter_mut() {
-                by_id.retain(|id, k| {
-                    let seen = k.pass == pass;
-                    if !seen {
-                        writes.push(Write::Delete(*provider, id.clone()));
-                    }
-                    seen
-                });
+        for (provider, by_id) in known.iter_mut() {
+            if !full.contains(provider) {
+                continue;
             }
-            report.removed = writes
-                .iter()
-                .filter(|w| matches!(w, Write::Delete(..)))
-                .count();
+            by_id.retain(|id, k| {
+                let seen = k.pass == pass;
+                if !seen {
+                    report.removed += 1;
+                    writes.push(Write::Delete(*provider, id.clone()));
+                }
+                seen
+            });
         }
         for chunk in writes.chunks(CHUNK) {
             let mut conn = self.conn();
@@ -263,7 +306,7 @@ impl Store {
                             hash.meta,
                             s.account,
                             class_name(s.class),
-                            s.last
+                            hash.last
                         ])?;
                     }
                     Write::Delete(provider, id) => {
@@ -291,24 +334,26 @@ impl Store {
         if words.is_empty() {
             return Ok(found);
         }
-        let all = words.join(" ");
-        let in_project = words
-            .iter()
-            .map(|w| format!("project : {w}"))
-            .collect::<Vec<_>>()
-            .join(" AND ");
+        let in_columns = |columns: &str| {
+            words
+                .iter()
+                .map(|w| format!("{columns} : {w}"))
+                .collect::<Vec<_>>()
+                .join(" AND ")
+        };
         let conn = self.conn();
         let mut st = conn.prepare_cached(
             "SELECT s.provider, s.id, s.class, s.project, s.title, s.last,
                     snippet(search_fts, -1, char(2), char(3), '…', ?3)
              FROM search_fts JOIN search_session s ON s.n = search_fts.rowid
              WHERE search_fts MATCH ?1
-             ORDER BY bm25(search_fts, 5.0, 1.0, 1.0, 4.0, 2.0, 2.0), s.last DESC
+             ORDER BY bm25(search_fts, 5.0, 1.0, 1.0, 4.0, 2.0, 2.0, 3.0, 1.0, 1.0, 1.0),
+                      s.last DESC
              LIMIT ?2",
         )?;
         let rows = st.query_map(
             params![
-                all,
+                in_columns(SESSION_COLUMNS),
                 i64::try_from(limit).unwrap_or(i64::MAX),
                 SNIPPET_TOKENS
             ],
@@ -340,7 +385,7 @@ impl Store {
                 snippet: one_line(&snippet.unwrap_or_default()),
             });
         }
-        // Projects whose name matches; class and last from their newest session.
+        // Projects whose name, tags or note match; class and last from their newest session.
         let mut st = conn.prepare_cached(
             "SELECT project, class, MAX(last), COUNT(*) FROM search_session
              WHERE project IS NOT NULL AND project <> ''
@@ -349,14 +394,17 @@ impl Store {
              ORDER BY MAX(last) IS NULL, MAX(last) DESC, project
              LIMIT ?2",
         )?;
-        let rows = st.query_map(params![in_project, PROJECT_HITS as i64], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<i64>>(2)?,
-                r.get::<_, i64>(3)?,
-            ))
-        })?;
+        let rows = st.query_map(
+            params![in_columns(PROJECT_COLUMNS), PROJECT_HITS as i64],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )?;
         for row in rows {
             let (project, class, last, sessions) = row?;
             let Some(class) = parse_name(&class) else {
@@ -416,6 +464,22 @@ impl Store {
     }
 }
 
+/// The user meta of `kind` `reference` changed to `meta` (in `Store::update_meta`'s
+/// transaction): the rows of that session (any provider), or of every session of that project,
+/// take its text. Search tables that aren't there are left to the next rebuild, which reads the
+/// meta anyway.
+pub(super) fn meta_changed(tx: &Transaction<'_>, kind: MetaKind, reference: &str, meta: &UserMeta) {
+    let tags = clean(&meta.tags.join(" "));
+    let note = clean(&meta.note);
+    let sql = match kind {
+        MetaKind::Session => "UPDATE search_session SET tags = ?2, note = ?3 WHERE id = ?1",
+        MetaKind::Project => {
+            "UPDATE search_session SET project_tags = ?2, project_note = ?3 WHERE project = ?1"
+        }
+    };
+    let _ = tx.execute(sql, params![reference, tags, note]);
+}
+
 /// Whether every search table is there at this build's version.
 fn search_ready(conn: &Connection) -> rusqlite::Result<bool> {
     let mut st = conn.prepare("SELECT COUNT(*) FROM sqlite_master WHERE name = ?1")?;
@@ -465,10 +529,11 @@ fn rebuild_tables(conn: &mut Connection) -> rusqlite::Result<()> {
 }
 
 /// The stored rows' hashes, by provider and id. Rows of a provider this build doesn't know are
-/// left out, so a complete sync deletes them.
+/// deleted.
 fn stored_hashes(conn: &Connection) -> rusqlite::Result<HashMap<Provider, HashMap<String, Known>>> {
     let mut known: HashMap<Provider, HashMap<String, Known>> = HashMap::new();
-    let mut st = conn.prepare("SELECT provider, id, meta_hash, text_hash FROM search_session")?;
+    let mut st =
+        conn.prepare("SELECT provider, id, meta_hash, text_hash, last FROM search_session")?;
     let rows = st.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -476,6 +541,7 @@ fn stored_hashes(conn: &Connection) -> rusqlite::Result<HashMap<Provider, HashMa
             Hashes {
                 meta: r.get(2)?,
                 text: r.get(3)?,
+                last: r.get(4)?,
             },
         ))
     })?;
@@ -503,33 +569,55 @@ fn stored_hashes(conn: &Connection) -> rusqlite::Result<HashMap<Provider, HashMa
     Ok(known)
 }
 
+/// Write a session's row whole, with its session's and its project's meta as stored now.
 fn upsert(tx: &Transaction<'_>, s: &Session, hash: Hashes) -> rusqlite::Result<()> {
-    let mut st = tx.prepare_cached(
+    let meta = |kind: &str, of: &str| {
+        let at = |sql: &str| sql.replace("?1", kind).replace("?2", of);
+        (at(META_TAGS), at(META_NOTE))
+    };
+    let (tags, note) = meta("'session'", "?2");
+    let (project_tags, project_note) = meta("'project'", "?11");
+    let sql = format!(
         "INSERT INTO search_session (provider, id, meta_hash, text_hash, account, class, last,
-             title, first_prompt, last_prompt, project, branch, summary)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             title, first_prompt, last_prompt, project, branch, summary, tags, note,
+             project_tags, project_note)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                 {tags}, {note}, {project_tags}, {project_note})
          ON CONFLICT (provider, id) DO UPDATE SET meta_hash = excluded.meta_hash,
-             text_hash = excluded.text_hash, account = excluded.account, class = excluded.class, last = excluded.last,
-             title = excluded.title, first_prompt = excluded.first_prompt,
-             last_prompt = excluded.last_prompt, project = excluded.project,
-             branch = excluded.branch, summary = excluded.summary",
-    )?;
-    st.execute(params![
+             text_hash = excluded.text_hash, account = excluded.account,
+             class = excluded.class, last = excluded.last, title = excluded.title,
+             first_prompt = excluded.first_prompt, last_prompt = excluded.last_prompt,
+             project = excluded.project, branch = excluded.branch, summary = excluded.summary,
+             tags = excluded.tags, note = excluded.note, project_tags = excluded.project_tags,
+             project_note = excluded.project_note"
+    );
+    let text = |t: &Option<String>| t.as_deref().and_then(clean);
+    tx.prepare_cached(&sql)?.execute(params![
         s.provider.as_str(),
         s.id,
         hash.meta,
         hash.text,
         s.account,
         class_name(s.class),
-        s.last,
-        s.title,
-        s.first_prompt,
-        s.last_prompt,
-        s.project,
-        s.branch,
-        s.summary,
+        hash.last,
+        text(&s.title),
+        text(&s.first_prompt),
+        text(&s.last_prompt),
+        text(&s.project),
+        text(&s.branch),
+        text(&s.summary),
     ])?;
     Ok(())
+}
+
+/// Text as the index keeps it: control characters as spaces (session text never marks a
+/// snippet), null when empty.
+fn clean(text: &str) -> Option<String> {
+    let t: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    (!t.trim().is_empty()).then_some(t)
 }
 
 /// A session's hashes (see the module docs): 64-bit FNV-1a, which is fixed, so hashes stored by
@@ -555,12 +643,7 @@ fn hashes(s: &Session) -> Hashes {
     }
     const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     let (mut meta, mut text) = (BASIS, BASIS);
-    let last = s.last.map(|l| l.to_string());
-    for f in [
-        Some(s.account.as_str()),
-        Some(class_name(s.class)),
-        last.as_deref(),
-    ] {
+    for f in [Some(s.account.as_str()), Some(class_name(s.class))] {
         feed(&mut meta, f);
     }
     for f in [
@@ -576,6 +659,7 @@ fn hashes(s: &Session) -> Hashes {
     Hashes {
         meta: meta as i64,
         text: text as i64,
+        last: s.last,
     }
 }
 
@@ -649,6 +733,15 @@ mod tests {
         row(id, |s| s.title = Some(title.into()))
     }
 
+    /// Every provider read in full.
+    fn all() -> BTreeSet<Provider> {
+        Provider::ALL.into_iter().collect()
+    }
+
+    fn none() -> BTreeSet<Provider> {
+        BTreeSet::new()
+    }
+
     fn hit_ids(store: &Store, q: &str) -> Vec<String> {
         store
             .search(q, 50)
@@ -666,6 +759,27 @@ mod tests {
             .unwrap()
     }
 
+    /// FTS5's own check that the index matches its content table.
+    fn fts_in_step(store: &Store) {
+        store
+            .conn()
+            .execute_batch("INSERT INTO search_fts (search_fts) VALUES ('integrity-check')")
+            .unwrap();
+    }
+
+    /// The FTS index's stored data, whole: equal before and after means it wasn't written.
+    fn fts_data(store: &Store) -> String {
+        store
+            .conn()
+            .query_row(
+                "SELECT group_concat(id || ':' || hex(block), ',')
+                 FROM (SELECT id, block FROM search_fts_data ORDER BY id)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
     #[test]
     fn the_index_follows_new_changed_and_removed_rows() {
         let store = Store::open_in_memory().unwrap();
@@ -673,62 +787,71 @@ mod tests {
         let a = titled("a", "Tune the lantern");
         let b = titled("b", "Paint the harbour");
         let r = store
-            .sync_search(&[a.clone(), b.clone()], true, &mut sync)
+            .sync_search(&[a.clone(), b.clone()], &all(), &mut sync)
             .unwrap();
         assert_eq!(
             r,
             SyncReport {
-                rebuilt: true,
                 added: 2,
-                changed: 0,
-                removed: 0
+                ..SyncReport::default()
             }
         );
         assert_eq!(hit_ids(&store, "lantern"), ["a"]);
         // The same rows: nothing to do.
         let r = store
-            .sync_search(&[a.clone(), b.clone()], true, &mut sync)
+            .sync_search(&[a.clone(), b.clone()], &all(), &mut sync)
             .unwrap();
         assert!(!r.wrote() && !r.rebuilt);
         // An equal row in a new Arc (a live row laid over again): hashed, not written.
         let a2 = titled("a", "Tune the lantern");
         let r = store
-            .sync_search(&[a2.clone(), b.clone()], true, &mut sync)
+            .sync_search(&[a2.clone(), b.clone()], &all(), &mut sync)
             .unwrap();
         assert!(!r.wrote());
         // Changed, and one removed.
         let a3 = titled("a", "Tune the bellows");
         let r = store
-            .sync_search(std::slice::from_ref(&a3), true, &mut sync)
+            .sync_search(std::slice::from_ref(&a3), &all(), &mut sync)
             .unwrap();
         assert_eq!((r.added, r.changed, r.removed), (0, 1, 1));
+        assert!(r.results_changed());
         assert!(hit_ids(&store, "lantern").is_empty());
         assert_eq!(hit_ids(&store, "bellows"), ["a"]);
         assert!(hit_ids(&store, "harbour").is_empty());
         assert_eq!(stored(&store), 1);
         fts_in_step(&store);
-        // Metadata only (a turn moved `last`): a plain update, the FTS index untouched.
+        // Facets only (class): a plain update, the FTS index untouched.
+        let before = fts_data(&store);
         let a4 = row("a", |s| {
             s.title = Some("Tune the bellows".into());
-            s.last = Some(1_700_000_900_000);
             s.class = Class::Work;
         });
-        let r = store.sync_search(&[a4], true, &mut sync).unwrap();
-        assert_eq!((r.added, r.changed, r.removed), (0, 1, 0));
+        let r = store.sync_search(&[a4], &all(), &mut sync).unwrap();
+        assert_eq!((r.added, r.changed, r.moved, r.removed), (0, 1, 0, 0));
+        assert!(r.results_changed());
+        assert_eq!(fts_data(&store), before, "the FTS index was written");
+        // `last` only (a turn): moved, the FTS index untouched, the results the same rows.
+        let a5 = row("a", |s| {
+            s.title = Some("Tune the bellows".into());
+            s.class = Class::Work;
+            s.last = Some(1_700_000_900_000);
+        });
+        let r = store.sync_search(&[a5], &all(), &mut sync).unwrap();
+        assert_eq!((r.added, r.changed, r.moved, r.removed), (0, 0, 1, 0));
+        assert!(r.wrote() && !r.results_changed());
+        assert_eq!(fts_data(&store), before, "the FTS index was written");
         let hit = &store.search("bellows", 50).unwrap().sessions[0];
         assert_eq!(
             (hit.last, hit.class),
             (Some(1_700_000_900_000), Class::Work)
         );
         fts_in_step(&store);
-    }
-
-    /// FTS5's own check that the index matches its content table.
-    fn fts_in_step(store: &Store) {
+        // Sanity: a text change does write it.
         store
-            .conn()
-            .execute_batch("INSERT INTO search_fts (search_fts) VALUES ('integrity-check')")
+            .sync_search(&[titled("a", "Tune the horn")], &all(), &mut sync)
             .unwrap();
+        assert_ne!(fts_data(&store), before);
+        fts_in_step(&store);
     }
 
     #[test]
@@ -738,30 +861,62 @@ mod tests {
         let h = hashes(&sample_session());
         assert_eq!(
             (h.meta, h.text),
-            (-3_882_992_736_377_215_827, 8_887_508_181_609_314_518),
+            (-778_977_362_081_737_106, 8_887_508_181_609_314_518),
             "update the expected values only with a SEARCH_VERSION bump"
         );
         let mut s = sample_session();
         s.title = Some(String::new());
         assert_ne!(hashes(&s).text, h.text, "None and \"\" differ");
+        s.last = Some(1);
+        assert_eq!(hashes(&s).meta, h.meta, "last is kept apart");
     }
 
     #[test]
-    fn an_incomplete_snapshot_adds_and_changes_but_never_removes() {
+    fn a_snapshot_not_full_adds_and_changes_but_never_removes() {
         let store = Store::open_in_memory().unwrap();
         let mut sync = SearchSync::default();
         let (a, b) = (titled("a", "lantern"), titled("b", "harbour"));
-        store.sync_search(&[a, b.clone()], true, &mut sync).unwrap();
+        store
+            .sync_search(&[a, b.clone()], &all(), &mut sync)
+            .unwrap();
+        // The prime: b changed, c new, a not read yet.
+        let b2 = titled("b", "harbour wall");
         let c = titled("c", "compass");
         let r = store
-            .sync_search(std::slice::from_ref(&c), false, &mut sync)
+            .sync_search(&[b2.clone(), c.clone()], &none(), &mut sync)
             .unwrap();
-        assert_eq!((r.added, r.removed), (1, 0));
+        assert_eq!((r.added, r.changed, r.removed), (1, 1, 0));
         assert_eq!(stored(&store), 3);
-        // The next complete one removes what it doesn't hold.
-        let r = store.sync_search(&[b, c], true, &mut sync).unwrap();
+        assert_eq!(hit_ids(&store, "wall"), ["b"]);
+        assert_eq!(hit_ids(&store, "lantern"), ["a"]);
+        // Once the provider is read in full, what it doesn't hold goes.
+        let r = store.sync_search(&[b2, c], &all(), &mut sync).unwrap();
         assert_eq!((r.added, r.changed, r.removed), (0, 0, 1));
         assert!(hit_ids(&store, "lantern").is_empty());
+    }
+
+    #[test]
+    fn removals_wait_per_provider() {
+        let store = Store::open_in_memory().unwrap();
+        let mut sync = SearchSync::default();
+        let a = titled("a", "lantern");
+        let b = titled("b", "harbour");
+        let x = row("x", |s| {
+            s.provider = Provider::Agy;
+            s.title = Some("compass".into());
+        });
+        store
+            .sync_search(&[a.clone(), b, x], &all(), &mut sync)
+            .unwrap();
+        // Agy's scans fail (not full, its session missing); Claude Code's b was deleted.
+        let full = BTreeSet::from([Provider::ClaudeCode]);
+        let r = store
+            .sync_search(std::slice::from_ref(&a), &full, &mut sync)
+            .unwrap();
+        assert_eq!((r.added, r.changed, r.removed), (0, 0, 1));
+        assert!(hit_ids(&store, "harbour").is_empty());
+        assert_eq!(hit_ids(&store, "compass"), ["x"]);
+        assert_eq!(stored(&store), 2);
     }
 
     #[test]
@@ -773,36 +928,43 @@ mod tests {
             s.provider = Provider::Agy;
             s.title = Some("harbour".into());
         });
-        store.sync_search(&[a, b.clone()], true, &mut sync).unwrap();
+        store
+            .sync_search(&[a, b.clone()], &all(), &mut sync)
+            .unwrap();
         assert_eq!(stored(&store), 2);
-        store.sync_search(&[b], true, &mut sync).unwrap();
+        store.sync_search(&[b], &all(), &mut sync).unwrap();
         assert_eq!(hit_ids(&store, "harbour"), ["x"]);
         assert!(hit_ids(&store, "lantern").is_empty());
     }
 
-    #[test]
-    fn a_restart_diffs_against_what_is_stored() {
+    fn temp_db(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let dir =
-            std::env::temp_dir().join(format!("switchyard-search-{}-restart", std::process::id()));
+            std::env::temp_dir().join(format!("switchyard-search-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join(super::super::DB_FILE);
+        (dir, path)
+    }
+
+    #[test]
+    fn a_restart_diffs_against_what_is_stored() {
+        let (dir, path) = temp_db("restart");
         let (a, b) = (titled("a", "lantern"), titled("b", "harbour"));
         {
             let store = Store::open(&path).unwrap();
             store
-                .sync_search(&[a.clone(), b.clone()], true, &mut SearchSync::default())
+                .sync_search(&[a.clone(), b.clone()], &all(), &mut SearchSync::default())
                 .unwrap();
         }
         let store = Store::open(&path).unwrap();
         let mut sync = SearchSync::default();
-        // Equal rows are found by hash: nothing written. A partial first snapshot (the prime)
-        // removes nothing.
+        // Equal rows are found by hash: nothing written. A first snapshot not yet full (the
+        // prime) removes nothing.
         let r = store
-            .sync_search(std::slice::from_ref(&a), false, &mut sync)
+            .sync_search(std::slice::from_ref(&a), &none(), &mut sync)
             .unwrap();
         assert_eq!(r, SyncReport::default());
         assert_eq!(hit_ids(&store, "harbour"), ["b"]);
-        let r = store.sync_search(&[a], true, &mut sync).unwrap();
+        let r = store.sync_search(&[a], &all(), &mut sync).unwrap();
         assert_eq!((r.rebuilt, r.removed), (false, 1));
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
@@ -813,7 +975,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let rows = [titled("a", "lantern"), titled("b", "harbour")];
         store
-            .sync_search(&rows, true, &mut SearchSync::default())
+            .sync_search(&rows, &all(), &mut SearchSync::default())
             .unwrap();
         for break_it in [
             "DROP TABLE search_fts",
@@ -824,7 +986,7 @@ mod tests {
         ] {
             store.conn().execute_batch(break_it).unwrap();
             let r = store
-                .sync_search(&rows, true, &mut SearchSync::default())
+                .sync_search(&rows, &all(), &mut SearchSync::default())
                 .unwrap();
             assert!(r.rebuilt, "{break_it}");
             assert_eq!(r.added, 2, "{break_it}");
@@ -838,7 +1000,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let mut sync = SearchSync::default();
         store
-            .sync_search(&[titled("a", "lantern")], true, &mut sync)
+            .sync_search(&[titled("a", "lantern")], &all(), &mut sync)
             .unwrap();
         store
             .conn()
@@ -850,7 +1012,7 @@ mod tests {
         let b = titled("b", "harbour");
         assert!(
             store
-                .sync_search(&[titled("a", "lantern"), b.clone()], true, &mut sync)
+                .sync_search(&[titled("a", "lantern"), b.clone()], &all(), &mut sync)
                 .is_err()
         );
         store
@@ -858,7 +1020,7 @@ mod tests {
             .execute_batch("DROP TRIGGER no_writes")
             .unwrap();
         let r = store
-            .sync_search(&[titled("a", "lantern"), b], true, &mut sync)
+            .sync_search(&[titled("a", "lantern"), b], &all(), &mut sync)
             .unwrap();
         assert_eq!((r.added, r.changed), (1, 0));
         assert_eq!(hit_ids(&store, "harbour"), ["b"]);
@@ -870,9 +1032,124 @@ mod tests {
         if SEARCH_VERSION == 1 {
             assert!(squash(super::super::MIGRATIONS[1]).starts_with(&squash(SEARCH_DDL)));
         }
-        // A new DB comes with the tables but not built: the first sync builds them.
+        // A new DB comes with them ready: the first sync only fills them.
         let store = Store::open_in_memory().unwrap();
-        assert!(!search_ready(&store.conn()).unwrap());
+        assert!(search_ready(&store.conn()).unwrap());
+    }
+
+    #[test]
+    fn a_schema_1_db_is_upgraded_and_keeps_its_data() {
+        let (dir, path) = temp_db("upgrade");
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            // A DB as the build before search left it.
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(super::super::MIGRATIONS[0]).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER NOT NULL);
+                 INSERT INTO schema_version (version) VALUES (1);
+                 INSERT INTO user_meta (kind, ref, pinned, done, tags, note)
+                 VALUES ('session', 'a', 1, 0, '[\"beacon\"]', 'mind the reef');",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let version: i64 = store
+            .conn()
+            .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        let meta = store.meta(MetaKind::Session, "a").unwrap().unwrap();
+        assert!(meta.pinned);
+        assert_eq!(meta.tags, ["beacon"]);
+        let r = store
+            .sync_search(
+                &[titled("a", "lantern")],
+                &all(),
+                &mut SearchSync::default(),
+            )
+            .unwrap();
+        assert_eq!((r.rebuilt, r.added), (false, 1));
+        assert_eq!(hit_ids(&store, "lantern"), ["a"]);
+        assert_eq!(
+            hit_ids(&store, "reef"),
+            ["a"],
+            "the stored note is searched"
+        );
+        assert_eq!(store.facets().unwrap().tags, ["beacon"]);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tags_and_notes_are_searched_and_follow_the_meta() {
+        let store = Store::open_in_memory().unwrap();
+        let mut sync = SearchSync::default();
+        store
+            .update_meta(MetaKind::Session, "a", 1, |m| {
+                m.tags = vec!["release-blocker".into()];
+                m.note = "ask about the tide tables".into();
+            })
+            .unwrap();
+        store
+            .update_meta(MetaKind::Project, "switchyard", 1, |m| {
+                m.note = "the signal box".into();
+            })
+            .unwrap();
+        // Rows written after the meta read it.
+        let rows = [titled("a", "lantern"), titled("b", "harbour")];
+        store.sync_search(&rows, &all(), &mut sync).unwrap();
+        assert_eq!(hit_ids(&store, "release-blocker"), ["a"]);
+        assert_eq!(hit_ids(&store, "tide"), ["a"]);
+        // A project's note finds the project, not each of its sessions.
+        let found = store.search("signal", 50).unwrap();
+        assert!(found.sessions.is_empty());
+        assert_eq!(found.projects.len(), 1);
+        assert_eq!(found.projects[0].sessions, 2);
+        // A change to the meta is searchable at once, without a sync.
+        store
+            .update_meta(MetaKind::Session, "a", 2, |m| {
+                m.tags = vec!["shipped".into()];
+                m.note.clear();
+            })
+            .unwrap();
+        store
+            .update_meta(MetaKind::Session, "b", 2, |m| m.note = "tide".into())
+            .unwrap();
+        assert!(hit_ids(&store, "release-blocker").is_empty());
+        assert_eq!(hit_ids(&store, "shipped"), ["a"]);
+        assert_eq!(hit_ids(&store, "tide"), ["b"]);
+        fts_in_step(&store);
+        // And the next sync doesn't write the unchanged sessions again.
+        let r = store.sync_search(&rows, &all(), &mut sync).unwrap();
+        assert!(!r.wrote());
+        assert_eq!(hit_ids(&store, "shipped"), ["a"]);
+    }
+
+    #[test]
+    fn control_characters_in_session_text_never_mark_a_snippet() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .update_meta(MetaKind::Session, "a", 1, |m| {
+                m.note = "a \u{2}fake\u{3} mark".into();
+            })
+            .unwrap();
+        let title = "Tune \u{2}the\u{3} lantern\u{1}\u{3} now\u{2}";
+        store
+            .sync_search(&[titled("a", title)], &all(), &mut SearchSync::default())
+            .unwrap();
+        let hits = store.search("lantern", 50).unwrap().sessions;
+        assert_eq!(hits[0].snippet, "Tune the \u{2}lantern\u{3} now");
+        let hits = store.search("fake", 50).unwrap().sessions;
+        assert_eq!(hits[0].snippet, "a \u{2}fake\u{3} mark");
+        // The same after the meta changes.
+        store
+            .update_meta(MetaKind::Session, "a", 2, |m| {
+                m.note = "\u{2}x\u{3} fake".into();
+            })
+            .unwrap();
+        let hits = store.search("fake", 50).unwrap().sessions;
+        assert_eq!(hits[0].snippet, "x \u{2}fake\u{3}");
     }
 
     #[test]
@@ -893,7 +1170,7 @@ mod tests {
             titled("c", "quote \"this\" (and) that*"),
         ];
         store
-            .sync_search(&rows, true, &mut SearchSync::default())
+            .sync_search(&rows, &all(), &mut SearchSync::default())
             .unwrap();
         for q in [
             "\"",

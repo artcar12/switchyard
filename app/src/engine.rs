@@ -10,9 +10,10 @@
 //!   `RESTART_MAX`.
 //! - Each snapshot also sets the tray's waiting count (when it changed).
 //! - Each snapshot whose rows changed is offered to the search thread (`search`), which keeps the
-//!   store's search index in step; so is the first one that holds the full index
-//!   (`Engine::index_complete`), so sessions removed while the app was off leave the index even
-//!   when that scan changed no row. The offer is a swap under a lock: the tick never waits on it.
+//!   store's search index in step, with the providers it holds in full (`Engine::full_index`);
+//!   so is one whose set of those changed, so sessions removed while the app was off leave the
+//!   index even when that scan changed no row. The offer is a swap under a lock: the tick never
+//!   waits on it.
 //! - App Nap: opted out on macOS for the life of the process (`hold_off_app_nap`). App Nap
 //!   throttles the timers and CPU of an app with no visible window, so with the panel and
 //!   dashboard hidden the 0.5 s live poll could slip by seconds and the tray count, which the user
@@ -24,7 +25,7 @@
 //! config file is read (phase 6).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -140,7 +141,7 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
     if let Some(r) = app.try_state::<Reindex>() {
         engine.set_reindex(r.inner().clone());
     }
-    let complete = engine.index_complete();
+    let full = engine.full_index();
     let t = Instant::now();
     let first = engine.prime(t);
     log!(
@@ -153,7 +154,8 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
         log!("[engine] {e}");
     }
     publish(Some(app), &first, true);
-    search::offer(app, &first, complete.load(Ordering::Relaxed));
+    let mut offered = full.providers();
+    search::offer(app, &first, offered.clone());
     // A logged check of the round trip the UI makes first (status and row count only: the rows
     // are session content).
     let snapshot = current(app);
@@ -165,13 +167,13 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
     );
     // Never stopped: the thread ends with the process.
     let stop = AtomicBool::new(false);
-    let mut offered_complete = false;
     engine.run(&stop, |snapshot, changed| {
         publish(Some(app), snapshot, changed);
-        let full = complete.load(Ordering::Relaxed);
-        if changed || (full && !offered_complete) {
-            search::offer(app, snapshot, full);
-            offered_complete |= full;
+        // Set with the snapshot on this thread (`Engine::rebuild`), so it describes this one.
+        let providers = full.providers();
+        if changed || providers != offered {
+            offered.clone_from(&providers);
+            search::offer(app, snapshot, providers);
         }
     });
     Stop::Returned

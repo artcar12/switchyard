@@ -219,6 +219,26 @@ struct Slot {
     backoff: Option<(Instant, Duration)>,
     /// A scan other than `Scan::Live` has merged: the index holds all the provider's sessions.
     read_full: bool,
+    /// `provider.provider()`, read once.
+    kind: Provider,
+}
+
+/// The providers whose sessions the published snapshot holds in full (`Engine::full_index`):
+/// each has merged a scan other than the prime's (`Scan::Live`), so a session of theirs missing
+/// from the snapshot is gone. A provider whose scans fail or are paused keeps only what it had.
+/// Clones share one set, which the engine updates whenever it publishes a snapshot.
+#[derive(Clone, Default)]
+pub struct FullIndex(Arc<Mutex<BTreeSet<Provider>>>);
+
+impl FullIndex {
+    /// The providers, as of the snapshot published last.
+    pub fn providers(&self) -> BTreeSet<Provider> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn set(&self, providers: BTreeSet<Provider>) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = providers;
+    }
 }
 
 /// One scan's jobs, by slot.
@@ -296,8 +316,10 @@ pub struct Engine {
     /// The running scan on the index thread was asked for: its end wakes `run` for the merge.
     /// A regular scan's end doesn't, so the poll cadence stays as it was.
     urgent: bool,
-    /// Set once every slot is `read_full` (`index_complete`).
-    complete: Arc<AtomicBool>,
+    /// The `read_full` providers as of the current snapshot (`full_index`), and a copy the
+    /// engine compares with.
+    full: FullIndex,
+    full_now: BTreeSet<Provider>,
 }
 
 impl Engine {
@@ -318,6 +340,7 @@ impl Engine {
                 .into_iter()
                 .map(|provider| Slot {
                     name: provider.provider().as_str(),
+                    kind: provider.provider(),
                     provider,
                     index: HashMap::new(),
                     live: Vec::new(),
@@ -346,7 +369,8 @@ impl Engine {
             log: None,
             reindex: Reindex::default(),
             urgent: false,
-            complete: Arc::default(),
+            full: FullIndex::default(),
+            full_now: BTreeSet::new(),
         }
     }
 
@@ -397,14 +421,21 @@ impl Engine {
         &self.procs
     }
 
-    /// A flag set (never cleared) once every provider has merged a scan other than the prime's:
-    /// from then on the snapshot's `sessions` hold every session the providers know, so a row
-    /// missing from it is gone. Before that, after `prime()`, they hold only what the live
-    /// sessions needed (`Scan::Live`), and a provider whose scans fail or are paused keeps only
-    /// those. The app's search index reads it from another thread, so it doesn't delete what
-    /// isn't read yet.
-    pub fn index_complete(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.complete)
+    /// The providers whose sessions the current snapshot holds in full (see `FullIndex`). The
+    /// app's search index reads it from another thread, so it deletes a provider's sessions
+    /// only once they have all been read. It changes with the snapshot (in `rebuild`), so it is
+    /// never ahead of the one published.
+    pub fn full_index(&self) -> FullIndex {
+        self.full.clone()
+    }
+
+    /// The `read_full` providers.
+    fn read_full(&self) -> BTreeSet<Provider> {
+        self.slots
+            .iter()
+            .filter(|s| s.read_full)
+            .map(|s| s.kind)
+            .collect()
     }
 
     /// Whether an index scan is running on the index thread.
@@ -480,7 +511,7 @@ impl Engine {
         if live_due {
             dirty |= self.read_live(now, true);
         }
-        let changed = dirty && self.rebuild();
+        let changed = (dirty || self.read_full() != self.full_now) && self.rebuild();
         if live_due {
             self.stamp();
         }
@@ -632,11 +663,6 @@ impl Engine {
         let mut jobs = self.jobs(scan, now);
         if jobs.is_empty() {
             self.last_index = Some(now);
-            // No providers: nothing more to read. (Providers whose scans are paused keep their
-            // rows, which may be the prime's only.)
-            if self.slots.is_empty() {
-                self.complete.store(true, Ordering::Relaxed);
-            }
             return Some(false);
         }
         let key = (ENGINE, "index thread");
@@ -816,9 +842,6 @@ impl Engine {
                 }
                 Err(e) => self.index_failed(i, e, now),
             }
-        }
-        if self.slots.iter().all(|s| s.read_full) {
-            self.complete.store(true, Ordering::Relaxed);
         }
         self.base_dirty |= changed;
         changed
@@ -1119,15 +1142,21 @@ impl Engine {
             sort_rows(&mut sessions);
         }
         let old = &self.snapshot;
-        if live == old.live && same_list(&sessions, &old.sessions) {
-            return false;
+        let changed = !(live == old.live && same_list(&sessions, &old.sessions));
+        if changed {
+            self.snapshot = Arc::new(Snapshot {
+                at: old.at,
+                live,
+                sessions: Arc::new(sessions),
+            });
         }
-        self.snapshot = Arc::new(Snapshot {
-            at: old.at,
-            live,
-            sessions: Arc::new(sessions),
-        });
-        true
+        // The snapshot (new, or equal to the new rows) holds every merged scan now.
+        let full = self.read_full();
+        if full != self.full_now {
+            self.full.set(full.clone());
+            self.full_now = full;
+        }
+        changed
     }
 
     /// Mark the snapshot current as of now (a live read just happened).
@@ -1869,44 +1898,43 @@ mod tests {
     }
 
     #[test]
-    fn the_index_is_complete_after_the_first_full_scan_not_the_prime() {
-        // Inline scans.
+    fn a_provider_is_full_after_its_first_full_scan_not_the_prime() {
+        let full = |r: &Rig| r.engine.full_index().providers();
+        let opencode = BTreeSet::from([Provider::Opencode]);
+        // Inline scans. The first full scan changes no row (the prime read them all here): the
+        // set still moves.
         let mut r = Rig::new();
-        let complete = r.engine.index_complete();
         r.engine.prime(r.t0);
         assert!(
-            !complete.load(Ordering::Relaxed),
+            full(&r).is_empty(),
             "the prime reads the live sessions only"
         );
-        r.tick(0);
-        assert!(complete.load(Ordering::Relaxed));
+        assert!(!r.tick(0));
+        assert_eq!(full(&r), opencode);
         // On the index thread: set when the scan is merged, not when it starts.
         let mut r = Rig::new();
         r.engine.set_inline_index(false);
-        let complete = r.engine.index_complete();
         r.engine.prime(r.t0);
-        assert!(!complete.load(Ordering::Relaxed));
         let gate = Arc::new(Gate::default());
         r.prov().gate = Some(Arc::clone(&gate));
         r.tick(0);
         assert!(r.engine.indexing());
         r.tick(500);
-        assert!(!complete.load(Ordering::Relaxed));
+        assert!(full(&r).is_empty());
         gate.open();
         r.until_merged(1000);
-        assert!(complete.load(Ordering::Relaxed));
-        // A provider whose scans fail (or are paused) holds only the prime's rows: not complete
+        assert_eq!(full(&r), opencode);
+        // A provider whose scans fail (or are paused) holds only the prime's rows: not full
         // until one of its scans merges.
         let mut r = Rig::new();
-        let complete = r.engine.index_complete();
         r.engine.prime(r.t0);
         r.prov().index_panics = true;
         r.tick(0);
         r.tick(2000);
-        assert!(!complete.load(Ordering::Relaxed));
+        assert!(full(&r).is_empty());
         r.prov().index_panics = false;
         r.tick(4000);
-        assert!(complete.load(Ordering::Relaxed));
+        assert_eq!(full(&r), opencode);
     }
 
     #[test]

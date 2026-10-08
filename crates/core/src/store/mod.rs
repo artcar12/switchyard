@@ -13,6 +13,8 @@
 //!   also when every field is back to its default. `pinned_at` is when it was last pinned (null
 //!   while unpinned), so other edits don't reorder the pins.
 //!
+//! - **Journal**: WAL with `synchronous = NORMAL` (see `from_conn`).
+//!
 //! The connection sits behind a mutex, so a `Store` can be shared between threads (the app's
 //! command handlers). Errors are returned; the callers log them and fall back to the defaults
 //! (`settings_or_default`), so a missing or unreadable DB never stops the app. Problems found on
@@ -74,40 +76,50 @@ const MIGRATIONS: &[&str] = &[
          project      TEXT,
          branch       TEXT,
          summary      TEXT,
+         tags         TEXT,
+         note         TEXT,
+         project_tags TEXT,
+         project_note TEXT,
          UNIQUE (provider, id)
      );
+     CREATE INDEX search_session_id ON search_session (id);
      CREATE INDEX search_session_project ON search_session (project);
      CREATE VIRTUAL TABLE search_fts USING fts5 (
-         title, first_prompt, last_prompt, project, branch, summary,
+         title, first_prompt, last_prompt, project, branch, summary, tags, note, project_tags,
+         project_note,
          content = 'search_session', content_rowid = 'n',
          tokenize = \"unicode61 tokenchars '-_'\"
      );
      CREATE TRIGGER search_session_ai AFTER INSERT ON search_session BEGIN
-         INSERT INTO search_fts (rowid, title, first_prompt, last_prompt, project, branch, summary)
+         INSERT INTO search_fts (rowid, title, first_prompt, last_prompt, project, branch, summary,
+                                 tags, note, project_tags, project_note)
          VALUES (new.n, new.title, new.first_prompt, new.last_prompt, new.project, new.branch,
-                 new.summary);
+                 new.summary, new.tags, new.note, new.project_tags, new.project_note);
      END;
      CREATE TRIGGER search_session_ad AFTER DELETE ON search_session BEGIN
          INSERT INTO search_fts (search_fts, rowid, title, first_prompt, last_prompt, project,
-                                 branch, summary)
+                                 branch, summary, tags, note, project_tags, project_note)
          VALUES ('delete', old.n, old.title, old.first_prompt, old.last_prompt, old.project,
-                 old.branch, old.summary);
+                 old.branch, old.summary, old.tags, old.note, old.project_tags, old.project_note);
      END;
      CREATE TRIGGER search_session_au
-         AFTER UPDATE OF title, first_prompt, last_prompt, project, branch, summary
+         AFTER UPDATE OF title, first_prompt, last_prompt, project, branch, summary, tags, note,
+                         project_tags, project_note
          ON search_session BEGIN
          INSERT INTO search_fts (search_fts, rowid, title, first_prompt, last_prompt, project,
-                                 branch, summary)
+                                 branch, summary, tags, note, project_tags, project_note)
          VALUES ('delete', old.n, old.title, old.first_prompt, old.last_prompt, old.project,
-                 old.branch, old.summary);
-         INSERT INTO search_fts (rowid, title, first_prompt, last_prompt, project, branch, summary)
+                 old.branch, old.summary, old.tags, old.note, old.project_tags, old.project_note);
+         INSERT INTO search_fts (rowid, title, first_prompt, last_prompt, project, branch, summary,
+                                 tags, note, project_tags, project_note)
          VALUES (new.n, new.title, new.first_prompt, new.last_prompt, new.project, new.branch,
-                 new.summary);
+                 new.summary, new.tags, new.note, new.project_tags, new.project_note);
      END;
      CREATE TABLE search_state (
          key   TEXT PRIMARY KEY,
          value INTEGER NOT NULL
-     ) WITHOUT ROWID;",
+     ) WITHOUT ROWID;
+     INSERT INTO search_state (key, value) VALUES ('version', 1);",
 ];
 
 /// The schema version this build writes.
@@ -219,6 +231,12 @@ impl Store {
 
     fn from_conn(conn: Connection, path: Option<PathBuf>) -> Result<Store, StoreError> {
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        // WAL, synced at checkpoints only: a commit appends to the log without an fsync, so the
+        // search index's many small writes (a busy session's `last` on every turn) stay cheap.
+        // A power cut can lose the last commits, never corrupt the DB. Where WAL can't be had (in
+        // memory; a file system without shared memory) the DB keeps its journal, which works too.
+        let _ = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0));
+        let _ = conn.execute_batch("PRAGMA synchronous = NORMAL");
         let mut store = Store {
             conn: Mutex::new(conn),
             path,
@@ -419,6 +437,7 @@ impl Store {
                 meta.updated
             ],
         )?;
+        search::meta_changed(&tx, kind, reference, &meta);
         tx.commit()?;
         Ok(meta)
     }

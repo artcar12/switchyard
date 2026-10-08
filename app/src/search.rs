@@ -4,16 +4,19 @@
 //! (`Store::sync_search`) and drops the ones it never got to. So the live tick never waits on the
 //! DB, and a burst of changes costs one sync.
 //!
-//! A sync that added or removed sessions emits `changed` ("search"), so the views refetch their
-//! search results and facets; one that only updated rows doesn't (the next engine change brings
-//! the refetch anyway). The log gets counts and timings only, never session text.
+//! A sync that added, removed or changed sessions (their text, account or class) emits `changed`
+//! ("search"), so an open palette or Search page refetches its results and facets (throttled in
+//! the UI). One that only moved a session's `last` doesn't: that only reorders equal hits, and
+//! the engine's own `changed` for that snapshot already brings a refetch. The log gets counts
+//! and timings only, never session text, nor a caught panic's message (it may quote some).
 
+use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
 use switchyard_core::engine::Snapshot;
-use switchyard_core::providers::panic_message;
+use switchyard_core::model::Provider;
 use switchyard_core::store::{SearchSync, Store};
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -28,8 +31,8 @@ pub struct Feed {
 
 struct Offer {
     snapshot: Arc<Snapshot>,
-    /// The snapshot holds the full index (`Engine::index_complete`).
-    complete: bool,
+    /// The providers whose sessions the snapshot holds in full (`Engine::full_index`).
+    full: BTreeSet<Provider>,
 }
 
 impl Feed {
@@ -38,10 +41,10 @@ impl Feed {
     }
 
     /// Replace what is waiting with `snapshot`. Never blocks for longer than the swap.
-    fn put(&self, snapshot: &Arc<Snapshot>, complete: bool) {
+    fn put(&self, snapshot: &Arc<Snapshot>, full: BTreeSet<Provider>) {
         *self.lock() = Some(Offer {
             snapshot: Arc::clone(snapshot),
-            complete,
+            full,
         });
         self.ready.notify_one();
     }
@@ -72,9 +75,9 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// Hand the search thread a snapshot (see the module docs).
-pub fn offer<R: Runtime>(app: &AppHandle<R>, snapshot: &Arc<Snapshot>, complete: bool) {
+pub fn offer<R: Runtime>(app: &AppHandle<R>, snapshot: &Arc<Snapshot>, full: BTreeSet<Provider>) {
     if let Some(feed) = app.try_state::<Arc<Feed>>() {
-        feed.put(snapshot, complete);
+        feed.put(snapshot, full);
     }
 }
 
@@ -89,34 +92,38 @@ fn run<R: Runtime>(app: &AppHandle<R>, feed: &Feed) {
         };
         let t = Instant::now();
         let synced = catch_unwind(AssertUnwindSafe(|| {
-            store.sync_search(&offer.snapshot.sessions, offer.complete, &mut state)
+            store.sync_search(&offer.snapshot.sessions, &offer.full, &mut state)
         }));
         let ms = t.elapsed().as_millis();
         match synced {
             Ok(Ok(r)) => {
-                if first || r.rebuilt || r.added + r.removed > 0 {
+                if first || r.results_changed() {
                     emit_changed(app, "search");
                 }
-                if first || r.rebuilt || (offer.complete && r.removed > 0) {
+                if first || r.rebuilt || r.removed > 0 {
+                    let partial = Provider::ALL.len() - offer.full.len();
                     log!(
-                        "[search] synced {} sessions in {ms} ms{}: {} added, {} changed, {} removed{}",
+                        "[search] synced {} sessions in {ms} ms{}: {} added, {} changed, {} moved, {} removed{}",
                         offer.snapshot.sessions.len(),
                         if r.rebuilt { " (index rebuilt)" } else { "" },
                         r.added,
                         r.changed,
+                        r.moved,
                         r.removed,
-                        if offer.complete {
-                            ""
+                        if partial == 0 {
+                            String::new()
                         } else {
-                            " (partial index)"
+                            format!(" ({partial} providers not read in full)")
                         },
                     );
                 }
                 first = false;
             }
             Ok(Err(e)) => log!("[search] sync failed after {ms} ms: {}", e.kind()),
-            Err(p) => {
-                log!("[search] sync panicked: {}", panic_message(&*p));
+            Err(_) => {
+                // The message may quote session text: as with the api's (lib.rs), the log
+                // doesn't repeat it.
+                log!("[search] sync panicked after {ms} ms");
                 state = SearchSync::default();
             }
         }
@@ -138,15 +145,16 @@ mod tests {
                 ..Snapshot::empty()
             })
         };
-        feed.put(&snap(1), false);
-        feed.put(&snap(2), true);
+        let full = BTreeSet::from([Provider::ClaudeCode]);
+        feed.put(&snap(1), BTreeSet::new());
+        feed.put(&snap(2), full.clone());
         let o = feed.take();
-        assert_eq!((o.snapshot.at, o.complete), (2, true));
+        assert_eq!((o.snapshot.at, o.full), (2, full));
         // A take waits for the next put.
         let putter = Arc::clone(&feed);
         let h = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(20));
-            putter.put(&snap(3), false);
+            putter.put(&snap(3), BTreeSet::new());
         });
         assert_eq!(feed.take().snapshot.at, 3);
         h.join().unwrap();
