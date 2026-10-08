@@ -1,11 +1,11 @@
 ---
 id: SY-19
 title: 'Phase 7: Summaries'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-08 10:07'
-updated_date: '2026-10-08 10:07'
+updated_date: '2026-10-08 12:32'
 labels:
   - phase-7
 dependencies: []
@@ -21,7 +21,13 @@ Spec §2 Summaries, §3 Config file, §5 phase 7. Opt-in project summaries throu
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Prompt/reply fixtures per provider pass in CI on both OSes
-- [ ] #2 Summary runs never show up as sessions (provider tests with a run under summary_dir)
-- [ ] #3 Arthur's phase 7 check is listed in SY-12
+- [x] #1 Prompt/reply fixtures per provider pass in CI on both OSes
+- [x] #2 Summary runs never show up as sessions (provider tests with a run under summary_dir)
+- [x] #3 Arthur's phase 7 check is listed in SY-12
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Phase 7 summaries (SY-19.1) done: prompt/reply fixtures per provider and never-a-user-session tests pass in CI on both OSes (377fa90). Arthur's check is in SY-12.
+<!-- SECTION:FINAL_SUMMARY:END -->
