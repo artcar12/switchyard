@@ -65,7 +65,8 @@ All from `spikes/s3-linux` (the repo is at `~/RNProjects/switchyard` here, not `
 - CPU: Intel Core i7-7820HQ @ 2.90GHz, 8 CPUs (4C/8T). RAM: 31 GiB.
 - GPU: Intel HD Graphics 630, driver `i915` (in use). NVIDIA GeForce 940MX present, with no driver in use (modules `nvidiafb`, `nouveau` available). Rendering is on the Intel GPU.
 - Kernel 7.0.0-34-generic; Ubuntu 24.04.4 LTS (VERSION_ID 24.04); GNOME Shell 46.0; XDG_SESSION_TYPE=wayland.
-- Display: 1920×1080, scale 1.0 (from the app's monitor report and the screenshots); refresh rate not checked.
+- Display: 1920×1080, scale 1.0 (from the app's monitor report and the screenshots); refresh rate 60 Hz (Arthur, Settings → Displays: "60 Hz").
+- OS point release: 24.04.4 for step 1 (`env.txt`), 24.04.5 from 22:44 on step 2. Arthur's apt update upgraded `base-files` 13ubuntu10.4 → 10.5 (`/var/log/dpkg.log` 22:43:55), so R2 and R3 ran on 24.04.5 and the CPU rows on 24.04.4.
 - Power: on AC (`/sys/class/power_supply/AC/online` = 1), `powerprofilesctl get` = balanced (read after the run; not changed during it).
 - Other enabled GNOME extensions: Resource_Monitor, ding, tiling-assistant, ubuntu-appindicators, ubuntu-dock.
 
@@ -84,10 +85,62 @@ All from `spikes/s3-linux` (the repo is at `~/RNProjects/switchyard` here, not `
   both           TOTAL 20.96% of one core (2.62% of the machine, 8 cores) | probe: {"skin":"deck","anim":"on","cssAnimationsRunning":11,"rafPerSec":0,"visibility":"visible"} => OK
   ```
   The CPU runs used the build with the control strip; it has no animations, and it had no ANIM switch yet.
+- **Renderer check on CPU (step 2, 2026-10-07 22:37–22:40).** Commands as given: `renderer.sh nodmabuf && cpu-all.sh --only deck`, then `nocomp`, then `renderer.sh default` (`results/webkit.env` is empty again). Same build as the step 1 rows, same AC power, nothing else touched. Load average at each row's start: 1.47 0.64 0.87 (nodmabuf), 2.07 0.99 0.97 (nocomp). New files: `handback/results/cpu-deck-20261007-223826.txt` and `cpu-deck-20261007-223938.txt`; both rows are appended to `cpu-summary.txt`.
+  ```
+  nodmabuf  deck  TOTAL 56.56% of one core (7.07% of the machine, 8 cores) | probe: {"skin":"deck","anim":"on","cssAnimationsRunning":11,"rafPerSec":0,"visibility":"visible"} => OK
+  nocomp    deck  TOTAL 56.59% of one core (7.07% of the machine, 8 cores) | probe: {"skin":"deck","anim":"on","cssAnimationsRunning":11,"rafPerSec":0,"visibility":"visible"} => OK
+  ```
+  Per-process split (% of one core):
+
+  | Renderer | WebKitWebProcess | s3-linux (UI) | Total |
+  |---|---|---|---|
+  | default (step 1) | 8.66 | 8.45 | 17.11 |
+  | nodmabuf | 51.64 | 4.92 | 56.56 |
+  | nocomp | 51.56 | 5.03 | 56.59 |
+
+  Both fallbacks cost about 3.3 times the default renderer for the same animated deck. The work moves into the web process: it paints on the CPU there, and the UI process has less compositing to do. So the default renderer's 17% is the floor here, not something a renderer flag reduces. `handback/results/cpu-deck-app.log` is still the step 1 default run's log; the new runs overwrote it in `results/`, so it was not copied.
 - Window test (Arthur's eyes): **Wayland**: moved no, resized yes, on top no, centre no. **XWayland**: moved yes, resized yes, on top yes, centre yes. `is_always_on_top` read false on both, even while the panel stayed on top under XWayland.
 - Instruction mismatches in `s3-linux/LATITUDE.md`: the repo path; `s`/`a` keys (fixed in both copies); a build time of 2 min, not 5–10; `setup.sh apt` needs Arthur's password (as written).
 
-**R2 / R3**: not started. `xdg-terminal-exec`: not installed (`command -v` finds nothing).
+**R2 / R3**: done in step 2, below.
+
+## Step 2 (2026-10-07, 22:37–22:55)
+
+Order: the renderer CPU check (above, under S3), then the refresh rate, then R3, then R2. No Backlog, spec or spike-code changes in this step.
+
+**System update during the step.** Arthur: "i had to update claude desktop with apt, it updated everything". `/var/log/dpkg.log` shows 74 package upgrades from 22:43 to 22:45. They came after the CPU runs (22:37–22:40) and before R3 (22:48) and R2 (22:49 onwards). Relevant packages:
+- `claude-desktop` 2.110.0 → 2.26454.2;
+- `gnome-shell` 46.0-0ubuntu6~24.04.14 → ~24.04.15. The running shell is still the one started at 13:35, so the new version was never loaded.
+
+**R2** (`spikes/r2-linux-desktop`, results in `linux-snapshot/`)
+- Claude desktop **2.26454.2**, installed from the apt `.deb` (`dpkg -l`: `claude-desktop 2.26454.2`; no snap, no Flatpak). Bundled Claude Code 2.1.293.
+- Setup. Arthur: "I created 2 sessions requesting the work ping in claude desktop".
+- `python3 collect.py` (22:49, app running). Self-check: "no username, hostname, home path, email, UUID or long hex string found". The agent also read every file and grepped it for the username, the hostname, the home path and the repo name: none found. Nothing was redacted; `out-linux/*` was copied unchanged.
+- Findings in `summary.md`:
+  - 3 desktop records at `claude-code-sessions/<acct>/<org>/local_<uuid>.json` (depth 2, as on the Mac), each with a cliSessionId and a transcript.
+  - Live files at `~/.claude/sessions/<pid>.json`: 2. One has `entrypoint='claude-desktop'` (busy), and its hostSessionId matches a record. The other (`cli`, idle) is this agent's own terminal session, not a desktop one. So only one of Arthur's two desktop sessions had a live `claude` process at 22:49.
+  - Owner chain: `~/.config/Claude/claude-code/2.1.293/<hash>/claude` → `/usr/lib/claude-desktop/claude-desktop` [MAIN], whose parent is gnome-shell. `--user-data-dir` is absent.
+  - Both live files show "alive, procStart MISMATCH: 2". Not investigated.
+  - `claude://` handler: `com.anthropic.Claude.desktop` (`Exec=claude-desktop %U`), per both `xdg-mime` and `gio mime`.
+- Deep links (Arthur ran `python3 collect.py deeplink` himself because it lists session titles; his answers were typed into its prompts):
+
+  | Run | App before → after | Record focused | Arthur |
+  |---|---|---|---|
+  | running (22:54) | 1 main → 1 main, 0 new | yes, 2.0 s after sending | "other". Note: "it created a chip at the top of the screen, clicking that opened claude with the correct session" |
+  | cold (22:55) | 0 main → 1 main | yes, 10.0 s after sending | "y" |
+
+  Command: `xdg-open "claude://claude.ai/epitaxy/<sessionId>"`, exit 0 after 0.0 s. In the running case the app got the link and focused the record within 2 s, but did not come to the front. GNOME showed a chip instead, and clicking it brought Claude up on the right session. The agent's reading, not verified: this matches GNOME's "… is ready" notice, shown when Wayland focus-stealing prevention refuses a window activation.
+- Instruction mismatch: `r2-linux-desktop/LATITUDE.md` says `cd ~/Projects/switchyard/...`; the repo here is at `~/RNProjects/switchyard`.
+
+**R3** (`sh spikes/r3-terminal/linux-test.sh 2>&1 | tee spikes/r3-terminal/linux-result.txt`, run 22:48–22:49 by the agent from its shell inside the GNOME session, not over ssh)
+- Results: 6 cases ran, and all 6 have result, cwd and argv `ok`: `x-te`, `x-te-argv`, `gt`, `gt-argv`, `gt-sessenv` and `gio`. Every one ran in GNOME Terminal 3.52.0 (VTE 0.76.0); the host column is `gnome-terminal-`.
+  - Absent: `xte`, `xte-dir` (`xdg-terminal-exec` isn't installed), `ptyxis`, `kgx`. No Flatpak.
+- Launchers: `x-terminal-emulator` → `/usr/bin/gnome-terminal.wrapper` (alternative). gsettings `default-applications.terminal exec` is `'x-terminal-emulator'`. GLib 2.80.0-6ubuntu3.9.
+- c/o/a (claude/opencode/agy on PATH): `y/y/y` for every case except **`gt-sessenv`: `-/-/y`**. A terminal started from GNOME's session environment (systemd user manager) doesn't have `claude` or `opencode` on PATH; both are installed under nvm. It does have `agy`.
+- Launcher state 1 s after the agent started: `x-te`/`x-te-argv` still running (the wrapper); `gnome-terminal` cases rc=0. Start delay 0–1 s.
+- Arthur: "windows all closed by themselves, no dialogs".
+- `xdg-terminal-exec`: absent (`command -v` finds nothing; the script also reports it absent).
+
 
 ## Problems
 
@@ -95,3 +148,4 @@ All from `spikes/s3-linux` (the repo is at `~/RNProjects/switchyard` here, not `
 2. **Menu offset.** The popup position is relative to the GTK toplevel, which under GNOME's client-side decorations includes the shadow (26 px) and the title bar. The menu landed about 26 px left and 60 px above the requested point, overlapping the button. Not fixed (finding).
 3. **Probe MISMATCH in an interactive run only** (`menus2`): Arthur switched skin before the 3 s probe ran. Not a CPU row.
 4. `pkill -f` against the agent's own shell killed that shell twice (exit 144). Harmless; switched to stopping tasks by ID.
+5. Step 2: nothing failed. The only unplanned event was the system update during the step (above).

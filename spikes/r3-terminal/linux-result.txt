@@ -1,0 +1,38 @@
+== Environment (read-only)
+   Ubuntu 24.04.5 LTS; session=wayland desktop=ubuntu:GNOME shell=/bin/bash
+   glib: 2.80.0-6ubuntu3.9
+   xdg-terminal-exec: absent
+   x-terminal-emulator -> /usr/bin/gnome-terminal.wrapper
+   gnome-terminal -> /usr/bin/gnome-terminal
+   ptyxis: absent
+   kgx: absent
+   gio -> /usr/bin/gio
+   systemd-run -> /usr/bin/systemd-run
+   flatpak: absent
+   x-terminal-emulator alternative: /usr/bin/gnome-terminal.wrapper
+   # GNOME Terminal 3.52.0 using VTE 0.76.0 +BIDI +GNUTLS +ICU +SYSTEMD
+   gsettings default-applications.terminal exec: 'x-terminal-emulator'
+   your shell's PATH has: claude opencode agy 
+== x-te: opening a terminal window
+== x-te-argv: opening a terminal window
+== gt: opening a terminal window
+== gt-argv: opening a terminal window
+== gt-sessenv: opening a terminal window
+== gio: opening a terminal window
+
+== Results (launcher: state 1 s after the agent started; secs: launch -> agent started;
+   cwd/argv ok|WRONG; c/o/a: claude/opencode/agy on PATH y|-; host: process that ran the agent)
+case        result    launcher    secs  cwd   argv  c/o/a  host
+xte         absent    -           -     -     -     -      -
+xte-dir     absent    -           -     -     -     -      -
+x-te        ok        running     1     ok    ok    y/y/y  gnome-terminal-
+x-te-argv   ok        running     0     ok    ok    y/y/y  gnome-terminal-
+gt          ok        rc=0        0     ok    ok    y/y/y  gnome-terminal-
+gt-argv     ok        rc=0        0     ok    ok    y/y/y  gnome-terminal-
+gt-sessenv  ok        rc=0        0     ok    ok    -/-/y  gnome-terminal-
+gio         ok        rc=0        0     ok    ok    y/y/y  gnome-terminal-
+ptyxis      absent    -           -     -     -     -      -
+kgx         absent    -           -     -     -     -      -
+
+Expected for a pass: result ok, cwd ok, argv ok. Paste everything from '== Environment' down.
+Also note: did each window close by itself after ~4 s? Any dialog? Details: /tmp/sy-r3.W77jFi
