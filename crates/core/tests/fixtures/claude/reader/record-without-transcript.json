@@ -1,0 +1,198 @@
+{
+  "rule": "A desktop record whose transcript is missing still gets an index row from the record alone: id is cliSessionId; title, cwd and project, branch (writtenBranches[-1]), created and last, turns (completedTurns), first_prompt (initialMessage), summary, needs_user, prs and archived come from the record; outcome ok; dormant. Cowork records too. A record without cliSessionId is skipped. A transcript with no turns gets a row only when it has a record.",
+  "config": {
+    "app_dirs": [
+      "{{HOME}}/Library/Application Support/Claude"
+    ]
+  },
+  "dirs": [
+    "Projects/garden",
+    "Projects/toys"
+  ],
+  "files": {
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_g1.json": {
+      "sessionId": "local_g1",
+      "cliSessionId": "s-gone",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Old garden session",
+      "createdAt": 1790856000000,
+      "lastActivityAt": "1790856100000",
+      "completedTurns": 4,
+      "isArchived": false,
+      "initialMessage": "plan the  spring\nbeds",
+      "writtenBranches": [
+        "first",
+        "feature/beds"
+      ],
+      "postTurnSummary": {
+        "status_detail": "beds planned",
+        "needs_user": true
+      },
+      "prs": [
+        {
+          "prNumber": 7,
+          "url": "https://github.com/example/garden/pull/7",
+          "repo": "example/garden",
+          "state": "MERGED",
+          "branch": "feature/beds",
+          "baseRef": "main"
+        }
+      ]
+    },
+    "Library/Application Support/Claude/local-agent-mode-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_c1.json": {
+      "sessionId": "local_c1",
+      "cliSessionId": "s-cowork-gone",
+      "title": "Cowork without transcript",
+      "userSelectedFolders": [
+        "{{HOME}}/Projects/toys"
+      ],
+      "createdAt": 1790856000000,
+      "lastActivityAt": 1790856200000,
+      "isArchived": true
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_n1.json": {
+      "sessionId": "local_n1",
+      "cliSessionId": null,
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "No cli session id"
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_t1.json": {
+      "sessionId": "local_t1",
+      "cliSessionId": "s-no-turns",
+      "cwd": "{{HOME}}/Projects/toys",
+      "title": "Record, empty transcript",
+      "createdAt": 1790856000000,
+      "lastActivityAt": 1790856050000
+    },
+    ".claude/projects/-p/s-no-turns.jsonl": [
+      {
+        "type": "ai-title",
+        "aiTitle": "Never asked"
+      },
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "<command-name>/clear</command-name>"
+        },
+        "cwd": "{{HOME}}/Projects/toys"
+      }
+    ],
+    ".claude/projects/-p/s-empty.jsonl": [
+      {
+        "type": "ai-title",
+        "aiTitle": "Nothing here"
+      },
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "<command-name>/clear</command-name>"
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ]
+  },
+  "expect": {
+    "live": {},
+    "sessions": {
+      "s-cowork-gone": {
+        "id": "s-cowork-gone",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "cowork",
+        "project": "toys",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/toys",
+        "branch": null,
+        "title": "Cowork without transcript",
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "",
+        "last_prompt": "",
+        "last_reply": "",
+        "created": 1790856000000,
+        "last": 1790856200000,
+        "turns": 0,
+        "archived": true,
+        "prs": [],
+        "host_session_id": "local_c1",
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-gone": {
+        "id": "s-gone",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "feature/beds",
+        "title": "Old garden session",
+        "summary": "beds planned",
+        "needs_user": true,
+        "first_prompt": "plan the spring beds",
+        "last_prompt": "",
+        "last_reply": "",
+        "created": 1790856000000,
+        "last": 1790856100000,
+        "turns": 4,
+        "archived": false,
+        "prs": [
+          {
+            "number": 7,
+            "url": "https://github.com/example/garden/pull/7",
+            "repo": "example/garden",
+            "state": "MERGED",
+            "branch": "feature/beds"
+          }
+        ],
+        "host_session_id": "local_g1",
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-no-turns": {
+        "id": "s-no-turns",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "toys",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/toys",
+        "branch": null,
+        "title": "Record, empty transcript",
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "",
+        "last_prompt": "",
+        "last_reply": "",
+        "created": 1790856000000,
+        "last": 1790856050000,
+        "turns": 0,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_t1",
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      }
+    }
+  }
+}

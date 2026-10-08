@@ -1,0 +1,539 @@
+{
+  "rule": "last is the later of the desktop record's lastActivityAt (int, float or numeric string; fractions dropped) and the transcript's last timestamp, which is the timestamp of the last entry that has one (file order, not the maximum); either alone when the other is missing; null when neither exists. created is the record's createdAt, else the transcript's first timestamp.",
+  "config": {
+    "app_dirs": [
+      "{{HOME}}/Library/Application Support/Claude"
+    ]
+  },
+  "dirs": [
+    "Projects/garden"
+  ],
+  "files": {
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_l1.json": {
+      "sessionId": "local_l1",
+      "cliSessionId": "s-last-record-later",
+      "cwd": "{{HOME}}/Projects/garden",
+      "createdAt": 1790850000000,
+      "lastActivityAt": 1790856660000
+    },
+    ".claude/projects/-p/s-last-record-later.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "do the thing"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_l2.json": {
+      "sessionId": "local_l2",
+      "cliSessionId": "s-last-transcript-later",
+      "cwd": "{{HOME}}/Projects/garden",
+      "createdAt": 1790850000000,
+      "lastActivityAt": 1790855460000
+    },
+    ".claude/projects/-p/s-last-transcript-later.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "do the thing"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_l3.json": {
+      "sessionId": "local_l3",
+      "cliSessionId": "s-last-string",
+      "cwd": "{{HOME}}/Projects/garden",
+      "lastActivityAt": "1790856061000"
+    },
+    ".claude/projects/-p/s-last-string.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "do the thing"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_l4.json": {
+      "sessionId": "local_l4",
+      "cliSessionId": "s-last-float",
+      "cwd": "{{HOME}}/Projects/garden",
+      "lastActivityAt": 1790856062000.9
+    },
+    ".claude/projects/-p/s-last-float.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "do the thing"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    ".claude/projects/-p/s-last-cli.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "do the thing"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_l5.json": {
+      "sessionId": "local_l5",
+      "cliSessionId": "s-last-no-ts",
+      "cwd": "{{HOME}}/Projects/garden",
+      "lastActivityAt": 1790856063000
+    },
+    ".claude/projects/-p/s-last-no-ts.jsonl": [
+      {
+        "type": "user",
+        "message": {
+          "role": "user",
+          "content": "do the thing"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_l6.json": {
+      "sessionId": "local_l6",
+      "cliSessionId": "s-last-none",
+      "cwd": "{{HOME}}/Projects/garden"
+    },
+    ".claude/projects/-p/s-last-none.jsonl": [
+      {
+        "type": "user",
+        "message": {
+          "role": "user",
+          "content": "do the thing"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    ".claude/projects/-p/s-last-file-order.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:05:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "first"
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:09:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "late reply"
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:07:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "second"
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "ai-title",
+        "aiTitle": "No timestamp on this entry"
+      }
+    ],
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_l7.json": {
+      "sessionId": "local_l7",
+      "cliSessionId": "s-last-gone",
+      "cwd": "{{HOME}}/Projects/garden",
+      "createdAt": 1790850000000,
+      "lastActivityAt": 1790856064000
+    }
+  },
+  "expect": {
+    "live": {},
+    "sessions": {
+      "s-last-cli": {
+        "id": "s-last-cli",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "do the thing",
+        "last_prompt": "do the thing",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-last-file-order": {
+        "id": "s-last-file-order",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": null,
+        "title": "No timestamp on this entry",
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "first",
+        "last_prompt": "second",
+        "last_reply": "late reply",
+        "created": 1790856300000,
+        "last": 1790856420000,
+        "turns": 2,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-last-float": {
+        "id": "s-last-float",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "do the thing",
+        "last_prompt": "do the thing",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856062000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_l4",
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-last-gone": {
+        "id": "s-last-gone",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "",
+        "last_prompt": "",
+        "last_reply": "",
+        "created": 1790850000000,
+        "last": 1790856064000,
+        "turns": 0,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_l7",
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-last-no-ts": {
+        "id": "s-last-no-ts",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "do the thing",
+        "last_prompt": "do the thing",
+        "last_reply": "Done.",
+        "created": null,
+        "last": 1790856063000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_l5",
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-last-none": {
+        "id": "s-last-none",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "do the thing",
+        "last_prompt": "do the thing",
+        "last_reply": "Done.",
+        "created": null,
+        "last": null,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_l6",
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-last-record-later": {
+        "id": "s-last-record-later",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "do the thing",
+        "last_prompt": "do the thing",
+        "last_reply": "Done.",
+        "created": 1790850000000,
+        "last": 1790856660000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_l1",
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-last-string": {
+        "id": "s-last-string",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "do the thing",
+        "last_prompt": "do the thing",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856061000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_l3",
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-last-transcript-later": {
+        "id": "s-last-transcript-later",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "do the thing",
+        "last_prompt": "do the thing",
+        "last_reply": "Done.",
+        "created": 1790850000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_l2",
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      }
+    }
+  }
+}

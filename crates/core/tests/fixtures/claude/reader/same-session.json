@@ -1,0 +1,498 @@
+{
+  "rule": "A live process is its index row's session unless the row is a desktop record whose host_session_id differs from the live file's hostSessionId (a desktop transcript resumed from a terminal runs under its own process). Same session: the live status is laid over the index row. Different: the index row stays dormant with no status, and the live row is a copy of it with summary, needs_user and prs cleared and kind, instance, account, owner, host_session_id, project and archived taken from the live process. A cli row always matches. A live session with no index row is the live row alone.",
+  "config": {
+    "app_dirs": [
+      "{{HOME}}/Library/Application Support/Claude"
+    ]
+  },
+  "dirs": [
+    "Projects/garden"
+  ],
+  "files": {
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_d1.json": {
+      "sessionId": "local_d1",
+      "cliSessionId": "s-desk",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Desktop, same process",
+      "postTurnSummary": {
+        "status_detail": "waiting on you",
+        "needs_user": true
+      }
+    },
+    ".claude/projects/-p/s-desk.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "desktop prompt"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    ".claude/sessions/1.json": {
+      "pid": "{{PID}}",
+      "sessionId": "s-desk",
+      "cwd": "{{HOME}}/Projects/garden",
+      "status": "waiting",
+      "entrypoint": "claude-desktop",
+      "startedAt": 1790856000000,
+      "statusUpdatedAt": 1790856030000,
+      "waitingFor": "permission",
+      "hostSessionId": "local_d1"
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_d2.json": {
+      "sessionId": "local_d2",
+      "cliSessionId": "s-resumed",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Desktop, resumed in a terminal",
+      "isArchived": true,
+      "prs": [
+        {
+          "prNumber": 3,
+          "url": "https://github.com/example/garden/pull/3",
+          "repo": "example/garden",
+          "state": "OPEN",
+          "branch": "feature/resume"
+        }
+      ],
+      "writtenBranches": [
+        "feature/resume"
+      ],
+      "postTurnSummary": {
+        "status_detail": "PR open",
+        "needs_user": false
+      }
+    },
+    ".claude/projects/-p/s-resumed.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "desktop prompt"
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    ".claude/sessions/2.json": {
+      "pid": "{{PID}}",
+      "sessionId": "s-resumed",
+      "cwd": "{{HOME}}/Projects/garden",
+      "status": "busy",
+      "entrypoint": "cli",
+      "startedAt": 1790856000000,
+      "statusUpdatedAt": 1790856030000,
+      "name": "Resumed in a terminal"
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_d3.json": {
+      "sessionId": "local_d3",
+      "cliSessionId": "s-other-host",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Desktop, other host id"
+    },
+    ".claude/projects/-p/s-other-host.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "desktop prompt"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    ".claude/sessions/3.json": {
+      "pid": "{{PID}}",
+      "sessionId": "s-other-host",
+      "cwd": "{{HOME}}/Projects/garden",
+      "status": "idle",
+      "entrypoint": "claude-desktop",
+      "startedAt": 1790856000000,
+      "statusUpdatedAt": 1790856030000,
+      "hostSessionId": "local_elsewhere"
+    },
+    ".claude/projects/-p/s-cli.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "terminal prompt"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    ".claude/sessions/4.json": {
+      "pid": "{{PID}}",
+      "sessionId": "s-cli",
+      "cwd": "{{HOME}}/Projects/garden",
+      "status": "busy",
+      "entrypoint": "cli",
+      "startedAt": 1790856000000,
+      "statusUpdatedAt": 1790856030000,
+      "hostSessionId": "local_stray"
+    },
+    ".claude/sessions/5.json": {
+      "pid": "{{PID}}",
+      "sessionId": "s-new",
+      "cwd": "{{HOME}}/Projects/garden",
+      "status": "idle",
+      "entrypoint": "cli",
+      "startedAt": 1790856000000,
+      "statusUpdatedAt": 1790856030000,
+      "name": "No transcript yet"
+    }
+  },
+  "expect": {
+    "live": {
+      "s-cli": {
+        "id": "s-cli",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "terminal prompt",
+        "last_prompt": "terminal prompt",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "status": "busy",
+        "status_since": 1790856030000,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null,
+        "waiting_for": null,
+        "pid": "{{PID}}",
+        "started": 1790856000000,
+        "entrypoint": "cli"
+      },
+      "s-desk": {
+        "id": "s-desk",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": "Desktop, same process",
+        "summary": "waiting on you",
+        "needs_user": true,
+        "first_prompt": "desktop prompt",
+        "last_prompt": "desktop prompt",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_d1",
+        "status": "waiting",
+        "status_since": 1790856030000,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null,
+        "waiting_for": "permission",
+        "pid": "{{PID}}",
+        "started": 1790856000000,
+        "entrypoint": "claude-desktop"
+      },
+      "s-new": {
+        "id": "s-new",
+        "host_session_id": null,
+        "pid": "{{PID}}",
+        "cwd": "{{HOME}}/Projects/garden",
+        "title": "No transcript yet",
+        "status": "idle",
+        "waiting_for": null,
+        "entrypoint": "cli",
+        "started": 1790856000000,
+        "status_since": 1790856030000,
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "archived": false,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-other-host": {
+        "id": "s-other-host",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": "Desktop, other host id",
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "desktop prompt",
+        "last_prompt": "desktop prompt",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_elsewhere",
+        "status": "idle",
+        "status_since": 1790856030000,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null,
+        "waiting_for": null,
+        "pid": "{{PID}}",
+        "started": 1790856000000,
+        "entrypoint": "claude-desktop"
+      },
+      "s-resumed": {
+        "id": "s-resumed",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "feature/resume",
+        "title": "Resumed in a terminal",
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "desktop prompt",
+        "last_prompt": "desktop prompt",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "status": "busy",
+        "status_since": 1790856030000,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null,
+        "waiting_for": null,
+        "pid": "{{PID}}",
+        "started": 1790856000000,
+        "entrypoint": "cli"
+      }
+    },
+    "sessions": {
+      "s-cli": {
+        "id": "s-cli",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "terminal prompt",
+        "last_prompt": "terminal prompt",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "status": "busy",
+        "status_since": 1790856030000,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null,
+        "waiting_for": null,
+        "pid": "{{PID}}",
+        "started": 1790856000000,
+        "entrypoint": "cli"
+      },
+      "s-desk": {
+        "id": "s-desk",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": "Desktop, same process",
+        "summary": "waiting on you",
+        "needs_user": true,
+        "first_prompt": "desktop prompt",
+        "last_prompt": "desktop prompt",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_d1",
+        "status": "waiting",
+        "status_since": 1790856030000,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null,
+        "waiting_for": "permission",
+        "pid": "{{PID}}",
+        "started": 1790856000000,
+        "entrypoint": "claude-desktop"
+      },
+      "s-other-host": {
+        "id": "s-other-host",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": "Desktop, other host id",
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "desktop prompt",
+        "last_prompt": "desktop prompt",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_d3",
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-resumed": {
+        "id": "s-resumed",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "feature/resume",
+        "title": "Desktop, resumed in a terminal",
+        "summary": "PR open",
+        "needs_user": false,
+        "first_prompt": "desktop prompt",
+        "last_prompt": "desktop prompt",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": true,
+        "prs": [
+          {
+            "number": 3,
+            "url": "https://github.com/example/garden/pull/3",
+            "repo": "example/garden",
+            "state": "OPEN",
+            "branch": "feature/resume"
+          }
+        ],
+        "host_session_id": "local_d2",
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      }
+    }
+  }
+}
