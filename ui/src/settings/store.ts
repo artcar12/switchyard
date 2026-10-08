@@ -30,7 +30,10 @@ function without(d: Partial<Settings>, keys: (keyof Settings)[]): Partial<Settin
   return n;
 }
 
-// Every load or save takes a sequence number; an answer that comes back after a newer request started is dropped.
+// Every load takes a sequence number, and so does a save when it lands: a load's answer is dropped
+// if a newer load started or a save landed since (it may predate the save). A save's own answer
+// always counts. Another window's save reaches here as `changed` (source "settings"), which bumps
+// dataVersion and reloads; the draft stays on top.
 let seq = 0;
 
 /** Fetch the stored settings. Edits are kept on top. */
@@ -61,11 +64,13 @@ export async function save(keys: (keyof Settings)[]) {
   if (!s.saved || s.saving) return;
   const body: Settings = { ...s.saved };
   for (const k of keys) if (k in s.draft) Object.assign(body, { [k]: s.draft[k] });
-  const mine = ++seq;
   settingsStore.set((p) => ({ ...p, saving: true, saveError: null }));
   try {
     const saved = await api.saveSettings(body);
-    settingsStore.set((p) => ({ ...p, saved: mine === seq ? saved : p.saved, draft: without(p.draft, keys), saving: false }));
+    ++seq;
+    // A key edited again while the save was out stays a draft.
+    const sent = keys.filter((k) => k in s.draft);
+    settingsStore.set((p) => ({ ...p, saved, draft: without(p.draft, sent.filter((k) => p.draft[k] === s.draft[k])), saving: false }));
     toast('Saved');
   } catch (err) {
     const msg = err instanceof ApiError && err.status === 422 ? `Refused: ${err.message}` : (err as Error).message;

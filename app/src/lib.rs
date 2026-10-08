@@ -7,7 +7,9 @@
 //! per-action commands. The `changed` event tells the UI to refetch.
 //!
 //! The engine runs on its own thread (`engine`) from `setup` on; the `api` command answers from
-//! its latest snapshot, and the thread emits `changed` when a snapshot's rows change.
+//! its latest snapshot, and the thread emits `changed` when a snapshot's rows change. The `api`
+//! command emits it too, to every window, after a write the other windows show (a settings save,
+//! a pin, an archive), with the source "settings", "meta" or "archive".
 //!
 //! The store (spec §3 Store: settings and pins) is `switchyard.db` in the app data dir, opened in
 //! `setup`. If it can't be opened the error is logged and the app runs without it: settings are
@@ -94,6 +96,11 @@ async fn api<R: Runtime>(
     });
     autostart::patch_settings(&app, &method, &path, &mut res);
     overlay::follow_settings(&app, &method, &path, &res);
+    // Another window (the dashboard's Settings, the panel) may hold the old values: tell every
+    // window, so the next save there doesn't write them back.
+    if let Some(source) = write_source(&method, &path, res.status) {
+        emit_changed(&app, source);
+    }
     if API_CALLS.fetch_add(1, Ordering::Relaxed) < LOGGED_API_CALLS {
         log!(
             "[api] {}: {method} {path} -> {}",
@@ -102,6 +109,24 @@ async fn api<R: Runtime>(
         );
     }
     res
+}
+
+/// The `changed` source for an answer that stored something other windows show: a settings save,
+/// a pin or other meta change, an archive. None for reads and refusals. (The engine announces
+/// what it sees itself, with source "engine".)
+fn write_source(method: &str, path: &str, status: u16) -> Option<&'static str> {
+    if status != 200 {
+        return None;
+    }
+    let route = path.split('?').next().unwrap_or(path).trim_end_matches('/');
+    match (method.to_ascii_uppercase().as_str(), route) {
+        ("PUT", "/api/settings") => Some("settings"),
+        ("POST", "/api/meta") => Some("meta"),
+        ("POST", r) if r.starts_with("/api/sessions/") && r.ends_with("/archive") => {
+            Some("archive")
+        }
+        _ => None,
+    }
 }
 
 /// The app's command handler, shared by `run` and the tests.
@@ -380,6 +405,24 @@ mod tests {
         for k in ["sessions", "open_items", "pinned"] {
             assert_eq!(body[k], json!([]), "{k}");
         }
+    }
+
+    #[test]
+    fn writes_name_their_changed_source() {
+        use super::write_source;
+        assert_eq!(write_source("PUT", "/api/settings", 200), Some("settings"));
+        assert_eq!(write_source("PUT", "/api/settings/", 200), Some("settings"));
+        assert_eq!(write_source("POST", "/api/meta", 200), Some("meta"));
+        assert_eq!(
+            write_source("POST", "/api/sessions/s%201/archive", 200),
+            Some("archive")
+        );
+        // Reads, refusals and other routes announce nothing.
+        assert_eq!(write_source("GET", "/api/settings", 200), None);
+        assert_eq!(write_source("PUT", "/api/settings", 400), None);
+        assert_eq!(write_source("POST", "/api/sessions/s1/archive", 409), None);
+        assert_eq!(write_source("POST", "/api/sessions/s1/open", 200), None);
+        assert_eq!(write_source("GET", "/api/live", 200), None);
     }
 
     #[test]

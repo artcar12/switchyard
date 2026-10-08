@@ -95,11 +95,13 @@ export interface Tile {
   title: string;
   project: string;
   /** Epoch ms the tile's clock counts from: when the status began (live), the last activity
-   *  (dormant), or when the session was last seen (offline). */
-  since: number;
+   *  (dormant), or when the session was last seen (offline). null when unknown: no clock. */
+  since: number | null;
   waitingFor: string | null;
   errorKind: string | null;
   resetsAt: number | null;
+  /** The stored pin (with the user's pending change), whatever the PINNED switch says: the badge
+   *  shows it and a click flips it. */
   pinned: boolean;
   /** The desktop record's archive flag; archived tiles only show under SHOW ALL. */
   archived: boolean;
@@ -114,7 +116,12 @@ export interface Tile {
 
 /** What's remembered about a pinned session so its tile can stay up after its process ends
  *  (session-tiles PinnedSession). A display cache only; the pin itself lives in the backend. */
-export interface PinInfo { title: string; project: string; lastSeen: number }
+export interface PinInfo {
+  title: string;
+  project: string;
+  /** When its process was last seen; null when it was pinned asleep with no known time (no clock). */
+  lastSeen: number | null;
+}
 
 /** Tile order by status (session-tiles SessionStatus: waiting, idle, busy, unknown, dormant,
  *  offline). Switchyard adds error, which session-tiles didn't have: after busy. */
@@ -243,23 +250,25 @@ export interface PanelResult {
 
 const isArchived = (r: { id: string; archived: boolean }, local: Map<string, boolean>) => local.get(r.id) ?? r.archived;
 
-function liveVisible(status: LiveStatus, since: number, f: Filter, now: number): boolean {
+// An unknown start time (null) shows no clock. For the standby cutoff an idle session with none
+// counts as just started (kept), a dormant one as too old (hidden unless the window is ∞).
+function liveVisible(status: LiveStatus, since: number | null, f: Filter, now: number): boolean {
   if (f.showAll) return true;
   if (f.status !== 'any' && f.status !== status) return false;
   const cutoff = standbyCutoffMs(f);
-  if (status === 'idle' && cutoff !== null && now - since > cutoff) return false;
+  if (status === 'idle' && cutoff !== null && since !== null && now - since > cutoff) return false;
   return true;
 }
 
-function dormantVisible(since: number, f: Filter, now: number): boolean {
+function dormantVisible(since: number | null, f: Filter, now: number): boolean {
   if (f.showAll) return true;
   if (f.status !== 'any' && f.status !== 'idle') return false;
   const cutoff = standbyCutoffMs(f);
-  return cutoff === null || now - since <= cutoff;
+  return cutoff === null || (since !== null && now - since <= cutoff);
 }
 
-const liveSince = (r: LiveRow, now: number) => r.status_since ?? r.last ?? r.started ?? now;
-const endedSince = (r: SessionRow) => r.last ?? r.created ?? 0;
+const liveSince = (r: LiveRow): number | null => r.status_since ?? r.last ?? r.started ?? null;
+const endedSince = (r: SessionRow): number | null => r.last ?? r.created ?? null;
 
 /** Which sessions get a tile and in what order (session-tiles VisibilityRules.ordered):
  *
@@ -273,6 +282,7 @@ const endedSince = (r: SessionRow) => r.last ?? r.created ?? 0;
  *   with SHOW ALL every one shows. */
 export function buildPanel(inp: PanelInput): PanelResult {
   const { live, ended, filter: f, now } = inp;
+  // Pins that group and keep tiles: none with PINNED off. A tile's `pinned` is the stored pin.
   const pinned = f.showPinned ? inp.pins : new Set<string>();
   const liveIds = new Set(live.map((r) => r.id));
   const endedById = new Map(ended.map((r) => [r.id, r]));
@@ -280,7 +290,7 @@ export function buildPanel(inp: PanelInput): PanelResult {
 
   const shown = live.filter((r) => {
     if (isArchived(r, inp.archived) || (!f.showPinned && inp.pins.has(r.id))) return f.showAll;
-    return pinned.has(r.id) || liveVisible(r.status, liveSince(r, now), f, now);
+    return pinned.has(r.id) || liveVisible(r.status, liveSince(r), f, now);
   });
 
   const tiles: Tile[] = shown.map((r) => ({
@@ -288,11 +298,11 @@ export function buildPanel(inp: PanelInput): PanelResult {
     status: r.status,
     title: titleOf(r),
     project: projectOf(r),
-    since: liveSince(r, now),
+    since: liveSince(r),
     waitingFor: r.waiting_for,
     errorKind: r.error_kind,
     resetsAt: r.resets_at,
-    pinned: pinned.has(r.id),
+    pinned: inp.pins.has(r.id),
     archived: isArchived(r, inp.archived),
     archivable: hasRecord(r),
     stale: r.stale,
@@ -313,7 +323,7 @@ export function buildPanel(inp: PanelInput): PanelResult {
       title: row ? titleOf(row) : cached?.title || id,
       project: row ? projectOf(row) : cached?.project || '',
       // session-tiles counts an offline tile's time from when it was last seen running.
-      since: cached?.lastSeen ?? (row ? endedSince(row) : now),
+      since: cached?.lastSeen ?? (row ? endedSince(row) : null),
       waitingFor: null,
       errorKind: null,
       resetsAt: null,
@@ -353,9 +363,14 @@ export function buildPanel(inp: PanelInput): PanelResult {
   }
 
   tiles.sort((a, b) => {
-    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    const ap = pinned.has(a.id), bp = pinned.has(b.id);
+    if (ap !== bp) return ap ? -1 : 1;
     if (a.status !== b.status) return RANK[a.status] - RANK[b.status];
-    if (a.since !== b.since) return a.status === 'dormant' ? b.since - a.since : a.since - b.since;
+    if (a.since !== b.since) {
+      // Unknown start times last.
+      if (a.since === null || b.since === null) return a.since === null ? 1 : -1;
+      return a.status === 'dormant' ? b.since - a.since : a.since - b.since;
+    }
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
   return { tiles, hidden: live.length - shown.length, dormant: eligible.length };
@@ -382,7 +397,7 @@ export function updatePinCache(
     const prev = cache[r.id];
     const title = titleOf(r), project = projectOf(r);
     // lastSeen moves at most once a minute, so a busy session doesn't rewrite storage on every poll.
-    if (!prev || prev.title !== title || prev.project !== project || now - prev.lastSeen >= 60_000) {
+    if (!prev || prev.title !== title || prev.project !== project || prev.lastSeen === null || now - prev.lastSeen >= 60_000) {
       edit()[r.id] = { title, project, lastSeen: now };
     }
   }
@@ -391,7 +406,8 @@ export function updatePinCache(
 
 // ---- clocks
 
-/** "00:04", "01:04", "52:10": hours and minutes since `since` (session-tiles clockDuration). */
+/** "00:04", "01:04", "52:10": hours and minutes since `since` (session-tiles clockDuration). Tiles
+ *  with an unknown start (`since` null) show no clock at all. */
 export function clock(since: number, now: number): string {
   const m = Math.floor(Math.max(0, now - since) / 60_000);
   return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -400,25 +416,34 @@ export function clock(since: number, now: number): string {
 /** When the panel next looks different with no new data: the next minute flip of any tile's clock,
  *  or an idle or dormant session crossing the standby cutoff. null when nothing will change (no
  *  tiles, nothing near a cutoff), so no timer runs at all. */
-export function nextChangeAt(tiles: Tile[], inp: Pick<PanelInput, 'live' | 'ended' | 'filter' | 'now' | 'pins'>): number | null {
+export function nextChangeAt(
+  tiles: Tile[], inp: Pick<PanelInput, 'live' | 'ended' | 'filter' | 'now' | 'pins' | 'archived'>,
+): number | null {
   const { now, filter: f } = inp;
   let next = Infinity;
   for (const t of tiles) {
+    if (t.since === null) continue;
     const elapsed = Math.max(0, now - t.since);
     next = Math.min(next, t.since + (Math.floor(elapsed / 60_000) + 1) * 60_000);
   }
   const cutoff = standbyCutoffMs(f);
-  // Only where the cutoff decides anything: ANY or IDLE, not SHOW ALL, and not for pinned tiles.
+  // Only where the cutoff decides anything: ANY or IDLE, not SHOW ALL, and only for sessions it
+  // can show or hide. Pinned ones are kept (PINNED on) or hidden (off) whatever the time; archived
+  // ones are hidden; a dormant row with a live process is a live tile.
   if (cutoff !== null && standbyLive(f)) {
-    for (const r of inp.live) {
-      if (r.status !== 'idle' || (f.showPinned && inp.pins.has(r.id))) continue;
-      const at = liveSince(r, now) + cutoff + 1;
+    const liveIds = new Set(inp.live.map((r) => r.id));
+    const wake = (since: number | null) => {
+      if (since === null) return;
+      const at = since + cutoff + 1;
       if (at > now) next = Math.min(next, at);
+    };
+    for (const r of inp.live) {
+      if (r.status !== 'idle' || inp.pins.has(r.id) || isArchived(r, inp.archived)) continue;
+      wake(liveSince(r));
     }
     for (const r of inp.ended) {
-      if (!r.dormant) continue;
-      const at = endedSince(r) + cutoff + 1;
-      if (at > now) next = Math.min(next, at);
+      if (!r.dormant || liveIds.has(r.id) || inp.pins.has(r.id) || isArchived(r, inp.archived)) continue;
+      wake(endedSince(r));
     }
   }
   return next === Infinity ? null : next;

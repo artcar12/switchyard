@@ -97,7 +97,7 @@ export function DjPad({ t, now, badges }: { t: Tile; now: number; badges: Compon
         <Tags tags={t.tags} palette={DJ_TAGS} />
         <span class="sp" />
         {t.status === 'busy' && <span class="lm">{LM.map(([rest, p], k) => <i key={k} style={{ '--rest': rest, '--p': `${p}s` }} />)}</span>}
-        <span class="clock">{clock(t.since, now)}</span>
+        {t.since !== null && <span class="clock">{clock(t.since, now)}</span>}
       </div>
       {badges}
     </>
@@ -160,7 +160,7 @@ export function SsStation({ t, now, badges }: { t: Tile; now: number; badges: Co
       <div class="t r2">
         <span class="sector">SECTOR {t.project.toUpperCase() || '—'}</span>
         <span class="sp" />
-        <span class="tplus">T+{clock(t.since, now)}</span>
+        {t.since !== null && <span class="tplus">T+{clock(t.since, now)}</span>}
       </div>
       <div class="t r3">{ssStatus(t)}<span class="sp" /><Tags tags={t.tags} palette={SS_TAGS} /></div>
       {badges}

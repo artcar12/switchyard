@@ -72,6 +72,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .pad, .st { cursor: pointer; }
 .pad.archived, .st.archived { opacity: .45; } /* archived tiles only show under SHOW ALL */
 .pad.stale, .st.stale { opacity: .55; }
+/* The open button covers the tile (above its layers and text, below the badges). */
+.hit { position: absolute; inset: 0; z-index: 1; border-radius: inherit; }
 .badges { position: absolute; top: 0; right: 0; display: flex; z-index: 2; }
 .bdg { width: 20px; height: 20px; display: grid; place-items: center; color: #fff; opacity: 0; pointer-events: none;
        filter: drop-shadow(0 0 1.5px rgb(0 0 0 / .6)); }
@@ -199,7 +201,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .strip { flex: none; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; padding: 6px 8px 8px; }
 .strip .c { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: none; }
 .strip .c.wide { flex: 1 1 44px; min-width: 44px; align-items: stretch; text-align: center; }
-.strip .c.dim { opacity: .35; pointer-events: none; }
+.strip .c.dim { opacity: .35; pointer-events: none; } /* and the control inside is disabled (Strip.tsx) */
 .strip .w { height: 34px; display: flex; align-items: center; justify-content: center; }
 .strip .lab { font-size: 8px; font-weight: 800; letter-spacing: .8px; color: rgb(255 255 255 / .5); white-space: nowrap; }
 .strip .val { font-size: 9px; font-weight: 700; letter-spacing: .3px; white-space: nowrap; font-variant-numeric: tabular-nums; }

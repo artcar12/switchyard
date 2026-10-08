@@ -41,15 +41,19 @@ function Sw({ on, label, onToggle }: { on: boolean; label: string; onToggle: () 
   return <button class={`sw${on ? ' on' : ''}`} role="switch" aria-checked={on} aria-label={label} onClick={onToggle} />;
 }
 
-/** Whole steps from wheel motion, +1 for finger or wheel up whatever the natural-scrolling setting
- *  (session-tiles PointerSurface). A mouse notch (lines, or a big pixel jump) is one step; trackpad
- *  pixels add up, 16 px a step. */
+/** Whole steps from wheel motion (session-tiles PointerSurface). A mouse notch (lines, or a big
+ *  pixel jump) is one step; trackpad pixels add up, 16 px a step.
+ *
+ *  Direction. macOS: +1 for finger or wheel up whatever the natural-scrolling setting, as in
+ *  session-tiles; WebKit reports that setting as `webkitDirectionInvertedFromDevice` (AppKit's
+ *  isDirectionInvertedFromDevice). Linux (WebKitGTK) has no such property and neither GTK nor the
+ *  page can read the setting, so there the knob and slider go the way a list would scroll: wheel up
+ *  turns them up; with natural scrolling on (GNOME's touchpad default) a finger moving down does. */
 function useWheelSteps(step: (n: number) => void) {
   const acc = useRef(0);
   return (e: WheelEvent) => {
     e.preventDefault();
     let d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? -e.deltaY : e.deltaX;
-    // WebKit on macOS reports natural scrolling here, as AppKit's isDirectionInvertedFromDevice.
     if ((e as WheelEvent & { webkitDirectionInvertedFromDevice?: boolean }).webkitDirectionInvertedFromDevice) d = -d;
     acc.current += e.deltaMode !== 0 || Math.abs(d) >= 40 ? Math.sign(d) : d / 16;
     let n = 0;
@@ -61,14 +65,16 @@ function useWheelSteps(step: (n: number) => void) {
 
 /** Rotary knob, four detents over 270°: click turns one detent (Alt/Option back), scroll or drag
  *  up/right turns clockwise. */
-function KnobControl({ filter, setFilter }: Pick<Props, 'filter' | 'setFilter'>) {
+function KnobControl({ filter, setFilter, disabled }: Pick<Props, 'filter' | 'setFilter'> & { disabled: boolean }) {
   const i = KNOB.indexOf(filter.status);
   const angle = (k: number) => -135 + (270 * k) / (KNOB.length - 1);
   const drag = useRef<{ x: number; y: number; start: number; moved: boolean } | null>(null);
-  const wheel = useWheelSteps((n) => setFilter({ status: turnKnob(filter.status, n) }));
+  // Disabled (SHOW ALL decides): the button takes no focus or clicks; this covers the rest.
+  const turn = (p: Partial<Filter>) => { if (!disabled) setFilter(p); };
+  const wheel = useWheelSteps((n) => turn({ status: turnKnob(filter.status, n) }));
   return (
     <button
-      class="knob" role="slider" aria-label="Status filter" aria-valuemin={0} aria-valuemax={KNOB.length - 1}
+      class="knob" role="slider" aria-label="Status filter" disabled={disabled} aria-valuemin={0} aria-valuemax={KNOB.length - 1}
       aria-valuenow={i} aria-valuetext={KNOB_LABEL[filter.status]}
       onPointerDown={(e) => {
         drag.current = { x: e.clientX, y: e.clientY, start: i, moved: false };
@@ -82,17 +88,17 @@ function KnobControl({ filter, setFilter }: Pick<Props, 'filter' | 'setFilter'>)
         d.moved = true;
         const steps = Math.trunc((dx - dy) / 14);
         const next = KNOB[Math.min(Math.max(d.start + steps, 0), KNOB.length - 1)];
-        if (next !== filter.status) setFilter({ status: next });
+        if (next !== filter.status) turn({ status: next });
       }}
       onPointerUp={(e) => {
         const d = drag.current;
         drag.current = null;
-        if (d && !d.moved) setFilter({ status: clickKnob(filter.status, e.altKey) });
+        if (d && !d.moved) turn({ status: clickKnob(filter.status, e.altKey) });
       }}
       onPointerCancel={() => { drag.current = null; }}
       onKeyDown={(e) => {
         const n = e.key === 'ArrowUp' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowDown' || e.key === 'ArrowLeft' ? -1 : 0;
-        if (n) { e.preventDefault(); setFilter({ status: turnKnob(filter.status, n) }); }
+        if (n) { e.preventDefault(); turn({ status: turnKnob(filter.status, n) }); }
       }}
       onWheel={wheel}
     >
@@ -104,11 +110,11 @@ function KnobControl({ filter, setFilter }: Pick<Props, 'filter' | 'setFilter'>)
 }
 
 /** Horizontal fader snapping to the standby stops. */
-function Fader({ filter, setFilter }: Pick<Props, 'filter' | 'setFilter'>) {
+function Fader({ filter, setFilter, disabled }: Pick<Props, 'filter' | 'setFilter'> & { disabled: boolean }) {
   const n = STANDBY_STOPS.length;
   const i = clampStop(filter.standbyStop);
   const pct = (k: number) => (100 * k) / (n - 1);
-  const set = (k: number) => { if (k !== filter.standbyStop) setFilter({ standbyStop: clampStop(k) }); };
+  const set = (k: number) => { if (!disabled && k !== filter.standbyStop) setFilter({ standbyStop: clampStop(k) }); };
   const at = (e: PointerEvent) => {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const inset = 5, span = Math.max(r.width - 2 * inset, 1);
@@ -118,9 +124,11 @@ function Fader({ filter, setFilter }: Pick<Props, 'filter' | 'setFilter'>) {
   const wheel = useWheelSteps((s) => set(clampStop(i + s)));
   return (
     <div
-      class="sl" role="slider" tabIndex={0} aria-label="Show idle and dormant sessions for"
+      class="sl" role="slider" tabIndex={disabled ? -1 : 0} aria-disabled={disabled} aria-label="Show idle and dormant sessions for"
       aria-valuemin={0} aria-valuemax={n - 1} aria-valuenow={i} aria-valuetext={standbyLabel(i)}
-      onPointerDown={(e) => { dragging.current = true; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); at(e); }}
+      onPointerDown={(e) => {
+        if (disabled) return;
+        dragging.current = true; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); at(e); }}
       onPointerMove={(e) => { if (dragging.current) at(e); }}
       onPointerUp={() => { dragging.current = false; }}
       onPointerCancel={() => { dragging.current = false; }}
@@ -128,7 +136,7 @@ function Fader({ filter, setFilter }: Pick<Props, 'filter' | 'setFilter'>) {
         const s = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0;
         if (s) { e.preventDefault(); set(clampStop(i + s)); }
       }}
-      onWheel={wheel}
+      onWheel={(e) => { if (!disabled) wheel(e); }}
     >
       <span class="tr" />
       <span class="fi" style={{ width: `calc((100% - 10px) * ${pct(i) / 100})` }} />
@@ -182,10 +190,18 @@ function SkinButton({ skin, setSkin }: Pick<Props, 'skin' | 'setSkin'>) {
       {open && (
         <div ref={menu} class="skin-menu" role="menu" aria-label="Skins" style={{ right: `${pos.right}px`, bottom: `${pos.bottom}px` }}
           onKeyDown={(e) => {
+            // Tab leaves the menu (menu button pattern): it closes and focus moves on as usual.
+            if (e.key === 'Tab') { setOpen(false); return; }
             const items = [...(menu.current?.querySelectorAll<HTMLElement>('[role=menuitemradio]') ?? [])];
             const k = items.indexOf(document.activeElement as HTMLElement);
             const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
             if (d && items.length) { e.preventDefault(); items[(k + d + items.length) % items.length].focus(); }
+          }}
+          onFocusOut={(e) => {
+            // Focus moved elsewhere in the page (a screen reader, another control). A null target
+            // means the window or nothing took it: the blur and pointerdown handlers cover those.
+            const to = e.relatedTarget as Node | null;
+            if (to && !menu.current?.contains(to) && !btn.current?.contains(to)) setOpen(false);
           }}
         >
           {SKINS.map((s) => (
@@ -215,10 +231,10 @@ export function Strip(p: Props) {
         <Sw on={f.showDormant} label="Show dormant sessions" onToggle={() => p.setFilter({ showDormant: !f.showDormant })} />
       </Control>
       <Control caption="STATUS" value={KNOB_LABEL[f.status]} dim={f.showAll}>
-        <KnobControl filter={f} setFilter={p.setFilter} />
+        <KnobControl filter={f} setFilter={p.setFilter} disabled={f.showAll} />
       </Control>
       <Control caption="STANDBY" value={`≤ ${standbyLabel(f.standbyStop)}`} dim={!standbyLive(f)} wide>
-        <Fader filter={f} setFilter={p.setFilter} />
+        <Fader filter={f} setFilter={p.setFilter} disabled={!standbyLive(f)} />
       </Control>
       <Control caption="ANIM" value={p.animations ? 'ON' : 'OFF'}>
         <Sw on={p.animations} label="Skin animations" onToggle={() => p.setAnimations(!p.animations)} />
