@@ -122,6 +122,7 @@ fn write_source(method: &str, path: &str, status: u16) -> Option<&'static str> {
     match (method.to_ascii_uppercase().as_str(), route) {
         ("PUT", "/api/settings") => Some("settings"),
         ("POST", "/api/meta") => Some("meta"),
+        ("POST", "/api/override") => Some("override"),
         ("POST", r) if r.starts_with("/api/sessions/") && r.ends_with("/archive") => {
             Some("archive")
         }
@@ -413,6 +414,7 @@ mod tests {
         assert_eq!(write_source("PUT", "/api/settings", 200), Some("settings"));
         assert_eq!(write_source("PUT", "/api/settings/", 200), Some("settings"));
         assert_eq!(write_source("POST", "/api/meta", 200), Some("meta"));
+        assert_eq!(write_source("POST", "/api/override", 200), Some("override"));
         assert_eq!(
             write_source("POST", "/api/sessions/s%201/archive", 200),
             Some("archive")
