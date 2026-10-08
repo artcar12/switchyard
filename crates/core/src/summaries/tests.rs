@@ -147,6 +147,9 @@ type Seen = Option<(Cmd, String, u32, u32)>;
 fn a_run_works_in_a_fresh_private_dir_that_is_removed_after() {
     let seen: Arc<Mutex<Seen>> = Arc::default();
     let look = Arc::clone(&seen);
+    // The fake waits for the go-ahead, so the run is still going when its status is read.
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
     let r = rig(
         |c| {
             // Claude Code off: the newest session's provider with a template runs.
@@ -168,6 +171,7 @@ fn a_run_works_in_a_fresh_private_dir_that_is_removed_after() {
                 mode(&dir),
                 mode(cmd.stdin.as_ref().unwrap()),
             ));
+            let _ = wait.lock().unwrap().recv();
             exited(r#"{"summary": "All good.", "open_items": [{"text": "x", "kind": "decision"}]}"#)
         }),
     );
@@ -176,6 +180,7 @@ fn a_run_works_in_a_fresh_private_dir_that_is_removed_after() {
         .start(job("garden", &[Provider::Opencode, Provider::ClaudeCode]))
         .unwrap();
     assert_eq!(r.summaries.status("garden").0, Some(started));
+    go.send(()).unwrap();
     assert_eq!(r.wait(), "garden");
     assert_eq!(r.summaries.status("garden"), (None, None));
 
