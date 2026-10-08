@@ -23,13 +23,15 @@
 //!   its provider, clipped and bounded (`session`). `provider` (optional) picks between two
 //!   agents' sessions with the same id; `prose=0` leaves the turns out (no read).
 //! - `/api/search` and `/api/facets` answer from the store's search index (`search`), which the
-//!   app keeps in step with the snapshot. Summary is a stub.
+//!   app keeps in step with the snapshot.
+//! - `PUT /api/projects/{key}/summary` turns a project's summaries on or off; `POST` starts a run
+//!   through the host's `Summaries` and answers at once (`summary`, `crate::summaries`).
 //!
 //! ## Actions that need the app
 //!
 //! Every UI action goes through this one seam; the app has no per-action commands. Actions the
 //! core can't do on its own go through `Host`, which the app implements and passes in `Ctx`: the
-//! index re-read after an archive, opening a session, opening the config file.
+//! index re-read after an archive, opening a session, opening the config file, summary runs.
 //!
 //! ## Project keys
 //!
@@ -42,6 +44,7 @@
 mod projects;
 mod search;
 mod session;
+mod summary;
 mod types;
 
 use serde::Serialize;
@@ -56,6 +59,7 @@ use crate::model::{Class, LiveStatus, MetaKind, Settings, UserMeta};
 use crate::open::{OpenError, Opener};
 use crate::providers::claude_code::{ArchiveError, set_archived};
 use crate::store::{MetaMap, Store};
+use crate::summaries::Summaries;
 
 /// Every route the api answers, as (method, path). `{key}` is a URL-encoded project key and
 /// `{id}` a URL-encoded session id.
@@ -64,6 +68,7 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/projects"),
     ("GET", "/api/projects/{key}"),
     ("POST", "/api/projects/{key}/summary"),
+    ("PUT", "/api/projects/{key}/summary"),
     ("GET", "/api/sessions"),
     ("GET", "/api/sessions/{id}"),
     ("POST", "/api/sessions/{id}/open"),
@@ -104,6 +109,12 @@ pub trait Host {
     /// (`Opener::open_state`).
     fn open_state(&self, _token: &str) -> Result<OpenState, OpenError> {
         Err(OpenError::unavailable())
+    }
+
+    /// The summary runner (`crate::summaries`); `None` without an app (runs answer 501
+    /// `summaries_unavailable`).
+    fn summaries(&self) -> Option<&Summaries> {
+        None
     }
 }
 
@@ -200,6 +211,7 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
                 row.meta = session_meta(&meta, &row.session.id);
             }
             r.pinned = pinned(ctx);
+            r.open_items = summary::open_items(ctx);
             ok(&r)
         }),
         "/api/projects" => only(&method, &["GET"], || {
@@ -300,9 +312,12 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
 fn dynamic(ctx: &Ctx, method: &str, route: &str, query: &str, body: Option<&Value>) -> ApiResponse {
     let segment = |s: &str| (!s.is_empty() && !s.contains('/')).then(|| percent_decode(s, false));
     if let Some(rest) = route.strip_prefix("/api/projects/") {
-        if rest.strip_suffix("/summary").and_then(segment).is_some() {
-            // Phase 7 runs the summary; the stub accepts the request.
-            return only(method, &["POST"], || ok(&OkResponse { ok: true }));
+        if let Some(key) = rest.strip_suffix("/summary").and_then(segment) {
+            return match method {
+                "POST" => summary::run(ctx, &key),
+                "PUT" => summary::switch(ctx, &key, body),
+                _ => not_allowed(&["POST", "PUT"]),
+            };
         }
         if let Some(key) = segment(rest) {
             return only(method, &["GET"], || match projects::project(ctx, &key) {
@@ -1004,6 +1019,7 @@ mod tests {
                 p if p.ends_with("/archive") => Some(json!({ "archived": true })),
                 "/api/override" => Some(json!({ "key": "k", "class": null })),
                 "/api/settings" => Some(serde_json::to_value(Settings::default()).unwrap()),
+                p if p.ends_with("/summary") => Some(json!({ "enabled": true })),
                 _ => None,
             };
             let r = call(method, &path, body.as_ref());
@@ -1027,6 +1043,8 @@ mod tests {
                 assert!(
                     [
                         ("GET", "/api/projects/some%2Fkey"),
+                        ("POST", "/api/projects/some%2Fkey/summary"),
+                        ("PUT", "/api/projects/some%2Fkey/summary"),
                         ("GET", "/api/sessions/abc%20def"),
                         ("POST", "/api/sessions/abc%20def/archive"),
                         ("POST", "/api/sessions/abc%20def/open")
@@ -1061,8 +1079,10 @@ mod tests {
     #[test]
     fn action_stubs_and_hostless_opens() {
         assert_eq!(call("GET", "/api/sessions/abc/open", None).status, 405);
-        let s: OkResponse = typed(call("POST", "/api/projects/switchyard/summary", None));
-        assert!(s.ok);
+        assert_eq!(
+            call("GET", "/api/projects/switchyard/summary", None).status,
+            405
+        );
         // Without an app: open and open config are refused, a missing session is still 404.
         let r = call("POST", "/api/config/open", None);
         assert_eq!(code_of(&r), (501, "open_unavailable"));

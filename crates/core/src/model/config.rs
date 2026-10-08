@@ -102,7 +102,12 @@ pub struct Config {
     pub account_class: BTreeMap<String, Class>,
     /// Class for a session with no project and an unlisted account.
     pub default_class: Class,
-    /// Summary command template per provider.
+    /// Summary command template per provider (`crate::summaries::template`): one line, the
+    /// program and its arguments, `{prompt_file}` and `{dir}` as whole words; the prompt also goes
+    /// to stdin. A provider left out gets its built-in template
+    /// (`summaries::default_template`); an empty string turns it off. Summaries run only for
+    /// projects they are turned on for (the project page), so the defaults run nothing by
+    /// themselves.
     pub summary_templates: BTreeMap<Provider, String>,
     /// Resolved path of each provider's CLI (spec §3 Finding `claude`). Resume commands use it as
     /// argv[0]; until it is set they use the bare program name.
@@ -158,7 +163,7 @@ impl Config {
             cli_account: "cli".to_owned(),
             account_class: BTreeMap::new(),
             default_class: Class::Personal,
-            summary_templates: BTreeMap::new(),
+            summary_templates: default_templates(),
             provider_paths: BTreeMap::new(),
             tags: Vec::new(),
             max_input_chars: 30_000,
@@ -211,8 +216,19 @@ impl Config {
         for p in self.provider_paths.values_mut() {
             *p = expand(p);
         }
+        for (p, t) in default_templates() {
+            self.summary_templates.entry(p).or_insert(t);
+        }
         self
     }
+}
+
+/// Every provider's built-in summary template.
+fn default_templates() -> BTreeMap<Provider, String> {
+    Provider::ALL
+        .into_iter()
+        .map(|p| (p, crate::summaries::default_template(p).to_owned()))
+        .collect()
 }
 
 impl Config {
@@ -544,6 +560,12 @@ mod tests {
         let c = Config::parse(&Config::template(), &p).unwrap();
         assert_eq!(c, Config::defaults(&p));
         assert!(Config::template().contains("\"provider_paths\": {}"));
+        // The built-in summary templates are written out, so the user sees what runs.
+        assert!(
+            Config::template().contains("\"claude_code\": \"claude -p --output-format json\""),
+            "{}",
+            Config::template()
+        );
     }
 
     /// A temp dir, removed on drop.

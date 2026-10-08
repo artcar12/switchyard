@@ -45,6 +45,8 @@
 //! - Directory listings are sorted (Python's glob returns directory order).
 //! - `machine` is left empty: the engine stamps it. `class` is the base rule
 //!   (`classify::base_class`); the engine applies the per-project flip.
+//! - Summary runs (spec §2, phase 7): a session whose cwd is under `Config::summary_dir` (as given
+//!   or resolved) is no session: neither an index row nor a live row.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -335,6 +337,38 @@ pub fn same_session(index: &Session, live: &Session) -> bool {
     )
 }
 
+/// The summary-run dir as given and as resolved (`realpath` of its longest existing ancestor, the
+/// rest joined on): a run's cwd may be recorded either way (`/var` and `/private/var` on macOS).
+fn summary_roots(dir: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![dir.to_path_buf()];
+    let mut rest = Vec::new();
+    let mut p = dir;
+    let real = loop {
+        if let Ok(real) = fs::canonicalize(p) {
+            break Some(rest.iter().rev().fold(real, |acc: PathBuf, c| acc.join(c)));
+        }
+        match (p.parent(), p.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                p = parent;
+            }
+            _ => break None,
+        }
+    };
+    if let Some(real) = real.filter(|r| *r != dir) {
+        roots.push(real);
+    }
+    roots.retain(|r| !r.as_os_str().is_empty());
+    roots
+}
+
+/// Whether a session whose cwd is `cwd` is a summary run: its cwd is a summary-run dir or inside
+/// one (spec §2 Summaries).
+fn summary_run(cwd: Option<&str>, roots: &[PathBuf]) -> bool {
+    cwd.filter(|c| !c.is_empty())
+        .is_some_and(|c| roots.iter().any(|r| Path::new(c).starts_with(r)))
+}
+
 impl SessionProvider for ClaudeCode {
     fn provider(&self) -> Provider {
         Provider::ClaudeCode
@@ -359,7 +393,9 @@ impl SessionProvider for ClaudeCode {
         self.live_unreadable = failures.unreadable;
         self.set_unreadable();
         self.live_ids = raw.iter().map(|lv| lv.id.clone()).collect();
-        let joined = rows::join_live(&raw, &self.desktop, &self.root);
+        let mut joined = rows::join_live(&raw, &self.desktop, &self.root);
+        let roots = summary_roots(&self.cfg.summary_dir);
+        joined.retain(|lv| !summary_run(lv.cwd.as_deref(), &roots));
         let mut copies: HashMap<String, Row> = joined
             .iter()
             .filter_map(|lv| self.rows.get(&lv.id).map(|r| (lv.id.clone(), r.clone())))
@@ -432,7 +468,15 @@ impl SessionProvider for ClaudeCode {
         if full {
             self.rows.clear();
         }
-        let changed = found.rows;
+        let mut changed = found.rows;
+        // Summary runs (spec §2): never sessions; one that had a row (an older build) loses it.
+        let roots = summary_roots(&self.cfg.summary_dir);
+        let private: HashSet<String> = changed
+            .iter()
+            .filter(|(_, r)| summary_run(r.cwd.as_deref(), &roots))
+            .map(|(id, _)| id.clone())
+            .collect();
+        changed.retain(|id, _| !private.contains(id));
         let files = found.files;
         self.scans
             .retain(|p, _| files.contains_key(&rows::FileKey::Transcript(p.clone())));
@@ -444,7 +488,8 @@ impl SessionProvider for ClaudeCode {
             .rows
             .keys()
             .filter(|id| {
-                (!present.contains(*id) || dropped.contains(id)) && !changed.contains_key(*id)
+                (!present.contains(*id) || dropped.contains(id) || private.contains(*id))
+                    && !changed.contains_key(*id)
             })
             .cloned()
             .collect();

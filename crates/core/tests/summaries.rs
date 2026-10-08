@@ -1,0 +1,632 @@
+//! Summary runs end to end (spec §5 phase 7): `PUT|POST /api/projects/{key}/summary` through the
+//! api with a real store and a `Summaries` that runs fake provider programs, `/bin/sh` scripts
+//! written to a temp dir. No real claude, opencode or agy is ever run.
+//!
+//! Per provider, `tests/fixtures/summaries/<provider>/` holds the reply the fake prints
+//! (`reply.txt`, invented, in the shape that provider's CLI answers in), the prompt the run must
+//! send on stdin (`prompt.txt`) and the summary it must store (`topic.json`, `updated` zeroed).
+//! The sessions are invented too; the Claude ones' turns come from `transcript.jsonl`. After a
+//! deliberate change to the prompt or the reply reading, rewrite the files and review the diff:
+//!
+//! ```text
+//! SWITCHYARD_BLESS=1 cargo test -p switchyard-core --test summaries
+//! ```
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use switchyard_core::api::{ApiResponse, Ctx, Host, api};
+use switchyard_core::engine::{Row, Snapshot};
+use switchyard_core::model::{
+    Class, Config, Outcome, Paths, Pr, ProjectSource, Provider, Session, SessionKind, Topic,
+};
+use switchyard_core::open::SystemSpawner;
+use switchyard_core::platform::native;
+use switchyard_core::providers::claude_code::ClaudeCode;
+use switchyard_core::providers::{ProseSource, Scan, SessionProvider};
+use switchyard_core::store::Store;
+use switchyard_core::summaries::{Runner, Summaries, default_template};
+
+const MIN: i64 = 60_000;
+/// "Now" for the sessions' times: 2026-03-01 10:00 UTC.
+const T0: i64 = 1_772_359_200_000;
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/summaries")
+}
+
+/// A temp dir (canonical), removed on drop.
+struct Home(PathBuf);
+
+impl Home {
+    fn new(tag: &str) -> Home {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "switchyard-summaries-{}-{}-{tag}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        Home(fs::canonicalize(&dir).unwrap())
+    }
+
+    fn summary_dir(&self) -> PathBuf {
+        self.0.join("summaries")
+    }
+
+    fn capture(&self, name: &str) -> PathBuf {
+        self.0.join("capture").join(name)
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// How a fake provider behaves.
+#[derive(Default)]
+struct Fake {
+    /// Its reply (stdout).
+    reply: PathBuf,
+    exit: i32,
+    /// Wait for `capture/<name>/go` to exist before answering.
+    gate: bool,
+    /// Shell lines run before answering.
+    extra: String,
+}
+
+/// Write the fake program `<home>/bin/<name>`: it records its argv, its physical cwd and its
+/// stdin under `capture/<name>/`, then answers.
+fn fake(home: &Home, name: &str, f: Fake) -> PathBuf {
+    let bin = home.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let cap = home.capture(name);
+    let gate = if f.gate {
+        "n=0; while [ ! -e \"$cap/go\" ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done\n"
+    } else {
+        ""
+    };
+    let script = format!(
+        "#!/bin/sh\n\
+         cap='{cap}'\n\
+         mkdir -p \"$cap\"\n\
+         printf '%s\\n' \"$@\" > \"$cap/argv\"\n\
+         pwd -P > \"$cap/cwd\"\n\
+         cat > \"$cap/stdin\"\n\
+         {extra}\n\
+         {gate}\
+         cat '{reply}'\n\
+         exit {exit}\n",
+        cap = cap.display(),
+        extra = f.extra,
+        reply = f.reply.display(),
+        exit = f.exit,
+    );
+    let path = bin.join(name);
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn session(id: &str, provider: Provider, project: &str, last_min_ago: i64) -> Session {
+    Session {
+        id: id.into(),
+        provider,
+        machine: "devbox".into(),
+        account: "personal".into(),
+        instance: None,
+        account_id: None,
+        kind: SessionKind::Cli,
+        class: Class::Personal,
+        project: Some(project.into()),
+        project_source: ProjectSource::Cwd,
+        cwd: Some(format!("/home/dev/Projects/{project}")),
+        branch: Some("main".into()),
+        title: None,
+        summary: None,
+        needs_user: None,
+        needs_action_text: None,
+        first_prompt: None,
+        last_prompt: None,
+        last_reply: None,
+        created: Some(T0 - (last_min_ago + 90) * MIN),
+        last: Some(T0 - last_min_ago * MIN),
+        turns: 4,
+        archived: false,
+        dormant: false,
+        outcome: Outcome::Ok,
+        error_kind: None,
+        api_status: None,
+        resets_at: None,
+        prs: vec![],
+        host_session_id: None,
+        entrypoint: Some("cli".into()),
+        pid: None,
+        started: None,
+        status_since: None,
+        waiting_for: None,
+    }
+}
+
+/// The invented project `lighthouse` (three sessions of `provider`) and `shed`.
+fn snapshot(provider: Provider) -> Snapshot {
+    let row = |s: Session| {
+        let prose =
+            (s.provider == Provider::ClaudeCode && s.id == "s-beacon").then(|| ProseSource {
+                provider: Provider::ClaudeCode,
+                path: fixtures().join("transcript.jsonl"),
+                id: s.id.clone(),
+                search: false,
+            });
+        Arc::new(Row {
+            session: s,
+            status: None,
+            owner: None,
+            record: None,
+            resume: None,
+            prose,
+        })
+    };
+    let mut beacon = session("s-beacon", provider, "lighthouse", 20);
+    beacon.title = Some("Fix the beacon timer drift".into());
+    beacon.branch = Some("timer-drift".into());
+    beacon.first_prompt = Some("The beacon timer drifts by a second each night.".into());
+    beacon.last_prompt = Some("Fix it and add a test that runs a simulated week.".into());
+    beacon.last_reply = Some("Done: ticks are planned from the first start.".into());
+    let mut log = session("s-log", provider, "lighthouse", 120);
+    log.title = Some("Export the keeper's log".into());
+    log.branch = Some("log-export".into());
+    log.outcome = Outcome::Interrupted;
+    log.prs = vec![Pr {
+        number: Some(7),
+        url: None,
+        repo: Some("harbour/lighthouse".into()),
+        state: Some("open".into()),
+        branch: Some("log-export".into()),
+    }];
+    let mut map = session("s-map", provider, "lighthouse", 24 * 60);
+    map.title = Some("Map the reef\nlights".into());
+    let shed = session("s-shed", provider, "shed", 30);
+    Snapshot {
+        at: T0,
+        live: vec![],
+        sessions: Arc::new(vec![row(beacon), row(log), row(map), row(shed)]),
+    }
+}
+
+/// A store, a `Summaries` running the fakes in `<home>/bin`, and the snapshot to answer from.
+struct App {
+    home: Home,
+    store: Arc<Store>,
+    summaries: Summaries,
+    done: Mutex<Receiver<String>>,
+    snapshot: Snapshot,
+}
+
+struct AppHost<'a>(&'a Summaries);
+
+impl Host for AppHost<'_> {
+    fn summaries(&self) -> Option<&Summaries> {
+        Some(self.0)
+    }
+}
+
+fn paths(home: &Path) -> Paths {
+    Paths {
+        home: home.to_path_buf(),
+        claude_config_dir: None,
+        xdg_config_home: None,
+        xdg_data_home: None,
+    }
+}
+
+/// The config every run reads: the defaults (every provider's built-in template) with the
+/// summary dir under the home, and `edit` on top.
+fn config_of(home: &Path, edit: &dyn Fn(&mut Config)) -> Config {
+    let mut cfg = Config::defaults(&paths(home));
+    cfg.summary_dir = home.join("summaries");
+    cfg.claude_dir = home.join(".claude");
+    cfg.projects_root = home.join("Projects");
+    cfg.claude_data_root = home.join("Library/Application Support");
+    edit(&mut cfg);
+    cfg
+}
+
+fn app(
+    provider: Provider,
+    wait: Duration,
+    edit: impl Fn(&mut Config) + Send + Sync + 'static,
+) -> App {
+    let home = Home::new(provider.as_str());
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    let h = home.0.clone();
+    let bin = home.0.join("bin");
+    let saving = Arc::clone(&store);
+    let summaries = Summaries::new(Runner {
+        spawner: Box::new(SystemSpawner),
+        config: Box::new(move || Ok(config_of(&h, &edit))),
+        // As Open finds an agent: here, only in the home's bin dir.
+        resolve: Box::new(move |_, word| {
+            let p = bin.join(word);
+            if p.is_file() {
+                Ok(p)
+            } else {
+                Err(format!("{word} wasn't found"))
+            }
+        }),
+        save: Box::new(move |key, topic| saving.put_topic(key, topic).map_err(|e| e.kind())),
+        done: Box::new(move |key| {
+            let _ = tx.lock().unwrap().send(key.to_owned());
+        }),
+        log: Box::new(|_| {}),
+        wait,
+    });
+    App {
+        home,
+        store,
+        summaries,
+        done: Mutex::new(rx),
+        snapshot: snapshot(provider),
+    }
+}
+
+impl App {
+    fn call(&self, method: &str, path: &str, body: Option<Value>) -> ApiResponse {
+        let host = AppHost(&self.summaries);
+        let ctx = Ctx::new(&self.snapshot)
+            .with_store(Some(&self.store))
+            .with_host(&host);
+        api(&ctx, method, path, body.as_ref())
+    }
+
+    fn enable(&self, key: &str) {
+        let r = self.call(
+            "PUT",
+            &format!("/api/projects/{key}/summary"),
+            Some(json!({ "enabled": true })),
+        );
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.body["enabled"], true);
+    }
+
+    fn rerun(&self, key: &str) -> ApiResponse {
+        self.call("POST", &format!("/api/projects/{key}/summary"), None)
+    }
+
+    /// The next run's end.
+    fn wait(&self) -> String {
+        self.done
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the run ended")
+    }
+
+    fn project(&self, key: &str) -> Value {
+        let r = self.call("GET", &format!("/api/projects/{key}"), None);
+        assert_eq!(r.status, 200, "{}", r.body);
+        r.body
+    }
+}
+
+fn code(r: &ApiResponse) -> (u16, &str) {
+    (r.status, r.body["code"].as_str().unwrap_or(""))
+}
+
+/// `actual` matches the fixture `file` (or, blessing, becomes it).
+fn golden(file: &Path, actual: &str) {
+    if std::env::var_os("SWITCHYARD_BLESS").is_some() {
+        fs::write(file, actual).unwrap();
+        return;
+    }
+    let want = fs::read_to_string(file)
+        .unwrap_or_else(|e| panic!("{}: {e} (bless to write it)", file.display()));
+    assert!(
+        want == actual,
+        "{} differs:\n--- want\n{want}\n--- got\n{actual}",
+        file.display()
+    );
+}
+
+fn program(p: Provider) -> &'static str {
+    default_template(p).split(' ').next().unwrap()
+}
+
+#[test]
+fn each_providers_run_sends_the_fixture_prompt_and_stores_the_fixture_reply() {
+    for provider in Provider::ALL {
+        let dir = fixtures().join(provider.as_str());
+        let a = app(provider, Duration::from_secs(20), |_| {});
+        let name = program(provider);
+        fake(
+            &a.home,
+            name,
+            Fake {
+                reply: dir.join("reply.txt"),
+                gate: true,
+                ..Fake::default()
+            },
+        );
+        // Off until turned on.
+        let p = a.project("lighthouse");
+        assert_eq!(p["summary"]["enabled"], false);
+        assert_eq!(p["project"]["topic"], Value::Null);
+        assert_eq!(code(&a.rerun("lighthouse")), (409, "not_enabled"));
+        a.enable("lighthouse");
+
+        // Started: answered at once, running, and a second click starts nothing.
+        let r = a.rerun("lighthouse");
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.body["running"], true);
+        assert!(r.body["started"].as_i64().is_some());
+        assert_eq!(code(&a.rerun("lighthouse")), (409, "already_running"));
+        assert_eq!(a.project("lighthouse")["summary"]["running"], true);
+        // Let the fake answer once it has its stdin.
+        let cap = a.home.capture(name);
+        while !cap.join("stdin").exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        fs::write(cap.join("go"), "").unwrap();
+        assert_eq!(a.wait(), "lighthouse");
+
+        // What it was given: the template's arguments, a private dir under summary_dir (gone
+        // now), the prompt on stdin.
+        let argv = fs::read_to_string(cap.join("argv")).unwrap();
+        let want: Vec<&str> = default_template(provider).split(' ').skip(1).collect();
+        assert_eq!(argv.lines().collect::<Vec<_>>(), want, "{provider:?}");
+        let cwd = PathBuf::from(fs::read_to_string(cap.join("cwd")).unwrap().trim());
+        assert_eq!(cwd.parent(), Some(a.home.summary_dir().as_path()));
+        assert!(!cwd.exists(), "the private dir is removed");
+        assert_eq!(fs::read_dir(a.home.summary_dir()).unwrap().count(), 0);
+        let stdin = fs::read_to_string(cap.join("stdin")).unwrap();
+        golden(&dir.join("prompt.txt"), &stdin);
+
+        // What was stored, and how the project page and the live view show it.
+        let p = a.project("lighthouse");
+        assert_eq!(p["summary"]["running"], false);
+        assert_eq!(p["summary"]["failure"], Value::Null);
+        let mut topic: Topic = serde_json::from_value(p["project"]["topic"].clone()).unwrap();
+        assert!(topic.updated > T0);
+        topic.updated = 0;
+        golden(
+            &dir.join("topic.json"),
+            &(serde_json::to_string_pretty(&topic).unwrap() + "\n"),
+        );
+        let list = a.call("GET", "/api/projects", None).body;
+        let listed = list["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["key"] == "lighthouse")
+            .unwrap();
+        assert_eq!(listed["topic"]["summary"], p["project"]["topic"]["summary"]);
+        let live = a.call("GET", "/api/live", None).body;
+        let items = live["open_items"].as_array().unwrap();
+        assert_eq!(items.len(), topic.open_items.len(), "{provider:?}");
+        assert!(items.iter().all(|i| i["project_key"] == "lighthouse"));
+    }
+}
+
+#[test]
+fn a_rerun_replaces_the_summary_and_a_failure_keeps_it() {
+    let a = app(Provider::Opencode, Duration::from_secs(20), |_| {});
+    let reply = a.home.0.join("reply.txt");
+    fake(
+        &a.home,
+        "opencode",
+        Fake {
+            reply: reply.clone(),
+            ..Fake::default()
+        },
+    );
+    a.enable("lighthouse");
+    for text in ["First take.", "Second take."] {
+        fs::write(&reply, text).unwrap();
+        assert_eq!(a.rerun("lighthouse").status, 200);
+        a.wait();
+        assert_eq!(a.project("lighthouse")["project"]["topic"]["summary"], text);
+    }
+    // A failing run: its code shows, the last summary stays.
+    fake(
+        &a.home,
+        "opencode",
+        Fake {
+            reply: reply.clone(),
+            exit: 3,
+            extra: "echo 'not signed in' >&2".into(),
+            ..Fake::default()
+        },
+    );
+    assert_eq!(a.rerun("lighthouse").status, 200);
+    a.wait();
+    let p = a.project("lighthouse");
+    assert_eq!(p["summary"]["failure"]["code"], "exit_nonzero");
+    assert_eq!(
+        p["summary"]["failure"]["error"],
+        "opencode exited 3: not signed in"
+    );
+    assert_eq!(p["project"]["topic"]["summary"], "Second take.");
+    // Turned off: runs are refused, the summary stays.
+    let r = a.call(
+        "PUT",
+        "/api/projects/lighthouse/summary",
+        Some(json!({ "enabled": false })),
+    );
+    assert_eq!(r.body["enabled"], false);
+    assert_eq!(code(&a.rerun("lighthouse")), (409, "not_enabled"));
+    assert_eq!(
+        a.project("lighthouse")["project"]["topic"]["summary"],
+        "Second take."
+    );
+    // Summaries off: its open items leave the live view.
+    assert_eq!(
+        a.call("GET", "/api/live", None).body["open_items"],
+        json!([])
+    );
+}
+
+#[test]
+fn failures_come_back_with_codes() {
+    // No template for any provider.
+    let a = app(Provider::Agy, Duration::from_secs(20), |c| {
+        for p in Provider::ALL {
+            c.summary_templates.insert(p, String::new());
+        }
+    });
+    a.enable("lighthouse");
+    assert_eq!(code(&a.rerun("lighthouse")), (409, "no_template"));
+    assert_eq!(
+        a.project("lighthouse")["summary"]["failure"]["code"],
+        "no_template"
+    );
+
+    // The program isn't there.
+    let a = app(Provider::Agy, Duration::from_secs(20), |_| {});
+    a.enable("lighthouse");
+    assert_eq!(a.rerun("lighthouse").status, 200);
+    a.wait();
+    assert_eq!(
+        a.project("lighthouse")["summary"]["failure"]["code"],
+        "binary_missing"
+    );
+
+    // Too slow: stopped.
+    let a = app(Provider::Agy, Duration::from_millis(500), |_| {});
+    fake(
+        &a.home,
+        "agy",
+        Fake {
+            reply: fixtures().join("agy/reply.txt"),
+            extra: "sleep 10".into(),
+            ..Fake::default()
+        },
+    );
+    a.enable("lighthouse");
+    assert_eq!(a.rerun("lighthouse").status, 200);
+    a.wait();
+    assert_eq!(
+        a.project("lighthouse")["summary"]["failure"]["code"],
+        "timeout"
+    );
+    assert_eq!(fs::read_dir(a.home.summary_dir()).unwrap().count(), 0);
+
+    // A reply that isn't the object asked for.
+    let a = app(Provider::Agy, Duration::from_secs(20), |_| {});
+    let bad = a.home.0.join("bad.txt");
+    fs::write(&bad, "{\"summary\": [\"not text\"").unwrap();
+    fake(
+        &a.home,
+        "agy",
+        Fake {
+            reply: bad,
+            ..Fake::default()
+        },
+    );
+    a.enable("lighthouse");
+    assert_eq!(a.rerun("lighthouse").status, 200);
+    a.wait();
+    assert_eq!(
+        a.project("lighthouse")["summary"]["failure"]["code"],
+        "unparsable_reply"
+    );
+
+    // Unknown project; no app; no store.
+    assert_eq!(code(&a.rerun("nowhere")), (404, "not_found"));
+    let snap = snapshot(Provider::Agy);
+    let no_app = Ctx::new(&snap).with_store(Some(&a.store));
+    let r = api(&no_app, "POST", "/api/projects/lighthouse/summary", None);
+    assert_eq!(code(&r), (501, "summaries_unavailable"));
+    let r = api(
+        &Ctx::new(&snap),
+        "POST",
+        "/api/projects/lighthouse/summary",
+        None,
+    );
+    assert_eq!(code(&r), (503, "no_store"));
+    let r = a.call(
+        "PUT",
+        "/api/projects/lighthouse/summary",
+        Some(json!({ "on": true })),
+    );
+    assert_eq!(code(&r), (400, "bad_request"));
+}
+
+/// A summary run's own session (spec §2: never a user session): the fake claude writes a
+/// transcript and a live file in Claude's store with the private dir as their cwd, as
+/// `claude -p` would. The Claude provider doesn't list it; with the summary dir elsewhere, it
+/// would. (opencode and agy drop summary runs in their own tests.)
+#[test]
+fn a_runs_own_session_is_never_a_user_session() {
+    let a = app(Provider::ClaudeCode, Duration::from_secs(20), |_| {});
+    let h = &a.home.0;
+    let projects = h.join(".claude/projects");
+    // A user session in the project.
+    let user_dir = projects.join("-lighthouse");
+    fs::create_dir_all(&user_dir).unwrap();
+    let repo = h.join("Projects/lighthouse");
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(
+        user_dir.join("s-user.jsonl"),
+        json!({"type": "user", "sessionId": "s-user", "cwd": repo,
+               "timestamp": "2026-03-01T09:00:00.000Z",
+               "message": {"role": "user", "content": "Tune the lamp."}})
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+    // The run's: its transcript and a live file whose process (this test, the fake's parent)
+    // is running.
+    let extra = format!(
+        "mkdir -p '{p}/-run' '{s}'\n\
+         printf '{{\"type\": \"user\", \"sessionId\": \"s-run\", \"cwd\": \"%s\", \
+         \"timestamp\": \"2026-03-01T10:00:00.000Z\", \"message\": {{\"role\": \"user\", \
+         \"content\": \"Summarise.\"}}}}\\n' \"$(pwd)\" > '{p}/-run/s-run.jsonl'\n\
+         printf '{{\"pid\": %s, \"sessionId\": \"s-run\", \"cwd\": \"%s\", \"status\": \"busy\", \
+         \"entrypoint\": \"sdk-cli\", \"kind\": \"interactive\", \"startedAt\": 1772359200000, \
+         \"statusUpdatedAt\": 1772359200000}}' \"$PPID\" \"$(pwd)\" > '{s}/9.json'",
+        p = projects.display(),
+        s = h.join(".claude/sessions").display(),
+    );
+    fake(
+        &a.home,
+        "claude",
+        Fake {
+            reply: fixtures().join("claude_code/reply.txt"),
+            extra,
+            ..Fake::default()
+        },
+    );
+    a.enable("lighthouse");
+    assert_eq!(a.rerun("lighthouse").status, 200);
+    a.wait();
+    assert!(projects.join("-run/s-run.jsonl").is_file());
+
+    let cfg = config_of(h, &|_| {});
+    let mut claude = ClaudeCode::new(&cfg);
+    let delta = claude.index(Scan::Changed).unwrap();
+    let ids: Vec<&str> = delta.sessions.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["s-user"]);
+    let live = claude.live(&native(), &[]).unwrap();
+    assert!(live.iter().all(|l| l.session.id != "s-run"), "{live:?}");
+
+    // The same store read with the summary dir elsewhere: the run would show up.
+    let elsewhere = config_of(h, &|c| {
+        c.summary_dir = PathBuf::from("/nonexistent/summaries")
+    });
+    let mut claude = ClaudeCode::new(&elsewhere);
+    let delta = claude.index(Scan::Changed).unwrap();
+    assert!(delta.sessions.iter().any(|s| s.id == "s-run"));
+    let live = claude.live(&native(), &[]).unwrap();
+    assert!(live.iter().any(|l| l.session.id == "s-run"));
+}

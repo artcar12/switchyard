@@ -3,12 +3,12 @@
 // dashboard's live views, project pages and session drawer (with a made-up conversation) have
 // something to draw. All names and text are invented. `?mock=empty`
 // gives the empty snapshot instead, so every page shows its empty state.
-// Writes (settings, pins, archive) are kept in memory for the tab's lifetime and announced with a
+// Writes (settings, pins, archive, the summary switch) are kept in memory for the tab's lifetime and announced with a
 // `changed` event; nothing is sent anywhere. In the console, `__mock.set(id, status)` changes a
 // session's status and `__mock.sessions()` lists the ids.
 import type {
   Facets, LiveResponse, LiveRow, LiveStatus, Meta, MetaRequest, MetaResponse, OkResponse, Pinned, Project, ProjectDetail, ProseTurn,
-  ProjectsResponse, SearchResponse, SessionDetail, SessionRow, SessionsResponse, Settings,
+  ProjectsResponse, SearchResponse, SessionDetail, SessionRow, SessionsResponse, Settings, SummaryStatus,
 } from '../api';
 import { DEFAULT_SETTINGS } from '../settings/defaults';
 import { TransportError, type Method, type Transport } from './types';
@@ -97,6 +97,8 @@ export function mockTransport(): Transport {
   const listeners = new Set<(p: unknown) => void>();
   // The source names the write, as the app's `api` command does (settings, meta, archive); "engine" otherwise.
   const changed = (source = 'engine') => listeners.forEach((l) => l({ source }));
+  const summaryOn = new Map<string, boolean>();
+  const summaryOf = (key: string): SummaryStatus => ({ enabled: summaryOn.get(key) ?? false, running: false, started: null, failure: null });
 
   const withMeta = (r: Row): Row => ({ ...r, meta: meta.get(r.id) ?? null });
   const liveRows = (): LiveRow[] => {
@@ -192,7 +194,7 @@ export function mockTransport(): Transport {
         const pr = project(key);
         if (!pr) throw new TransportError(404, `no such project: ${key}`);
         return {
-          project: pr, sessions: rows.filter((r) => r.project === key).sort(byLast).map(withMeta),
+          project: pr, sessions: rows.filter((r) => r.project === key).sort(byLast).map(withMeta), summary: summaryOf(key),
         } satisfies ProjectDetail;
       }
       if (p === '/sessions') return sessions(query);
@@ -200,6 +202,14 @@ export function mockTransport(): Transport {
       if (p === '/search') return { projects: [], sessions: [] } satisfies SearchResponse;
       if (p === '/facets') return { accounts: [], providers: [], projects: [], tags: [] } satisfies Facets;
       if (p === '/settings') return settings;
+    }
+    const sum = p.match(/^\/projects\/([^/]+)\/summary$/);
+    if (sum && method === 'PUT') {
+      const key = decodeURIComponent(sum[1]);
+      if (!project(key)) throw new TransportError(404, `no such project: ${key}`);
+      summaryOn.set(key, !!(body as { enabled?: boolean })?.enabled);
+      changed('summary');
+      return summaryOf(key);
     }
     if (method === 'PUT' && p === '/settings') {
       settings = { ...settings, ...(body as Partial<Settings>) };
@@ -231,7 +241,12 @@ export function mockTransport(): Transport {
         changed('archive');
         return { ok: true } satisfies OkResponse;
       }
-      if (/^\/projects\/[^/]+\/summary$/.test(p)) throw new TransportError(501, 'Summaries run in the app, not in the browser preview.');
+      if (sum) {
+        const [status, code, message] = summaryOn.get(decodeURIComponent(sum[1]))
+          ? [501, 'summaries_unavailable', 'Summaries run in the app, not in the browser preview.']
+          : [409, 'not_enabled', 'summaries are off for this project; turn them on first'];
+        throw new TransportError(status, message, { error: message, code });
+      }
       if (p === '/config/open') throw new TransportError(501, 'The config file opens from the app, not from the browser preview.');
     }
     throw new TransportError(404, `${method} ${path}: not in the dev mock`);

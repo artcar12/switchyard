@@ -1,0 +1,489 @@
+//! The runner with fake spawners: the private dir, the refusals and failures with their codes, one
+//! run per project. Real programs (fake provider scripts) run in `tests/summaries.rs`.
+
+use std::os::unix::fs::PermissionsExt as _;
+use std::sync::mpsc;
+
+use super::*;
+use crate::model::tests::sample_session;
+
+/// A temp dir, removed on drop.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(tag: &str) -> Dir {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "switchyard-sum-{}-{}-{tag}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Dir(dir)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+type Answer = Box<dyn Fn(&Cmd) -> io::Result<Ran> + Send + Sync>;
+
+/// A spawner that answers with a closure (which may look at the run's dir while it exists).
+struct Fake(Answer);
+
+impl Spawner for Fake {
+    fn run(&self, cmd: &Cmd, _wait: Duration, _on: OnTimeout) -> io::Result<Ran> {
+        (self.0)(cmd)
+    }
+}
+
+fn exited(stdout: &str) -> io::Result<Ran> {
+    Ok(Ran::Exited {
+        code: Some(0),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: Vec::new(),
+    })
+}
+
+struct Rig {
+    dir: Dir,
+    summaries: Summaries,
+    done: mpsc::Receiver<String>,
+    saved: Arc<Mutex<Vec<(String, Topic)>>>,
+}
+
+impl Rig {
+    fn summary_dir(&self) -> PathBuf {
+        self.dir.0.join("summaries")
+    }
+
+    /// The next finished run's key.
+    fn wait(&self) -> String {
+        self.done
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the run ended")
+    }
+}
+
+fn rig(cfg_edit: impl Fn(&mut Config) + Send + Sync + 'static, answer: Answer) -> Rig {
+    rig_with(cfg_edit, answer, |_, _| Ok(()))
+}
+
+fn rig_with(
+    cfg_edit: impl Fn(&mut Config) + Send + Sync + 'static,
+    answer: Answer,
+    save: impl Fn(&str, &Topic) -> Result<(), String> + Send + Sync + 'static,
+) -> Rig {
+    let dir = Dir::new("rig");
+    let home = dir.0.clone();
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&saved);
+    let summaries = Summaries::new(Runner {
+        spawner: Box::new(Fake(answer)),
+        config: Box::new(move || {
+            let mut cfg = Config::defaults(&Paths {
+                home: home.clone(),
+                claude_config_dir: None,
+                xdg_config_home: None,
+                xdg_data_home: None,
+            });
+            cfg.summary_dir = home.join("summaries");
+            cfg_edit(&mut cfg);
+            Ok(cfg)
+        }),
+        resolve: Box::new(|_, word| match word {
+            "missing" => Err("missing wasn't found".into()),
+            w => Ok(PathBuf::from("/fake/bin").join(w)),
+        }),
+        save: Box::new(move |key, topic| {
+            save(key, topic)?;
+            kept.lock().unwrap().push((key.to_owned(), topic.clone()));
+            Ok(())
+        }),
+        done: Box::new(move |key| {
+            let _ = tx.lock().unwrap().send(key.to_owned());
+        }),
+        log: Box::new(|_| {}),
+        wait: Duration::from_secs(5),
+    });
+    Rig {
+        dir,
+        summaries,
+        done: rx,
+        saved,
+    }
+}
+
+fn job(key: &str, providers: &[Provider]) -> Job {
+    Job {
+        key: key.into(),
+        class: Class::Work,
+        sources: providers
+            .iter()
+            .enumerate()
+            .map(|(i, p)| Source {
+                session: Session {
+                    id: format!("s{i}"),
+                    provider: *p,
+                    title: Some(format!("Session {i}")),
+                    ..sample_session()
+                },
+                prose: None,
+            })
+            .collect(),
+    }
+}
+
+/// What the fake saw: the command, the prompt file's text, the dir's and the file's modes.
+type Seen = Option<(Cmd, String, u32, u32)>;
+
+#[test]
+fn a_run_works_in_a_fresh_private_dir_that_is_removed_after() {
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let look = Arc::clone(&seen);
+    let r = rig(
+        |c| {
+            c.summary_templates.insert(
+                Provider::Opencode,
+                "opencode run --file {prompt_file} --dir {dir} 'two words'".into(),
+            );
+        },
+        Box::new(move |cmd| {
+            let dir = cmd.cwd.clone().unwrap();
+            let prompt = std::fs::read_to_string(cmd.stdin.as_ref().unwrap()).unwrap();
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            *look.lock().unwrap() = Some((
+                cmd.clone(),
+                prompt,
+                mode(&dir),
+                mode(cmd.stdin.as_ref().unwrap()),
+            ));
+            exited(r#"{"summary": "All good.", "open_items": [{"text": "x", "kind": "decision"}]}"#)
+        }),
+    );
+    let started = r
+        .summaries
+        .start(job("garden", &[Provider::Opencode, Provider::ClaudeCode]))
+        .unwrap();
+    assert_eq!(r.summaries.status("garden").0, Some(started));
+    assert_eq!(r.wait(), "garden");
+    assert_eq!(r.summaries.status("garden"), (None, None));
+
+    let (cmd, prompt, dir_mode, file_mode) = seen.lock().unwrap().clone().unwrap();
+    let dir = cmd.cwd.clone().unwrap();
+    assert_eq!(dir.parent(), Some(r.summary_dir().as_path()));
+    assert!(
+        dir.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("run-")
+    );
+    assert_eq!((dir_mode, file_mode), (0o700, 0o600));
+    assert_eq!(cmd.program, OsStr::new("/fake/bin/opencode"));
+    let prompt_file = dir.join(PROMPT_FILE);
+    assert_eq!(cmd.stdin.as_deref(), Some(prompt_file.as_path()));
+    let args: Vec<&OsStr> = cmd.args.iter().map(|a| a.as_os_str()).collect();
+    assert_eq!(
+        args,
+        [
+            OsStr::new("run"),
+            OsStr::new("--file"),
+            prompt_file.as_os_str(),
+            OsStr::new("--dir"),
+            dir.as_os_str(),
+            OsStr::new("two words"),
+        ]
+    );
+    assert!(prompt.contains("Project: garden") && prompt.contains("Session 0"));
+    assert!(!dir.exists(), "the private dir is removed");
+    assert!(r.summary_dir().is_dir());
+
+    let saved = r.saved.lock().unwrap();
+    let (key, topic) = &saved[0];
+    assert_eq!(key, "garden");
+    assert_eq!(topic.summary.as_deref(), Some("All good."));
+    assert_eq!((topic.open_count, topic.decision_count), (1, 1));
+    assert_eq!((topic.sessions, topic.class), (2, Class::Work));
+    assert_eq!(
+        topic.provider,
+        Some(Provider::Opencode),
+        "the newest session's"
+    );
+    assert!(topic.updated >= started);
+}
+
+#[test]
+fn a_second_start_while_one_runs_is_refused_and_starts_nothing() {
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let go = Mutex::new(go_rx);
+    let calls = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&calls);
+    let r = rig(
+        |_| {},
+        Box::new(move |_| {
+            counted.fetch_add(1, Ordering::Relaxed);
+            let _ = go.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            exited("Plain words.")
+        }),
+    );
+    r.summaries
+        .start(job("garden", &[Provider::ClaudeCode]))
+        .unwrap();
+    let e = r
+        .summaries
+        .start(job("garden", &[Provider::ClaudeCode]))
+        .unwrap_err();
+    assert_eq!((e.status, e.code), (409, "already_running"));
+    // Another project runs on its own.
+    r.summaries.start(job("shed", &[Provider::Agy])).unwrap();
+    go_tx.send(()).unwrap();
+    go_tx.send(()).unwrap();
+    let mut ended = [r.wait(), r.wait()];
+    ended.sort();
+    assert_eq!(ended, ["garden", "shed"]);
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    // Done: a re-run starts again and replaces the summary.
+    go_tx.send(()).unwrap();
+    r.summaries
+        .start(job("garden", &[Provider::ClaudeCode]))
+        .unwrap();
+    r.wait();
+    let saved = r.saved.lock().unwrap();
+    assert_eq!(saved.iter().filter(|(k, _)| k == "garden").count(), 2);
+    assert_eq!(saved[0].1.summary.as_deref(), Some("Plain words."));
+}
+
+/// Start `job` on `r` and wait for its failure (or take the refusal).
+fn failed(r: &Rig, job: Job) -> (u16, String) {
+    let key = job.key.clone();
+    match r.summaries.start(job) {
+        Err(e) => {
+            let kept = r
+                .summaries
+                .status(&key)
+                .1
+                .expect("kept as the last failure");
+            assert_eq!(kept.code, e.code);
+            (e.status, e.code.to_owned())
+        }
+        Ok(_) => {
+            r.wait();
+            let f = r.summaries.status(&key).1.expect("a failure");
+            assert!(!f.error.is_empty());
+            (0, f.code)
+        }
+    }
+}
+
+#[test]
+fn refusals_before_the_run_have_codes_and_are_kept() {
+    let r = rig(
+        |c| {
+            for p in Provider::ALL {
+                c.summary_templates.insert(p, " ".into());
+            }
+        },
+        Box::new(|_| exited("x")),
+    );
+    assert_eq!(
+        failed(&r, job("garden", &[Provider::ClaudeCode])),
+        (409, "no_template".into())
+    );
+    let r = rig(
+        |c| {
+            c.summary_templates
+                .insert(Provider::ClaudeCode, "claude {nope}".into());
+        },
+        Box::new(|_| exited("x")),
+    );
+    assert_eq!(
+        failed(&r, job("garden", &[Provider::ClaudeCode])),
+        (500, "template_invalid".into())
+    );
+    // Only claude has a template: an agy project runs with it.
+    let r = rig(
+        |c| {
+            c.summary_templates.insert(Provider::Agy, String::new());
+            c.summary_templates
+                .insert(Provider::Opencode, String::new());
+        },
+        Box::new(|cmd| {
+            assert_eq!(cmd.program, OsStr::new("/fake/bin/claude"));
+            exited("ok")
+        }),
+    );
+    r.summaries.start(job("garden", &[Provider::Agy])).unwrap();
+    r.wait();
+    assert_eq!(
+        r.saved.lock().unwrap()[0].1.provider,
+        Some(Provider::ClaudeCode)
+    );
+}
+
+#[test]
+fn failures_during_the_run_have_codes_and_leave_no_dir() {
+    let cases: Vec<(&str, Answer, &str)> = vec![
+        (
+            "exit",
+            Box::new(|_| {
+                Ok(Ran::Exited {
+                    code: Some(2),
+                    stdout: Vec::new(),
+                    stderr: b"usage: bad flag\n".to_vec(),
+                })
+            }),
+            "exit_nonzero",
+        ),
+        ("timeout", Box::new(|_| Ok(Ran::TimedOut)), "timeout"),
+        (
+            "spawn",
+            Box::new(|_| Err(io::Error::from(io::ErrorKind::NotFound))),
+            "binary_missing",
+        ),
+        (
+            "garbage",
+            Box::new(|_| exited("{\"summ")),
+            "unparsable_reply",
+        ),
+        ("empty", Box::new(|_| exited("")), "unparsable_reply"),
+        (
+            "envelope",
+            Box::new(|_| exited(r#"{"type":"result","is_error":true,"result":"no credit"}"#)),
+            "provider_error",
+        ),
+    ];
+    for (tag, answer, code) in cases {
+        let r = rig(|_| {}, answer);
+        assert_eq!(
+            failed(&r, job("garden", &[Provider::ClaudeCode])),
+            (0, code.into()),
+            "{tag}"
+        );
+        let left: Vec<_> = std::fs::read_dir(r.summary_dir()).unwrap().collect();
+        assert!(left.is_empty(), "{tag}: {left:?}");
+        assert!(r.saved.lock().unwrap().is_empty());
+    }
+    // The stderr excerpt is in the message.
+    let r = rig(
+        |_| {},
+        Box::new(|_| {
+            Ok(Ran::Exited {
+                code: Some(1),
+                stdout: Vec::new(),
+                stderr: b"not logged in".to_vec(),
+            })
+        }),
+    );
+    r.summaries
+        .start(job("g", &[Provider::ClaudeCode]))
+        .unwrap();
+    r.wait();
+    let f = r.summaries.status("g").1.unwrap();
+    assert_eq!(f.error, "claude exited 1: not logged in");
+    // A program the resolver doesn't find.
+    let r = rig(
+        |c| {
+            c.summary_templates
+                .insert(Provider::ClaudeCode, "missing -p".into());
+        },
+        Box::new(|_| exited("x")),
+    );
+    assert_eq!(
+        failed(&r, job("g", &[Provider::ClaudeCode])),
+        (0, "binary_missing".into())
+    );
+    // The store refuses.
+    let r = rig_with(
+        |_| {},
+        Box::new(|_| exited("ok")),
+        |_, _| Err("disk full".into()),
+    );
+    assert_eq!(
+        failed(&r, job("g", &[Provider::ClaudeCode])),
+        (0, "store_failed".into())
+    );
+}
+
+#[test]
+fn a_new_run_clears_the_last_failure_once_it_works() {
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let flag = Arc::clone(&fail);
+    let r = rig(
+        |_| {},
+        Box::new(move |_| {
+            if flag.load(Ordering::Relaxed) {
+                Ok(Ran::TimedOut)
+            } else {
+                exited("fine")
+            }
+        }),
+    );
+    r.summaries
+        .start(job("g", &[Provider::ClaudeCode]))
+        .unwrap();
+    r.wait();
+    assert_eq!(r.summaries.status("g").1.unwrap().code, "timeout");
+    fail.store(false, Ordering::Relaxed);
+    r.summaries
+        .start(job("g", &[Provider::ClaudeCode]))
+        .unwrap();
+    r.wait();
+    assert_eq!(r.summaries.status("g"), (None, None));
+}
+
+#[test]
+fn run_dirs_left_behind_are_removed_once_stale() {
+    let r = rig(|_| {}, Box::new(|_| exited("ok")));
+    let root = r.summary_dir();
+    std::fs::create_dir_all(root.join("run-1-0-0")).unwrap();
+    std::fs::write(root.join("run-1-0-0/prompt.txt"), "old").unwrap();
+    std::fs::create_dir_all(root.join("keep-me")).unwrap();
+    // Young: kept.
+    remove_stale(&root, Duration::from_secs(60));
+    assert!(root.join("run-1-0-0").exists());
+    // Older than twice the wait: removed; other names never are.
+    remove_stale(&root, Duration::ZERO);
+    std::thread::sleep(Duration::from_millis(20));
+    remove_stale(&root, Duration::ZERO);
+    assert!(!root.join("run-1-0-0").exists());
+    assert!(root.join("keep-me").exists());
+}
+
+#[test]
+fn the_config_file_is_read_for_each_run() {
+    let dir = Dir::new("cfg");
+    let paths = Paths {
+        home: dir.0.clone(),
+        claude_config_dir: None,
+        xdg_config_home: None,
+        xdg_data_home: None,
+    };
+    let file = dir.0.join("config.json");
+    // Missing: the defaults, with every provider's built-in template.
+    let c = load_config(Some(&file), Some(&paths)).unwrap();
+    for p in Provider::ALL {
+        assert_eq!(c.summary_templates[&p], default_template(p));
+    }
+    std::fs::write(
+        &file,
+        r#"{"summary_templates": {"agy": ""}, "max_input_chars": 10}"#,
+    )
+    .unwrap();
+    let c = load_config(Some(&file), Some(&paths)).unwrap();
+    assert_eq!(c.summary_templates[&Provider::Agy], "");
+    assert_eq!(
+        c.summary_templates[&Provider::ClaudeCode],
+        default_template(Provider::ClaudeCode)
+    );
+    assert_eq!(c.max_input_chars, 10);
+    std::fs::write(&file, "{\"max_input_chars\": ").unwrap();
+    assert!(load_config(Some(&file), Some(&paths)).is_err());
+    assert!(load_config(Some(&file), None).is_err());
+}

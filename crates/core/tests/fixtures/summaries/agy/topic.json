@@ -1,0 +1,23 @@
+{
+  "project": "lighthouse",
+  "class": "personal",
+  "summary": "The lighthouse project keeps an invented beacon on time and its keeper's log in order.",
+  "highlights": [],
+  "open_items": [
+    {
+      "text": "Choose a format for the log export",
+      "kind": "decision",
+      "waiting_on": "the harbour office",
+      "since": null
+    }
+  ],
+  "decisions": [
+    "The beacon timer stays in Rust"
+  ],
+  "open_count": 1,
+  "decision_count": 1,
+  "sessions": 3,
+  "updated": 0,
+  "provider": "agy",
+  "model": null
+}

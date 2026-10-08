@@ -1,0 +1,32 @@
+{
+  "project": "lighthouse",
+  "class": "personal",
+  "summary": "Lighthouse runs the beacon of an invented harbour. The timer drift is fixed and tested; the keeper's log export is in progress.",
+  "highlights": [
+    "Beacon ticks are planned from the first start, so they no longer drift",
+    "A simulated week now runs in the tests"
+  ],
+  "open_items": [
+    {
+      "text": "Decide whether the lamp dims at dawn",
+      "kind": "decision",
+      "waiting_on": "the keeper",
+      "since": "2026-03-01"
+    },
+    {
+      "text": "Finish the log export",
+      "kind": "task",
+      "waiting_on": null,
+      "since": null
+    }
+  ],
+  "decisions": [
+    "Ticks are planned, not chained"
+  ],
+  "open_count": 2,
+  "decision_count": 1,
+  "sessions": 3,
+  "updated": 0,
+  "provider": "claude_code",
+  "model": "model-alpha"
+}

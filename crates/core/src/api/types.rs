@@ -136,6 +136,9 @@ pub struct ProjectsResponse {
 pub struct ProjectDetail {
     pub project: Project,
     pub sessions: Vec<SessionRow>,
+    /// The summary switch and the run in progress or last failed (the summary is
+    /// `project.topic`).
+    pub summary: SummaryStatus,
 }
 
 /// Who wrote a turn.
@@ -311,4 +314,36 @@ pub enum OpenState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct OpenStatus {
     pub state: OpenState,
+}
+
+/// Why a project's last summary run failed (`SummaryStatus::failure`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SummaryFailure {
+    /// What went wrong, for code (the table in `crate::summaries`).
+    pub code: String,
+    /// What went wrong, for people.
+    pub error: String,
+    /// When the run ended, epoch ms.
+    pub at: i64,
+}
+
+/// A project's summary switch and run (`ProjectDetail::summary`, and the answer of
+/// `POST|PUT /api/projects/{key}/summary`). The summary itself is `Project::topic`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SummaryStatus {
+    /// Summaries are on for this project (off until turned on).
+    pub enabled: bool,
+    /// A run is in progress.
+    pub running: bool,
+    /// When the run in progress started, epoch ms; null when none runs.
+    pub started: Option<i64>,
+    /// The last run's failure, until the next run starts; null after a run that worked.
+    pub failure: Option<SummaryFailure>,
+}
+
+/// PUT /api/projects/{key}/summary: turn summaries on or off for the project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SummaryRequest {
+    pub enabled: bool,
 }

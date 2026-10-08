@@ -1,7 +1,8 @@
 {
   "body": {
-    "ok": true
+    "code": "not_enabled",
+    "error": "summaries are off for this project; turn them on first"
   },
   "request": "POST /api/projects/garden-planner/summary",
-  "status": 200
+  "status": 409
 }

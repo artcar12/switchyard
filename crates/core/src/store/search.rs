@@ -1059,7 +1059,7 @@ mod tests {
             .conn()
             .query_row("SELECT version FROM schema_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, super::super::SCHEMA_VERSION);
         let meta = store.meta(MetaKind::Session, "a").unwrap().unwrap();
         assert!(meta.pinned);
         assert_eq!(meta.tags, ["beacon"]);

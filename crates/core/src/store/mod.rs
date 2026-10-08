@@ -3,6 +3,10 @@
 //! adds the session search index, FTS5 with the tokenizer `unicode61 tokenchars '-_'` (`search`,
 //! migration 2). Per-project flips and topics come through further `MIGRATIONS` entries.
 //!
+//! - **Summaries** (phase 7): one row per project in `project_summary`: whether summaries are on
+//!   (`summary_enabled`, off until turned on) and the last summary made, a `Topic` as JSON
+//!   (`put_topic` replaces it).
+//!
 //! - **Schema version**: the `schema_version` table holds one row, the number of `MIGRATIONS`
 //!   applied. `open` applies the missing ones in one transaction; a DB from a newer Switchyard
 //!   (a higher version) is refused rather than written.
@@ -28,7 +32,7 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
-use crate::model::{MetaKind, Settings, UserMeta};
+use crate::model::{MetaKind, Settings, Topic, UserMeta};
 
 mod search;
 
@@ -120,6 +124,13 @@ const MIGRATIONS: &[&str] = &[
          value INTEGER NOT NULL
      ) WITHOUT ROWID;
      INSERT INTO search_state (key, value) VALUES ('version', 1);",
+    // 4 (phase 7; renumber at merge after SY-18.2's 3, class_override): per project, whether
+    // summaries are on, and the last summary made (a `Topic` as JSON, null until one is).
+    "CREATE TABLE project_summary (
+         key     TEXT PRIMARY KEY,
+         enabled INTEGER NOT NULL DEFAULT 0,
+         topic   TEXT
+     ) WITHOUT ROWID;",
 ];
 
 /// The schema version this build writes.
@@ -191,6 +202,13 @@ impl From<std::io::Error> for StoreError {
 
 /// Every meta entry, by (kind, ref).
 pub type MetaMap = HashMap<(MetaKind, String), UserMeta>;
+
+/// A project's summary settings and its last summary (`Store::summaries`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredSummary {
+    pub enabled: bool,
+    pub topic: Option<Topic>,
+}
 
 /// How many distinct lines `log_once` remembers before it starts afresh.
 const LOGGED_ONCE_MAX: usize = 256;
@@ -459,6 +477,66 @@ impl Store {
         )
     }
 
+    /// Whether summaries are on for the project `key` (off until turned on).
+    pub fn summary_enabled(&self, key: &str) -> Result<bool, StoreError> {
+        let conn = self.conn();
+        Ok(conn
+            .query_row(
+                "SELECT enabled FROM project_summary WHERE key = ?1",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Turn summaries on or off for the project `key`. Its stored summary stays either way.
+    pub fn set_summary_enabled(&self, key: &str, enabled: bool) -> Result<(), StoreError> {
+        self.conn().execute(
+            "INSERT INTO project_summary (key, enabled) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET enabled = excluded.enabled",
+            params![key, enabled],
+        )?;
+        Ok(())
+    }
+
+    /// Store `topic` as the project `key`'s summary, replacing the one before.
+    pub fn put_topic(&self, key: &str, topic: &Topic) -> Result<(), StoreError> {
+        let text = serde_json::to_string(topic).map_err(|e| StoreError::Io(e.into()))?;
+        self.conn().execute(
+            "INSERT INTO project_summary (key, topic) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET topic = excluded.topic",
+            params![key, text],
+        )?;
+        Ok(())
+    }
+
+    /// Every project with a summary row, by key. A stored topic that doesn't parse (written by
+    /// another version) reads as none, logged once.
+    pub fn summaries(&self) -> Result<HashMap<String, StoredSummary>, StoreError> {
+        let rows: Vec<(String, bool, Option<String>)> = {
+            let conn = self.conn();
+            let mut st = conn.prepare("SELECT key, enabled, topic FROM project_summary")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?
+        };
+        Ok(rows
+            .into_iter()
+            .map(|(key, enabled, text)| {
+                let topic = text.and_then(|t| match serde_json::from_str::<Topic>(&t) {
+                    Ok(topic) => Some(topic),
+                    Err(e) => {
+                        self.log_once(&format!(
+                            "[store] summary: a stored topic doesn't read ({e}); left out"
+                        ));
+                        None
+                    }
+                });
+                (key, StoredSummary { enabled, topic })
+            })
+            .collect())
+    }
+
     fn meta_rows(&self, sql: &str) -> Result<Vec<(MetaKind, String, UserMeta)>, StoreError> {
         let rows: Vec<(String, String, UserMeta)> = {
             let conn = self.conn();
@@ -559,6 +637,56 @@ mod tests {
         let sink = Arc::clone(&lines);
         store.set_log(move |l| sink.lock().unwrap().push(l.to_owned()));
         lines
+    }
+
+    #[test]
+    fn summary_switches_and_topics_survive_a_reopen_and_are_replaced() {
+        use crate::model::{Class, Provider};
+        let dir = Dir::new("summary");
+        let path = dir.0.join(DB_FILE);
+        let topic = |text: &str, updated| Topic {
+            project: "garden".into(),
+            class: Class::Personal,
+            summary: Some(text.into()),
+            highlights: vec![],
+            open_items: vec![],
+            decisions: vec![],
+            open_count: 0,
+            decision_count: 0,
+            sessions: 2,
+            updated,
+            provider: Some(Provider::Opencode),
+            model: None,
+        };
+        {
+            let store = Store::open(&path).unwrap();
+            assert!(!store.summary_enabled("garden").unwrap(), "off by default");
+            store.set_summary_enabled("garden", true).unwrap();
+            store.put_topic("garden", &topic("first", 1)).unwrap();
+            store.put_topic("garden", &topic("second", 2)).unwrap();
+            // A topic stored for a project never switched on stays off.
+            store.put_topic("shed", &topic("x", 3)).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert!(store.summary_enabled("garden").unwrap());
+        assert!(!store.summary_enabled("shed").unwrap());
+        let all = store.summaries().unwrap();
+        assert_eq!(all["garden"].topic, Some(topic("second", 2)));
+        assert!(all["garden"].enabled && !all["shed"].enabled);
+        // Off again: the summary stays.
+        store.set_summary_enabled("garden", false).unwrap();
+        let all = store.summaries().unwrap();
+        assert!(!all["garden"].enabled);
+        assert_eq!(all["garden"].topic, Some(topic("second", 2)));
+        // A topic that no longer reads is left out, not an error.
+        store
+            .conn()
+            .execute(
+                "UPDATE project_summary SET topic = '{\"nope\": 1}' WHERE key = 'shed'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(store.summaries().unwrap()["shed"].topic, None);
     }
 
     #[test]

@@ -5,6 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt as _;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,12 +19,17 @@ const OUTPUT_CAP: usize = 64 * 1024;
 const DRAIN_GRACE: Duration = Duration::from_millis(200);
 
 /// A program to start: an absolute path or a name looked up on PATH, its arguments, and variables
-/// added to the inherited environment.
+/// added to the inherited environment. It inherits Switchyard's working directory and gets no
+/// stdin unless `current_dir` and `stdin_file` say otherwise (summary runs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cmd {
     pub program: OsString,
     pub args: Vec<OsString>,
     pub env: Vec<(OsString, OsString)>,
+    /// The working directory to start it in.
+    pub cwd: Option<PathBuf>,
+    /// A file it reads as its stdin (opened read-only when it starts).
+    pub stdin: Option<PathBuf>,
 }
 
 impl Cmd {
@@ -32,7 +38,19 @@ impl Cmd {
             program: program.as_ref().to_owned(),
             args: Vec::new(),
             env: Vec::new(),
+            cwd: None,
+            stdin: None,
         }
+    }
+
+    pub fn current_dir(mut self, dir: impl Into<PathBuf>) -> Cmd {
+        self.cwd = Some(dir.into());
+        self
+    }
+
+    pub fn stdin_file(mut self, file: impl Into<PathBuf>) -> Cmd {
+        self.stdin = Some(file.into());
+        self
     }
 
     pub fn arg(mut self, a: impl AsRef<OsStr>) -> Cmd {
@@ -93,7 +111,8 @@ impl Ran {
 
 /// Starts programs. `SystemSpawner` really does; tests pass a fake that records the `Cmd`s.
 pub trait Spawner: Send + Sync {
-    /// Start `cmd` with stdin closed and wait up to `wait` for it to exit. An `Err` means it could
+    /// Start `cmd` with stdin closed (or reading its `stdin` file) and wait up to `wait` for it to
+    /// exit. An `Err` means it could
     /// not be started (not found, not executable).
     fn run(&self, cmd: &Cmd, wait: Duration, on_timeout: OnTimeout) -> io::Result<Ran>;
 }
@@ -109,11 +128,18 @@ impl Spawner for SystemSpawner {
     /// /dev/null and stderr to an unlinked temp file, read back if it exits within the wait.
     fn run(&self, cmd: &Cmd, wait: Duration, on_timeout: OnTimeout) -> io::Result<Ran> {
         let mut command = Command::new(&cmd.program);
+        let stdin = match &cmd.stdin {
+            Some(file) => Stdio::from(std::fs::File::open(file)?),
+            None => Stdio::null(),
+        };
         command
             .args(&cmd.args)
             .envs(cmd.env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .process_group(0);
+        if let Some(dir) = &cmd.cwd {
+            command.current_dir(dir);
+        }
         let mut err_file = None;
         match on_timeout {
             OnTimeout::Kill => {
@@ -343,6 +369,37 @@ mod tests {
             panic!("{r:?}")
         };
         assert_eq!(stdout, b"1:");
+    }
+
+    #[test]
+    fn stdin_can_come_from_a_file_and_the_cwd_can_be_set() {
+        let dir = std::env::temp_dir().join(format!("switchyard-stdin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let input = dir.join("in.txt");
+        std::fs::write(&input, "from the file").unwrap();
+        let cmd = sh("printf '%s|' \"$(pwd -P)\"; cat")
+            .current_dir(&dir)
+            .stdin_file(&input);
+        let r = SystemSpawner
+            .run(&cmd, Duration::from_secs(10), OnTimeout::Kill)
+            .unwrap();
+        let Ran::Exited { stdout, code, .. } = r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(code, Some(0));
+        assert_eq!(
+            String::from_utf8(stdout).unwrap(),
+            format!("{}|from the file", dir.display())
+        );
+        // A stdin file that isn't there: not started.
+        let missing = sh("cat").stdin_file(dir.join("nope"));
+        let e = SystemSpawner
+            .run(&missing, Duration::from_secs(1), OnTimeout::Kill)
+            .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

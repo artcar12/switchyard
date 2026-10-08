@@ -17,23 +17,24 @@
 //!   else by url, else by number), newest session's first, a url another mention has filled in;
 //!   `open_prs` counts the open ones.
 //! - `latest` and `class`: the newest session (by activity, nulls last).
-//! - `topic`: none until phase 7 writes summaries.
+//! - `topic`: the project's stored summary (phase 7, `summary`), with the project's class.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{Ctx, Project, ProjectDetail, ProjectLatest, ProjectsResponse, SessionRow};
-use super::{cmp_nulls_last, live_stale, now_ms, project_key, session_meta};
+use super::{cmp_nulls_last, live_stale, now_ms, project_key, session_meta, summary};
 use crate::engine::Row;
-use crate::model::{Class, MetaKind, Pr};
-use crate::store::MetaMap;
+use crate::model::{Class, MetaKind, Pr, Topic};
+use crate::store::{MetaMap, StoredSummary};
 
 /// GET /api/projects: every project, most recent first (ties by key), only `class` when given.
 pub(super) fn projects(ctx: &Ctx, class: Option<Class>) -> ProjectsResponse {
     let meta = ctx.all_meta();
     let stale = live_stale(ctx.snapshot, now_ms(), &ctx.settings());
+    let stored = summary::stored(ctx);
     let mut projects: Vec<Project> = grouped(ctx)
         .into_iter()
-        .map(|(key, rows)| fold(ctx, &meta, stale, key, &rows))
+        .map(|(key, rows)| fold(ctx, &meta, &stored, stale, key, &rows))
         .filter(|p| class.is_none_or(|c| p.class == c))
         .collect();
     projects.sort_by(|a, b| cmp_nulls_last(a.last, b.last, true).then_with(|| a.key.cmp(&b.key)));
@@ -45,6 +46,8 @@ pub(super) fn project(ctx: &Ctx, key: &str) -> Option<ProjectDetail> {
     let rows = grouped(ctx).remove(key)?;
     let meta = ctx.all_meta();
     let stale = live_stale(ctx.snapshot, now_ms(), &ctx.settings());
+    let stored = summary::stored(ctx);
+    let enabled = stored.get(key).is_some_and(|s| s.enabled);
     let sessions = rows
         .iter()
         .map(|r| SessionRow {
@@ -55,9 +58,18 @@ pub(super) fn project(ctx: &Ctx, key: &str) -> Option<ProjectDetail> {
         })
         .collect();
     Some(ProjectDetail {
-        project: fold(ctx, &meta, stale, key.to_owned(), &rows),
+        project: fold(ctx, &meta, &stored, stale, key.to_owned(), &rows),
         sessions,
+        summary: summary::status(ctx, key, enabled),
     })
+}
+
+/// The project `key`'s class and its sessions, newest first, for a summary run. None for an
+/// unknown key.
+pub(super) fn sessions_of<'a>(ctx: &Ctx<'a>, key: &str) -> Option<(Class, Vec<&'a Row>)> {
+    let rows = grouped(ctx).remove(key)?;
+    let class = rows.first().map_or(Class::Personal, |r| r.session.class);
+    Some((class, rows))
 }
 
 /// The per-project class flip for `key`, if one is set. The store keeps none yet (the config
@@ -107,7 +119,14 @@ fn activity(r: &Row, at: i64) -> Option<i64> {
 }
 
 /// One project from its sessions, newest first.
-fn fold(ctx: &Ctx, meta: &MetaMap, stale: bool, key: String, rows: &[&Row]) -> Project {
+fn fold(
+    ctx: &Ctx,
+    meta: &MetaMap,
+    stored: &HashMap<String, StoredSummary>,
+    stale: bool,
+    key: String,
+    rows: &[&Row],
+) -> Project {
     let at = ctx.snapshot.at;
     let newest = rows.first().map(|r| &r.session);
     let mut accounts = BTreeMap::new();
@@ -127,8 +146,9 @@ fn fold(ctx: &Ctx, meta: &MetaMap, stale: bool, key: String, rows: &[&Row]) -> P
         }
     }
     let open_prs = prs.iter().filter(|p| is_open(p)).count();
+    let class = newest.map_or(Class::Personal, |s| s.class);
     Project {
-        class: newest.map_or(Class::Personal, |s| s.class),
+        class,
         class_override: class_override(ctx, &key),
         project: Some(key.clone()),
         sessions: count(rows.len()),
@@ -149,7 +169,10 @@ fn fold(ctx: &Ctx, meta: &MetaMap, stale: bool, key: String, rows: &[&Row]) -> P
             last_prompt: s.last_prompt.clone(),
         }),
         meta: meta.get(&(MetaKind::Project, key.clone())).cloned(),
-        topic: None,
+        topic: stored
+            .get(&key)
+            .and_then(|s| s.topic.clone())
+            .map(|t| Topic { class, ..t }),
         key,
     }
 }

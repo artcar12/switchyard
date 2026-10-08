@@ -45,6 +45,7 @@ use switchyard_core::engine::{Reindex, Row};
 use switchyard_core::model::{CONFIG_FILE, Paths};
 use switchyard_core::open::{FindEnv, OpenError, Opener, Os, SystemSpawner, script_dir};
 use switchyard_core::store::{DB_FILE, Store};
+use switchyard_core::summaries::{Runner, SUMMARY_WAIT, Summaries, load_config};
 use tauri::ipc::Invoke;
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, Runtime, Webview, WindowEvent};
@@ -81,9 +82,11 @@ async fn api<R: Runtime>(
         let store = handle.try_state::<Store>();
         let reindex = handle.try_state::<Reindex>();
         let opener = handle.try_state::<Opener>();
+        let summaries = handle.try_state::<Summaries>();
         let host = AppHost {
             reindex: reindex.as_ref().map(|r| r.inner()),
             opener: opener.as_ref().map(|o| o.inner()),
+            summaries: summaries.as_ref().map(|s| s.inner()),
         };
         let ctx = Ctx::new(&snapshot)
             .with_store(store.as_ref().map(|s| s.inner()))
@@ -118,11 +121,13 @@ async fn api<R: Runtime>(
     res
 }
 
-/// The api's host in the app: the engine's re-read handle and the opener, each `None` when not
-/// managed (tests): no re-read, and opens refused with 501 `open_unavailable`.
+/// The api's host in the app: the engine's re-read handle, the opener and the summary runs, each
+/// `None` when not managed (tests): no re-read, opens refused with 501 `open_unavailable`,
+/// summary runs with 501 `summaries_unavailable`.
 struct AppHost<'a> {
     reindex: Option<&'a Reindex>,
     opener: Option<&'a Opener>,
+    summaries: Option<&'a Summaries>,
 }
 
 impl Host for AppHost<'_> {
@@ -146,6 +151,10 @@ impl Host for AppHost<'_> {
         self.opener
             .ok_or_else(OpenError::unavailable)?
             .open_state(token)
+    }
+
+    fn summaries(&self) -> Option<&Summaries> {
+        self.summaries
     }
 }
 
@@ -178,6 +187,33 @@ pub fn opener(data_dir: Option<&Path>) -> Opener {
     opener
 }
 
+/// Summary runs (spec §5 phase 7) for this app: the real spawner, `config.json` in `data_dir`
+/// read at each run (the defaults without one), the provider's program found as Open finds it,
+/// the result saved to the store, and `changed` ("summary") when a run ends.
+pub fn summaries<R: Runtime>(app: &AppHandle<R>, data_dir: Option<&Path>) -> Summaries {
+    let file = data_dir.map(|d| d.join(CONFIG_FILE));
+    let (finding, saving, telling) = (app.clone(), app.clone(), app.clone());
+    Summaries::new(Runner {
+        spawner: Box::new(SystemSpawner),
+        config: Box::new(move || load_config(file.as_deref(), Paths::from_env().as_ref())),
+        resolve: Box::new(move |provider, word| {
+            let opener = finding
+                .try_state::<Opener>()
+                .ok_or("no opener in this app")?;
+            opener.agent_path(provider, word).map_err(|e| e.detail)
+        }),
+        save: Box::new(move |key, topic| {
+            let store = saving
+                .try_state::<Store>()
+                .ok_or("no store: the summary can't be kept")?;
+            store.put_topic(key, topic).map_err(|e| e.kind())
+        }),
+        done: Box::new(move |_key| emit_changed(&telling, "summary")),
+        log: Box::new(|line| log!("{line}")),
+        wait: SUMMARY_WAIT,
+    })
+}
+
 /// The `changed` source for an answer that stored something other windows show: a settings save,
 /// a pin or other meta change, an archive. None for reads and refusals. (The engine announces
 /// what it sees itself, with source "engine".)
@@ -190,6 +226,10 @@ fn write_source(method: &str, path: &str, status: u16) -> Option<&'static str> {
         ("PUT", "/api/settings") => Some("settings"),
         ("POST", "/api/meta") => Some("meta"),
         ("POST", "/api/override") => Some("override"),
+        // A switch, or a run started (its end is announced by the run itself).
+        ("POST" | "PUT", r) if r.starts_with("/api/projects/") && r.ends_with("/summary") => {
+            Some("summary")
+        }
         ("POST", r) if r.starts_with("/api/sessions/") && r.ends_with("/archive") => {
             Some("archive")
         }
@@ -348,6 +388,7 @@ pub fn run() {
                 }
             };
             app.manage(opener(data_dir.as_deref()));
+            app.manage(summaries(handle, data_dir.as_deref()));
             // The Overlay setting as stored (macOS; spec §2); later saves apply it through the api
             // command.
             overlay::sync(handle);
@@ -491,6 +532,16 @@ mod tests {
             write_source("POST", "/api/sessions/s%201/archive", 200),
             Some("archive")
         );
+        assert_eq!(
+            write_source("PUT", "/api/projects/a%2Fb/summary", 200),
+            Some("summary")
+        );
+        assert_eq!(
+            write_source("POST", "/api/projects/a%2Fb/summary", 200),
+            Some("summary")
+        );
+        assert_eq!(write_source("POST", "/api/projects/a/summary", 409), None);
+        assert_eq!(write_source("GET", "/api/projects/a/summary", 200), None);
         // Reads, refusals and other routes announce nothing.
         assert_eq!(write_source("GET", "/api/settings", 200), None);
         assert_eq!(write_source("PUT", "/api/settings", 400), None);

@@ -1,0 +1,10 @@
+```json
+{
+  "summary": "Lighthouse is a small beacon controller. Recent work fixed the nightly timer drift; an export of the keeper's log is underway.",
+  "highlights": ["Timer drift fixed", "Week-long simulation test added"],
+  "open_items": [
+    {"text": "Finish the keeper's log export", "kind": "task", "waiting_on": null, "since": "2026-02-28"}
+  ],
+  "decisions": []
+}
+```

@@ -4,6 +4,7 @@ import { transport } from './transport';
 import type {
   ArchiveRequest, Class, Facets, LiveResponse, LiveRow, LiveStatus, MetaRequest, MetaResponse, OkResponse, OpenResponse,
   OpenStatus, OverrideRequest, ProjectDetail, ProjectsResponse, SearchResponse, SessionDetail, SessionRow, SessionsResponse, Settings,
+  SummaryRequest, SummaryStatus,
 } from './types/generated';
 
 // Wire types are generated from the core (types/generated, do not edit); re-exported here so views
@@ -51,7 +52,7 @@ export const api = {
   setOverride: (key: string, cls: Cls | null) => t.request<OkResponse>('POST', '/api/override', { key, class: cls } satisfies OverrideRequest),
   settings: () => t.request<Settings>('GET', '/api/settings'),
   saveSettings: (s: Settings) => t.request<Settings>('PUT', '/api/settings', s),
-  // Actions; summarize is a stub in the core until phase 7.
+  // Actions.
   /** Opens a session where it lives. A refusal throws an ApiError whose body is an ApiErrorBody
    *  with a `code` (not_openable, consent_denied, agent_not_found, ...). */
   open: (id: string) => t.request<OpenResponse>('POST', `/api/sessions/${enc(id)}/open`),
@@ -62,8 +63,13 @@ export const api = {
    *  body is an ApiErrorBody with ccsession's `code` (not_desktop, not_single_flag, ...). */
   archive: (id: string, archived: boolean) =>
     t.request<OkResponse>('POST', `/api/sessions/${enc(id)}/archive`, { archived } satisfies ArchiveRequest),
-  /** Project page Re-run: make a fresh summary through the configured CLI provider. */
-  summarize: (key: string) => t.request<OkResponse>('POST', `/api/projects/${enc(key)}/summary`),
+  /** Project page Re-run: starts a summary run through a CLI provider and answers at once with
+   *  `running` (the project page polls until it ends). A refusal throws an ApiError whose body
+   *  has a `code`: not_enabled, already_running, no_template, summaries_unavailable, ... */
+  summarize: (key: string) => t.request<SummaryStatus>('POST', `/api/projects/${enc(key)}/summary`),
+  /** Turns summaries on or off for a project (off by default). */
+  setSummary: (key: string, enabled: boolean) =>
+    t.request<SummaryStatus>('PUT', `/api/projects/${enc(key)}/summary`, { enabled } satisfies SummaryRequest),
   /** Opens the hand-edited config file in the system's default editor. */
   openConfig: () => t.request<OkResponse>('POST', '/api/config/open'),
 };

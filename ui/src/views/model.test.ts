@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { LiveResponse, LiveRow, LiveStatus, OpenItem, Project, ProseTurn, SessionDetail, SessionRow } from '../api';
+import type { LiveResponse, LiveRow, LiveStatus, OpenItem, Project, ProseTurn, SessionDetail, SessionRow, SummaryStatus, Topic } from '../api';
 import { dayLabel } from '../format';
 import {
-  branchCounts, detailKey, drawerView, idleHidden, isFor, needs, omittedNote, projectList, showsLiveError, shownLive, timeline, turnRuns, withRowOf,
+  branchCounts, detailKey, drawerView, idleHidden, isFor, needs, omittedNote, projectList, showsLiveError, shownLive, summaryView, timeline, turnRuns, withRowOf,
 } from './model';
 
 const NOW = Date.UTC(2026, 9, 8, 12, 0, 0);
@@ -196,5 +196,29 @@ describe('the session drawer', () => {
     const runs = turnRuns([turn('user', 'a'), turn('assistant', 'b'), turn('assistant', 'c'), turn('user', 'd')]);
     expect(runs.map((r) => r.map((t) => t.text).join(''))).toEqual(['a', 'bc', 'd']);
     expect(turnRuns([])).toEqual([]);
+  });
+});
+
+describe('summaryView', () => {
+  const off: SummaryStatus = { enabled: false, running: false, started: null, failure: null };
+  const on: SummaryStatus = { ...off, enabled: true };
+  const topic: Topic = {
+    project: 'proj', class: 'personal', summary: 'A summary.', highlights: [], open_items: [], decisions: [],
+    open_count: 0, decision_count: 0, sessions: 3, updated: NOW - 2 * 3_600_000, provider: 'claude_code', model: 'model-alpha',
+  };
+
+  it('can run only when on and idle, and polls while a run is in progress', () => {
+    expect(summaryView(off, null, NOW)).toMatchObject({ line: 'summaries off', canRun: false, poll: false });
+    expect(summaryView(on, null, NOW)).toMatchObject({ line: 'no summary yet', canRun: true, poll: false });
+    const running = { ...on, running: true, started: NOW - 12_000 };
+    expect(summaryView(running, topic, NOW)).toMatchObject({ line: 'running for 12 s', canRun: false, poll: true });
+  });
+
+  it('names the provider and model of the stored summary, and shows a failure with its code', () => {
+    expect(summaryView(on, topic, NOW).line).toBe('summarised 2h ago · Claude Code · model-alpha');
+    expect(summaryView(on, { ...topic, provider: null, model: null }, NOW).line).toBe('summarised 2h ago');
+    const failed = { ...on, failure: { code: 'timeout', error: 'no answer within 300 s', at: NOW - 5 * MIN } };
+    expect(summaryView(failed, topic, NOW).failure).toBe('no answer within 300 s (timeout, 5m ago)');
+    expect(summaryView(on, topic, NOW).failure).toBeNull();
   });
 });
