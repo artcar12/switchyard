@@ -1,0 +1,28 @@
+---
+id: SY-14
+title: 'Phase 3: Panel'
+status: To Do
+assignee: []
+created_date: '2026-10-08 06:33'
+labels:
+  - phase-3
+  - panel
+dependencies: []
+references:
+  - docs/switchyard-spec.md
+priority: high
+ordinal: 23000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+The panel is the main tool (spec §1). Phase 3 replaces session-tiles on the Mac: live tiles from the engine snapshot, both skins, the control strip, pins, dormant, archive, a close button, the Mac overlay and the tray waiting count. Arthur's checks for this phase (a day of use; waiting shows within 2 s; then autostart) are batched in SY-12, per his 2026-10-08 decision.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 UI tests on panel state pass in CI on both OSes
+- [ ] #2 Idle CPU measured with 5 live sessions, at most 3% of one core on the Mac, recorded in the ticket
+- [ ] #3 Arthur's phase 3 checks are listed in SY-12
+<!-- AC:END -->

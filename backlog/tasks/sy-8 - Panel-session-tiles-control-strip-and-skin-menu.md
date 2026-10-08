@@ -4,11 +4,12 @@ title: 'Panel: session-tiles control strip and skin menu'
 status: To Do
 assignee: []
 created_date: '2026-10-08 01:57'
-updated_date: '2026-10-08 02:18'
+updated_date: '2026-10-08 06:34'
 labels:
   - phase-3
   - panel
-dependencies: []
+dependencies:
+  - SY-14.1
 references:
   - docs/switchyard-spec.md
 ordinal: 8000
