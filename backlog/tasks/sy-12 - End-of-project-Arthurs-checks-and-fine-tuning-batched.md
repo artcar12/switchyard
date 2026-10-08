@@ -29,27 +29,9 @@ Arthur decided on 2026-10-08 to batch his manual checks and the fine-tuning item
 <!-- SECTION:NOTES:BEGIN -->
 Initial list (2026-10-08):
 - S2 (SY-3): ~/Projects/switchyard/.claude/worktrees/agent-ab5c302efcacf1d3b/spikes/s2-tcc-consent/run-arthur.sh from Terminal.app, both Claude instances open (10 min). Keep that worktree.
-- Phase 1 check: launch the app on the Mac and the Latitude; tray icon present, panel and dashboard windows open empty.
 - Phase 3 Mac panel: title-bar click must not activate the app (S1 finding; spec §12). Spaces waived.
 - SY-10 (lighter Linux animations) stays parked unless Arthur picks it up.
 - Cleanup Arthur listed for himself: opencode test sessions, agy test conversations and trustedWorkspaces entries, leftover Terminal window and iTerm instance from phase 0.
 
-Phase 1 (SY-11): on the Mac and the Latitude, 
-> switchyard@0.1.0 postinstall
-> npm ci --prefix ui --no-audit --no-fund
-
-added 92 packages in 4s
-
-added 2 packages, and audited 3 packages in 5s
-
-1 package is looking for funding
-  run `npm fund` for details
-
-found 0 vulnerabilities
-
-> switchyard@0.1.0 tauri
-> TAURI_APP_PATH=app TAURI_FRONTEND_PATH=ui tauri build
-
-> switchyard-ui@0.1.0 build
-> tsc --noEmit && vite build (or install the bundle), launch: dashboard and panel windows appear, tray icon shows; tray menu: Show panel, Open dashboard, Quit each work; a second launch focuses the first. Mac tray title is hidden at 0 (tooltip says 0 waiting).
+Phase 1 (SY-11), on the Mac and the Latitude: with Node 24 on PATH, run `npm ci && npm run tauri build` from the repo root (or install the bundle from target/release/bundle/), then launch. Look for: dashboard and panel windows appear; tray icon shows; tray menu Show panel, Open dashboard and Quit each work; a second launch focuses the first. The Mac tray title is hidden at 0 (tooltip says "0 waiting").
 <!-- SECTION:NOTES:END -->
