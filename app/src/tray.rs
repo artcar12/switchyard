@@ -84,6 +84,14 @@ impl Shown {
     pub fn changed(&self, n: usize) -> bool {
         self.0.swap(n, Ordering::Relaxed) != n
     }
+
+    /// `n` didn't reach the tray: forget it (unless a newer count was recorded since), so the
+    /// next tick tries again.
+    pub fn forget(&self, n: usize) {
+        let _ = self
+            .0
+            .compare_exchange(n, Self::NONE, Ordering::Relaxed, Ordering::Relaxed);
+    }
 }
 
 impl Default for Shown {
@@ -98,20 +106,35 @@ static SHOWN: Shown = Shown::new();
 pub fn show_waiting<R: Runtime>(app: &AppHandle<R>, n: usize) {
     if SHOWN.changed(n) {
         log!("[tray] waiting: {n}");
-        set_waiting_count(app, n);
+        // Tray setters wait for the main thread; queue the update there instead, so a busy main
+        // thread can't stall the engine's tick.
+        let handle = app.clone();
+        let queued = app.run_on_main_thread(move || {
+            if !set_waiting_count(&handle, n) {
+                SHOWN.forget(n);
+            }
+        });
+        if queued.is_err() {
+            SHOWN.forget(n);
+        }
     }
 }
 
-/// Show `n` as the waiting count: beside the icon when above 0, always in the tooltip.
-pub fn set_waiting_count<R: Runtime>(app: &AppHandle<R>, n: usize) {
+/// Show `n` as the waiting count: beside the icon when above 0, always in the tooltip. False
+/// when it didn't reach the tray.
+pub fn set_waiting_count<R: Runtime>(app: &AppHandle<R>, n: usize) -> bool {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         log!("[tray] set_waiting_count({n}): no tray");
-        return;
+        return false;
     };
     let title = tray.set_title((n > 0).then(|| n.to_string()));
     let tooltip = tray.set_tooltip(Some(format!("Switchyard: {n} waiting")));
-    if let Err(e) = title.and(tooltip) {
-        log!("[tray] set_waiting_count({n}) failed: {e}");
+    match title.and(tooltip) {
+        Ok(()) => true,
+        Err(e) => {
+            log!("[tray] set_waiting_count({n}) failed: {e}");
+            false
+        }
     }
 }
 
@@ -165,5 +188,17 @@ mod tests {
         assert!(shown.changed(1));
         assert!(shown.changed(0));
         assert!(!shown.changed(0));
+    }
+
+    #[test]
+    fn a_count_that_failed_is_tried_again() {
+        let shown = Shown::new();
+        assert!(shown.changed(3));
+        shown.forget(3);
+        assert!(shown.changed(3));
+        // A newer count recorded meanwhile isn't forgotten by an older failure.
+        assert!(shown.changed(4));
+        shown.forget(3);
+        assert!(!shown.changed(4));
     }
 }
