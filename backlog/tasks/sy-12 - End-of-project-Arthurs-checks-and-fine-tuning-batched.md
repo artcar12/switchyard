@@ -74,4 +74,6 @@ M4 passed (Arthur, Mac, release build): overlay non-activating on top-bar click,
 M5 passed (Arthur, Mac, release build): waiting count appears within 2 s and clears on answer. SY-14.4 AC3 still needs the GNOME tray (L1).
 
 S0 and M1 passed (Arthur, Mac). Closes SY-11.3 AC2; SY-11 AC2/AC3 need L1.
+
+M6 passed. 2026-10-08, Arthur's M6 on the Mac (release build, signed claude-open inside): a desktop tile from each Claude instance opened the right account's window on that session. No Automation prompt wording was reported.
 <!-- SECTION:NOTES:END -->

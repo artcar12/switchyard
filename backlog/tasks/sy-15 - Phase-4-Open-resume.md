@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-08 07:52'
-updated_date: '2026-10-08 09:16'
+updated_date: '2026-10-08 14:08'
 labels:
   - phase-4
 dependencies: []
@@ -27,6 +27,12 @@ A tile click has to take the user to the session: Claude desktop sessions in the
 - [x] #1 Routing unit tests, exit-code mapping tests and resume command builder tests per provider pass in CI on both OSes
 - [x] #2 Arthur's phase 4 checks are listed in SY-12
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-10-08, Arthur's M6 on the Mac (release build, signed claude-open inside): a desktop tile from each Claude instance opened the right account's window on that session. No Automation prompt wording was reported.
+<!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
