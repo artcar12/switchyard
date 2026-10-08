@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-10-07 18:58'
-updated_date: '2026-10-07 19:11'
+updated_date: '2026-10-08 03:44'
 labels:
   - phase-0
 dependencies:
@@ -27,7 +27,13 @@ Umbrella for the six phase-0 items (S1–S3 spikes, R1–R3 research) from docs/
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 spikes/REPORT.md has a section per item (S1, S2, S3, R1, R2, R3) with measurements, not prose alone
-- [ ] #2 Spec §12 has a dated entry recording the plan changes phase 0 implied, or stating there were none
-- [ ] #3 Arthur has approved the report and given the go for phase 1
+- [x] #1 spikes/REPORT.md has a section per item (S1, S2, S3, R1, R2, R3) with measurements, not prose alone
+- [x] #2 Spec §12 has a dated entry recording the plan changes phase 0 implied, or stating there were none
+- [x] #3 Arthur has approved the report and given the go for phase 1
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-10-08: Arthur approved the report and gave the go for phase 1. Decisions: signing rcodesign post-build, sidecar identity by build-time plist patch, opencode waiting = storage + log, session-tiles v0.1.0 pushed; Linux animations default off (SY-9), lighter animations parked (SY-10). SY-1 stays In Progress until SY-2 (S1 Mac checks) and SY-3 (S2 run) close.
+<!-- SECTION:NOTES:END -->
