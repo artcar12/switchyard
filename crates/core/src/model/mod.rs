@@ -8,7 +8,10 @@ pub mod session;
 pub mod settings;
 pub mod topic;
 
-pub use config::{CONFIG_FILE, Config, ConfigError, Paths, TagDef};
+pub use config::{
+    CONFIG_FILE, Config, ConfigError, Paths, TagDef, ensure_config_file, store_provider_path,
+    stored_provider_path,
+};
 pub use meta::{MetaKind, UserMeta};
 pub use session::{
     Class, LiveSession, LiveStatus, Outcome, Pr, ProjectSource, Provider, Session, SessionKind,

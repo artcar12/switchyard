@@ -6,7 +6,7 @@
 // `changed` event; nothing is sent anywhere. In the console, `__mock.set(id, status)` changes a
 // session's status and `__mock.sessions()` lists the ids.
 import type {
-  Facets, LiveResponse, LiveRow, LiveStatus, Meta, MetaRequest, MetaResponse, OkResponse, OpenResponse, Pinned,
+  Facets, LiveResponse, LiveRow, LiveStatus, Meta, MetaRequest, MetaResponse, OkResponse, Pinned,
   ProjectsResponse, SearchResponse, SessionRow, SessionsResponse, Settings,
 } from '../api';
 import { DEFAULT_SETTINGS } from '../settings/defaults';
@@ -151,7 +151,10 @@ export function mockTransport(): Transport {
         return { ok: true, meta: m } satisfies MetaResponse;
       }
       if (p === '/override') return { ok: true } satisfies OkResponse;
-      if (/^\/sessions\/[^/]+\/open$/.test(p)) return { ok: false, error: 'preview', detail: 'Open works in the app, not in the browser preview.' } satisfies OpenResponse;
+      if (/^\/sessions\/[^/]+\/open$/.test(p)) {
+        const message = 'Open works in the app, not in the browser preview.';
+        throw new TransportError(501, message, { error: message, code: 'open_unavailable' });
+      }
       const arch = p.match(/^\/sessions\/([^/]+)\/archive$/);
       if (arch) {
         const r = rows.find((x) => x.id === decodeURIComponent(arch[1]));

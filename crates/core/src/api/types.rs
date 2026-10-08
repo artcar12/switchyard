@@ -25,8 +25,8 @@ pub struct ApiResponse {
 pub struct ApiErrorBody {
     /// What went wrong, for people.
     pub error: String,
-    /// What went wrong, for code: set by routes whose refusals the UI tells apart (archive, with
-    /// ccsession's codes).
+    /// What went wrong, for code: set by routes whose refusals the UI tells apart (archive and
+    /// open, with ccsession's codes; config open).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub code: Option<String>,
@@ -228,59 +228,25 @@ pub struct OverrideRequest {
     pub class: Option<Class>,
 }
 
-/// POST /api/sessions/{id}/open. On success `instance` names the desktop instance the session was
-/// routed to (null for a terminal resume) and `launched` says whether a cold app or a terminal had
-/// to be started. Failures come back with status 200 and `ok: false`; the UI shows `error`.
+/// Where a session was opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenVia {
+    /// In its Claude desktop instance.
+    Desktop,
+    /// Resumed in a new terminal window.
+    Terminal,
+}
+
+/// POST /api/sessions/{id}/open, when it worked. `instance` names the desktop instance the
+/// session was routed to (null for a terminal resume, or when claude-open didn't say);
+/// `launched` says whether a cold app or a terminal had to be started (null when unknown).
+/// Refusals answer with an error status and an `ApiErrorBody` whose `code` is ccsession's (see
+/// `open`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(untagged)]
-pub enum OpenResponse {
-    Opened {
-        ok: OkTrue,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional = nullable)]
-        instance: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        launched: Option<bool>,
-    },
-    Failed {
-        ok: OkFalse,
-        error: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional = nullable)]
-        detail: Option<String>,
-    },
+pub struct OpenResponse {
+    pub ok: bool,
+    pub via: OpenVia,
+    pub instance: Option<String>,
+    pub launched: Option<bool>,
 }
-
-/// The JSON literal `true`, so `OpenResponse` narrows on `ok` in TS.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, TS)]
-#[ts(type = "true")]
-pub struct OkTrue;
-
-/// The JSON literal `false`, so `OpenResponse` narrows on `ok` in TS.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, TS)]
-#[ts(type = "false")]
-pub struct OkFalse;
-
-macro_rules! bool_literal {
-    ($t:ident, $v:literal) => {
-        impl Serialize for $t {
-            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-                s.serialize_bool($v)
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $t {
-            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-                if bool::deserialize(d)? == $v {
-                    Ok($t)
-                } else {
-                    Err(serde::de::Error::custom(concat!("expected ", $v)))
-                }
-            }
-        }
-    };
-}
-
-bool_literal!(OkTrue, true);
-bool_literal!(OkFalse, false);

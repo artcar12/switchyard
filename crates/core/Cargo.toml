@@ -9,7 +9,8 @@ publish.workspace = true
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+# raw_value: the config file's keys are rewritten in their own order (model::config).
+serde_json = { workspace = true, features = ["raw_value"] }
 ts-rs.workspace = true
 rusqlite.workspace = true
 

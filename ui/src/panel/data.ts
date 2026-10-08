@@ -2,7 +2,7 @@
 // the settings, and the user's pending pin and archive changes. Everything goes through the api
 // seam and is refetched on the backend's `changed` event; nothing polls. The decisions about what
 // to show are in model.ts.
-import { OPEN_ERRORS } from '../actions';
+import { openErrorText } from '../actions';
 import { api, type LiveResponse, type SessionRow, type Settings } from '../api';
 import { createStore } from '../state';
 import { inTauri, transport } from '../transport';
@@ -265,10 +265,9 @@ export async function setArchived(t: Tile, archived: boolean) {
 export async function openTile(t: Tile) {
   dismissNotice();
   try {
-    const r = await api.open(t.id);
-    if (!r.ok) notify(OPEN_ERRORS[r.error] || r.detail || r.error || 'Open failed');
+    await api.open(t.id);
   } catch (e) {
-    notify(`Open failed: ${(e as Error).message}`);
+    notify(`Couldn't open “${t.title}”: ${openErrorText(e)}`);
   }
 }
 

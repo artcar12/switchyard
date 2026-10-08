@@ -15,9 +15,10 @@
 //! `setup`. If it can't be opened the error is logged and the app runs without it: settings are
 //! the defaults and nothing the UI saves is kept.
 //!
-//! The `api` command passes the core an `api::Ctx`: the snapshot, the store and the engine's
-//! `Reindex` handle as the host (an archive asks it for an index re-read). Phase 4's host adds
-//! open and open config.
+//! The `api` command passes the core an `api::Ctx`: the snapshot, the store and `AppHost`, which
+//! is the engine's `Reindex` handle (an archive asks it for an index re-read) and the core's
+//! `Opener` (open a session, open the config file), built in `setup` with the real spawner, the
+//! claude-open sidecar beside the app's executable (macOS) and `config.json` in the app data dir.
 //!
 //! macOS activation: a Regular app (Dock icon, app menu, Cmd-Tab), because the dashboard is an
 //! ordinary window. With the Overlay setting on, the panel is a non-activating NSPanel (`overlay`),
@@ -32,14 +33,16 @@ pub mod log;
 mod overlay;
 mod tray;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
-use switchyard_core::api::{ApiResponse, Ctx, Host, NoHost};
-use switchyard_core::engine::Reindex;
+use switchyard_core::api::{ApiResponse, Ctx, Host, OpenResponse};
+use switchyard_core::engine::{Reindex, Row};
+use switchyard_core::model::{CONFIG_FILE, Paths};
+use switchyard_core::open::{FindEnv, OpenError, Opener, Os, SystemSpawner, script_dir};
 use switchyard_core::store::{DB_FILE, Store};
 use tauri::ipc::Invoke;
 use tauri::webview::PageLoadEvent;
@@ -76,13 +79,14 @@ async fn api<R: Runtime>(
         let snapshot = engine::current(&handle);
         let store = handle.try_state::<Store>();
         let reindex = handle.try_state::<Reindex>();
-        let host: &dyn Host = match &reindex {
-            Some(r) => r.inner(),
-            None => &NoHost,
+        let opener = handle.try_state::<Opener>();
+        let host = AppHost {
+            reindex: reindex.as_ref().map(|r| r.inner()),
+            opener: opener.as_ref().map(|o| o.inner()),
         };
         let ctx = Ctx::new(&snapshot)
             .with_store(store.as_ref().map(|s| s.inner()))
-            .with_host(host);
+            .with_host(&host);
         switchyard_core::api::api(&ctx, &m, &p, body.as_ref())
     })
     .await;
@@ -109,6 +113,60 @@ async fn api<R: Runtime>(
         );
     }
     res
+}
+
+/// The api's host in the app: the engine's re-read handle and the opener, each `None` when not
+/// managed (tests): no re-read, and opens refused with 501 `open_unavailable`.
+struct AppHost<'a> {
+    reindex: Option<&'a Reindex>,
+    opener: Option<&'a Opener>,
+}
+
+impl Host for AppHost<'_> {
+    fn reindex(&self) {
+        if let Some(r) = self.reindex {
+            r.request();
+        }
+    }
+
+    fn open(&self, row: &Row) -> Result<OpenResponse, OpenError> {
+        self.opener.ok_or_else(OpenError::unavailable)?.open(row)
+    }
+
+    fn open_config(&self) -> Result<(), OpenError> {
+        self.opener
+            .ok_or_else(OpenError::unavailable)?
+            .open_config()
+    }
+}
+
+/// claude-open where Tauri puts an `externalBin` sidecar: beside the app's executable (macOS
+/// only; `None` elsewhere). Whether it is there is checked at each open.
+fn sidecar() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let exe = tauri::utils::platform::current_exe().ok()?;
+    Some(exe.parent()?.join("claude-open"))
+}
+
+/// The opener for this machine: the real spawner, `config.json` in `data_dir` (none without
+/// one), resume scripts where R3 puts them, the agent search from `HOME`, `PATH` and `SHELL`.
+pub fn opener(data_dir: Option<&Path>) -> Opener {
+    let os = Os::native();
+    let home = Paths::from_env().map(|p| p.home).unwrap_or_default();
+    let run_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let scripts = script_dir(os, &std::env::temp_dir(), run_dir.as_deref());
+    let mut opener = Opener::new(
+        os,
+        FindEnv::from_env(home),
+        Box::new(SystemSpawner),
+        scripts,
+    )
+    .with_sidecar(sidecar())
+    .with_config_file(data_dir.map(|d| d.join(CONFIG_FILE)));
+    opener.set_log(|line| log!("{line}"));
+    opener
 }
 
 /// The `changed` source for an answer that stored something other windows show: a settings save,
@@ -268,14 +326,19 @@ pub fn run() {
                 Err(e) => log!("[tray] build failed: {e}"),
             }
             tray::show_waiting(handle, 0);
-            match app.path().app_data_dir() {
+            let data_dir = match app.path().app_data_dir() {
                 Ok(dir) => {
                     if let Some(store) = open_store(&dir) {
                         app.manage(store);
                     }
+                    Some(dir)
                 }
-                Err(e) => log!("[store] no app data dir: {e}; running with the default settings"),
-            }
+                Err(e) => {
+                    log!("[store] no app data dir: {e}; running with the default settings");
+                    None
+                }
+            };
+            app.manage(opener(data_dir.as_deref()));
             // The Overlay setting as stored (macOS; spec §2); later saves apply it through the api
             // command.
             overlay::sync(handle);
@@ -447,6 +510,15 @@ mod tests {
         for cmd in ["open", "archive"] {
             assert!(invoke(cmd, json!({ "id": "s1" })).is_err(), "{cmd}");
         }
+        // No opener managed: open answers its refusals in the envelope too.
+        let res = call("POST", "/api/sessions/s1/open", Value::Null);
+        assert_eq!(
+            (res["status"].clone(), res["body"]["code"].clone()),
+            (json!(404), json!("not_found"))
+        );
+        let res = call("POST", "/api/config/open", Value::Null);
+        assert_eq!(res["status"], 501, "{res}");
+        assert_eq!(res["body"]["code"], "open_unavailable");
     }
 
     /// A temp dir, removed on drop.

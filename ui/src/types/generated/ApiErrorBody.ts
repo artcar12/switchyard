@@ -6,7 +6,7 @@ export type ApiErrorBody = {
  */
 error: string, 
 /**
- * What went wrong, for code: set by routes whose refusals the UI tells apart (archive, with
- * ccsession's codes).
+ * What went wrong, for code: set by routes whose refusals the UI tells apart (archive and
+ * open, with ccsession's codes; config open).
  */
 code?: string, };
