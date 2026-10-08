@@ -1,5 +1,5 @@
 {
-  "rule": "Title precedence: the desktop record's title, else the transcript's. In a transcript a custom-title always replaces the title so far (an empty one doesn't), while ai-title and summary only fill an empty title. Index titles are whitespace-collapsed and clipped to 120 characters (119 + an ellipsis). A live process's title (the record's title, else the live file's name) replaces the row's title and is not clipped; a live file without a name keeps the row's title.",
+  "rule": "Title precedence: the desktop record's title, else the transcript's. In a transcript a custom-title always replaces the title so far (an empty one doesn't), while ai-title and summary only fill an empty title. Index titles are whitespace-collapsed (Python str.split(): Unicode whitespace including NBSP, U+3000, U+001C..U+001F and U+2028; not U+200B) and clipped to 120 code points (119 + an ellipsis); a whitespace-only title becomes \"\". A live process's title (the record's title, else the live file's name) replaces the row's title and is not clipped; a live file without a name keeps the row's title.",
   "config": {
     "app_dirs": [
       "{{HOME}}/Library/Application Support/Claude"
@@ -397,6 +397,96 @@
         "cwd": "{{HOME}}/Projects/garden"
       }
     ],
+    ".claude/projects/-p/s-title-blank.jsonl": [
+      {
+        "type": "custom-title",
+        "customTitle": " \t\n "
+      },
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "do the thing"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    ".claude/projects/-p/s-title-unicode-ws.jsonl": [
+      {
+        "type": "custom-title",
+        "customTitle": "a\u00a0b\u3000b\u001cb\u001db\u001eb\u001fb\u2028b\u200bc"
+      },
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "do the thing"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    ".claude/projects/-p/s-title-unicode-ws-clip.jsonl": [
+      {
+        "type": "ai-title",
+        "aiTitle": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u00a0\u3000\u001c\u001d\u001e\u001f\u2028yyyyyyyyyyyyyyyyyyyy"
+      },
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "do the thing"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
     "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_r3.json": {
       "sessionId": "local_r3",
       "cliSessionId": "s-record-long",
@@ -575,6 +665,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": "idle",
         "status_since": 1790856030000,
         "dormant": false,
@@ -608,6 +699,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": "idle",
         "status_since": 1790856030000,
         "dormant": false,
@@ -641,6 +733,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_r4",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": "idle",
         "status_since": 1790856030000,
         "dormant": false,
@@ -676,6 +772,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -705,6 +802,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -734,6 +832,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -763,6 +862,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -792,6 +892,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -821,6 +922,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -850,6 +952,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -879,6 +982,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": "idle",
         "status_since": 1790856030000,
         "dormant": false,
@@ -912,6 +1016,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": "idle",
         "status_since": 1790856030000,
         "dormant": false,
@@ -945,6 +1050,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_r4",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": "idle",
         "status_since": 1790856030000,
         "dormant": false,
@@ -978,6 +1087,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -1007,6 +1117,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_r2",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -1036,6 +1150,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_r3",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -1065,6 +1183,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_r1",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -1094,6 +1216,97 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-title-blank": {
+        "id": "s-title-blank",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": "",
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "do the thing",
+        "last_prompt": "do the thing",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-title-unicode-ws": {
+        "id": "s-title-unicode-ws",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": "a b b b b b b b\u200bc",
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "do the thing",
+        "last_prompt": "do the thing",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-title-unicode-ws-clip": {
+        "id": "s-title-unicode-ws-clip",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx yyyyyyyy…",
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "do the thing",
+        "last_prompt": "do the thing",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -1123,6 +1336,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,

@@ -1,5 +1,5 @@
 {
-  "rule": "A live process is its index row's session unless the row is a desktop record whose host_session_id differs from the live file's hostSessionId (a desktop transcript resumed from a terminal runs under its own process). Same session: the live status is laid over the index row. Different: the index row stays dormant with no status, and the live row is a copy of it with summary, needs_user and prs cleared and kind, instance, account, owner, host_session_id, project and archived taken from the live process. A cli row always matches. A live session with no index row is the live row alone.",
+  "rule": "A live process is its index row's session unless the row is a desktop record whose host_session_id differs from the live file's hostSessionId (a desktop transcript resumed from a terminal runs under its own process). Same session: the live status is laid over the index row. Different: the index row stays dormant with no status, and the live row is a copy of it with summary, needs_user and prs cleared and kind, instance, account, owner, host_session_id, project and archived taken from the live process. A cli row always matches. A record without sessionId and a live file without hostSessionId match (both null). A live session with no index row is the live row alone.",
   "config": {
     "app_dirs": [
       "{{HOME}}/Library/Application Support/Claude"
@@ -201,6 +201,46 @@
       "startedAt": 1790856000000,
       "statusUpdatedAt": 1790856030000,
       "name": "No transcript yet"
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_d4.json": {
+      "cliSessionId": "s-no-ids",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Record without sessionId"
+    },
+    ".claude/projects/-p/s-no-ids.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "no ids anywhere"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    ".claude/sessions/6.json": {
+      "pid": "{{PID}}",
+      "sessionId": "s-no-ids",
+      "cwd": "{{HOME}}/Projects/garden",
+      "status": "busy",
+      "entrypoint": "claude-desktop",
+      "startedAt": 1790856000000,
+      "statusUpdatedAt": 1790856030000
     }
   },
   "expect": {
@@ -226,6 +266,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": "busy",
         "status_since": 1790856030000,
         "dormant": false,
@@ -259,6 +300,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_d1",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": "waiting",
         "status_since": 1790856030000,
         "dormant": false,
@@ -285,6 +330,7 @@
         "instance": null,
         "account": null,
         "kind": "cli",
+        "owner": null,
         "project": "garden",
         "archived": false,
         "dormant": false,
@@ -292,6 +338,43 @@
         "error_kind": null,
         "api_status": null,
         "resets_at": null
+      },
+      "s-no-ids": {
+        "id": "s-no-ids",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": "Record without sessionId",
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "no ids anywhere",
+        "last_prompt": "no ids anywhere",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
+        "status": "busy",
+        "status_since": 1790856030000,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null,
+        "waiting_for": null,
+        "pid": "{{PID}}",
+        "started": 1790856000000,
+        "entrypoint": "claude-desktop"
       },
       "s-other-host": {
         "id": "s-other-host",
@@ -314,6 +397,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_elsewhere",
+        "owner": null,
         "status": "idle",
         "status_since": 1790856030000,
         "dormant": false,
@@ -347,6 +431,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": "busy",
         "status_since": 1790856030000,
         "dormant": false,
@@ -382,6 +467,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": "busy",
         "status_since": 1790856030000,
         "dormant": false,
@@ -415,6 +501,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_d1",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": "waiting",
         "status_since": 1790856030000,
         "dormant": false,
@@ -423,6 +513,43 @@
         "api_status": null,
         "resets_at": null,
         "waiting_for": "permission",
+        "pid": "{{PID}}",
+        "started": 1790856000000,
+        "entrypoint": "claude-desktop"
+      },
+      "s-no-ids": {
+        "id": "s-no-ids",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": "Record without sessionId",
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "no ids anywhere",
+        "last_prompt": "no ids anywhere",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
+        "status": "busy",
+        "status_since": 1790856030000,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null,
+        "waiting_for": null,
         "pid": "{{PID}}",
         "started": 1790856000000,
         "entrypoint": "claude-desktop"
@@ -448,6 +575,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_d3",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -485,6 +616,10 @@
           }
         ],
         "host_session_id": "local_d2",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,

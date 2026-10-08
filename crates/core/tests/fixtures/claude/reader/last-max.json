@@ -1,5 +1,5 @@
 {
-  "rule": "last is the later of the desktop record's lastActivityAt (int, float or numeric string; fractions dropped) and the transcript's last timestamp, which is the timestamp of the last entry that has one (file order, not the maximum); either alone when the other is missing; null when neither exists. created is the record's createdAt, else the transcript's first timestamp.",
+  "rule": "last is the later of the desktop record's lastActivityAt (int, float or numeric string; fractions dropped; 0 counts as missing) and the transcript's last timestamp, which is the timestamp of the last entry that has one (file order, not the maximum); either alone when the other is missing; null when neither exists. created is the record's createdAt (0 counts as missing), else the transcript's first timestamp. Transcript timestamps are read from their first 19 characters as UTC: milliseconds and any UTC offset are ignored, and an unparsable one still counts as the first or last timestamp, giving null.",
   "config": {
     "app_dirs": [
       "{{HOME}}/Library/Application Support/Claude"
@@ -268,11 +268,223 @@
       "cwd": "{{HOME}}/Projects/garden",
       "createdAt": 1790850000000,
       "lastActivityAt": 1790856064000
-    }
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_l8.json": {
+      "sessionId": "local_l8",
+      "cliSessionId": "s-last-ms",
+      "cwd": "{{HOME}}/Projects/garden",
+      "lastActivityAt": 1790856060500
+    },
+    ".claude/projects/-p/s-last-ms.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.900Z",
+        "message": {
+          "role": "user",
+          "content": "ms"
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.900Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "ms reply"
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    ".claude/projects/-p/s-last-offset.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T14:00:00.250+02:00",
+        "message": {
+          "role": "user",
+          "content": "offset"
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T14:01:00+02:00",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "offset reply"
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    ".claude/projects/-p/s-last-garbage.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "garbage last"
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "reply"
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "system",
+        "timestamp": "not a time"
+      }
+    ],
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_l9.json": {
+      "sessionId": "local_l9",
+      "cliSessionId": "s-last-garbage-record",
+      "cwd": "{{HOME}}/Projects/garden",
+      "lastActivityAt": 1790856055000
+    },
+    ".claude/projects/-p/s-last-garbage-record.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "garbage last"
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "reply"
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "system",
+        "timestamp": "not a time"
+      }
+    ],
+    ".claude/projects/-p/s-created-garbage.jsonl": [
+      {
+        "type": "system",
+        "timestamp": "2026-13-45T99:99:99Z"
+      },
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "garbage first"
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "reply"
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_la.json": {
+      "sessionId": "local_la",
+      "cliSessionId": "s-last-zero",
+      "cwd": "{{HOME}}/Projects/garden",
+      "createdAt": 0,
+      "lastActivityAt": 0
+    },
+    ".claude/projects/-p/s-last-zero.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "do the thing"
+        },
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Done."
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ]
   },
   "expect": {
     "live": {},
     "sessions": {
+      "s-created-garbage": {
+        "id": "s-created-garbage",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "garbage first",
+        "last_prompt": "garbage first",
+        "last_reply": "reply",
+        "created": null,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
       "s-last-cli": {
         "id": "s-last-cli",
         "instance": null,
@@ -294,6 +506,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -323,6 +536,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -352,6 +566,73 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_l4",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-last-garbage": {
+        "id": "s-last-garbage",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "garbage last",
+        "last_prompt": "garbage last",
+        "last_reply": "reply",
+        "created": 1790856000000,
+        "last": null,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-last-garbage-record": {
+        "id": "s-last-garbage-record",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "garbage last",
+        "last_prompt": "garbage last",
+        "last_reply": "reply",
+        "created": 1790856000000,
+        "last": 1790856055000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_l9",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -381,6 +662,43 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_l7",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-last-ms": {
+        "id": "s-last-ms",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "ms",
+        "last_prompt": "ms",
+        "last_reply": "ms reply",
+        "created": 1790856000000,
+        "last": 1790856060500,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_l8",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -410,6 +728,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_l5",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -439,9 +761,43 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_l6",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-last-offset": {
+        "id": "s-last-offset",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "offset",
+        "last_prompt": "offset",
+        "last_reply": "offset reply",
+        "created": 1790863200000,
+        "last": 1790863260000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
         "outcome": "ok",
         "error_kind": null,
         "api_status": null,
@@ -468,6 +824,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_l1",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -497,6 +857,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_l3",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -526,6 +890,43 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_l2",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
+        "status": null,
+        "status_since": null,
+        "dormant": true,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-last-zero": {
+        "id": "s-last-zero",
+        "instance": "Claude",
+        "account": "0a1b2c3d-0000-4000-8000-000000000001",
+        "kind": "code",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": "main",
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "do the thing",
+        "last_prompt": "do the thing",
+        "last_reply": "Done.",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": "local_la",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,

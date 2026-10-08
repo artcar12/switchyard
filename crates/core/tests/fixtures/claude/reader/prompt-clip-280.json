@@ -1,5 +1,5 @@
 {
-  "rule": "first_prompt, last_prompt and last_reply are whitespace-collapsed and clipped to 280 characters (Unicode code points; 279 + an ellipsis); exactly 280 is kept. A message's text is its string content, or its text blocks joined with newlines. first_prompt falls back to the desktop record's initialMessage, clipped the same way.",
+  "rule": "first_prompt, last_prompt and last_reply are whitespace-collapsed (Python str.split(): Unicode whitespace including NBSP, U+3000, U+001C..U+001F and U+2028; not U+200B) and clipped to 280 characters (Unicode code points; 279 + an ellipsis); exactly 280 is kept. A message's text is its string content, or its text blocks joined with newlines. first_prompt falls back to the desktop record's initialMessage, clipped the same way.",
   "config": {
     "app_dirs": [
       "{{HOME}}/Library/Application Support/Claude"
@@ -113,7 +113,7 @@
         "timestamp": "2026-10-01T12:00:00.000Z",
         "message": {
           "role": "user",
-          "content": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+          "content": "e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301"
         },
         "cwd": "{{HOME}}/Projects/garden"
       },
@@ -126,6 +126,56 @@
             {
               "type": "text",
               "text": "ok"
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    ".claude/projects/-p/s-clip-unicode-ws.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "a\u00a0b\u3000b\u001cb\u001db\u001eb\u001fb\u2028b\u200bc"
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "a\u00a0b\u3000b\u001cb\u001db\u001eb\u001fb\u2028b\u200bc"
+            }
+          ]
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      }
+    ],
+    ".claude/projects/-p/s-clip-unicode-ws-long.jsonl": [
+      {
+        "type": "user",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u00a0\u3000\u001c\u001d\u001e\u001f\u2028yyyyyyyyyyyyyyyyyyyy"
+        },
+        "cwd": "{{HOME}}/Projects/garden"
+      },
+      {
+        "type": "assistant",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u00a0\u3000\u001c\u001d\u001e\u001f\u2028yyyyyyyyyyyyyyyyyyyy"
             }
           ]
         },
@@ -229,6 +279,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -258,6 +309,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -278,8 +330,8 @@
         "title": null,
         "summary": null,
         "needs_user": null,
-        "first_prompt": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééée…",
-        "last_prompt": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééée…",
+        "first_prompt": "e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e…",
+        "last_prompt": "e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e…",
         "last_reply": "ok",
         "created": 1790856000000,
         "last": 1790856060000,
@@ -287,6 +339,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -316,6 +369,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_p1",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -345,6 +402,67 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-clip-unicode-ws": {
+        "id": "s-clip-unicode-ws",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "a b b b b b b b\u200bc",
+        "last_prompt": "a b b b b b b b\u200bc",
+        "last_reply": "a b b b b b b b\u200bc",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
+        "status": null,
+        "status_since": null,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      },
+      "s-clip-unicode-ws-long": {
+        "id": "s-clip-unicode-ws-long",
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "project": "garden",
+        "project_source": "cwd",
+        "cwd": "{{HOME}}/Projects/garden",
+        "branch": null,
+        "title": null,
+        "summary": null,
+        "needs_user": null,
+        "first_prompt": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx yyyyyyyy…",
+        "last_prompt": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx yyyyyyyy…",
+        "last_reply": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx yyyyyyyy…",
+        "created": 1790856000000,
+        "last": 1790856060000,
+        "turns": 1,
+        "archived": false,
+        "prs": [],
+        "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -374,6 +492,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,

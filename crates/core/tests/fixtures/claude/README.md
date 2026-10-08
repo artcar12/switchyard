@@ -1,12 +1,16 @@
 # Claude reader fixtures
 
-The test oracle for the Claude Code provider (spec §4). ccsession v0.5.1 is the reference: every
-expectation here is what ccsession v0.5.1 produced, never written by hand.
+The test oracle for the Claude Code provider (spec §4). The reference is ccsession at the tag and
+commit pinned in `oracle.json` (v0.5.1, `8d1fc37a45b3373f1e12d6e8c32d85b0fe7e8a96`). Every
+expectation under `reader/` is what that ccsession produced, never written by hand. The cases under
+`divergences/` are the exception, and they say so.
 
 ```
-reader/     one case per reader rule: input files under a placeholder home, config, expected rows
-sessions/   Session v1 examples (static output rows), copied from ccsession
-schema/     session.v1.json, copied from ccsession ($id changed to a neutral urn)
+oracle.json   ccsession tag and commit the expectations come from; the generator refuses another
+reader/       one case per reader rule: input files under a placeholder home, config, expected rows
+divergences/  hand-written cases where switchyard deliberately differs from ccsession
+sessions/     Session v1 examples (static output rows), copied from ccsession
+schema/       session.v1.json, copied from ccsession ($id changed to a neutral urn)
 ```
 
 `crates/core/tests/claude_fixtures.rs` checks that the files are all here, parse, have the shape
@@ -33,16 +37,31 @@ Rust provider comes with the port (SY-13.3).
 How a case runs (ccsession's `tests/test_schema.py` `fill` + `run_case`):
 
 1. Replace the placeholders in the file text, then parse it.
-2. Lay out `dirs` and `files` under a fresh temp home.
+2. Lay out `dirs` and `files` under a fresh temp home, serialised as below.
 3. Read with `claude_dir = <home>/.claude`, `projects_root = <home>/Projects`, the case's `config`
    on top, and the desktop data-dir root (`~/Library/Application Support` on the Mac) at
    `<home>/Library/Application Support`.
-4. The set of ids in `live` and in `sessions` must equal the expected ids exactly. Each expected
+4. Use an **empty process table** for owner resolution, so `owner.pid` is null everywhere (the
+   generator does the same). A real table would match a running desktop app without
+   `--user-data-dir` to the test home's default data dir.
+5. The set of ids in `live` and in `sessions` must equal the expected ids exactly. Each expected
    row is compared on its own keys only, so the provider may emit extra keys.
 
-Copied cases list a few keys per row. Generated cases list the full public row except `owner`:
-its pid comes from the machine's process table (a running desktop app without
-`--user-data-dir` would match the test home's default data dir), so it isn't reproducible.
+Copied cases list a few keys per row. Generated cases list the full public row, `owner` included.
+
+### How files are written
+
+Exactly as ccsession's `run_case` writes them, with Python's `json` defaults:
+- An array becomes a `.jsonl` file with one `json.dumps(item) + "\n"` per item.
+- An object becomes one `json.dump(obj)` with no trailing newline.
+- `json.dumps` defaults: ASCII only (non-ASCII as `\uXXXX`, astral characters as surrogate pairs),
+  separators `", "` and `": "`, no indent, keys in the fixture's order.
+
+This matters beyond byte offsets: the mentions rule matches paths in `json.dumps(tool_use.input)`,
+so a port that re-serialises the input must produce the same text.
+
+In the fixture files themselves, combining marks, format and control characters and non-ASCII
+spaces are written as `\u` escapes so they are visible; other non-ASCII (é, 🌱) is literal.
 
 ### Placeholders
 
@@ -50,15 +69,18 @@ its pid comes from the machine's process table (a running desktop app without
 |---|---|
 | `{{HOME}}` | the case's temp home (JSON-escaped, inside strings) |
 | `"{{PID}}"` (quoted) | the test process's pid, a number: alive |
-| `"{{DEAD_PID}}"` (quoted) | 999999, above the pid ceiling on macOS and default Linux: dead |
+| `"{{DEAD_PID}}"` (quoted) | a pid that isn't running. ccsession uses 999999, which is safe on macOS (pids stop at 99999) but not on Linux, where `pid_max` is 4194304 under systemd. **The Rust runner must spawn a child, wait for it (reap it) and use its pid.** |
 | `{{PROC_START}}` | the test process's start time as Claude Code writes `procStart` on this platform. Mac: UTC asctime (`time.asctime(gmtime)`, what ccsession compares). Linux: `/proc/<pid>/stat` field 22 as a digit string (R2). |
+| `{{PROC_START_OTHER}}` | a well-formed `procStart` that is **not** the test process's start. Mac: UTC asctime one hour before the real start (ccsession tolerates 2 s). Linux: field 22 plus 360000 ticks, as a digit string. ccsession only knows the Mac format, so `proc-start-other`'s expectation was produced on the Mac; the Linux value is the runner's to resolve. |
 
-Generated cases put `{{PID}}` in live files without a `procStart`, so they are platform neutral.
+Generated cases put `{{PID}}` in live files without a `procStart` (except `proc-start-other`), so
+they are platform neutral.
 
 ### Steps (transcript-scan-stale)
 
 ```jsonc
 { "do": "append" | "rewrite" | "replace", "path": "<file under the home>", "content": <array or string>,
+  "keep_mtime": true,   // optional
   "stale": { "<path>": true|false }, "expect": { "sessions": { ... } } }
 ```
 
@@ -68,38 +90,63 @@ the file and scans again:
 
 - `append`: content appended (a string may be a partial line, with no newline);
 - `rewrite`: truncated and rewritten in place (same inode);
-- `replace`: written to a new file, then renamed over the old one (new inode).
+- `replace`: written to a new file, then renamed over the old one (new inode);
+- `keep_mtime`: afterwards the file's mtime is set back to what it was before the step, so a
+  same-size rewrite keeps its `[int(mtime), size]` signature and is not read.
 
 `stale` is `TranscriptScan.stale()` for that file just before the step's scan. `expect.sessions` is
-exactly the rows that scan returned: changed transcripts only, full public rows minus `owner`.
+exactly the rows that scan returned: changed transcripts only, full public rows.
+
+## Divergences
+
+Hand-written, **not** produced by ccsession: where switchyard reads something ccsession v0.5.1
+doesn't. Same format as a reader case plus a `divergence` field saying what ccsession does instead.
+The generator's runs confirm each one still differs from ccsession.
+
+| Fixture | Divergence |
+|---|---|
+| `needs-action` | needs_user comes from `postTurnSummary.needs_action` when present, else `needs_user`. Current desktop records write `needs_action` (spec §12, R2); ccsession reads only `needs_user`. |
 
 ## Regenerating
 
 ```sh
-uv run --no-project --with 'jsonschema>=4.18' python3 scripts/fixtures/gen_claude_fixtures.py          # rewrite the 9
-uv run --no-project --with 'jsonschema>=4.18' python3 scripts/fixtures/gen_claude_fixtures.py --check  # compare, write nothing
+uv run --no-project --with 'jsonschema>=4.18' python3 scripts/fixtures/gen_claude_fixtures.py          # rewrite the generated cases
+uv run --no-project --with 'jsonschema>=4.18' python3 scripts/fixtures/gen_claude_fixtures.py --check  # compare byte for byte, write nothing
 ```
 
-The script takes ccsession v0.5.1 by `git archive` from `--ccsession` (default
-`~/Projects/ccsession`), imports it from a temp dir with `HOME` pointed at an empty temp dir, and
-never reads the real `~/.claude`. Both modes also run all 23 reader cases back through ccsession
-(its own comparison) and, with jsonschema installed, validate every row against the closed Session
-v1 schema. Plain `python3` works too and skips the schema part. The output is byte-for-byte
-reproducible.
+The script needs Python 3.12 or later and re-runs itself in UTF-8 mode. It takes ccsession by
+`git archive` of the tag in `oracle.json` from `--ccsession` (default `~/Projects/ccsession`), and
+stops if the tag no longer resolves to the pinned commit. It imports ccsession from a temp dir,
+with `HOME` pointed at an empty temp dir and an empty process table, and never reads the real
+`~/.claude`.
 
-The copied files come from ccsession's `schema/fixtures/` at v0.5.1 unchanged, apart from the
-schema's `$id`. They already used the placeholders and passed ccsession's scrub test.
+Both modes also:
+- run every reader case back through ccsession, using ccsession's own comparison;
+- with jsonschema installed, validate every row against the closed Session v1 schema;
+- confirm each divergence still differs from ccsession.
+
+Plain `python3` works too and skips the schema part. The output is byte-for-byte reproducible.
+
+The copied files come from ccsession's `schema/fixtures/` at the pinned commit unchanged, apart
+from the schema's `$id`. They already used the placeholders and passed ccsession's scrub test.
 
 ## Scrubbing
 
 Content is made up: repos `garden` and `toys`, the example user `dev` in `sessions/`, PR URLs
-under `https://github.com/example/`. The Rust test refuses ticket-like ids
-(`[A-Z]{2,}[-_]?\d{3,}`), home paths other than `/Users/dev`, and URLs other than
-`github.com/example` and `json-schema.org`.
+under `https://github.com/example/`. The Rust test reads the fixtures, this README and the
+generator, and refuses:
+- ticket-like ids (`[A-Z]{2,}[-_]?\d{3,}`);
+- home paths other than `/Users/dev`;
+- user paths elsewhere: a tilde followed by a letter, mounted-volume paths, Windows profile dirs;
+- URLs other than `github.com/example` and `json-schema.org`.
+
+Literal names (employer, usernames) are never written into code. To check them too, put them one
+per line in `scripts/fixtures/scrub-deny.txt` (git-ignored), or pass
+`SCRUB_DENY=name1,name2 cargo test -p switchyard-core --test claude_fixtures`.
 
 ## Cases
 
-Copied from ccsession v0.5.1 (`reader/`):
+Copied from ccsession (`reader/`):
 
 | Fixture | Rule |
 |---|---|
@@ -112,7 +159,7 @@ Copied from ccsession v0.5.1 (`reader/`):
 | `error-cleared` | An API error clears on the next successful assistant turn |
 | `interrupted` | A last user entry that is an interrupt gives outcome interrupted; interrupts aren't prompts or turns |
 | `live-without-proc-start` | A live file without procStart is kept on an alive pid; a dead pid is dropped |
-| `proc-start-mismatch` | A live file whose procStart doesn't match the process start is dropped (pid reuse) |
+| `proc-start-mismatch` | A live file whose procStart doesn't match the process start is dropped (pid reuse); its wrong value is a fixed Mac-format date |
 | `shared-account-two-instances` | instance is the data dir name, account the account-id folder; one account under two instances |
 | `subagent-background` | Idle with a background agent running is busy, until a final task notification |
 | `subagent-finished` | After the last subagent finishes, idle again (from the notification); duplicates don't relaunch |
@@ -122,15 +169,16 @@ Generated by `scripts/fixtures/gen_claude_fixtures.py` (`reader/`):
 
 | Fixture | Rule |
 |---|---|
-| `worktree-folding` | `<root>/<repo>/.claude/worktrees/<x>/...` folds to `<repo>`, from transcript, record or live file; root and outside have no project |
-| `mentions-attribution` | No cwd project: the repo most mentioned in main-thread tool_use inputs, if its dir exists and has >= 3; sidechain and reply text don't count |
+| `worktree-folding` | `<root>/<repo>/.claude/worktrees/<x>/...` folds to `<repo>`, from transcript, record or live file; the record's cwd wins; root and outside have no project |
+| `mentions-attribution` | No cwd project: the repo most mentioned in main-thread tool_use inputs, if its dir exists and has >= 3; ties go to the first mentioned; sidechain, isMeta, API-error entries and reply text don't count; `..` quirk |
 | `record-without-transcript` | A desktop (or cowork) record without its transcript still gets a row from the record; no cliSessionId is skipped |
-| `title-precedence-and-clip` | Record title, else custom-title > ai-title/summary; clipped to 120; live titles replace it unclipped |
+| `title-precedence-and-clip` | Record title, else custom-title > ai-title/summary; collapsed (Unicode whitespace) and clipped to 120; blank becomes ""; live titles replace it unclipped |
 | `branches-fallback` | Last non-HEAD gitBranch, else `writtenBranches[-1]`, else null |
-| `last-max` | last = max(record lastActivityAt, transcript's last timestamp in file order); created = record, else first timestamp |
-| `prompt-clip-280` | Prompts and reply collapsed and clipped to 280 code points; first_prompt falls back to initialMessage |
-| `same-session` | `_same_session`: a desktop row under a different host id keeps its index row dormant; the live row is a stripped copy |
-| `transcript-scan-stale` | Incremental transcript reads; `TranscriptScan.stale()` on truncate (size < offset) or replace (new inode) |
+| `last-max` | last = max(record lastActivityAt, transcript's last timestamp in file order); created = record, else first timestamp; ms, offsets, unparsable and 0 values |
+| `prompt-clip-280` | Prompts and reply collapsed (Unicode whitespace) and clipped to 280 code points; first_prompt falls back to initialMessage |
+| `same-session` | `_same_session`: a desktop row under a different host id keeps its index row dormant; the live row is a stripped copy owned by the live process; null ids match |
+| `transcript-scan-stale` | Incremental transcript reads; `TranscriptScan.stale()` on truncate or replace; not stale on an in-place rewrite to at least the offset; unchanged signature not read |
+| `proc-start-other` | A well-formed procStart that isn't the process's start is dropped; a matching one is kept (`{{PROC_START_OTHER}}`) |
 
 Session examples (`sessions/`): `cli`, `cowork`, `desktop`, `error`, `waiting` (one Session v1 row
 each) and `live` (a `/v1/live` snapshot: machine, now, sessions).

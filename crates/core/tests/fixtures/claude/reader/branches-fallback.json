@@ -296,6 +296,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -325,6 +326,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_b4",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -354,6 +359,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_b6",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -383,6 +392,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_b2",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -412,6 +425,7 @@
         "archived": false,
         "prs": [],
         "host_session_id": null,
+        "owner": null,
         "status": null,
         "status_since": null,
         "dormant": false,
@@ -441,6 +455,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_b5",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -470,6 +488,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_b3",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -499,6 +521,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_b1",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,

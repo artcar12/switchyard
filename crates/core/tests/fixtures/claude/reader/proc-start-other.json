@@ -1,0 +1,56 @@
+{
+  "rule": "A live file whose procStart is well formed but isn't this process's start time is dropped (pid reuse); one that matches is kept. {{PROC_START_OTHER}} is resolved per platform by the runner (see README); this expectation was produced by ccsession on the Mac format.",
+  "dirs": [
+    "Projects/garden"
+  ],
+  "files": {
+    ".claude/sessions/1.json": {
+      "pid": "{{PID}}",
+      "sessionId": "s-other-start",
+      "cwd": "{{HOME}}/Projects/garden",
+      "status": "busy",
+      "entrypoint": "cli",
+      "startedAt": 1790856000000,
+      "statusUpdatedAt": 1790856030000,
+      "procStart": "{{PROC_START_OTHER}}"
+    },
+    ".claude/sessions/2.json": {
+      "pid": "{{PID}}",
+      "sessionId": "s-same-start",
+      "cwd": "{{HOME}}/Projects/garden",
+      "status": "busy",
+      "entrypoint": "cli",
+      "startedAt": 1790856000000,
+      "statusUpdatedAt": 1790856030000,
+      "procStart": "{{PROC_START}}"
+    }
+  },
+  "expect": {
+    "live": {
+      "s-same-start": {
+        "id": "s-same-start",
+        "host_session_id": null,
+        "pid": "{{PID}}",
+        "cwd": "{{HOME}}/Projects/garden",
+        "title": null,
+        "status": "busy",
+        "waiting_for": null,
+        "entrypoint": "cli",
+        "started": 1790856000000,
+        "status_since": 1790856030000,
+        "instance": null,
+        "account": null,
+        "kind": "cli",
+        "owner": null,
+        "project": "garden",
+        "archived": false,
+        "dormant": false,
+        "outcome": "ok",
+        "error_kind": null,
+        "api_status": null,
+        "resets_at": null
+      }
+    },
+    "sessions": {}
+  }
+}

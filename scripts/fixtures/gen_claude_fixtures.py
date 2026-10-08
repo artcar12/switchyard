@@ -9,37 +9,54 @@ runs ccsession v0.5.1 over the input and records what it returns.
   uv run --no-project --with 'jsonschema>=4.18' python3 scripts/fixtures/gen_claude_fixtures.py --check
 
 The default writes crates/core/tests/fixtures/claude/reader/<name>.json for the generated cases.
---check writes nothing: it regenerates in memory and compares with the files on disk, and runs
-every reader fixture (copied and generated) through ccsession the way ccsession's own
-tests/test_schema.py does. Both modes then run every case back through ccsession, and validate the
-rows against ccsession's closed Session v1 schema when jsonschema is installed (plain python3 works
-too and skips that part).
+--check writes nothing: it regenerates in memory and compares with the files on disk. Both modes
+then run every reader fixture (copied and generated) back through ccsession the way ccsession's
+own tests/test_schema.py does, validate the rows against ccsession's closed Session v1 schema when
+jsonschema is installed (plain python3 works too and skips that part), and confirm that each
+hand-written case under divergences/ still differs from ccsession.
 
-ccsession is read, never modified: `git archive v0.5.1` of --ccsession (default ~/Projects/ccsession)
+ccsession is read, never modified: `git archive <tag>` of --ccsession (default ~/Projects/ccsession)
 is unpacked into a temp dir and imported from there, with HOME pointed at a temp dir and
-CLAUDE_CONFIG_DIR / XDG_CONFIG_HOME unset, so nothing under the real ~/.claude is read. Each case
-runs in its own temp home (ccsession's run_case: claude_dir and projects_root under it, Application
-Support patched to it).
+CLAUDE_CONFIG_DIR / XDG_CONFIG_HOME unset, so nothing under the real ~/.claude is read. The tag and
+its commit come from fixtures/claude/oracle.json; the script stops if the tag resolves to another
+commit. ccsession's process table is replaced by an empty one, so owner.pid is always null. Each
+case runs in its own temp home (ccsession's run_case: claude_dir and projects_root under it,
+Application Support patched to it).
 
-Recorded output: the full public row for every live session and index session, except `owner`
-(its pid comes from the machine's process table, so it isn't reproducible). The temp home becomes
-{{HOME}} and this process's pid becomes "{{PID}}". Live files use {{PID}} with no procStart.
+Recorded output: the full public row for every live session and index session. The temp home
+becomes {{HOME}} and this process's pid becomes "{{PID}}". Live files use {{PID}} with no
+procStart, except proc-start-other.
+
+Needs Python 3.12 or later (tarfile's extraction filter). It re-runs itself in UTF-8 mode, because
+ccsession's fill() reads the fixture text with the locale's encoding.
 """
-import argparse
-import io
-import json
-import os
-import subprocess
 import sys
-import tarfile
-import tempfile
-from unittest import mock
+
+if sys.version_info < (3, 12):
+    sys.exit(f"gen_claude_fixtures.py needs Python 3.12 or later (tarfile extraction filter); "
+             f"this is {sys.version.split()[0]}. Try: uv run --no-project --python 3.12 ...")
+
+import argparse  # noqa: E402
+import calendar  # noqa: E402
+import io  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import subprocess  # noqa: E402
+import tarfile  # noqa: E402
+import tempfile  # noqa: E402
+import time  # noqa: E402
+import unicodedata  # noqa: E402
+from unittest import mock  # noqa: E402
+
+if not sys.flags.utf8_mode:
+    os.execv(sys.executable, [sys.executable, "-X", "utf8", os.path.abspath(__file__), *sys.argv[1:]])
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 FIXTURES = os.path.join(REPO, "crates", "core", "tests", "fixtures", "claude")
 READER = os.path.join(FIXTURES, "reader")
-TAG = "v0.5.1"
+DIVERGENCES = os.path.join(FIXTURES, "divergences")
+ORACLE = os.path.join(FIXTURES, "oracle.json")
 
 H = "{{HOME}}"
 P = H + "/Projects"
@@ -49,7 +66,10 @@ ORG = "9e8d7c6b-0000-4000-8000-0000000000f1"
 CODE = f"{APP}/claude-code-sessions/{ACCT}/{ORG}"
 COWORK = f"{APP}/local-agent-mode-sessions/{ACCT}/{ORG}"
 APP_DIRS = {"app_dirs": [f"{H}/{APP}"]}
-DROP = ("owner",)  # machine-dependent: owner.pid comes from the live process table
+
+# Whitespace Python's str.split() collapses that isn't ASCII: NBSP, ideographic space, the four
+# information separators U+001C..U+001F, line separator. U+200B (zero-width space) is not whitespace.
+UWS = " 　\u001c\u001d\u001e\u001f "
 
 R = T = None  # ccsession.reader and ccsession's tests/test_schema, set by load_ccsession()
 
@@ -109,7 +129,7 @@ def tx(sid, folder="-p"):
     return f".claude/projects/{folder}/{sid}.jsonl"
 
 
-# ---------------------------------------------------------------- the 9 cases
+# ---------------------------------------------------------------- the cases
 
 def case_worktree_folding():
     wt_cli = f"{P}/garden/.claude/worktrees/brave-x/src"
@@ -117,7 +137,8 @@ def case_worktree_folding():
     return {
         "rule": "A working dir under <projects_root>/<repo>/.claude/worktrees/<name>/... belongs to <repo> "
                 "(project_source cwd), whether it comes from the transcript, the desktop record or the live "
-                "file. The Projects root itself and paths outside it have no project.",
+                "file. The record's cwd wins over the transcript's. The Projects root itself and paths "
+                "outside it have no project.",
         "config": APP_DIRS,
         "dirs": ["Projects/garden", "Projects/toys"],
         "files": {
@@ -125,6 +146,9 @@ def case_worktree_folding():
             f"{CODE}/local_w1.json": record("local_w1", "s-wt-desk", wt_desk, title="Worktree desktop session",
                                             createdAt=1790856000000, lastActivityAt=1790856060000),
             tx("s-wt-desk"): chat(wt_desk, "sort the shelf", branch="claude/calm-fern"),
+            f"{CODE}/local_w2.json": record("local_w2", "s-wt-mismatch", f"{P}/toys/.claude/worktrees/odd-a",
+                                            title="Record and transcript disagree"),
+            tx("s-wt-mismatch"): chat(f"{P}/garden/.claude/worktrees/odd-b", "which cwd wins"),
             tx("s-wt-bare"): chat(f"{P}/garden/.claude/worktrees/", "worktree dir with nothing after it"),
             tx("s-root"): chat(P, "at the Projects root"),
             tx("s-outside"): chat(f"{H}/elsewhere/garden/.claude/worktrees/x", "outside the Projects root"),
@@ -134,23 +158,27 @@ def case_worktree_folding():
 
 
 def case_mentions_attribution():
-    def mentions(cwd, paths, extra=()):
+    def mentions(cwd, paths, extra=(), **kw):
         return [user("look around", 0, cwd),
-                asst([{"type": "text", "text": "Reading."}] + [read_tool(p, i) for i, p in enumerate(paths)], 1, cwd),
+                asst([{"type": "text", "text": "Reading."}] + [read_tool(p, i) for i, p in enumerate(paths)], 1, cwd,
+                     **kw),
                 *extra]
     toys = [f"{P}/toys/f{i}.ts" for i in range(5)]
     garden = [f"{P}/garden/g{i}.ts" for i in range(4)]
     ghost = [f"{P}/ghost/h{i}.ts" for i in range(5)]
+    up = [f"{P}/../outside/u{i}.ts" for i in range(3)]
     side = asst([read_tool(p, 10 + i) for i, p in enumerate(toys[:3])], 2, P, isSidechain=True)
     text_only = asst(f"I looked at {P}/toys/a.ts, {P}/toys/b.ts and {P}/toys/c.ts.", 3, P)
     bash = {"type": "tool_use", "id": "toolu_20", "name": "Bash",
             "input": {"command": f"wc -l {P}/toys/a.ts {P}/toys/b.ts {P}/toys/c.ts"}}
     return {
         "rule": "A session whose working dir gives no project (the Projects root, or outside it) is attributed "
-                "to the repo its main-thread tool_use inputs mention most (<projects_root>/<name>, counted per "
-                "occurrence in the JSON of each input), if that repo dir exists and has at least "
-                "min_path_mentions (3) mentions: project_source mentions. A direct cwd wins. Mentions in "
-                "sidechain entries and in reply text don't count.",
+                "to the repo its main-thread tool_use inputs mention most (<projects_root>/<name>, name "
+                "[A-Za-z0-9._-]+, counted per occurrence in the JSON of each input), if <projects_root>/<name> "
+                "is a dir and has at least min_path_mentions (3) mentions: project_source mentions. A tie goes "
+                "to the repo mentioned first. A direct cwd wins. Mentions in sidechain entries, isMeta "
+                "entries, API-error entries and reply text don't count. Quirk: <projects_root>/.. matches "
+                "the name pattern and is a dir, so it can be the project.",
         "dirs": ["Projects/garden", "Projects/toys"],
         "files": {
             tx("s-mention-3"): mentions(P, toys[:3]),
@@ -160,6 +188,12 @@ def case_mentions_attribution():
             tx("s-mention-cwd-wins"): mentions(f"{P}/garden", toys),
             tx("s-mention-sidechain"): mentions(P, toys[:2], (side, text_only)),
             tx("s-mention-one-input"): [user("count lines", 0, P), asst([bash], 1, P)],
+            tx("s-mention-tie-garden-first"): mentions(P, garden[:3] + toys[:3]),
+            tx("s-mention-tie-toys-first"): mentions(P, toys[:3] + garden[:3]),
+            tx("s-mention-dotdot"): mentions(P, up),
+            tx("s-mention-api-error"): mentions(P, toys[:3], (asst("Recovered.", 4, P),), isApiErrorMessage=True,
+                                                error="rate_limit", apiErrorStatus=429),
+            tx("s-mention-meta"): mentions(P, toys[:3], isMeta=True),
         },
     }
 
@@ -208,10 +242,11 @@ def case_title_precedence():
     return {
         "rule": "Title precedence: the desktop record's title, else the transcript's. In a transcript a "
                 "custom-title always replaces the title so far (an empty one doesn't), while ai-title and "
-                "summary only fill an empty title. Index titles are whitespace-collapsed and clipped to 120 "
-                "characters (119 + an ellipsis). A live process's title (the record's title, else the live "
-                "file's name) replaces the row's title and is not clipped; a live file without a name keeps "
-                "the row's title.",
+                "summary only fill an empty title. Index titles are whitespace-collapsed (Python str.split(): "
+                "Unicode whitespace including NBSP, U+3000, U+001C..U+001F and U+2028; not U+200B) and "
+                "clipped to 120 code points (119 + an ellipsis); a whitespace-only title becomes \"\". A live "
+                "process's title (the record's title, else the live file's name) replaces the row's title and "
+                "is not clipped; a live file without a name keeps the row's title.",
         "config": APP_DIRS,
         "dirs": ["Projects/garden"],
         "files": {
@@ -234,6 +269,10 @@ def case_title_precedence():
             tx("s-exact-120"): titled({"type": "ai-title", "aiTitle": t120}),
             tx("s-clip-121"): titled({"type": "ai-title", "aiTitle": t121}),
             tx("s-whitespace"): titled({"type": "custom-title", "customTitle": "  spaced\n\t title  "}),
+            tx("s-title-blank"): titled({"type": "custom-title", "customTitle": " \t\n "}),
+            tx("s-title-unicode-ws"): titled({"type": "custom-title",
+                                              "customTitle": "a" + "".join(ch + "b" for ch in UWS) + "​c"}),
+            tx("s-title-unicode-ws-clip"): titled({"type": "ai-title", "aiTitle": "x" * 110 + UWS + "y" * 20}),
             f"{CODE}/local_r3.json": record("local_r3", "s-record-long", c, title="Record " + "w" * 140),
             tx("s-record-long"): chat(c),
             tx("s-live-long"): titled({"type": "ai-title", "aiTitle": "Short AI title"}),
@@ -285,12 +324,17 @@ def case_branches_fallback():
 def case_last_max():
     c = f"{P}/garden"
     t_last = 1790856060000  # ts(1)
+
+    def no_ts(entries):
+        return [{k: v for k, v in e.items() if k != "timestamp"} for e in entries]
     return {
         "rule": "last is the later of the desktop record's lastActivityAt (int, float or numeric string; "
-                "fractions dropped) and the transcript's last timestamp, which is the timestamp of the last "
-                "entry that has one (file order, not the maximum); either alone when the other is missing; "
-                "null when neither exists. created is the record's createdAt, else the transcript's first "
-                "timestamp.",
+                "fractions dropped; 0 counts as missing) and the transcript's last timestamp, which is the "
+                "timestamp of the last entry that has one (file order, not the maximum); either alone when the "
+                "other is missing; null when neither exists. created is the record's createdAt (0 counts as "
+                "missing), else the transcript's first timestamp. Transcript timestamps are read from their "
+                "first 19 characters as UTC: milliseconds and any UTC offset are ignored, and an unparsable "
+                "one still counts as the first or last timestamp, giving null.",
         "config": APP_DIRS,
         "dirs": ["Projects/garden"],
         "files": {
@@ -306,13 +350,27 @@ def case_last_max():
             tx("s-last-float"): chat(c),
             tx("s-last-cli"): chat(c),
             f"{CODE}/local_l5.json": record("local_l5", "s-last-no-ts", c, lastActivityAt=t_last + 3000),
-            tx("s-last-no-ts"): [{k: v for k, v in e.items() if k != "timestamp"} for e in chat(c)],
+            tx("s-last-no-ts"): no_ts(chat(c)),
             f"{CODE}/local_l6.json": record("local_l6", "s-last-none", c),
-            tx("s-last-none"): [{k: v for k, v in e.items() if k != "timestamp"} for e in chat(c)],
+            tx("s-last-none"): no_ts(chat(c)),
             tx("s-last-file-order"): [user("first", 5, c), asst("late reply", 9, c), user("second", 7, c),
                                       {"type": "ai-title", "aiTitle": "No timestamp on this entry"}],
             f"{CODE}/local_l7.json": record("local_l7", "s-last-gone", c, createdAt=1790850000000,
                                             lastActivityAt=t_last + 4000),
+            f"{CODE}/local_l8.json": record("local_l8", "s-last-ms", c, lastActivityAt=t_last + 500),
+            tx("s-last-ms"): [user("ms", 0, c, timestamp="2026-10-01T12:00:00.900Z"),
+                              asst("ms reply", 1, c, timestamp="2026-10-01T12:01:00.900Z")],
+            tx("s-last-offset"): [user("offset", 0, c, timestamp="2026-10-01T14:00:00.250+02:00"),
+                                  asst("offset reply", 1, c, timestamp="2026-10-01T14:01:00+02:00")],
+            tx("s-last-garbage"): [user("garbage last", 0, c), asst("reply", 1, c),
+                                   {"type": "system", "timestamp": "not a time"}],
+            f"{CODE}/local_l9.json": record("local_l9", "s-last-garbage-record", c, lastActivityAt=t_last - 5000),
+            tx("s-last-garbage-record"): [user("garbage last", 0, c), asst("reply", 1, c),
+                                          {"type": "system", "timestamp": "not a time"}],
+            tx("s-created-garbage"): [{"type": "system", "timestamp": "2026-13-45T99:99:99Z"},
+                                      user("garbage first", 0, c), asst("reply", 1, c)],
+            f"{CODE}/local_la.json": record("local_la", "s-last-zero", c, createdAt=0, lastActivityAt=0),
+            tx("s-last-zero"): chat(c),
         },
     }
 
@@ -326,14 +384,17 @@ def case_prompt_clip():
     accented = "é" * 300           # U+00E9, one code point each
     emoji = "🌱" * 290              # outside the BMP: one code point, two UTF-16 units, four UTF-8 bytes
     combining = "é" * 150     # 300 code points: the clip splits a pair
+    uws = "a" + "".join(ch + "b" for ch in UWS) + "​c"
+    uws_long = "x" * 270 + UWS + "y" * 20
     blocks_user = [{"type": "text", "text": "part one"}, {"type": "image"}, {"type": "text", "text": "part two"}]
     blocks_reply = [{"type": "text", "text": "reply one"}, read_tool(f"{P}/garden/a.ts"),
                     {"type": "text", "text": "reply two"}]
     return {
-        "rule": "first_prompt, last_prompt and last_reply are whitespace-collapsed and clipped to 280 characters "
-                "(Unicode code points; 279 + an ellipsis); exactly 280 is kept. A message's text is its string "
-                "content, or its text blocks joined with newlines. first_prompt falls back to the desktop "
-                "record's initialMessage, clipped the same way.",
+        "rule": "first_prompt, last_prompt and last_reply are whitespace-collapsed (Python str.split(): Unicode "
+                "whitespace including NBSP, U+3000, U+001C..U+001F and U+2028; not U+200B) and clipped to 280 "
+                "characters (Unicode code points; 279 + an ellipsis); exactly 280 is kept. A message's text is "
+                "its string content, or its text blocks joined with newlines. first_prompt falls back to the "
+                "desktop record's initialMessage, clipped the same way.",
         "config": APP_DIRS,
         "dirs": ["Projects/garden"],
         "files": {
@@ -341,6 +402,8 @@ def case_prompt_clip():
             tx("s-clip-whitespace"): [user(ws, 0, c), asst(ws, 1, c)],
             tx("s-clip-accented"): [user(accented, 0, c), asst(emoji, 1, c)],
             tx("s-clip-combining"): [user(combining, 0, c), asst("ok", 1, c)],
+            tx("s-clip-unicode-ws"): [user(uws, 0, c), asst(uws, 1, c)],
+            tx("s-clip-unicode-ws-long"): [user(uws_long, 0, c), asst(uws_long, 1, c)],
             tx("s-clip-blocks"): [user(blocks_user, 0, c), asst(blocks_reply, 1, c)],
             f"{CODE}/local_p1.json": record("local_p1", "s-clip-initial", c, title="From initialMessage",
                                             initialMessage="Initial " + "message " * 50),
@@ -353,6 +416,9 @@ def case_same_session():
     c = f"{P}/garden"
     pr = [{"prNumber": 3, "url": "https://github.com/example/garden/pull/3", "repo": "example/garden",
            "state": "OPEN", "branch": "feature/resume"}]
+    no_ids = record("unused", "s-no-ids", c, title="Record without sessionId")
+    del no_ids["sessionId"]
+    no_host = live("s-no-ids", c, status="busy", entrypoint="claude-desktop")
     return {
         "rule": "A live process is its index row's session unless the row is a desktop record whose "
                 "host_session_id differs from the live file's hostSessionId (a desktop transcript resumed "
@@ -360,7 +426,8 @@ def case_same_session():
                 "the index row. Different: the index row stays dormant with no status, and the live row is "
                 "a copy of it with summary, needs_user and prs cleared and kind, instance, account, owner, "
                 "host_session_id, project and archived taken from the live process. A cli row always matches. "
-                "A live session with no index row is the live row alone.",
+                "A record without sessionId and a live file without hostSessionId match (both null). A live "
+                "session with no index row is the live row alone.",
         "config": APP_DIRS,
         "dirs": ["Projects/garden"],
         "files": {
@@ -382,6 +449,9 @@ def case_same_session():
             tx("s-cli"): chat(c, "terminal prompt"),
             ".claude/sessions/4.json": live("s-cli", c, status="busy", hostSessionId="local_stray"),
             ".claude/sessions/5.json": live("s-new", c, name="No transcript yet"),
+            f"{CODE}/local_d4.json": no_ids,
+            tx("s-no-ids"): chat(c, "no ids anywhere"),
+            ".claude/sessions/6.json": no_host,
         },
     }
 
@@ -391,12 +461,20 @@ def case_transcript_scan_stale():
     grow = [user("first ask", 0, c, gitBranch="main"), asst("first reply", 1, c),
             user("second ask", 2, c), asst("second reply", 3, c)]
     third = json.dumps(user("third ask", 4))
+    replaced = [user(f"replaced {n}", 10 + i, c) for i, n in enumerate(("one", "two", "three"))] \
+        + [asst("replaced reply", 20, c)]
+    after = [user("after replace", 21, c)]
+    same_size = [user(f"REPLACED {n}", 10 + i, c) for i, n in enumerate(("ONE", "TWO", "THREE"))] \
+        + [asst("REPLACED REPLY", 20, c), user("AFTER REPLACE", 21, c)]
+    longer = [user(f"rewritten in place {i:02d}", 30 + i, c) for i in range(12)]
     return {
         "rule": "The index reads a transcript incrementally (TranscriptScan, resumed at the byte offset where "
                 "the last read stopped; a partial last line waits for the next read). TranscriptScan.stale(): "
                 "a file replaced (new inode) or truncated (size below the offset) since the last read is read "
-                "again from the start. steps run in order against one incremental index (scan_index with "
-                "files and scans kept between calls, primed once on files); each step's stale is "
+                "again from the start. A file rewritten in place to at least the old offset is not stale: the "
+                "read resumes at the old offset, mid-file. A transcript whose [int(mtime), size] signature is "
+                "unchanged is not read at all. steps run in order against one incremental index (scan_index "
+                "with files and scans kept between calls, primed once on files); each step's stale is "
                 "TranscriptScan.stale() just before that step's scan, and its expect.sessions is the rows "
                 "that scan returned (changed transcripts only).",
         "dirs": ["Projects/garden"],
@@ -408,11 +486,25 @@ def case_transcript_scan_stale():
             {"do": "append", "path": tx("s-grow"), "content": third[:20]},
             {"do": "append", "path": tx("s-grow"), "content": third[20:] + "\n"},
             {"do": "rewrite", "path": tx("s-grow"), "content": [user("fresh start", 5, c), asst("fresh reply", 6, c)]},
-            {"do": "replace", "path": tx("s-grow"),
-             "content": [user(f"replaced {n}", 10 + i, c) for i, n in enumerate(("one", "two", "three"))]
-             + [asst("replaced reply", 20, c)]},
-            {"do": "append", "path": tx("s-grow"), "content": [user("after replace", 21, c)]},
+            {"do": "replace", "path": tx("s-grow"), "content": replaced},
+            {"do": "append", "path": tx("s-grow"), "content": after},
+            {"do": "rewrite", "path": tx("s-grow"), "content": same_size, "keep_mtime": True},
+            {"do": "rewrite", "path": tx("s-grow"), "content": longer},
         ],
+    }
+
+
+def case_proc_start_other():
+    c = f"{P}/garden"
+    return {
+        "rule": "A live file whose procStart is well formed but isn't this process's start time is dropped "
+                "(pid reuse); one that matches is kept. {{PROC_START_OTHER}} is resolved per platform by the "
+                "runner (see README); this expectation was produced by ccsession on the Mac format.",
+        "dirs": ["Projects/garden"],
+        "files": {
+            ".claude/sessions/1.json": live("s-other-start", c, status="busy", procStart="{{PROC_START_OTHER}}"),
+            ".claude/sessions/2.json": live("s-same-start", c, status="busy", procStart="{{PROC_START}}"),
+        },
     }
 
 
@@ -426,20 +518,27 @@ CASES = {
     "prompt-clip-280": case_prompt_clip,
     "same-session": case_same_session,
     "transcript-scan-stale": case_transcript_scan_stale,
+    "proc-start-other": case_proc_start_other,
 }
 
 
 # ---------------------------------------------------------------- running ccsession
 
 def load_ccsession(repo, workdir):
-    """Unpacks ccsession v0.5.1 (git archive, read-only) into workdir and imports it with HOME
-    pointed at an empty temp dir."""
+    """Unpacks ccsession at oracle.json's tag (git archive, read-only) into workdir and imports it
+    with HOME pointed at an empty temp dir and an empty process table."""
     global R, T
-    commit = subprocess.run(["git", "-C", repo, "rev-parse", TAG + "^{commit}"], check=True,
+    with open(ORACLE, encoding="utf-8") as f:
+        oracle = json.load(f)
+    tag = oracle["tag"]
+    commit = subprocess.run(["git", "-C", repo, "rev-parse", tag + "^{commit}"], check=True,
                             capture_output=True, text=True).stdout.strip()
-    tar = subprocess.run(["git", "-C", repo, "archive", "--format=tar", TAG, "ccsession", "tests", "schema"],
+    if commit != oracle["commit"]:
+        sys.exit(f"{repo}: tag {tag} is {commit}, but oracle.json pins {oracle['commit']}. The oracle "
+                 f"changed; update oracle.json on purpose and regenerate, or point --ccsession elsewhere.")
+    tar = subprocess.run(["git", "-C", repo, "archive", "--format=tar", tag, "ccsession", "tests", "schema"],
                          check=True, capture_output=True).stdout
-    src = os.path.join(workdir, "ccsession-" + TAG)
+    src = os.path.join(workdir, "ccsession-" + tag)
     with tarfile.open(fileobj=io.BytesIO(tar)) as tf:
         tf.extractall(src, filter="data")
     home = os.path.join(workdir, "home")
@@ -448,16 +547,35 @@ def load_ccsession(repo, workdir):
     for k in ("CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME"):
         os.environ.pop(k, None)
     sys.path[:0] = [src, os.path.join(src, "tests")]
+    import ccsession.owner as owner
     import ccsession.reader as reader
     import test_schema
     assert os.path.dirname(os.path.abspath(reader.__file__)).startswith(src), reader.__file__
     assert reader.HOME == home, "ccsession must not see the real home"
+    owner.process_table = lambda: {}  # owner.pid is then always null: reproducible
     R, T = reader, test_schema
-    return commit
+    return tag, commit
+
+
+def other_start():
+    """A well-formed procStart (Mac format: UTC asctime) one hour before this process started."""
+    real = R.real_start_utc(os.getpid())
+    t = calendar.timegm(time.strptime(" ".join(real.split()), "%a %b %d %H:%M:%S %Y")) - 3600
+    return time.asctime(time.gmtime(t))
+
+
+def fill_text(text, home):
+    """ccsession's fill() over fixture text, after {{PROC_START_OTHER}}, which it doesn't know."""
+    path = os.path.join(home, ".case.json")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text.replace("{{PROC_START_OTHER}}", other_start()))
+    out = T.fill(path, home)
+    os.remove(path)
+    return out
 
 
 def unfill(value, home):
-    """The inverse of ccsession's fill(): the case home back to {{HOME}}, this pid back to "{{PID}}"."""
+    """The inverse of fill(): the case home back to {{HOME}}, this pid back to "{{PID}}"."""
     me = os.getpid()
     if isinstance(value, dict):
         return {k: ("{{PID}}" if k == "pid" and v == me else unfill(v, home)) for k, v in value.items()}
@@ -471,23 +589,13 @@ def unfill(value, home):
 def recorded(rows, home):
     out = {}
     for row in sorted(rows, key=lambda r: str(r.get("id"))):
-        row = {k: v for k, v in R.public(row).items() if k not in DROP}
+        row = R.public(row)
         out[row["id"]] = unfill(row, home)
     return out
 
 
-def filled(case, home):
-    """ccsession's fill() over a case dict."""
-    path = os.path.join(home, ".case.json")
-    with open(path, "w") as f:
-        json.dump(case, f)
-    out = T.fill(path, home)
-    os.remove(path)
-    return out
-
-
 def write_content(path, content, mode):
-    with open(path, mode) as f:
+    with open(path, mode, encoding="utf-8") as f:
         if isinstance(content, list):
             f.write("".join(json.dumps(line) + "\n" for line in content))
         else:
@@ -507,6 +615,7 @@ def run_steps(case, home):
         _, files, _ = R.scan_index(cfg, files=None, desktop=desktop, scans=scans)
         for step in case["steps"]:
             path = os.path.join(home, step["path"])
+            before = os.stat(path)
             if step["do"] == "append":
                 write_content(path, step["content"], "a")
             elif step["do"] == "rewrite":  # same inode, truncated and rewritten
@@ -516,6 +625,8 @@ def run_steps(case, home):
                 os.replace(path + ".new", path)
             else:
                 raise ValueError(step["do"])
+            if step.get("keep_mtime"):
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
             stale = {step["path"]: scans[path].stale(os.stat(path))}
             rows, files, _ = R.scan_index(cfg, files=files, desktop=desktop, scans=scans)
             out.append({"stale": stale, "expect": {"sessions": recorded(rows.values(), home)}})
@@ -524,15 +635,16 @@ def run_steps(case, home):
 
 def run(case):
     """(expect, step results) for a case, from ccsession, in a fresh temp home."""
+    text = json.dumps(case)
     with tempfile.TemporaryDirectory() as home:
         home = os.path.realpath(home)
-        live, sessions, _ = T.run_case(filled(case, home), home)
+        live, sessions, _ = T.run_case(fill_text(text, home), home)
         expect = {"live": recorded(live, home), "sessions": recorded(sessions, home)}
     steps = None
     if case.get("steps"):
         with tempfile.TemporaryDirectory() as home:
             home = os.path.realpath(home)
-            c = filled(case, home)
+            c = fill_text(text, home)
             T.run_case(dict(c, steps=None), home)  # lays the files out; the read itself is discarded
             steps = run_steps(c, home)
     return expect, steps
@@ -553,15 +665,16 @@ def generate(name):
 
 # ---------------------------------------------------------------- checking
 
-def check_case(path):
+def compare(path):
     """ccsession's TestReaderRules.test_cases for one fixture file (plus its steps, if any): a list
-    of failure messages, empty when ccsession produces what the fixture expects."""
+    of differences, empty when ccsession produces what the fixture expects."""
     errs = []
-    with open(path) as f:
-        raw = json.load(f)
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    raw = json.loads(text)
     with tempfile.TemporaryDirectory() as home:
         home = os.path.realpath(home)
-        case = T.fill(path, home)
+        case = fill_text(text, home)
         live, sessions, _ = T.run_case(case, home)
         got = {"live": {lv["id"]: lv for lv in live}, "sessions": {s["id"]: s for s in sessions}}
         for part in ("live", "sessions"):
@@ -572,7 +685,7 @@ def check_case(path):
                 have = {k: got[part][sid].get(k) for k in want}
                 if have != want:
                     diff = {k: (have[k], want[k]) for k in want if have[k] != want[k]}
-                    errs.append(f"{part} {sid}: (got, want) {diff}")
+                    errs.append(f"{part} {sid}: (ccsession, fixture) {diff}")
         if T.jsonschema:
             v = T.validator(T.closed(T.schema()))
             for row in live + sessions:
@@ -585,8 +698,20 @@ def check_case(path):
     return errs
 
 
+def escape_invisible(text):
+    """JSON text with combining marks, format and control characters and non-ASCII spaces written
+    as \\u escapes, so they are visible in the file; other non-ASCII stays as is."""
+    def esc(ch):
+        o = ord(ch)
+        if o > 0xFFFF:
+            o -= 0x10000
+            return "\\u%04x\\u%04x" % (0xD800 + (o >> 10), 0xDC00 + (o & 0x3FF))
+        return "\\u%04x" % o
+    return "".join(esc(ch) if ch not in " \n" and unicodedata.category(ch)[0] in "ZCM" else ch for ch in text)
+
+
 def dump(obj):
-    return json.dumps(obj, indent=2, ensure_ascii=False) + "\n"
+    return escape_invisible(json.dumps(obj, indent=2, ensure_ascii=False)) + "\n"
 
 
 def main(argv=None):
@@ -598,31 +723,37 @@ def main(argv=None):
     args = ap.parse_args(argv)
     names = args.names or list(CASES)
     with tempfile.TemporaryDirectory() as work:
-        commit = load_ccsession(args.ccsession, work)
-        print(f"ccsession {TAG} ({commit[:12]}), jsonschema {'on' if T.jsonschema else 'off (not installed)'}")
+        tag, commit = load_ccsession(args.ccsession, work)
+        print(f"ccsession {tag} ({commit}), jsonschema {'on' if T.jsonschema else 'off (not installed)'}")
         bad = 0
         for name in names:
             path = os.path.join(READER, name + ".json")
             fx = generate(name)
             if args.check:
                 try:
-                    with open(path) as f:
-                        same = json.load(f) == fx
+                    with open(path, encoding="utf-8") as f:
+                        same = f.read() == dump(fx)
                 except FileNotFoundError:
                     same = False
                 if not same:
                     bad += 1
                     print(f"STALE   {name}.json (regenerated output differs from the file)")
             else:
-                with open(path, "w") as f:
+                with open(path, "w", encoding="utf-8") as f:
                     f.write(dump(fx))
                 print(f"wrote   {name}.json")
-        for path in sorted(os.listdir(READER)):
-            if not path.endswith(".json"):
-                continue
-            errs = check_case(os.path.join(READER, path))
-            bad += bool(errs)
-            print(f"{'FAIL' if errs else 'ok  '}    {path}" + "".join(f"\n          {e}" for e in errs))
+        for name in sorted(os.listdir(READER)):
+            if name.endswith(".json"):
+                errs = compare(os.path.join(READER, name))
+                bad += bool(errs)
+                print(f"{'FAIL' if errs else 'ok  '}    reader/{name}" + "".join(f"\n          {e}" for e in errs))
+        for name in sorted(os.listdir(DIVERGENCES)):
+            if name.endswith(".json"):
+                # Hand-written on purpose: each must still differ from ccsession, or it isn't a divergence.
+                errs = [e for e in compare(os.path.join(DIVERGENCES, name)) if not e.startswith("schema ")]
+                bad += not errs
+                print(f"{'diverges' if errs else 'SAME AS ORACLE'} divergences/{name}"
+                      + "".join(f"\n          {e}" for e in errs))
     return 1 if bad else 0
 
 

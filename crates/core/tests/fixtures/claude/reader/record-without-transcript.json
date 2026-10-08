@@ -119,6 +119,10 @@
         "archived": true,
         "prs": [],
         "host_session_id": "local_c1",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -156,6 +160,10 @@
           }
         ],
         "host_session_id": "local_g1",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
@@ -185,6 +193,10 @@
         "archived": false,
         "prs": [],
         "host_session_id": "local_t1",
+        "owner": {
+          "data_dir": "{{HOME}}/Library/Application Support/Claude",
+          "pid": null
+        },
         "status": null,
         "status_since": null,
         "dormant": true,
