@@ -8,8 +8,11 @@
 //!   the desktop record's post-turn summary; phase 7's project summaries are planned in).
 //! - **Kept in step** (`sync_search`): the app hands it each snapshot whose rows changed, on a
 //!   thread of its own, never the engine's. Rows are diffed by identity, (provider, id): a row
-//!   whose `Arc` is the one seen last time is skipped unhashed, the others are hashed over the
-//!   indexed fields, and only new or changed hashes are written. Rows gone from the snapshot are
+//!   whose `Arc` is the one seen last time is skipped unhashed, the others are hashed (FNV-1a,
+//!   stable across builds) over their text and their metadata separately, and only what changed
+//!   is written: a row whose text changed is written whole (and indexed again), one whose
+//!   metadata only changed (`last` moves on every turn) gets a plain update the FTS index never
+//!   sees. Rows gone from the snapshot are
 //!   deleted only when the snapshot holds the full index (`complete`; after the prime it holds
 //!   only what the live sessions needed). Writes go in transactions of `CHUNK` rows, so a big
 //!   first build never holds the store's lock (and the api) for long.
@@ -24,7 +27,6 @@
 //!   doesn't hold, so brackets in it stay text).
 
 use std::collections::{BTreeSet, HashMap};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -35,7 +37,7 @@ use crate::api::{Facets, ProjectHit, SearchResponse, SessionHit};
 use crate::engine::Row;
 use crate::model::{Class, Provider, Session};
 
-/// The search tables' version: what `SEARCH_DDL` builds and how rows are hashed.
+/// The search tables' version: what `SEARCH_DDL` builds and how rows are hashed (`hashes`).
 pub const SEARCH_VERSION: i64 = 1;
 
 /// The search tables as this build makes them (see the module docs).
@@ -43,7 +45,8 @@ const SEARCH_DDL: &str = "CREATE TABLE search_session (
          n            INTEGER PRIMARY KEY,
          provider     TEXT NOT NULL,
          id           TEXT NOT NULL,
-         hash         INTEGER NOT NULL,
+         meta_hash    INTEGER NOT NULL,
+         text_hash    INTEGER NOT NULL,
          account      TEXT NOT NULL,
          class        TEXT NOT NULL,
          last         INTEGER,
@@ -72,7 +75,9 @@ const SEARCH_DDL: &str = "CREATE TABLE search_session (
          VALUES ('delete', old.n, old.title, old.first_prompt, old.last_prompt, old.project,
                  old.branch, old.summary);
      END;
-     CREATE TRIGGER search_session_au AFTER UPDATE ON search_session BEGIN
+     CREATE TRIGGER search_session_au
+         AFTER UPDATE OF title, first_prompt, last_prompt, project, branch, summary
+         ON search_session BEGIN
          INSERT INTO search_fts (search_fts, rowid, title, first_prompt, last_prompt, project,
                                  branch, summary)
          VALUES ('delete', old.n, old.title, old.first_prompt, old.last_prompt, old.project,
@@ -114,7 +119,7 @@ pub struct SearchSync {
 }
 
 struct Known {
-    hash: i64,
+    hash: Hashes,
     /// The row last seen with this hash (none when read from the DB).
     row: Option<Arc<Row>>,
     /// The sync that last saw it in a snapshot.
@@ -138,8 +143,18 @@ impl SyncReport {
     }
 }
 
+/// A session's hashes: its searched text, and the rest the index keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Hashes {
+    meta: i64,
+    text: i64,
+}
+
 enum Write {
-    Upsert(Arc<Row>, i64),
+    /// A new row, or one whose text changed.
+    Upsert(Arc<Row>, Hashes),
+    /// A row whose metadata only changed.
+    Meta(Arc<Row>, Hashes),
     Delete(Provider, String),
 }
 
@@ -187,16 +202,21 @@ impl Store {
                 if k.row.as_ref().is_some_and(|r| Arc::ptr_eq(r, row)) {
                     continue;
                 }
-                let hash = row_hash(s);
+                let hash = hashes(s);
                 k.row = Some(Arc::clone(row));
                 if k.hash == hash {
                     continue;
                 }
+                let text_changed = k.hash.text != hash.text;
                 k.hash = hash;
                 report.changed += 1;
-                writes.push(Write::Upsert(Arc::clone(row), hash));
+                writes.push(if text_changed {
+                    Write::Upsert(Arc::clone(row), hash)
+                } else {
+                    Write::Meta(Arc::clone(row), hash)
+                });
             } else {
-                let hash = row_hash(s);
+                let hash = hashes(s);
                 by_id.insert(
                     s.id.clone(),
                     Known {
@@ -230,6 +250,22 @@ impl Store {
             for w in chunk {
                 match w {
                     Write::Upsert(row, hash) => upsert(&tx, &row.session, *hash)?,
+                    Write::Meta(row, hash) => {
+                        let s = &row.session;
+                        tx.prepare_cached(
+                            "UPDATE search_session SET meta_hash = ?3, account = ?4, class = ?5,
+                                 last = ?6
+                             WHERE provider = ?1 AND id = ?2",
+                        )?
+                        .execute(params![
+                            s.provider.as_str(),
+                            s.id,
+                            hash.meta,
+                            s.account,
+                            class_name(s.class),
+                            s.last
+                        ])?;
+                    }
                     Write::Delete(provider, id) => {
                         tx.execute(
                             "DELETE FROM search_session WHERE provider = ?1 AND id = ?2",
@@ -382,6 +418,10 @@ impl Store {
 
 /// Whether every search table is there at this build's version.
 fn search_ready(conn: &Connection) -> rusqlite::Result<bool> {
+    let mut st = conn.prepare("SELECT COUNT(*) FROM sqlite_master WHERE name = ?1")?;
+    if st.query_row(["search_state"], |r| r.get::<_, i64>(0))? == 0 {
+        return Ok(false);
+    }
     let version: Option<i64> = conn
         .query_row(
             "SELECT value FROM search_state WHERE key = 'version'",
@@ -392,7 +432,6 @@ fn search_ready(conn: &Connection) -> rusqlite::Result<bool> {
     if version != Some(SEARCH_VERSION) {
         return Ok(false);
     }
-    let mut st = conn.prepare("SELECT COUNT(*) FROM sqlite_master WHERE name = ?1")?;
     for name in SEARCH_OBJECTS {
         if st.query_row([name], |r| r.get::<_, i64>(0))? == 0 {
             return Ok(false);
@@ -401,11 +440,16 @@ fn search_ready(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(true)
 }
 
-/// Drop whatever search tables there are and create them empty from `SEARCH_DDL`.
+/// Drop whatever search tables there are and create them empty from `SEARCH_DDL` (and the state
+/// table, as migration 2 made it, if that is gone too).
 fn rebuild_tables(conn: &mut Connection) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
     tx.execute_batch(
-        "DROP TRIGGER IF EXISTS search_session_ai;
+        "CREATE TABLE IF NOT EXISTS search_state (
+             key   TEXT PRIMARY KEY,
+             value INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         DROP TRIGGER IF EXISTS search_session_ai;
          DROP TRIGGER IF EXISTS search_session_ad;
          DROP TRIGGER IF EXISTS search_session_au;
          DROP TABLE IF EXISTS search_fts;
@@ -424,12 +468,15 @@ fn rebuild_tables(conn: &mut Connection) -> rusqlite::Result<()> {
 /// left out, so a complete sync deletes them.
 fn stored_hashes(conn: &Connection) -> rusqlite::Result<HashMap<Provider, HashMap<String, Known>>> {
     let mut known: HashMap<Provider, HashMap<String, Known>> = HashMap::new();
-    let mut st = conn.prepare("SELECT provider, id, hash FROM search_session")?;
+    let mut st = conn.prepare("SELECT provider, id, meta_hash, text_hash FROM search_session")?;
     let rows = st.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
-            r.get::<_, i64>(2)?,
+            Hashes {
+                meta: r.get(2)?,
+                text: r.get(3)?,
+            },
         ))
     })?;
     let mut unknown = Vec::new();
@@ -456,13 +503,13 @@ fn stored_hashes(conn: &Connection) -> rusqlite::Result<HashMap<Provider, HashMa
     Ok(known)
 }
 
-fn upsert(tx: &Transaction<'_>, s: &Session, hash: i64) -> rusqlite::Result<()> {
+fn upsert(tx: &Transaction<'_>, s: &Session, hash: Hashes) -> rusqlite::Result<()> {
     let mut st = tx.prepare_cached(
-        "INSERT INTO search_session (provider, id, hash, account, class, last, title,
-             first_prompt, last_prompt, project, branch, summary)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-         ON CONFLICT (provider, id) DO UPDATE SET hash = excluded.hash,
-             account = excluded.account, class = excluded.class, last = excluded.last,
+        "INSERT INTO search_session (provider, id, meta_hash, text_hash, account, class, last,
+             title, first_prompt, last_prompt, project, branch, summary)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+         ON CONFLICT (provider, id) DO UPDATE SET meta_hash = excluded.meta_hash,
+             text_hash = excluded.text_hash, account = excluded.account, class = excluded.class, last = excluded.last,
              title = excluded.title, first_prompt = excluded.first_prompt,
              last_prompt = excluded.last_prompt, project = excluded.project,
              branch = excluded.branch, summary = excluded.summary",
@@ -470,7 +517,8 @@ fn upsert(tx: &Transaction<'_>, s: &Session, hash: i64) -> rusqlite::Result<()> 
     st.execute(params![
         s.provider.as_str(),
         s.id,
-        hash,
+        hash.meta,
+        hash.text,
         s.account,
         class_name(s.class),
         s.last,
@@ -484,27 +532,51 @@ fn upsert(tx: &Transaction<'_>, s: &Session, hash: i64) -> rusqlite::Result<()> 
     Ok(())
 }
 
-/// A hash of what the index keeps of a session.
-fn row_hash(s: &Session) -> i64 {
-    let mut h = DefaultHasher::new();
-    (
-        s.provider.as_str(),
-        &s.id,
-        &s.account,
-        class_name(s.class),
-        s.last,
-    )
-        .hash(&mut h);
-    (
+/// A session's hashes (see the module docs): 64-bit FNV-1a, which is fixed, so hashes stored by
+/// one build compare with another's. Each field is length-prefixed, `None` apart from `""`.
+fn hashes(s: &Session) -> Hashes {
+    fn feed(h: &mut u64, field: Option<&str>) {
+        let mut byte = |b: u8| {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        match field {
+            None => byte(0),
+            Some(text) => {
+                byte(1);
+                for b in (text.len() as u64).to_le_bytes() {
+                    byte(b);
+                }
+                for &b in text.as_bytes() {
+                    byte(b);
+                }
+            }
+        }
+    }
+    const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    let (mut meta, mut text) = (BASIS, BASIS);
+    let last = s.last.map(|l| l.to_string());
+    for f in [
+        Some(s.account.as_str()),
+        Some(class_name(s.class)),
+        last.as_deref(),
+    ] {
+        feed(&mut meta, f);
+    }
+    for f in [
         &s.title,
         &s.first_prompt,
         &s.last_prompt,
         &s.project,
         &s.branch,
         &s.summary,
-    )
-        .hash(&mut h);
-    h.finish() as i64
+    ] {
+        feed(&mut text, f.as_deref());
+    }
+    Hashes {
+        meta: meta as i64,
+        text: text as i64,
+    }
 }
 
 fn class_name(c: Class) -> &'static str {
@@ -525,9 +597,14 @@ fn strings(conn: &Connection, sql: &str) -> rusqlite::Result<Vec<String>> {
 }
 
 /// The query's words as FTS5 strings (see the module docs): each word quoted (a `"` in it
-/// doubled), the last one a prefix. Words without a letter or digit are dropped: they hold no
-/// token, and an empty phrase would match nothing.
+/// doubled), the last one a prefix. Control characters split words (FTS5 reads a NUL as the end
+/// of the query, which would leave a quote open), and words without a letter or digit are
+/// dropped: they hold no token, and an empty phrase would match nothing.
 fn query_words(q: &str) -> Vec<String> {
+    let q: String = q
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     let words: Vec<&str> = q
         .split_whitespace()
         .filter(|w| w.chars().any(char::is_alphanumeric))
@@ -629,6 +706,44 @@ mod tests {
         assert_eq!(hit_ids(&store, "bellows"), ["a"]);
         assert!(hit_ids(&store, "harbour").is_empty());
         assert_eq!(stored(&store), 1);
+        fts_in_step(&store);
+        // Metadata only (a turn moved `last`): a plain update, the FTS index untouched.
+        let a4 = row("a", |s| {
+            s.title = Some("Tune the bellows".into());
+            s.last = Some(1_700_000_900_000);
+            s.class = Class::Work;
+        });
+        let r = store.sync_search(&[a4], true, &mut sync).unwrap();
+        assert_eq!((r.added, r.changed, r.removed), (0, 1, 0));
+        let hit = &store.search("bellows", 50).unwrap().sessions[0];
+        assert_eq!(
+            (hit.last, hit.class),
+            (Some(1_700_000_900_000), Class::Work)
+        );
+        fts_in_step(&store);
+    }
+
+    /// FTS5's own check that the index matches its content table.
+    fn fts_in_step(store: &Store) {
+        store
+            .conn()
+            .execute_batch("INSERT INTO search_fts (search_fts) VALUES ('integrity-check')")
+            .unwrap();
+    }
+
+    #[test]
+    fn hashes_are_fixed_across_builds() {
+        // Stored hashes are compared by later builds: this value must never change without
+        // a SEARCH_VERSION bump.
+        let h = hashes(&sample_session());
+        assert_eq!(
+            (h.meta, h.text),
+            (-3_882_992_736_377_215_827, 8_887_508_181_609_314_518),
+            "update the expected values only with a SEARCH_VERSION bump"
+        );
+        let mut s = sample_session();
+        s.title = Some(String::new());
+        assert_ne!(hashes(&s).text, h.text, "None and \"\" differ");
     }
 
     #[test]
@@ -705,6 +820,7 @@ mod tests {
             "DROP TRIGGER search_session_au",
             "UPDATE search_state SET value = 0 WHERE key = 'version'",
             "DELETE FROM search_state",
+            "DROP TABLE search_state",
         ] {
             store.conn().execute_batch(break_it).unwrap();
             let r = store
@@ -765,6 +881,7 @@ mod tests {
         assert_eq!(query_words("a\"b OR"), ["\"a\"\"b\"", "\"OR\"*"]);
         assert!(query_words("  -- ** ( ) \" : ").is_empty());
         assert_eq!(query_words("switch-yard"), ["\"switch-yard\"*"]);
+        assert_eq!(query_words("a\u{0}b\tc"), ["\"a\"", "\"b\"", "\"c\"*"]);
     }
 
     #[test]
@@ -799,6 +916,9 @@ mod tests {
             "%",
             "_",
             "\u{0}",
+            "a\u{0}b",
+            "x a\u{0}",
+            "\u{0}\"",
             "✓",
             "\" OR \"",
         ] {

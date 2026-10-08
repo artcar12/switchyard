@@ -217,6 +217,8 @@ struct Slot {
     live_ok: Option<Instant>,
     /// Index scans paused after a panic: (until, this pause).
     backoff: Option<(Instant, Duration)>,
+    /// A scan other than `Scan::Live` has merged: the index holds all the provider's sessions.
+    read_full: bool,
 }
 
 /// One scan's jobs, by slot.
@@ -294,7 +296,7 @@ pub struct Engine {
     /// The running scan on the index thread was asked for: its end wakes `run` for the merge.
     /// A regular scan's end doesn't, so the poll cadence stays as it was.
     urgent: bool,
-    /// Set once a scan other than `Scan::Live` (the prime's) has merged (`index_complete`).
+    /// Set once every slot is `read_full` (`index_complete`).
     complete: Arc<AtomicBool>,
 }
 
@@ -321,6 +323,7 @@ impl Engine {
                     live: Vec::new(),
                     live_ok: None,
                     backoff: None,
+                    read_full: false,
                 })
                 .collect(),
             machine: host_name(),
@@ -394,19 +397,14 @@ impl Engine {
         &self.procs
     }
 
-    /// A flag set (never cleared) once a full index scan has merged: from then on the snapshot's
-    /// `sessions` hold every session the providers know, so a row missing from it is gone. Before
-    /// that, after `prime()`, they hold only what the live sessions needed (`Scan::Live`). The
-    /// app's search index reads it from another thread, so it doesn't delete what isn't read yet.
+    /// A flag set (never cleared) once every provider has merged a scan other than the prime's:
+    /// from then on the snapshot's `sessions` hold every session the providers know, so a row
+    /// missing from it is gone. Before that, after `prime()`, they hold only what the live
+    /// sessions needed (`Scan::Live`), and a provider whose scans fail or are paused keeps only
+    /// those. The app's search index reads it from another thread, so it doesn't delete what
+    /// isn't read yet.
     pub fn index_complete(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.complete)
-    }
-
-    /// A scan of `scan` merged: a full one completes the index (`index_complete`).
-    fn merged(&self, scan: Scan) {
-        if scan != Scan::Live {
-            self.complete.store(true, Ordering::Relaxed);
-        }
     }
 
     /// Whether an index scan is running on the index thread.
@@ -637,7 +635,7 @@ impl Engine {
             // No providers: nothing more to read. (Providers whose scans are paused keep their
             // rows, which may be the prime's only.)
             if self.slots.is_empty() {
-                self.merged(scan);
+                self.complete.store(true, Ordering::Relaxed);
             }
             return Some(false);
         }
@@ -650,9 +648,7 @@ impl Engine {
                     Err(e) => {
                         let text = format!("can't start, scanning in place: {e}");
                         self.fail_text(key, text, false, true);
-                        let changed = self.apply_results(run_jobs(jobs), now);
-                        self.merged(scan);
-                        return Some(changed);
+                        return Some(self.apply_results(run_jobs(jobs), scan, now));
                     }
                 }
             }
@@ -678,9 +674,7 @@ impl Engine {
         }
         let text = "stopped as soon as started; scanning in place".to_owned();
         self.fail_text(key, text, false, true);
-        let changed = self.apply_results(run_jobs(jobs), now);
-        self.merged(scan);
-        Some(changed)
+        Some(self.apply_results(run_jobs(jobs), scan, now))
     }
 
     /// Merge the running scan if it finished. `Some(changed)` when it did.
@@ -694,9 +688,7 @@ impl Engine {
             Ok(results) => {
                 let scan = pending.scan;
                 self.pending = None;
-                let changed = self.apply_results(results, now);
-                self.merged(scan);
-                Some(changed)
+                Some(self.apply_results(results, scan, now))
             }
             Err(TryRecvError::Empty) => {
                 if !pending.late
@@ -732,9 +724,7 @@ impl Engine {
     /// An index scan on this thread. True when any row was added, changed or removed.
     fn index_inline(&mut self, scan: Scan, now: Instant) -> bool {
         let jobs = self.jobs(scan, now);
-        let changed = self.apply_results(run_jobs(jobs), now);
-        self.merged(scan);
-        changed
+        self.apply_results(run_jobs(jobs), scan, now)
     }
 
     /// An index scan (after the running one), waiting up to the index timeout. Ok(true) when any
@@ -766,9 +756,7 @@ impl Engine {
         match got {
             Ok(results) => {
                 let scan = self.pending.take().map_or(Scan::Changed, |p| p.scan);
-                let changed = self.apply_results(results, now);
-                self.merged(scan);
-                Ok(changed)
+                Ok(self.apply_results(results, scan, now))
             }
             Err(RecvTimeoutError::Timeout) => {
                 if let Some(p) = &mut self.pending {
@@ -806,7 +794,7 @@ impl Engine {
     }
 
     /// Merge one scan's results. True when any row was added, changed or removed.
-    fn apply_results(&mut self, results: JobResults, now: Instant) -> bool {
+    fn apply_results(&mut self, results: JobResults, scan: Scan, now: Instant) -> bool {
         self.last_index = Some(now);
         self.clear((ENGINE, "index"));
         let mut changed = false;
@@ -824,9 +812,13 @@ impl Engine {
                     self.clear((self.slots[i].name, "index"));
                     self.index_faults(i);
                     changed |= self.merge_index(i, d);
+                    self.slots[i].read_full |= scan != Scan::Live;
                 }
                 Err(e) => self.index_failed(i, e, now),
             }
+        }
+        if self.slots.iter().all(|s| s.read_full) {
+            self.complete.store(true, Ordering::Relaxed);
         }
         self.base_dirty |= changed;
         changed
@@ -1902,6 +1894,18 @@ mod tests {
         assert!(!complete.load(Ordering::Relaxed));
         gate.open();
         r.until_merged(1000);
+        assert!(complete.load(Ordering::Relaxed));
+        // A provider whose scans fail (or are paused) holds only the prime's rows: not complete
+        // until one of its scans merges.
+        let mut r = Rig::new();
+        let complete = r.engine.index_complete();
+        r.engine.prime(r.t0);
+        r.prov().index_panics = true;
+        r.tick(0);
+        r.tick(2000);
+        assert!(!complete.load(Ordering::Relaxed));
+        r.prov().index_panics = false;
+        r.tick(4000);
         assert!(complete.load(Ordering::Relaxed));
     }
 

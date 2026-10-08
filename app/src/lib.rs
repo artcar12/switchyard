@@ -91,9 +91,11 @@ async fn api<R: Runtime>(
         switchyard_core::api::api(&ctx, &m, &p, body.as_ref())
     })
     .await;
+    // The log gets the route without its query string (a search's words are session-like text).
+    let route = path.split('?').next().unwrap_or_default();
     // A panic's message may quote session content: neither the log nor the answer repeats it.
     let mut res = answered.unwrap_or_else(|_| {
-        log!("[api] {method} {path}: the call panicked");
+        log!("[api] {method} {route}: the call panicked");
         ApiResponse {
             status: 500,
             body: serde_json::json!({ "error": "the api call failed" }),
@@ -108,7 +110,7 @@ async fn api<R: Runtime>(
     }
     if API_CALLS.fetch_add(1, Ordering::Relaxed) < LOGGED_API_CALLS {
         log!(
-            "[api] {}: {method} {path} -> {}",
+            "[api] {}: {method} {route} -> {}",
             webview.label(),
             res.status
         );

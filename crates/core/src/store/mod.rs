@@ -63,7 +63,8 @@ const MIGRATIONS: &[&str] = &[
          n            INTEGER PRIMARY KEY,
          provider     TEXT NOT NULL,
          id           TEXT NOT NULL,
-         hash         INTEGER NOT NULL,
+         meta_hash    INTEGER NOT NULL,
+         text_hash    INTEGER NOT NULL,
          account      TEXT NOT NULL,
          class        TEXT NOT NULL,
          last         INTEGER,
@@ -92,7 +93,9 @@ const MIGRATIONS: &[&str] = &[
          VALUES ('delete', old.n, old.title, old.first_prompt, old.last_prompt, old.project,
                  old.branch, old.summary);
      END;
-     CREATE TRIGGER search_session_au AFTER UPDATE ON search_session BEGIN
+     CREATE TRIGGER search_session_au
+         AFTER UPDATE OF title, first_prompt, last_prompt, project, branch, summary
+         ON search_session BEGIN
          INSERT INTO search_fts (search_fts, rowid, title, first_prompt, last_prompt, project,
                                  branch, summary)
          VALUES ('delete', old.n, old.title, old.first_prompt, old.last_prompt, old.project,
