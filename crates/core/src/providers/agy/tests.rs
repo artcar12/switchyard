@@ -418,6 +418,14 @@ fn a_steps_db_that_cannot_be_read_is_unknown_until_it_can() {
     let live = p.live(&plat, &procs).unwrap();
     assert_eq!(fs_.copies.load(Ordering::Relaxed), n);
     assert_eq!(live[0].session.status_since, since);
+    // A provider built to replace this one (a config change) keeps when the status began.
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let mut q = home.provider(fs_.clone());
+    q.adopt_live_since(p.live_since());
+    q.index(Scan::Changed).unwrap();
+    let live = q.live(&plat, &procs).unwrap();
+    assert_eq!(live[0].status, LiveStatus::Waiting);
+    assert_eq!(live[0].session.status_since, since);
     // A torn re-read keeps the steps it had.
     Connection::open(&steps)
         .unwrap()

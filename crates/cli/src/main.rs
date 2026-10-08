@@ -21,7 +21,9 @@ use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use switchyard_core::engine::{Engine, Snapshot};
-use switchyard_core::model::{CONFIG_FILE, Config, Paths, app_data_dir, read_config};
+use switchyard_core::model::{
+    CONFIG_FILE, Config, Paths, app_data_dir, dev_app_data_dir, read_config,
+};
 use switchyard_core::platform::{Platform, native};
 use switchyard_core::providers::agy::Agy;
 use switchyard_core::providers::claude_code::ClaudeCode;
@@ -57,7 +59,8 @@ struct Cli {
 enum Command {
     /// Check the config file, and what each provider reads and skips.
     Doctor {
-        /// The config file to check (default: config.json in the app's data dir).
+        /// The config file to check (default: config.json in the app's data dir, and in the dev
+        /// build's when there is one).
         #[arg(long, value_name = "FILE")]
         config: Option<PathBuf>,
     },
@@ -94,10 +97,18 @@ fn exit_code(result: io::Result<()>) -> ExitCode {
 fn run(cli: &Cli, paths: &Paths, out: &mut impl Write) -> io::Result<bool> {
     match &cli.command {
         Some(Command::Doctor { config }) => {
-            let file = config
-                .clone()
-                .unwrap_or_else(|| app_data_dir(paths).join(CONFIG_FILE));
-            doctor(&file, paths, out)
+            let files = match config {
+                Some(file) => vec![file.clone()],
+                None => {
+                    let dev = dev_app_data_dir(paths).join(CONFIG_FILE);
+                    let dev = dev.exists().then_some(dev);
+                    [Some(app_data_dir(paths).join(CONFIG_FILE)), dev]
+                        .into_iter()
+                        .flatten()
+                        .collect()
+                }
+            };
+            doctor(&files, paths, out)
         }
         None if cli.once => {
             let cfg = &Config::defaults(paths);
@@ -147,13 +158,19 @@ fn once(snapshot: &Snapshot, json: bool, out: &mut impl Write) -> io::Result<()>
     }
 }
 
-/// The config file's problems, then counts only: what each provider found and what it skipped.
-/// False when the config file has problems.
-fn doctor(file: &Path, paths: &Paths, out: &mut impl Write) -> io::Result<bool> {
+/// Each config file's problems (the first is the one the provider checks read with), then counts
+/// only: what each provider found and what it skipped. False when a config file has problems.
+fn doctor(files: &[PathBuf], paths: &Paths, out: &mut impl Write) -> io::Result<bool> {
     writeln!(out, "switchyard {}", switchyard_core::VERSION)?;
-    let (cfg, ok) = check_file(file, paths, out)?;
-    providers(&cfg, out)?;
-    Ok(ok)
+    let mut all_ok = true;
+    let mut first = None;
+    for file in files {
+        let (cfg, ok) = check_file(file, paths, out)?;
+        all_ok &= ok;
+        first.get_or_insert(cfg);
+    }
+    providers(&first.unwrap_or_else(|| Config::defaults(paths)), out)?;
+    Ok(all_ok)
 }
 
 /// Print the config file's check: "ok", "not found" (the defaults) or each problem on its own
@@ -460,5 +477,22 @@ mod tests {
         );
         // The provider checks still run.
         assert!(text.contains("provider claude_code: 1 sessions"), "{text}");
+        // A dev build's config file is checked too when it exists, and fails the run.
+        let dev = dev_app_data_dir(&paths).join(CONFIG_FILE);
+        std::fs::create_dir_all(dev.parent().unwrap()).unwrap();
+        std::fs::write(&dev, "{").unwrap();
+        let (text, ok) = run_with(&["doctor"], &paths);
+        assert!(!ok);
+        assert!(
+            text.contains(&format!(
+                "config: {}: not found; using the defaults",
+                default_file.display()
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("config: {}: 1 problem;", dev.display())),
+            "{text}"
+        );
     }
 }

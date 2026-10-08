@@ -5,9 +5,9 @@
 //! rows (live ones as their live row) plus live sessions with no index row yet. Sessions with no
 //! project have no key and belong to no project.
 //!
-//! - `override`: the per-project flip from the store (`class_overrides`); `class`: the flip when
-//!   there is one, else the newest session's (the engine classifies every session of a project
-//!   alike, flip included, but only from its next tick after a `POST /api/override`).
+//! - `override`: the per-project flip from the store (`class_overrides`); `class`: the newest
+//!   session's, by `class_now`: the stored flips over the engine's config, so a flip just set or
+//!   cleared shows before the engine's next tick reclassifies the rows.
 //! - A session's activity is its `last`; a live session's is the latest of its `last`,
 //!   `status_since` and `started`, else the snapshot's time (a session that just started has no
 //!   `last` yet but is the newest there is).
@@ -24,8 +24,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{Ctx, Project, ProjectDetail, ProjectLatest, ProjectsResponse, SessionRow};
 use super::{cmp_nulls_last, live_stale, now_ms, project_key, session_meta};
-use crate::classify::ClassFlips;
+use crate::classify::{ClassFlips, class_of};
 use crate::engine::Row;
+use crate::model::Config;
 use crate::model::{Class, MetaKind, Pr, Session};
 use crate::store::MetaMap;
 
@@ -49,13 +50,12 @@ pub(super) fn project(ctx: &Ctx, key: &str) -> Option<ProjectDetail> {
     let meta = ctx.all_meta();
     let flips = class_overrides(ctx);
     let stale = live_stale(ctx.snapshot, now_ms(), &ctx.settings());
-    let flip = flips.get(key).copied();
+    let cfg = ctx.host.class_config();
     let sessions = rows
         .iter()
         .map(|r| SessionRow {
-            // The flip applies to the rows too, before the engine's next tick does.
             session: Session {
-                class: flip.unwrap_or(r.session.class),
+                class: class_now(cfg.as_ref(), &flips, &r.session),
                 ..r.session.clone()
             },
             status: r.status,
@@ -69,14 +69,15 @@ pub(super) fn project(ctx: &Ctx, key: &str) -> Option<ProjectDetail> {
     })
 }
 
-/// The per-project class flip for `key`, if one is set; none without a store or when it can't be
-/// read (logged once).
-pub(super) fn class_override(ctx: &Ctx, key: &str) -> Option<Class> {
-    let store = ctx.store?;
-    store.class_override(key).unwrap_or_else(|e| {
-        store.log_once(&format!("[store] overrides: {e}; answering without them"));
-        None
-    })
+/// `session`'s class as the engine will set it at its next tick: by `cfg` (the engine's) and the
+/// stored `flips`; without `cfg`, its flip if any, else the class the engine gave it.
+pub(super) fn class_now(cfg: Option<&Config>, flips: &ClassFlips, session: &Session) -> Class {
+    match cfg {
+        Some(cfg) => class_of(cfg, flips, session),
+        None => project_key(session.project.as_deref())
+            .and_then(|k| flips.get(&k).copied())
+            .unwrap_or(session.class),
+    }
 }
 
 /// Every per-project class flip in the store, by project key; none without a store or when it
@@ -159,10 +160,11 @@ fn fold(
         }
     }
     let open_prs = prs.iter().filter(|p| is_open(p)).count();
-    let class_override = flips.get(&key).copied();
+    let cfg = ctx.host.class_config();
+    let class = newest.map_or(Class::Personal, |s| class_now(cfg.as_ref(), flips, s));
     Project {
-        class: class_override.unwrap_or(newest.map_or(Class::Personal, |s| s.class)),
-        class_override,
+        class,
+        class_override: flips.get(&key).copied(),
         project: Some(key.clone()),
         sessions: count(rows.len()),
         first: rows

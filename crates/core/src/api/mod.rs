@@ -57,7 +57,7 @@ pub use types::*;
 
 use crate::classify::ClassFlips;
 use crate::engine::{Reindex, Row, Snapshot};
-use crate::model::{Class, LiveStatus, MetaKind, Settings, UserMeta};
+use crate::model::{Class, Config, LiveStatus, MetaKind, Settings, UserMeta};
 use crate::open::{OpenError, Opener};
 use crate::providers::claude_code::{ArchiveError, set_archived};
 use crate::store::{MetaMap, Store};
@@ -117,6 +117,13 @@ pub trait Host {
 
     /// Why the config file wasn't applied, if it wasn't (`engine::ConfigStatus`).
     fn config_error(&self) -> Option<String> {
+        None
+    }
+
+    /// The config the engine classifies with (`engine::ConfigStatus::current`), so the answers
+    /// can apply a flip just stored or cleared before the engine's next tick. Without it they
+    /// fall back on the rows' class (a cleared flip shows at that tick).
+    fn class_config(&self) -> Option<Config> {
         None
     }
 }
@@ -1349,6 +1356,69 @@ mod tests {
         assert_eq!(live.body["config_error"], "unknown key `work_repo`");
         let live = api(&with_store(&snap, &store), "GET", "/api/live", None);
         assert!(live.body.get("config_error").is_none(), "{}", live.body);
+    }
+
+    /// A host whose engine classifies with `0`.
+    struct ConfigHost(Config);
+
+    impl Host for ConfigHost {
+        fn class_config(&self) -> Option<Config> {
+            Some(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn a_flip_set_or_cleared_shows_before_the_engines_next_tick() {
+        let dir = Dir::new("flipnow");
+        let store = Store::open(&dir.0.join(crate::store::DB_FILE)).unwrap();
+        // The engine flipped garden to work at its last tick; the flip has since been cleared.
+        let garden = |s: &mut Session| {
+            s.project = Some("garden".into());
+            s.class = Class::Work;
+        };
+        let snap = Snapshot {
+            at: now_ms(),
+            live: Vec::new(),
+            sessions: Arc::new(vec![Arc::new(row("g1", garden, None))]),
+        };
+        let mut cfg = Config::defaults(&crate::model::Paths {
+            home: "/h".into(),
+            claude_config_dir: None,
+            xdg_config_home: None,
+            xdg_data_home: None,
+        });
+        let host = ConfigHost(cfg.clone());
+        let classes = |host: &dyn Host| {
+            let ctx = with_store(&snap, &store).with_host(host);
+            let list = api(&ctx, "GET", "/api/projects", None).body;
+            let one = api(&ctx, "GET", "/api/projects/garden", None).body;
+            let session = api(&ctx, "GET", "/api/sessions/g1?prose=0", None).body;
+            [
+                list["projects"][0]["class"].clone(),
+                list["projects"][0]["override"].clone(),
+                one["project"]["class"].clone(),
+                one["sessions"][0]["class"].clone(),
+                session["session"]["class"].clone(),
+                session["override"].clone(),
+            ]
+        };
+        // Cleared: the base rule (garden isn't a work repo), not the row's stale class.
+        let (p, none) = (json!("personal"), Value::Null);
+        assert_eq!(
+            classes(&host),
+            [p.clone(), none.clone(), p.clone(), p.clone(), p, none]
+        );
+        // Without the engine's config: the row's class.
+        assert_eq!(classes(&NoHost)[0], "work");
+        // Set to personal while the base rule says work: the flip.
+        cfg.work_repos = vec!["garden".into()];
+        store
+            .set_class_override("garden", Some(Class::Personal), 1)
+            .unwrap();
+        let got = classes(&ConfigHost(cfg));
+        assert_eq!(got[0], "personal");
+        assert_eq!(got[1], "personal");
+        assert_eq!(got[4], "personal");
     }
 
     #[test]

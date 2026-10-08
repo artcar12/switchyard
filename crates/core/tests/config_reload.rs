@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use switchyard_core::constants::INDEX_POLL;
 use switchyard_core::engine::{ConfigStatus, Engine, Flips};
-use switchyard_core::model::{CONFIG_FILE, Class, ConfigWatch, Paths};
+use switchyard_core::model::{CONFIG_FILE, Class, ConfigWatch, LAST_GOOD_FILE, Paths};
 use switchyard_core::platform::{Platform, ProcInfo, ProcPath, ProcStart};
 use switchyard_core::store::{DB_FILE, Store};
 
@@ -106,11 +106,16 @@ struct Rig {
 
 impl Rig {
     fn new(home: &Path, file: &Path, flips: &Flips, status: &ConfigStatus) -> Rig {
+        Rig::with(home, file, flips, status, true)
+    }
+
+    /// `inline`: index scans run inside `tick`, else on the index thread (the app's way).
+    fn with(home: &Path, file: &Path, flips: &Flips, status: &ConfigStatus, inline: bool) -> Rig {
         let mut watch = ConfigWatch::new(file.to_path_buf(), paths(home));
         // As the app's engine supervisor: the file's config, else the last good one.
         let (cfg, error) = status.starting_config(&mut watch);
         let mut engine = Engine::new(&cfg, NoProcs);
-        engine.set_inline_index(true);
+        engine.set_inline_index(inline);
         engine.set_machine("box");
         let logged = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&logged);
@@ -127,7 +132,26 @@ impl Rig {
             logged,
         };
         rig.tick(); // the full index
+        if !inline {
+            rig.until_indexed();
+        }
         rig
+    }
+
+    /// Tick (one `INDEX_POLL` of engine time each, a few ms of real time) until no scan runs on
+    /// the index thread; each tick must return at once.
+    fn until_indexed(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let t = Instant::now();
+            self.tick();
+            assert!(t.elapsed() < Duration::from_millis(500), "a tick waited");
+            if !self.engine.indexing() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the scan never finished");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// The next tick that polls the config file. True when the engine reported a change.
@@ -163,11 +187,12 @@ fn edits_reload_without_a_restart_and_a_bad_edit_keeps_the_previous_config() {
     assert_eq!(rig.row(), (Some("garden".into()), Class::Personal));
     assert!(!rig.tick(), "nothing changed");
 
-    // work_repos: the class changes at the next tick, no restart, no re-index needed.
+    // work_repos: the class changes at the next tick, no restart, no provider rebuild.
     edit(&file, r#"{"work_repos": ["garden"]}"#);
     assert!(rig.tick());
     assert_eq!(rig.row(), (Some("garden".into()), Class::Work));
     assert_eq!(rig.logged("config file reloaded"), 1);
+    assert_eq!(rig.logged("providers rebuilt"), 0);
 
     // A key the providers read: they are built again and the session read again.
     let root = home.0.join("Projects/garden");
@@ -183,6 +208,10 @@ fn edits_reload_without_a_restart_and_a_bad_edit_keeps_the_previous_config() {
     // A bad edit: the previous config stays, the problems are reported once.
     let bad = r#"{"work_repos": "sub", "work_repo": []}"#;
     edit(&file, bad);
+    assert!(
+        !rig.tick(),
+        "just written: read once more first (it may be mid-save)"
+    );
     assert!(rig.tick(), "the error is a change");
     assert_eq!(rig.row(), (Some("sub".into()), Class::Work));
     let error = status.error().expect("an error");
@@ -195,6 +224,7 @@ fn edits_reload_without_a_restart_and_a_bad_edit_keeps_the_previous_config() {
     );
     assert!(!rig.tick());
     edit(&file, bad); // saved again, same problems: not logged again
+    assert!(!rig.tick());
     assert!(!rig.tick());
     assert_eq!(rig.logged("invalid type"), 1);
 
@@ -262,6 +292,8 @@ fn a_stored_flip_is_applied_and_survives_a_restart() {
         // A config reload keeps the flip.
         edit(&file, r#"{"work_repos": ["garden", "toys"]}"#);
         rig.tick();
+        assert_eq!(rig.logged("config file reloaded"), 1);
+        assert_eq!(rig.engine.config().work_repos, ["garden", "toys"]);
         assert_eq!(rig.row().1, Class::Personal);
     }
     // A restart: the app reopens the store and hands its flips to a new engine.
@@ -290,6 +322,7 @@ fn an_engine_started_again_over_a_bad_file_uses_the_last_good_config() {
         let mut rig = Rig::new(&home.0, &file, &Flips::default(), &status);
         assert_eq!(rig.row().1, Class::Work);
         edit(&file, r#"{"work_repos": "garden"}"#);
+        rig.tick(); // put off once: just written
         assert!(rig.tick());
         assert!(status.error().is_some());
     } // The engine panicked through and is started again.
@@ -306,7 +339,46 @@ fn an_engine_started_again_over_a_bad_file_uses_the_last_good_config() {
         "{:?}",
         rig.engine.errors()
     );
-    // A cold start (a new app) over the same file has no good config yet: the defaults.
+    // A cold start (a new app) over the same file: the last good copy beside it.
+    let rig = Rig::new(&home.0, &file, &Flips::default(), &ConfigStatus::default());
+    assert_eq!(rig.row().1, Class::Work);
+    assert!(status.error().is_some());
+    // No good copy (the file was bad from the start): the defaults.
+    fs::remove_file(file.with_file_name(LAST_GOOD_FILE)).unwrap();
     let rig = Rig::new(&home.0, &file, &Flips::default(), &ConfigStatus::default());
     assert_eq!(rig.row().1, Class::Personal);
+}
+
+#[test]
+fn a_provider_key_edit_scans_on_the_index_thread_and_swaps_the_providers_in() {
+    let home = Home::new("thread");
+    lay_out(&home.0);
+    let file = home.0.join("data").join(CONFIG_FILE);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, r#"{"work_repos": ["sub"]}"#).unwrap();
+    let status = ConfigStatus::default();
+    let mut rig = Rig::with(&home.0, &file, &Flips::default(), &status, false);
+    assert_eq!(rig.row(), (Some("garden".into()), Class::Personal));
+    // projects_root moves into garden: the providers are built again, on the index thread,
+    // and their scan (the real Claude Code reader's) names the project anew.
+    let root = home.0.join("Projects/garden");
+    let text = format!(
+        r#"{{"work_repos": ["sub"], "projects_root": {}}}"#,
+        serde_json::to_string(&root).unwrap()
+    );
+    edit(&file, &text);
+    let t = Instant::now();
+    rig.tick();
+    assert!(
+        t.elapsed() < Duration::from_millis(500),
+        "the tick didn't wait"
+    );
+    assert!(
+        rig.engine.indexing(),
+        "the rebuild runs on the index thread"
+    );
+    rig.until_indexed();
+    assert_eq!(rig.row(), (Some("sub".into()), Class::Work));
+    assert_eq!(rig.logged("providers rebuilt"), 1);
+    assert!(rig.engine.errors().is_empty(), "{:?}", rig.engine.errors());
 }

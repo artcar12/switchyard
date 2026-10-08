@@ -10,10 +10,10 @@ pub mod settings;
 pub mod topic;
 
 pub use config::{
-    CONFIG_FILE, Config, ConfigError, Paths, TagDef, app_data_dir, ensure_config_file,
-    store_provider_path, stored_provider_path,
+    CONFIG_FILE, Config, ConfigError, Paths, TagDef, app_data_dir, dev_app_data_dir,
+    ensure_config_file, store_provider_path, stored_provider_path,
 };
-pub use config_file::{ConfigWatch, check_config, read_config};
+pub use config_file::{ConfigWatch, LAST_GOOD_FILE, check_config, read_config};
 pub use meta::{MetaKind, UserMeta};
 pub use session::{
     Class, LiveSession, LiveStatus, Outcome, Pr, ProjectSource, Provider, Session, SessionKind,

@@ -2,7 +2,7 @@
 //! `doctor` validates it").
 //!
 //! - `check_config` names every problem in the file's text, one line each: not JSON, a key set
-//!   twice, an unknown key (with the known key it is probably a typo of), a value of the wrong
+//!   twice (at any depth: `account_class` and the other maps too), an unknown key (with the known key it is probably a typo of), a value of the wrong
 //!   type or an unknown enum name (each key on its own, so one bad value doesn't hide the next),
 //!   and values serde accepts but that can't work (a relative path, a repo name with a slash, an
 //!   empty name, a tag colour that isn't a colour, `max_input_chars` 0). The config has no regex
@@ -14,14 +14,27 @@
 //!   The stamp is taken before and after the read; a file that changed meanwhile (an editor
 //!   mid-save) is read again at the next poll. A file that disappears counts only when it is
 //!   still gone at the next poll, so an editor that saves by rename (a moment with no file)
-//!   doesn't bring the defaults in for one poll.
+//!   doesn't bring the defaults in for one poll. Likewise a file with problems written less than
+//!   `YOUNG` ago is read once more at the next poll before they count, so an editor that
+//!   truncates and writes in place doesn't flash "not valid JSON".
+//! - The watch keeps a copy of the last text that checked out next to the file
+//!   (`LAST_GOOD_FILE`, written atomically, removed when the file is gone), so an app started over
+//!   a file with problems starts from it rather than from the defaults (`ConfigWatch::load`).
 
 use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
+
+use serde_json::value::RawValue;
 
 use super::config::{Config, Ordered, Paths};
+
+/// The copy of the last config text that checked out, next to the config file.
+pub const LAST_GOOD_FILE: &str = "config.last-good.json";
+
+/// A file with problems younger than this may be mid-save: it is read once more first.
+const YOUNG: Duration = Duration::from_secs(1);
 
 /// Every problem in the config file's `text`, or the config it holds (paths resolved against
 /// `paths`) when there is none.
@@ -43,6 +56,9 @@ pub fn check_config(text: &str, paths: &Paths) -> Result<Config, Vec<String>> {
             problems.push(unknown_key(key, &known));
             continue;
         }
+        let before = problems.len();
+        duplicates(key, raw, &mut problems);
+        let named_twice = problems.len() > before;
         // The key on its own, over the defaults: its type and enum names.
         let one = format!(
             "{{{}: {}}}",
@@ -51,6 +67,8 @@ pub fn check_config(text: &str, paths: &Paths) -> Result<Config, Vec<String>> {
         );
         match serde_json::from_str::<Config>(&one) {
             Ok(c) => values(key, &c, &mut problems),
+            // serde names a struct's field set twice too: once is enough.
+            Err(e) if named_twice && e.to_string().starts_with("duplicate field") => {}
             Err(e) => problems.push(format!("`{key}`: {}", no_position(&e))),
         }
     }
@@ -61,16 +79,43 @@ pub fn check_config(text: &str, paths: &Paths) -> Result<Config, Vec<String>> {
     Config::parse(text, paths).map_err(|e| vec![e.0])
 }
 
+/// Keys set twice inside `raw` (the value at `path`), at any depth.
+fn duplicates(path: &str, raw: &RawValue, out: &mut Vec<String>) {
+    if let Ok(Ordered(keys)) = serde_json::from_str::<Ordered>(raw.get()) {
+        let mut seen = BTreeSet::new();
+        for (key, value) in &keys {
+            let at = format!("{path}.{key}");
+            if seen.insert(key.as_str()) {
+                duplicates(&at, value, out);
+            } else {
+                out.push(format!("`{at}` is set more than once"));
+            }
+        }
+    } else if let Ok(items) = serde_json::from_str::<Vec<Box<RawValue>>>(raw.get()) {
+        for (i, value) in items.iter().enumerate() {
+            duplicates(&format!("{path}[{i}]"), value, out);
+        }
+    }
+}
+
 /// The config file at `file`, checked: the defaults when it is missing, its problems (or why it
 /// can't be read) otherwise.
 pub fn read_config(file: &Path, paths: &Paths) -> Result<Config, Vec<String>> {
+    match read_text(file)? {
+        Some(text) => check_config(&text, paths),
+        None => Ok(Config::defaults(paths)),
+    }
+}
+
+/// The file's text; `None` when it is missing (a symlink to nothing is a problem).
+fn read_text(file: &Path) -> Result<Option<String>, Vec<String>> {
     match std::fs::read_to_string(file) {
-        Ok(text) => check_config(&text, paths),
+        Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if std::fs::symlink_metadata(file).is_ok() {
                 return Err(vec!["it is a symlink whose target is missing".to_owned()]);
             }
-            Ok(Config::defaults(paths))
+            Ok(None)
         }
         Err(e) => Err(vec![format!("can't read it: {e}")]),
     }
@@ -91,6 +136,10 @@ pub struct ConfigWatch {
     seen: Option<Stamp>,
     /// The last poll found the file gone (after a read of it): it counts if still gone.
     gone_once: bool,
+    /// The last poll put off a young file's problems: read it again even if unchanged.
+    recheck: bool,
+    /// The text in `LAST_GOOD_FILE`, as last written or read.
+    saved: Option<String>,
 }
 
 /// What a change shows in: `None` when the file is missing (or can't be stat'ed).
@@ -109,6 +158,8 @@ impl ConfigWatch {
             paths,
             seen: None,
             gone_once: false,
+            recheck: false,
+            saved: None,
         }
     }
 
@@ -116,20 +167,32 @@ impl ConfigWatch {
         &self.file
     }
 
-    /// The config to start with: the file's, else (it has problems) the defaults and the
-    /// problems as one line.
+    /// The config to start with: the file's, else (it has problems) the last text that checked
+    /// out (`LAST_GOOD_FILE`), else the defaults; and the problems as one line.
     pub fn load(&mut self) -> (Config, Option<String>) {
         match self.read() {
             Ok(c) => (c, None),
-            Err(e) => (Config::defaults(&self.paths), Some(e)),
+            Err(e) => {
+                let saved = std::fs::read_to_string(self.last_good_file()).ok();
+                let good = saved.and_then(|t| check_config(&t, &self.paths).ok());
+                (
+                    good.unwrap_or_else(|| Config::defaults(&self.paths)),
+                    Some(e),
+                )
+            }
         }
     }
 
     /// The file again if it changed since the last read (always at the first call): its config,
-    /// or its problems as one line. `None` when unchanged.
+    /// or its problems as one line. `None` when unchanged, or put off for one poll (see the
+    /// module docs).
     pub fn poll(&mut self) -> Option<Result<Config, String>> {
         let now = stamp(&self.file);
-        if self.seen.is_some() && self.seen == Some(now) {
+        if now.is_some() {
+            self.gone_once = false;
+        }
+        let recheck = std::mem::take(&mut self.recheck);
+        if self.seen.is_some() && self.seen == Some(now) && !recheck {
             return None;
         }
         let was_there = self.seen.is_some_and(|s| s.is_some());
@@ -137,16 +200,72 @@ impl ConfigWatch {
             return None;
         }
         self.gone_once = false;
-        Some(self.read())
+        let read = self.read();
+        // Written just now and not right: maybe mid-save. Once more at the next poll.
+        if read.is_err() && !recheck && now.is_some_and(young) {
+            self.recheck = true;
+            return None;
+        }
+        Some(read)
+    }
+
+    /// `LAST_GOOD_FILE` next to the config file.
+    pub fn last_good_file(&self) -> PathBuf {
+        self.file.with_file_name(LAST_GOOD_FILE)
     }
 
     fn read(&mut self) -> Result<Config, String> {
         let before = stamp(&self.file);
-        let read = read_config(&self.file, &self.paths);
+        let text = read_text(&self.file);
         // Changed during the read: what was read may be half a save; read again next time.
-        self.seen = (stamp(&self.file) == before).then_some(before);
+        let steady = stamp(&self.file) == before;
+        self.seen = steady.then_some(before);
+        let read = match text {
+            Ok(Some(text)) => {
+                let checked = check_config(&text, &self.paths);
+                if checked.is_ok() && steady {
+                    self.save(Some(text));
+                }
+                checked
+            }
+            Ok(None) => {
+                self.save(None);
+                Ok(Config::defaults(&self.paths))
+            }
+            Err(e) => Err(e),
+        };
         read.map_err(|p| problems_line(&p))
     }
+
+    /// Keep `text` as the last good config (`None`: there is no file, so none). Best effort: a
+    /// copy that can't be written only costs the fallback at the next start.
+    fn save(&mut self, text: Option<String>) {
+        let copy = self.last_good_file();
+        if self.saved.is_none() {
+            self.saved = std::fs::read_to_string(&copy).ok();
+        }
+        if self.saved == text {
+            return;
+        }
+        let done = match &text {
+            Some(t) => {
+                let tmp = copy.with_extension("json.tmp");
+                std::fs::write(&tmp, t).and_then(|()| std::fs::rename(&tmp, &copy))
+            }
+            None => std::fs::remove_file(&copy),
+        };
+        if done.is_ok() {
+            self.saved = text;
+        }
+    }
+}
+
+/// Written less than `YOUNG` ago (by its mtime).
+fn young(stamp: (Option<SystemTime>, u64, u64, u64)) -> bool {
+    stamp
+        .0
+        .and_then(|m| SystemTime::now().duration_since(m).ok())
+        .is_some_and(|age| age < YOUNG)
 }
 
 /// The keys the file may set (those of the template).
@@ -464,8 +583,9 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(&file, r#"{"work_repos": ["toys!!"]}"#).unwrap();
         assert_eq!(w.poll().unwrap().unwrap().work_repos, ["toys!!"]);
-        // A bad edit: its problems, once.
+        // A bad edit: put off once (it may be mid-save), then its problems, once.
         std::fs::write(&file, r#"{"work_repos": "garden"}"#).unwrap();
+        assert!(w.poll().is_none(), "young: read again first");
         let e = w.poll().unwrap().unwrap_err();
         assert!(e.starts_with("`work_repos`: invalid type"), "{e}");
         assert!(w.poll().is_none());
@@ -485,10 +605,72 @@ mod tests {
             read_config(&link, &paths()).unwrap_err(),
             ["it is a symlink whose target is missing"]
         );
-        // Starting over a bad file: the defaults and the problem.
+        // Starting over a bad file with no good copy (the file was gone): the defaults and the
+        // problem.
+        assert!(!w.last_good_file().exists());
         std::fs::write(&file, "{").unwrap();
         let (c, e) = ConfigWatch::new(file, paths()).load();
         assert_eq!(c, Config::defaults(&paths()));
         assert!(e.unwrap().starts_with("not valid JSON"));
+    }
+
+    #[test]
+    fn a_start_over_a_bad_file_uses_the_last_good_copy() {
+        let dir = Dir::new("lastgood");
+        let file = dir.0.join("config.json");
+        let good = r#"{"work_repos": ["garden"]}"#;
+        std::fs::write(&file, good).unwrap();
+        let mut w = ConfigWatch::new(file.clone(), paths());
+        assert_eq!(w.load().0.work_repos, ["garden"]);
+        assert_eq!(std::fs::read_to_string(w.last_good_file()).unwrap(), good);
+        // A typo saved before quitting: the next start uses the copy, and reports the typo.
+        std::fs::write(&file, r#"{"work_repos": "garden"}"#).unwrap();
+        let (c, e) = ConfigWatch::new(file.clone(), paths()).load();
+        assert_eq!(c.work_repos, ["garden"]);
+        assert!(e.unwrap().contains("invalid type"));
+        assert_eq!(std::fs::read_to_string(w.last_good_file()).unwrap(), good);
+    }
+
+    #[test]
+    fn an_old_file_with_problems_counts_at_once_and_a_return_resets_the_gone_poll() {
+        let dir = Dir::new("old");
+        let file = dir.0.join("config.json");
+        std::fs::write(&file, "{").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let mut w = ConfigWatch::new(file.clone(), paths());
+        assert!(w.poll().unwrap().is_err(), "not young: no second read");
+        // Gone for one poll, back unchanged (same stamp), then gone again: that counts only at
+        // the poll after.
+        let aside = dir.0.join("aside.json");
+        std::fs::rename(&file, &aside).unwrap();
+        assert!(w.poll().is_none());
+        std::fs::rename(&aside, &file).unwrap();
+        assert!(w.poll().is_none(), "unchanged");
+        std::fs::remove_file(&file).unwrap();
+        assert!(w.poll().is_none(), "gone once");
+        assert_eq!(w.poll().unwrap().unwrap(), Config::defaults(&paths()));
+    }
+
+    #[test]
+    fn keys_set_twice_inside_maps_are_named() {
+        let p = problems(
+            r#"{"account_class": {"me": "work", "me": "personal"},
+                "provider_paths": {"agy": "/a", "agy": "/b"},
+                "tags": [{"name": "a", "name": "b"}]}"#,
+        );
+        assert_eq!(
+            p,
+            [
+                "`account_class.me` is set more than once",
+                "`provider_paths.agy` is set more than once",
+                "`tags[0].name` is set more than once",
+            ]
+        );
     }
 }

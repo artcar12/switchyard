@@ -45,7 +45,7 @@ use serde_json::Value;
 use switchyard_core::api::{ApiResponse, Ctx, Host, OpenResponse, OpenState};
 use switchyard_core::classify::ClassFlips;
 use switchyard_core::engine::{ConfigStatus, Flips, Reindex, Row};
-use switchyard_core::model::{CONFIG_FILE, Paths};
+use switchyard_core::model::{CONFIG_FILE, Config, Paths};
 use switchyard_core::open::{FindEnv, OpenError, Opener, Os, SystemSpawner, script_dir};
 use switchyard_core::store::{DB_FILE, Store};
 use tauri::ipc::Invoke;
@@ -167,6 +167,10 @@ impl Host for AppHost<'_> {
     fn config_error(&self) -> Option<String> {
         self.config.and_then(ConfigStatus::error)
     }
+
+    fn class_config(&self) -> Option<Config> {
+        self.config.and_then(ConfigStatus::current)
+    }
 }
 
 /// claude-open where Tauri puts an `externalBin` sidecar: beside the app's executable (macOS
@@ -271,16 +275,19 @@ pub fn open_store(dir: &Path) -> Option<Store> {
     }
 }
 
-/// The engine's flips handle, filled from the store's flips (none, logged, when they can't be
-/// read: the engine then applies none until the next override is stored).
-pub fn flips_from(store: &Store) -> Flips {
+/// The engine's flips handle, filled from the managed store's flips. When they can't be read the
+/// engine tries again every `INDEX_POLL` (and reports it) until they can, or until an override
+/// stores and sets them (`Flips::load`).
+pub fn flips_from(app: &AppHandle) -> Flips {
     let flips = Flips::default();
-    match store.class_overrides() {
-        Ok(f) => {
-            log!("[store] {} class flips", f.len());
-            flips.set(f);
-        }
-        Err(e) => log!("[store] class flips: {e}; none applied"),
+    let handle = app.clone();
+    let read = move || match handle.try_state::<Store>() {
+        Some(store) => store.class_overrides().map_err(|e| e.to_string()),
+        None => Err("no store".to_owned()),
+    };
+    match flips.load(read) {
+        Ok(n) => log!("[store] {n} class flips"),
+        Err(e) => log!("[store] class flips: {e}; none applied until a read succeeds"),
     }
     flips
 }
@@ -373,8 +380,8 @@ pub fn run() {
             let data_dir = match app.path().app_data_dir() {
                 Ok(dir) => {
                     if let Some(store) = open_store(&dir) {
-                        app.manage(flips_from(&store));
                         app.manage(store);
+                        app.manage(flips_from(handle));
                     }
                     Some(dir)
                 }

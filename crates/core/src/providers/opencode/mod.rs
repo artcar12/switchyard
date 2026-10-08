@@ -27,8 +27,8 @@ use rusqlite::Connection;
 
 use super::claude_code::{project_of, pytext};
 use super::{
-    IndexDelta, IndexJob, IndexResult, Owner, ProseEntry, ProseRole, ProseSource, ProseTail,
-    ProviderError, ResumeCmd, Scan, SessionProvider, TailLimits, program, prose_tail,
+    IndexDelta, IndexJob, IndexResult, LiveSince, Owner, ProseEntry, ProseRole, ProseSource,
+    ProseTail, ProviderError, ResumeCmd, Scan, SessionProvider, TailLimits, program, prose_tail,
     resume_in_cwd,
 };
 use crate::classify::base_class;
@@ -481,6 +481,14 @@ fn read_session(
 impl SessionProvider for Opencode {
     fn provider(&self) -> Provider {
         Provider::Opencode
+    }
+
+    fn live_since(&self) -> LiveSince {
+        self.since.clone()
+    }
+
+    fn adopt_live_since(&mut self, since: LiveSince) {
+        self.since = since;
     }
 
     /// The sessions shown by running opencode processes, with their status (module docs).

@@ -10,13 +10,14 @@
 //! function names kept); phase 5 fills in opencode and agy from research R1.
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io::Read as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
-use crate::model::{Config, LiveSession, Provider, Session};
+use crate::model::{Config, LiveSession, LiveStatus, Provider, Session};
 use crate::platform::{Platform, ProcInfo};
 
 pub mod agy;
@@ -286,8 +287,22 @@ impl From<std::io::Error> for ProviderError {
     }
 }
 
+/// When each live session's current status began, as a provider keeps it between live reads:
+/// by session id, (status, what it waits for, since in epoch ms).
+pub type LiveSince = HashMap<String, (LiveStatus, Option<String>, i64)>;
+
 pub trait SessionProvider: Send {
     fn provider(&self) -> Provider;
+
+    /// The `status_since` state of its live reads (`LiveSince`), handed to a provider built to
+    /// replace this one (a config change, `adopt_live_since`), so a rebuild doesn't make every
+    /// live session's status look new. Empty for a provider that keeps none (the default).
+    fn live_since(&self) -> LiveSince {
+        LiveSince::new()
+    }
+
+    /// Take over the `live_since` of the provider this one replaces, before its first live read.
+    fn adopt_live_since(&mut self, _since: LiveSince) {}
 
     /// Sessions with a running process, with live status. Called every `LIVE_POLL`.
     ///

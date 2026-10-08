@@ -478,13 +478,21 @@ pub fn app_data_dir(paths: &Paths) -> PathBuf {
     app_data_dir_for(paths, cfg!(target_os = "linux"))
 }
 
+/// The data dir of dev builds (`tauri.dev.conf.json`'s identifier), beside the release app's.
+pub fn dev_app_data_dir(paths: &Paths) -> PathBuf {
+    app_data_dir(paths).with_file_name(DEV_APP_ID)
+}
+
+const APP_ID: &str = "com.artcar12.switchyard";
+const DEV_APP_ID: &str = "com.artcar12.switchyard.dev";
+
 fn app_data_dir_for(paths: &Paths, linux: bool) -> PathBuf {
     let root = if linux {
         paths.xdg_data()
     } else {
         paths.home.join("Library").join("Application Support")
     };
-    root.join("com.artcar12.switchyard")
+    root.join(APP_ID)
 }
 
 /// `summaries` in the release app's data dir.
