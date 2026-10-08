@@ -1,14 +1,25 @@
 //! `switchyard`: the command-line side of Switchyard (spec §3 crates/cli).
 //!
-//! - `switchyard --once --json`: one snapshot as JSON, for the ccsessiond diff harness (spec §4).
-//! - `switchyard doctor`: config and provider checks. Phase 1 stub: reports nothing configured.
+//! - `switchyard --once --json`: the engine's first snapshot as JSON (`Engine::prime`: the live
+//!   sessions, every desktop record and the live sessions' transcripts, as ccsessiond's `prime`).
+//!   `--full` waits for the full index too (every transcript), for the ccsessiond diff harness
+//!   (spec §4), which compares against `/v1/sessions`.
+//! - `switchyard doctor`: what each provider reads and skips. The config file check and each
+//!   provider's CLI Test come with the config file (phase 6).
+//!
+//! Both read with the default config (spec §3 Config file; `~/.claude`, `~/Projects`, the Claude
+//! desktop data dirs) until the config file is read.
 
 use std::io::{self, Write};
 use std::process::ExitCode;
+use std::time::Instant;
 
 use clap::{Parser, Subcommand};
-use switchyard_core::engine::Snapshot;
-use switchyard_core::model::Provider;
+use switchyard_core::engine::{Engine, Snapshot};
+use switchyard_core::model::{Config, Paths, Provider};
+use switchyard_core::platform::{Platform, native};
+use switchyard_core::providers::claude_code::ClaudeCode;
+use switchyard_core::providers::{Scan, SessionProvider};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -26,20 +37,29 @@ struct Cli {
     #[arg(long, requires = "once")]
     json: bool,
 
+    /// Wait for the full index (every transcript) before printing (with --once).
+    #[arg(long, requires = "once")]
+    full: bool,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Check the config file and each provider's CLI.
+    /// Check what each provider reads and skips.
     Doctor,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let Some(paths) = Paths::from_env() else {
+        eprintln!("switchyard: HOME is not set");
+        return ExitCode::FAILURE;
+    };
+    let cfg = Config::defaults(&paths);
     let mut out = io::stdout().lock();
-    exit_code(run(&cli, &mut out).and_then(|()| out.flush()))
+    exit_code(run(&cli, &cfg, &mut out).and_then(|()| out.flush()))
 }
 
 /// A reader that stops early (`switchyard --once --json | head -1`) closes the pipe; Rust ignores
@@ -55,20 +75,29 @@ fn exit_code(result: io::Result<()>) -> ExitCode {
     }
 }
 
-fn run(cli: &Cli, out: &mut impl Write) -> io::Result<()> {
+fn run(cli: &Cli, cfg: &Config, out: &mut impl Write) -> io::Result<()> {
     match &cli.command {
-        Some(Command::Doctor) => doctor(out),
-        None if cli.once => once(cli.json, out),
+        Some(Command::Doctor) => doctor(cfg, out),
+        None if cli.once => {
+            let mut engine = Engine::new(cfg, native());
+            let mut snapshot = engine.prime(Instant::now());
+            if cli.full {
+                engine.index_now(Instant::now());
+                snapshot = engine.snapshot();
+            }
+            for e in engine.errors() {
+                eprintln!("switchyard: {e}");
+            }
+            once(&snapshot, cli.json, out)
+        }
         // Unreachable through the parser (arg_required_else_help), kept for completeness.
         None => Ok(()),
     }
 }
 
-/// Phase 2 replaces the empty snapshot with one engine pass (`prime()` then a refresh).
-fn once(json: bool, out: &mut impl Write) -> io::Result<()> {
-    let snapshot = Snapshot::empty();
+fn once(snapshot: &Snapshot, json: bool, out: &mut impl Write) -> io::Result<()> {
     if json {
-        serde_json::to_writer_pretty(&mut *out, &snapshot)?;
+        serde_json::to_writer_pretty(&mut *out, snapshot)?;
         writeln!(out)
     } else {
         writeln!(
@@ -80,18 +109,59 @@ fn once(json: bool, out: &mut impl Write) -> io::Result<()> {
     }
 }
 
-/// Phase 2 reads and validates the config file and runs `<cli> --version` for each provider.
-fn doctor(out: &mut impl Write) -> io::Result<()> {
+/// Counts only: what each provider found and what it skipped.
+fn doctor(cfg: &Config, out: &mut impl Write) -> io::Result<()> {
     writeln!(out, "switchyard {}", switchyard_core::VERSION)?;
-    writeln!(out, "config: not configured (no config file read yet)")?;
-    for p in Provider::ALL {
-        writeln!(out, "provider {}: not configured", p.as_str())?;
+    writeln!(out, "config: defaults (the config file comes in phase 6)")?;
+    let platform = native();
+    let procs = platform.process_table();
+    writeln!(
+        out,
+        "process table: {}",
+        procs.as_ref().map_or_else(
+            || "unreadable".to_owned(),
+            |p| format!("{} processes", p.len())
+        )
+    )?;
+    let mut claude = ClaudeCode::new(cfg);
+    let index = claude.index(Scan::Full);
+    let live = claude.live(&platform, procs.as_deref().unwrap_or(&[]));
+    match (&index, &live) {
+        (Ok(index), Ok(live)) => {
+            let st = claude.stats();
+            writeln!(
+                out,
+                "provider claude_code: {} sessions, {} live; {} transcripts, {} desktop records",
+                index.sessions.len(),
+                live.len(),
+                st.transcripts,
+                st.desktop
+            )?;
+            writeln!(
+                out,
+                "provider claude_code: skipped {} transcript lines, {} live files, {} desktop records",
+                st.bad_lines,
+                st.live_failures.len(),
+                st.desktop_failures.len()
+            )?;
+        }
+        (Err(e), _) | (_, Err(e)) => writeln!(out, "provider claude_code: failed: {e}")?,
     }
-    writeln!(out, "nothing configured")
+    for p in [Provider::Opencode, Provider::Agy] {
+        writeln!(
+            out,
+            "provider {}: not implemented yet (phase 5)",
+            p.as_str()
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
     use clap::CommandFactory;
     use clap::error::ErrorKind;
 
@@ -101,9 +171,19 @@ mod tests {
         Cli::try_parse_from(std::iter::once("switchyard").chain(args.iter().copied()))
     }
 
+    /// The defaults over a home with nothing in it.
+    fn empty_config() -> Config {
+        let home = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-home");
+        Config::defaults(&Paths {
+            home,
+            claude_config_dir: None,
+            xdg_config_home: None,
+        })
+    }
+
     fn output(args: &[&str]) -> String {
         let mut buf = Vec::new();
-        run(&parse(args).unwrap(), &mut buf).unwrap();
+        run(&parse(args).unwrap(), &empty_config(), &mut buf).unwrap();
         String::from_utf8(buf).unwrap()
     }
 
@@ -115,7 +195,9 @@ mod tests {
     #[test]
     fn parses_once_json_and_doctor() {
         let c = parse(&["--once", "--json"]).unwrap();
-        assert!(c.once && c.json && c.command.is_none());
+        assert!(c.once && c.json && !c.full && c.command.is_none());
+        assert!(parse(&["--once", "--json", "--full"]).unwrap().full);
+        assert!(parse(&["--full"]).is_err());
         assert!(matches!(
             parse(&["doctor"]).unwrap().command,
             Some(Command::Doctor)
@@ -141,10 +223,13 @@ mod tests {
     }
 
     #[test]
-    fn once_json_prints_the_empty_snapshot() {
+    fn once_json_prints_the_primed_snapshot() {
         let v: serde_json::Value = serde_json::from_str(&output(&["--once", "--json"])).unwrap();
-        assert_eq!(v, serde_json::json!({ "live": [], "sessions": [] }));
+        assert!(v["at"].as_i64().is_some_and(|at| at > 0), "{v}");
+        assert_eq!(v["live"], serde_json::json!([]));
+        assert_eq!(v["sessions"], serde_json::json!([]));
         assert_eq!(output(&["--once"]), "0 live, 0 sessions\n");
+        assert_eq!(output(&["--once", "--full"]), "0 live, 0 sessions\n");
     }
 
     #[test]
@@ -163,16 +248,29 @@ mod tests {
                 Ok(())
             }
         }
-        let err = once(true, &mut ClosedPipe).unwrap_err();
+        let snapshot = Snapshot {
+            at: 1,
+            live: vec![],
+            sessions: Arc::new(vec![]),
+        };
+        let err = once(&snapshot, true, &mut ClosedPipe).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
     }
 
     #[test]
-    fn doctor_reports_nothing_configured() {
+    fn doctor_reports_counts_per_provider() {
         let text = output(&["doctor"]);
-        assert!(text.ends_with("nothing configured\n"));
-        for p in ["claude_code", "opencode", "agy"] {
-            assert!(text.contains(&format!("provider {p}: not configured")));
+        assert!(text.contains("process table: "), "{text}");
+        assert!(
+            text.contains("provider claude_code: 0 sessions, 0 live"),
+            "{text}"
+        );
+        assert!(
+            text.contains("skipped 0 transcript lines, 0 live files, 0 desktop records"),
+            "{text}"
+        );
+        for p in ["opencode", "agy"] {
+            assert!(text.contains(&format!("provider {p}: not implemented yet")));
         }
     }
 }

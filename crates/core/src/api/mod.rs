@@ -1,9 +1,10 @@
 //! The REST-shaped api behind the UI's transport seam (spec §3): `api(method, path, body)`. The
 //! Tauri `api` command forwards to it over IPC; a v2 HTTP server could forward to it too.
 //!
-//! Phase 1 answers every route the UI calls with an empty snapshot: empty, well-typed bodies.
-//! Writes are validated and echoed but not stored; actions (open, summary, open config) are stubs.
-//! Phase 2 wires in the engine and the store.
+//! `/api/live` and `/api/sessions` answer from the engine's snapshot (`engine::Snapshot`), which the
+//! caller passes in. The other routes answer with empty, well-typed bodies until the store lands
+//! (phase 6): writes are validated and echoed but not stored; actions (open, summary, open config)
+//! are stubs. Settings are the defaults until the store keeps them, and no session has meta yet.
 //!
 //! ## Actions that need the app
 //!
@@ -27,7 +28,8 @@ use serde_json::Value;
 
 pub use types::*;
 
-use crate::model::{Class, Settings, UserMeta};
+use crate::engine::{Row, Snapshot};
+use crate::model::{Class, LiveStatus, Settings, UserMeta};
 
 /// Every route the api answers, as (method, path). `{key}` is a URL-encoded project key and
 /// `{id}` a URL-encoded session id.
@@ -53,8 +55,9 @@ pub fn project_key(project: Option<&str>) -> Option<String> {
     project.filter(|p| !p.is_empty()).map(str::to_owned)
 }
 
-/// Answer one request. `path` may carry a query string; `body` is the parsed JSON body, if any.
-pub fn api(method: &str, path: &str, body: Option<&Value>) -> ApiResponse {
+/// Answer one request from `snapshot` (the engine's current one). `path` may carry a query
+/// string; `body` is the parsed JSON body, if any.
+pub fn api(snapshot: &Snapshot, method: &str, path: &str, body: Option<&Value>) -> ApiResponse {
     let method = method.to_ascii_uppercase();
     let (route, query) = path.split_once('?').unwrap_or((path, ""));
     let route = if route.len() > 1 {
@@ -65,12 +68,7 @@ pub fn api(method: &str, path: &str, body: Option<&Value>) -> ApiResponse {
 
     match route {
         "/api/live" => only(&method, &["GET"], || {
-            ok(&LiveResponse {
-                now: now_ms(),
-                sessions: Vec::new(),
-                open_items: Vec::new(),
-                pinned: Vec::new(),
-            })
+            ok(&live(snapshot, now_ms(), &Settings::default()))
         }),
         "/api/projects" => only(&method, &["GET"], || {
             if let Some(c) = query_param(query, "class")
@@ -82,11 +80,9 @@ pub fn api(method: &str, path: &str, body: Option<&Value>) -> ApiResponse {
                 projects: Vec::new(),
             })
         }),
-        "/api/sessions" => only(&method, &["GET"], || {
-            ok(&SessionsResponse {
-                total: 0,
-                sessions: Vec::new(),
-            })
+        "/api/sessions" => only(&method, &["GET"], || match sessions(snapshot, query) {
+            Ok(r) => ok(&r),
+            Err(e) => e,
         }),
         "/api/search" => only(&method, &["GET"], || {
             ok(&SearchResponse {
@@ -195,6 +191,210 @@ fn dynamic(method: &str, route: &str, body: Option<&Value>) -> ApiResponse {
     error(404, format!("no such route: {route}"))
 }
 
+/// GET /api/live: the snapshot's live rows in claude-dash's order: waiting first, longest-waiting
+/// first, then busy, idle and unknown, most recent status change first (error last, as
+/// claude-dash ranks statuses it doesn't list). Every row is stale when the snapshot's last live
+/// read is older than `stale_after_s` (the engine stalled), as claude-dash marked a machine that
+/// stopped reporting.
+fn live(snapshot: &Snapshot, now: i64, settings: &Settings) -> LiveResponse {
+    let stale = now.saturating_sub(snapshot.at) > i64::from(settings.stale_after_s) * 1000;
+    let mut sessions: Vec<LiveRow> = snapshot
+        .live
+        .iter()
+        .filter_map(|r| {
+            Some(LiveRow {
+                status: r.status?,
+                stale,
+                project_key: project_key(r.session.project.as_deref()),
+                meta: None,
+                session: r.session.clone(),
+            })
+        })
+        .collect();
+    let rank = |s: LiveStatus| match s {
+        LiveStatus::Waiting => 0,
+        LiveStatus::Busy => 1,
+        LiveStatus::Idle => 2,
+        LiveStatus::Unknown => 3,
+        LiveStatus::Error => 9,
+    };
+    sessions.sort_by_key(|r| {
+        let since = r.session.status_since.unwrap_or(0);
+        let since = if r.status == LiveStatus::Waiting {
+            since
+        } else {
+            -since
+        };
+        (rank(r.status), since)
+    });
+    LiveResponse {
+        now,
+        sessions,
+        open_items: Vec::new(),
+        pinned: Vec::new(),
+    }
+}
+
+/// GET /api/sessions, as claude-dash's `sessions` query over the snapshot's session rows:
+///
+/// - `account`, `project`, `kind`: equal (`-` matches null); `class`; `status` (a live status, or
+///   `ended` for no live process); `outcome`; `archived` `0`/`1`; `from`/`to` bound `last`
+///   (epoch ms); `tag` and `pinned=1` match nothing until sessions have meta (phase 6).
+/// - `q`: every word must appear in the title, prompts, reply or summary, case-insensitively (the
+///   store's full-text search replaces this in phase 6).
+/// - `sort`: `last` (default `-last`), `created`, `turns`, `project`, `title` or `account`, `-` for
+///   descending; nulls last either way; ties keep the snapshot's order (newest `last` first).
+/// - `limit` (default 100, at most 1000) and `offset` page the result; `total` counts before
+///   paging.
+fn sessions(snapshot: &Snapshot, query: &str) -> Result<SessionsResponse, ApiResponse> {
+    let param = |k: &str| query_param(query, k).filter(|v| !v.is_empty());
+    let int = |k: &str| -> Result<Option<i64>, ApiResponse> {
+        param(k)
+            .map(|v| {
+                v.parse::<i64>()
+                    .map_err(|_| error(400, format!("{k} must be an integer, not {v:?}")))
+            })
+            .transpose()
+    };
+    let class = match param("class") {
+        Some(c) => match parse_class(&c) {
+            Some(c) => Some(c),
+            None => {
+                return Err(error(
+                    400,
+                    format!("class must be work or personal, not {c:?}"),
+                ));
+            }
+        },
+        None => None,
+    };
+    let (from, to) = (int("from")?, int("to")?);
+    let limit = int("limit")?.unwrap_or(100).clamp(0, 1000) as usize;
+    let offset = int("offset")?.unwrap_or(0).max(0) as usize;
+    let account = param("account");
+    let project = param("project");
+    let kind = param("kind");
+    let status = param("status");
+    let outcome = param("outcome");
+    let archived = param("archived").filter(|a| a == "0" || a == "1");
+    let words: Vec<String> = param("q")
+        .map(|q| {
+            q.to_lowercase()
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let meta_filter = param("tag").is_some() || param("pinned").as_deref() == Some("1");
+
+    let matches = |r: &Row| {
+        let s = &r.session;
+        let eq = |want: &Option<String>, have: Option<&str>| match want.as_deref() {
+            None => true,
+            Some("-") => have.is_none(),
+            Some(w) => have == Some(w),
+        };
+        let found = || {
+            let hay = [
+                &s.title,
+                &s.first_prompt,
+                &s.last_prompt,
+                &s.last_reply,
+                &s.summary,
+            ]
+            .iter()
+            .filter_map(|f| f.as_deref())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_lowercase();
+            words.iter().all(|w| hay.contains(w.as_str()))
+        };
+        !meta_filter
+            && eq(&account, Some(&s.account))
+            && eq(&project, s.project.as_deref())
+            && eq(&kind, Some(&wire_name(&s.kind)))
+            && class.is_none_or(|c| s.class == c)
+            && status.as_deref().is_none_or(|want| {
+                r.status
+                    .map_or_else(|| "ended".to_owned(), |st| wire_name(&st))
+                    == want
+            })
+            && outcome
+                .as_deref()
+                .is_none_or(|want| wire_name(&s.outcome) == want)
+            && archived.as_deref().is_none_or(|a| s.archived == (a == "1"))
+            && from.is_none_or(|f| s.last.is_some_and(|l| l >= f))
+            && to.is_none_or(|t| s.last.is_some_and(|l| l <= t))
+            && (words.is_empty() || found())
+    };
+    let mut rows: Vec<&Row> = snapshot.sessions.iter().filter(|r| matches(r)).collect();
+
+    let sort = param("sort").unwrap_or_else(|| "-last".to_owned());
+    let desc = sort.starts_with('-');
+    let field = sort.trim_start_matches('-');
+    let num = |r: &Row| -> Option<i64> {
+        let s = &r.session;
+        match field {
+            "created" => s.created,
+            "turns" => Some(i64::from(s.turns)),
+            "project" | "title" | "account" => None,
+            _ => s.last,
+        }
+    };
+    let txt = |r: &Row| -> Option<String> {
+        let s = &r.session;
+        match field {
+            "project" => s.project.as_deref().map(str::to_lowercase),
+            "title" => s.title.as_deref().map(str::to_lowercase),
+            "account" => Some(s.account.to_lowercase()),
+            _ => None,
+        }
+    };
+    let textual = matches!(field, "project" | "title" | "account");
+    // Stable sorts: nulls last either way, ties keep the snapshot's order.
+    rows.sort_by(|a, b| {
+        if textual {
+            cmp_nulls_last(txt(a), txt(b), desc)
+        } else {
+            cmp_nulls_last(num(a), num(b), desc)
+        }
+    });
+
+    let total = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+    let sessions = rows
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|r| SessionRow {
+            session: r.session.clone(),
+            status: r.status,
+            project_key: project_key(r.session.project.as_deref()),
+            meta: None,
+        })
+        .collect();
+    Ok(SessionsResponse { total, sessions })
+}
+
+/// A unit enum's serialised name (`code`, `ended`, `rate_limit`...).
+fn wire_name<T: Serialize>(v: &T) -> String {
+    match serde_json::to_value(v) {
+        Ok(Value::String(s)) => s,
+        _ => String::new(),
+    }
+}
+
+/// Present values in order (reversed when `desc`), then the nulls.
+fn cmp_nulls_last<T: Ord>(a: Option<T>, b: Option<T>, desc: bool) -> std::cmp::Ordering {
+    use std::cmp::Ordering::{Greater, Less};
+    match (a, b) {
+        (Some(a), Some(b)) if desc => b.cmp(&a),
+        (Some(a), Some(b)) => a.cmp(&b),
+        (Some(_), None) => Less,
+        (None, Some(_)) => Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    }
+}
+
 fn only(method: &str, allowed: &[&str], answer: impl FnOnce() -> ApiResponse) -> ApiResponse {
     if allowed.contains(&method) {
         answer()
@@ -281,10 +481,165 @@ fn percent_decode(s: &str, plus_as_space: bool) -> String {
 mod tests {
     use serde_json::json;
 
+    use std::sync::Arc;
+
     use super::*;
+    use crate::engine::Row;
+    use crate::model::tests::sample_session;
+    use crate::model::{Outcome, Session, SessionKind};
+
+    /// A request against the empty snapshot.
+    fn call(method: &str, path: &str, body: Option<&Value>) -> ApiResponse {
+        api(&Snapshot::empty(), method, path, body)
+    }
 
     fn get(path: &str) -> ApiResponse {
-        api("GET", path, None)
+        call("GET", path, None)
+    }
+
+    fn row(id: &str, f: impl FnOnce(&mut Session), status: Option<LiveStatus>) -> Row {
+        let mut s = Session {
+            id: id.into(),
+            ..sample_session()
+        };
+        f(&mut s);
+        Row {
+            session: s,
+            status,
+            owner: None,
+        }
+    }
+
+    fn ids<T>(rows: &[T], id: impl Fn(&T) -> &str) -> Vec<String> {
+        rows.iter().map(|r| id(r).to_owned()).collect()
+    }
+
+    #[test]
+    fn live_rows_come_from_the_snapshot_in_claude_dash_order() {
+        let st = |since| move |s: &mut Session| s.status_since = Some(since);
+        let snap = Snapshot {
+            at: 10_000,
+            live: vec![
+                row("idle-old", st(1), Some(LiveStatus::Idle)),
+                row("err", st(9), Some(LiveStatus::Error)),
+                row("wait-new", st(8), Some(LiveStatus::Waiting)),
+                row("busy", st(5), Some(LiveStatus::Busy)),
+                row("idle-new", st(6), Some(LiveStatus::Idle)),
+                row("wait-old", st(2), Some(LiveStatus::Waiting)),
+                row("unknown", st(3), Some(LiveStatus::Unknown)),
+            ],
+            sessions: Arc::new(vec![]),
+        };
+        let r = live(&snap, 10_000 + 90_000, &Settings::default());
+        assert_eq!(
+            ids(&r.sessions, |r| &r.session.id),
+            [
+                "wait-old", "wait-new", "busy", "idle-new", "idle-old", "unknown", "err"
+            ]
+        );
+        assert!(r.sessions.iter().all(|r| !r.stale));
+        assert_eq!(r.sessions[0].project_key.as_deref(), Some("switchyard"));
+        assert!(live(&snap, 10_000 + 90_001, &Settings::default()).sessions[0].stale);
+        // Through the router.
+        let body = api(&snap, "GET", "/api/live", None).body;
+        assert_eq!(body["sessions"].as_array().unwrap().len(), 7);
+        assert_eq!(body["sessions"][0]["status"], "waiting");
+        assert_eq!(body["sessions"][0]["machine"], "host");
+    }
+
+    fn sessions_snapshot() -> Snapshot {
+        let rows = vec![
+            row(
+                "a",
+                |s| {
+                    s.last = Some(50);
+                    s.title = Some("Fix the Parser".into());
+                    s.account = "work".into();
+                },
+                Some(LiveStatus::Busy),
+            ),
+            row(
+                "b",
+                |s| {
+                    s.last = Some(40);
+                    s.project = None;
+                    s.class = Class::Work;
+                    s.kind = SessionKind::Code;
+                    s.archived = true;
+                },
+                None,
+            ),
+            row(
+                "c",
+                |s| {
+                    s.last = None;
+                    s.created = None;
+                    s.outcome = Outcome::Error;
+                    s.title = Some("alpha".into());
+                    s.turns = 9;
+                },
+                None,
+            ),
+            row(
+                "d",
+                |s| {
+                    s.last = Some(30);
+                    s.last_prompt = Some("please refactor the parser".into());
+                },
+                None,
+            ),
+        ];
+        Snapshot {
+            at: 1,
+            live: vec![],
+            sessions: Arc::new(rows),
+        }
+    }
+
+    fn list(snap: &Snapshot, query: &str) -> Vec<String> {
+        let r: SessionsResponse = typed(api(snap, "GET", &format!("/api/sessions?{query}"), None));
+        ids(&r.sessions, |r| &r.session.id)
+    }
+
+    #[test]
+    fn sessions_filter_sort_and_page_the_snapshot() {
+        let snap = sessions_snapshot();
+        assert_eq!(list(&snap, ""), ["a", "b", "d", "c"], "-last, nulls last");
+        assert_eq!(list(&snap, "sort=-last"), ["a", "b", "d", "c"]);
+        assert_eq!(list(&snap, "sort=last"), ["d", "b", "a", "c"]);
+        assert_eq!(list(&snap, "sort=-turns")[0], "c");
+        assert_eq!(list(&snap, "sort=title"), ["c", "a", "b", "d"]);
+        assert_eq!(
+            list(&snap, "sort=bogus"),
+            ["d", "b", "a", "c"],
+            "unknown: last"
+        );
+        assert_eq!(list(&snap, "status=busy"), ["a"]);
+        assert_eq!(list(&snap, "status=ended"), ["b", "d", "c"]);
+        assert_eq!(list(&snap, "class=work"), ["b"]);
+        assert_eq!(list(&snap, "project=-"), ["b"]);
+        assert_eq!(list(&snap, "project=switchyard").len(), 3);
+        assert_eq!(list(&snap, "account=work"), ["a"]);
+        assert_eq!(list(&snap, "kind=code"), ["b"]);
+        assert_eq!(list(&snap, "outcome=error"), ["c"]);
+        assert_eq!(list(&snap, "archived=1"), ["b"]);
+        assert_eq!(list(&snap, "archived=0").len(), 3);
+        assert_eq!(list(&snap, "from=40"), ["a", "b"]);
+        assert_eq!(list(&snap, "to=40"), ["b", "d"]);
+        assert_eq!(list(&snap, "q=PARSER"), ["a", "d"]);
+        assert_eq!(list(&snap, "q=parser+refactor"), ["d"]);
+        assert!(list(&snap, "pinned=1").is_empty());
+        assert!(list(&snap, "tag=x").is_empty());
+        let r: SessionsResponse = typed(api(&snap, "GET", "/api/sessions?limit=2&offset=1", None));
+        assert_eq!(r.total, 4);
+        assert_eq!(ids(&r.sessions, |r| &r.session.id), ["b", "d"]);
+        assert_eq!(r.sessions[0].status, None);
+        let a: SessionsResponse = typed(api(&snap, "GET", "/api/sessions?status=busy", None));
+        assert_eq!(a.sessions[0].status, Some(LiveStatus::Busy));
+        for bad in ["limit=x", "offset=1.5", "from=yesterday", "class=other"] {
+            let r = api(&snap, "GET", &format!("/api/sessions?{bad}"), None);
+            assert_eq!(r.status, 400, "{bad}");
+        }
     }
 
     fn typed<T: DeserializeOwned>(r: ApiResponse) -> T {
@@ -332,7 +687,7 @@ mod tests {
                 "/api/settings" => Some(serde_json::to_value(Settings::default()).unwrap()),
                 _ => None,
             };
-            let r = api(method, &path, body.as_ref());
+            let r = call(method, &path, body.as_ref());
             assert!(
                 matches!(r.status, 200 | 404),
                 "{method} {path}: {} {}",
@@ -355,7 +710,7 @@ mod tests {
         let e: ApiErrorBody = serde_json::from_value(r.body).unwrap();
         assert_eq!(e.error, "no such project: switch yard");
         assert_eq!(get("/api/projects/a/b").status, 404);
-        assert_eq!(api("POST", "/api/projects//summary", None).status, 404);
+        assert_eq!(call("POST", "/api/projects//summary", None).status, 404);
     }
 
     #[test]
@@ -370,7 +725,7 @@ mod tests {
 
     #[test]
     fn action_stubs() {
-        let r = api("POST", "/api/sessions/abc/open", None);
+        let r = call("POST", "/api/sessions/abc/open", None);
         assert_eq!(
             r.body,
             json!({ "ok": false, "error": "not implemented yet" })
@@ -385,12 +740,13 @@ mod tests {
             opened,
             OpenResponse::Opened { instance: None, .. }
         ));
-        assert_eq!(api("GET", "/api/sessions/abc/open", None).status, 405);
-        let s: OkResponse = typed(api("POST", "/api/projects/switchyard/summary", None));
+        assert_eq!(call("GET", "/api/sessions/abc/open", None).status, 405);
+        let s: OkResponse = typed(call("POST", "/api/projects/switchyard/summary", None));
         assert!(s.ok);
-        let c: OkResponse = typed(api("POST", "/api/config/open", None));
+        let c: OkResponse = typed(call("POST", "/api/config/open", None));
         assert!(c.ok);
-        let archive = |body: Option<Value>| api("POST", "/api/sessions/abc/archive", body.as_ref());
+        let archive =
+            |body: Option<Value>| call("POST", "/api/sessions/abc/archive", body.as_ref());
         let a: OkResponse = typed(archive(Some(json!({ "archived": false }))));
         assert!(a.ok);
         assert_eq!(archive(None).status, 400);
@@ -399,58 +755,58 @@ mod tests {
             archive(Some(json!({ "archived": true, "x": 1 }))).status,
             400
         );
-        assert_eq!(api("GET", "/api/sessions/abc/archive", None).status, 405);
+        assert_eq!(call("GET", "/api/sessions/abc/archive", None).status, 405);
     }
 
     #[test]
     fn override_requires_class_and_takes_null_to_clear() {
         let missing = json!({ "key": "k" });
-        assert_eq!(api("POST", "/api/override", Some(&missing)).status, 400);
+        assert_eq!(call("POST", "/api/override", Some(&missing)).status, 400);
         let clear = json!({ "key": "k", "class": null });
-        assert_eq!(api("POST", "/api/override", Some(&clear)).status, 200);
+        assert_eq!(call("POST", "/api/override", Some(&clear)).status, 200);
         let extra = json!({ "key": "k", "class": "work", "id": "x" });
-        assert_eq!(api("POST", "/api/override", Some(&extra)).status, 400);
+        assert_eq!(call("POST", "/api/override", Some(&extra)).status, 400);
     }
 
     #[test]
     fn settings_put_is_a_validated_full_replace() {
         let full = serde_json::to_value(Settings::default()).unwrap();
-        assert_eq!(api("PUT", "/api/settings", Some(&full)).status, 200);
+        assert_eq!(call("PUT", "/api/settings", Some(&full)).status, 200);
         let partial = json!({ "skin": "starship" });
-        assert_eq!(api("PUT", "/api/settings", Some(&partial)).status, 400);
+        assert_eq!(call("PUT", "/api/settings", Some(&partial)).status, 400);
         let mut unknown = full.clone();
         unknown["refresh_s"] = 5.into();
-        assert_eq!(api("PUT", "/api/settings", Some(&unknown)).status, 400);
+        assert_eq!(call("PUT", "/api/settings", Some(&unknown)).status, 400);
         let mut low = full.clone();
         low["stale_after_s"] = 14.into();
-        let r = api("PUT", "/api/settings", Some(&low));
+        let r = call("PUT", "/api/settings", Some(&low));
         assert_eq!(r.status, 400);
         assert!(r.body["error"].as_str().unwrap().contains("stale_after_s"));
         let mut high = full;
         high["hide_idle_after_s"] = 604_801.into();
-        assert_eq!(api("PUT", "/api/settings", Some(&high)).status, 400);
+        assert_eq!(call("PUT", "/api/settings", Some(&high)).status, 400);
     }
 
     #[test]
     fn errors_for_bad_requests() {
         assert_eq!(get("/api/nope").status, 404);
         assert_eq!(get("/api/projects/").status, 200); // trailing slash = the list
-        assert_eq!(api("POST", "/api/live", None).status, 405);
-        assert_eq!(api("DELETE", "/api/settings", None).status, 405);
+        assert_eq!(call("POST", "/api/live", None).status, 405);
+        assert_eq!(call("DELETE", "/api/settings", None).status, 405);
         assert_eq!(get("/api/projects?class=other").status, 400);
-        assert_eq!(api("POST", "/api/meta", None).status, 400);
+        assert_eq!(call("POST", "/api/meta", None).status, 400);
         let bad_kind = json!({ "kind": "x", "ref": "r" });
-        assert_eq!(api("POST", "/api/meta", Some(&bad_kind)).status, 400);
+        assert_eq!(call("POST", "/api/meta", Some(&bad_kind)).status, 400);
         let empty_ref = json!({ "kind": "project", "ref": "" });
-        assert_eq!(api("POST", "/api/meta", Some(&empty_ref)).status, 400);
+        assert_eq!(call("POST", "/api/meta", Some(&empty_ref)).status, 400);
         let empty_key = json!({ "key": "", "class": "work" });
-        assert_eq!(api("POST", "/api/override", Some(&empty_key)).status, 400);
+        assert_eq!(call("POST", "/api/override", Some(&empty_key)).status, 400);
     }
 
     #[test]
     fn meta_echoes_the_fields_it_was_given() {
         let body = json!({ "kind": "project", "ref": "switchyard", "pinned": true, "tags": ["a"] });
-        let r: MetaResponse = typed(api("post", "/api/meta", Some(&body)));
+        let r: MetaResponse = typed(call("post", "/api/meta", Some(&body)));
         assert!(r.ok && r.meta.pinned && !r.meta.done);
         assert_eq!(r.meta.tags, vec!["a".to_owned()]);
         assert!(r.meta.updated.is_some());
@@ -458,7 +814,7 @@ mod tests {
 
     #[test]
     fn trailing_slash_and_method_case_are_tolerated() {
-        assert_eq!(api("get", "/api/live/", None).status, 200);
+        assert_eq!(call("get", "/api/live/", None).status, 200);
     }
 
     #[test]

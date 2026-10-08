@@ -5,8 +5,8 @@
 //! message's running parts; non-bash "waiting" also needs the shared log's `asking` line.
 
 use super::{
-    IndexDelta, Owner, ProseEntry, ProviderError, ResumeCmd, Scan, ScanState, SessionProvider,
-    program, resume_in_cwd,
+    IndexDelta, IndexJob, IndexResult, Owner, ProseEntry, ProviderError, ResumeCmd, Scan,
+    ScanState, SessionProvider, apply_ready, program, ready, resume_in_cwd,
 };
 use crate::model::{Config, LiveSession, Provider, Session};
 use crate::platform::{Platform, ProcInfo};
@@ -46,8 +46,12 @@ impl SessionProvider for Opencode {
         Ok(Vec::new())
     }
 
-    fn index(&mut self, scan: Scan) -> Result<IndexDelta, ProviderError> {
-        Ok(self.scan.empty_delta(scan))
+    fn index_job(&mut self, scan: Scan) -> IndexJob {
+        ready(self.scan.empty_delta(scan))
+    }
+
+    fn apply_index(&mut self, result: IndexResult) -> Result<IndexDelta, ProviderError> {
+        apply_ready(result)
     }
 
     fn prose(&self, _id: &str) -> Result<Vec<ProseEntry>, ProviderError> {

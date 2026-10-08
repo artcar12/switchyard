@@ -6,6 +6,9 @@
 //! unwraps it). Every action, open and archive included, is a route on that seam; there are no
 //! per-action commands. The `changed` event tells the UI to refetch.
 //!
+//! The engine runs on its own thread (`engine`) from `setup` on; the `api` command answers from
+//! its latest snapshot, and the thread emits `changed` when a snapshot's rows change.
+//!
 //! macOS activation: phase 1 stays a Regular app (Dock icon, app menu, Cmd-Tab), because the
 //! dashboard is an ordinary window and the panel isn't the non-activating overlay yet (phase 3).
 //! Launch still doesn't steal focus: `activate_ignoring_other_apps(false)` stops tao from forcing
@@ -13,6 +16,7 @@
 //! frontmost app, while a launch from Finder or the Dock is brought forward by LaunchServices.
 
 mod autostart;
+pub mod engine;
 pub mod log;
 mod tray;
 
@@ -49,7 +53,8 @@ async fn api<R: Runtime>(
     path: String,
     body: Option<Value>,
 ) -> ApiResponse {
-    let mut res = switchyard_core::api::api(&method, &path, body.as_ref());
+    let snapshot = engine::current(&app);
+    let mut res = switchyard_core::api::api(&snapshot, &method, &path, body.as_ref());
     autostart::patch_settings(&app, &method, &path, &mut res);
     if API_CALLS.fetch_add(1, Ordering::Relaxed) < LOGGED_API_CALLS {
         log!(
@@ -120,6 +125,7 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
+        .manage(engine::Current::default())
         .invoke_handler(handler())
         .on_window_event(|window, event| {
             // Closing a window hides it; the tray brings it back, Quit exits.
@@ -137,8 +143,8 @@ pub fn run() {
             let label = webview.label().to_owned();
             log!("[window] {label}: loaded {}", payload.url());
             // One `changed` per page load, a moment later so the page's listener (registered
-            // asynchronously at mount) is in place; the page refetches. Phase 2's engine snapshots
-            // take over from here.
+            // asynchronously at mount) is in place; the page refetches. The engine's `changed`
+            // events take over from there.
             let app = webview.app_handle().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(1));
@@ -178,13 +184,16 @@ pub fn run() {
             }
             set_waiting_count(handle, 0);
 
-            // A logged check of the core round trip the UI makes first.
-            let live = switchyard_core::api::api("GET", "/api/live", None);
+            // A logged check of the core round trip the UI makes first (status and row count
+            // only: the rows are session content).
+            let live =
+                switchyard_core::api::api(&engine::current(handle), "GET", "/api/live", None);
+            let rows = live.body["sessions"].as_array().map_or(0, Vec::len);
             log!(
-                "[api] self-check GET /api/live -> {} {}",
-                live.status,
-                live.body
+                "[api] self-check GET /api/live -> {} ({rows} rows)",
+                live.status
             );
+            engine::start(handle);
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -206,16 +215,25 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::sync::Arc;
 
     use serde_json::{Value, json};
+    use switchyard_core::engine::Snapshot;
     use tauri::ipc::{CallbackFn, InvokeBody};
     use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
     use tauri::webview::InvokeRequest;
     use tauri::{WebviewUrl, WebviewWindowBuilder};
 
-    /// Invoke `cmd` with `args` over the mock IPC, as the UI's `invoke` does.
-    fn invoke(cmd: &str, args: Value) -> Result<Value, Value> {
-        let app = mock_builder()
+    /// Invoke `cmd` with `args` over the mock IPC, as the UI's `invoke` does, with the engine's
+    /// current snapshot set to `snapshot` (none managed when `None`).
+    fn invoke_with(snapshot: Option<Snapshot>, cmd: &str, args: Value) -> Result<Value, Value> {
+        let mut builder = mock_builder();
+        if let Some(s) = snapshot {
+            let current = super::engine::Current::default();
+            current.set(Arc::new(s));
+            builder = builder.manage(current);
+        }
+        let app = builder
             .invoke_handler(super::handler())
             .build(mock_context(noop_assets()))
             .expect("mock app");
@@ -237,12 +255,37 @@ mod tests {
         .map(|b| b.deserialize::<Value>().expect("json response"))
     }
 
+    fn invoke(cmd: &str, args: Value) -> Result<Value, Value> {
+        invoke_with(None, cmd, args)
+    }
+
     fn call(method: &str, path: &str, body: Value) -> Value {
         invoke(
             "api",
             json!({ "method": method, "path": path, "body": body }),
         )
         .expect("api command")
+    }
+
+    #[test]
+    fn api_answers_from_the_engine_snapshot() {
+        let row = json!({
+            "id": "s1", "provider": "claude_code", "machine": "box", "account": "cli",
+            "kind": "cli", "class": "personal", "project": "garden", "project_source": "cwd",
+            "turns": 2, "archived": false, "dormant": false, "outcome": "ok", "prs": [],
+            "pid": 42, "status": "waiting", "owner": null
+        });
+        let snapshot: Snapshot = serde_json::from_value(json!({
+            "at": 1, "live": [row.clone()], "sessions": [row]
+        }))
+        .expect("snapshot");
+        let args = |path: &str| json!({ "method": "GET", "path": path, "body": null });
+        let live = invoke_with(Some(snapshot.clone()), "api", args("/api/live")).unwrap();
+        assert_eq!(live["body"]["sessions"][0]["id"], "s1");
+        assert_eq!(live["body"]["sessions"][0]["status"], "waiting");
+        let list = invoke_with(Some(snapshot), "api", args("/api/sessions")).unwrap();
+        assert_eq!(list["body"]["total"], 1);
+        assert_eq!(list["body"]["sessions"][0]["project_key"], "garden");
     }
 
     #[test]

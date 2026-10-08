@@ -136,23 +136,47 @@ pub(crate) fn main_ancestor(pid: u32, table: &BTreeMap<u32, Proc>) -> Option<(u3
     None
 }
 
-/// ccsession `resolve` for one row: the live session's chain wins when it reaches the instance
-/// holding the record; otherwise the record's data dir is matched to a running instance.
+/// One process table read for owner resolution: the table and its running instances, worked out
+/// once and shared by every row (ccsession resolves all rows against one table too).
+pub(crate) struct OwnerTable {
+    table: BTreeMap<u32, Proc>,
+    instances: HashMap<String, u32>,
+}
+
+impl OwnerTable {
+    pub(crate) fn new(procs: &[ProcInfo], default: &str) -> OwnerTable {
+        let table = table(procs, default);
+        let instances = instances(&table)
+            .into_iter()
+            .map(|(d, pid)| (d.to_owned(), pid))
+            .collect();
+        OwnerTable { table, instances }
+    }
+
+    /// ccsession `resolve` for one row: the live session's chain wins when it reaches the
+    /// instance holding the record; otherwise the record's data dir is matched to a running
+    /// instance.
+    pub(crate) fn resolve(&self, data_dir: &str, pid: Option<u32>) -> Option<u32> {
+        let data_dir = normpath(data_dir);
+        if let Some(pid) = pid
+            && let Some((main, d)) = main_ancestor(pid, &self.table)
+            && d == data_dir
+        {
+            return Some(main);
+        }
+        self.instances.get(data_dir.as_str()).copied()
+    }
+}
+
+/// `OwnerTable::resolve` against a table built for this one call.
+#[cfg(test)]
 pub(crate) fn resolve(
     data_dir: &str,
     pid: Option<u32>,
     procs: &[ProcInfo],
     default: &str,
 ) -> Option<u32> {
-    let data_dir = normpath(data_dir);
-    let t = table(procs, default);
-    if let Some(pid) = pid
-        && let Some((main, d)) = main_ancestor(pid, &t)
-        && d == data_dir
-    {
-        return Some(main);
-    }
-    instances(&t).get(data_dir.as_str()).copied()
+    OwnerTable::new(procs, default).resolve(data_dir, pid)
 }
 
 /// The default data dir: `<claude_data_root>/Claude`.

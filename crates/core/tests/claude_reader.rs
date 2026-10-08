@@ -7,6 +7,9 @@
 //! table). The placeholders are resolved on this machine: `{{PID}}` and `{{PROC_START}}` from a
 //! running child, `{{DEAD_PID}}` from a child that has been reaped, `{{PROC_START_OTHER}}` in this
 //! platform's `procStart` format. Nothing here reads the real `~/.claude`.
+//!
+//! The same cases through the engine (`prime`, then a full index) give the `--once --json`
+//! snapshots that `snapshot_rows_match_the_successor_schema` validates.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -14,10 +17,12 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 
 use serde_json::{Map, Value};
+use switchyard_core::engine::Engine;
 use switchyard_core::model::{Config, LiveStatus, Paths, Session};
-use switchyard_core::platform::{Platform, native};
+use switchyard_core::platform::{NativePlatform, Platform, ProcInfo, ProcPath, ProcStart, native};
 use switchyard_core::providers::claude_code::pyjson::{self, Json};
 use switchyard_core::providers::claude_code::{ClaudeCode, same_session};
 use switchyard_core::providers::{Scan, SessionProvider};
@@ -492,4 +497,151 @@ fn bad_input_is_skipped_and_counted() {
     assert!(st.bad_lines >= 3, "{st:?}");
     assert_eq!(p.prose("s-bad").unwrap().len(), 1);
     assert!(p.prose("s-binary").unwrap().is_empty());
+}
+
+/// The native platform with an empty process table: owners resolve to no running instance, so
+/// nothing on this machine leaks into the rows.
+struct NoProcs(NativePlatform);
+
+impl Platform for NoProcs {
+    fn is_alive(&self, pid: u32) -> bool {
+        self.0.is_alive(pid)
+    }
+    fn start_time(&self, pid: u32) -> Option<ProcStart> {
+        self.0.start_time(pid)
+    }
+    fn process_table(&self) -> Option<Vec<ProcInfo>> {
+        Some(Vec::new())
+    }
+    fn parent_pid(&self, pid: u32) -> Option<u32> {
+        self.0.parent_pid(pid)
+    }
+    fn arguments(&self, pid: u32) -> Option<Vec<String>> {
+        self.0.arguments(pid)
+    }
+    fn exe(&self, pid: u32) -> Option<ProcPath> {
+        self.0.exe(pid)
+    }
+    fn cwd(&self, pid: u32) -> Option<ProcPath> {
+        self.0.cwd(pid)
+    }
+    fn open_files(&self, pid: u32) -> Option<Vec<PathBuf>> {
+        self.0.open_files(pid)
+    }
+}
+
+fn validator(path: &Path, root: Option<&str>) -> jsonschema::Validator {
+    let mut schema: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    if let Some(r) = root {
+        schema["$ref"] = Value::String(format!("#/$defs/{r}"));
+    }
+    jsonschema::validator_for(&schema).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn schema_errors(v: &jsonschema::Validator, instance: &Value, what: &str, errs: &mut Vec<String>) {
+    for e in v.iter_errors(instance) {
+        errs.push(format!("{what} at {}: {e}", e.instance_path()));
+    }
+}
+
+/// A snapshot row in Session v1's shape: `account` is the account-id folder there, and the keys
+/// Switchyard adds are dropped (the schema's documented differences 2 and 3).
+fn as_session_v1(row: &Value) -> Value {
+    let mut v = row.clone();
+    let o = v.as_object_mut().unwrap();
+    let account_id = o.remove("account_id").unwrap();
+    o.insert("account".into(), account_id);
+    for k in ["provider", "machine", "class"] {
+        o.remove(k);
+    }
+    v
+}
+
+/// `switchyard --once --json` and `--once --full` over every reader and divergence case: the
+/// snapshot validates against the successor schema (crates/core/schema/snapshot.v1.json), and each
+/// row, mapped back per its documented differences, against ccsession's Session v1.
+#[test]
+fn snapshot_rows_match_the_successor_schema() {
+    let core = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let snapshot_schema = validator(&core.join("schema/snapshot.v1.json"), None);
+    let v1 = fixtures().join("schema/session.v1.json");
+    let v1_session = validator(&v1, None);
+    let v1_live = validator(&v1, Some("live"));
+
+    let procs = Procs::start();
+    let mut errs = Vec::new();
+    let (mut cases, mut rows, mut live_rows, mut desktop) = (0, 0, 0, 0);
+    for path in case_files("reader")
+        .into_iter()
+        .chain(case_files("divergences"))
+    {
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let home = Home::new("schema");
+        let text = procs.fill(&fs::read_to_string(&path).unwrap(), &home.0);
+        let value: Value = serde_json::from_str(&text).unwrap();
+        lay_out(&pyjson::loads(&text).unwrap(), &home.0);
+
+        let mut engine = Engine::new(&config(&value, &home.0), NoProcs(native()));
+        engine.set_inline_index(true);
+        let primed = serde_json::to_value(&*engine.prime(Instant::now())).unwrap();
+        engine.index_now(Instant::now());
+        let full = serde_json::to_value(&*engine.snapshot()).unwrap();
+        assert!(engine.errors().is_empty(), "{name}: {:?}", engine.errors());
+
+        for (step, snap) in [("once", &primed), ("full", &full)] {
+            let what = format!("{name} --{step}");
+            schema_errors(&snapshot_schema, snap, &what, &mut errs);
+            let live = snap["live"].as_array().unwrap();
+            let envelope = serde_json::json!({
+                "machine": "host",
+                "now": snap["at"],
+                "sessions": live.iter().map(as_session_v1).collect::<Vec<_>>(),
+            });
+            schema_errors(&v1_live, &envelope, &format!("{what} v1 live"), &mut errs);
+            for r in snap["sessions"].as_array().unwrap() {
+                schema_errors(
+                    &v1_session,
+                    &as_session_v1(r),
+                    &format!("{what} v1"),
+                    &mut errs,
+                );
+            }
+        }
+        let sessions = full["sessions"].as_array().unwrap();
+        cases += 1;
+        rows += sessions.len();
+        live_rows += full["live"].as_array().unwrap().len();
+        desktop += sessions.iter().filter(|r| r["kind"] != "cli").count();
+    }
+    println!("schema: {cases} cases, {rows} rows ({live_rows} live, {desktop} desktop)");
+    assert!(errs.is_empty(), "{}", errs.join("\n"));
+    assert_eq!(cases, 25);
+    assert!(rows > 0 && live_rows > 0 && desktop > 0);
+
+    // The schemas reject what they should (not vacuous through an unresolved $ref).
+    let row = serde_json::json!({
+        "id": "s", "provider": "claude_code", "machine": "host", "account": "cli",
+        "instance": null, "account_id": null, "kind": "cli", "class": "personal",
+        "project": null, "project_source": "none", "cwd": null, "branch": null, "title": null,
+        "summary": null, "needs_user": null, "first_prompt": null, "last_prompt": null,
+        "last_reply": null, "created": null, "last": null, "turns": 0, "archived": false,
+        "dormant": false, "outcome": "ok", "error_kind": null, "api_status": null,
+        "resets_at": null, "prs": [], "host_session_id": null, "entrypoint": null, "pid": null,
+        "started": null, "status_since": null, "waiting_for": null, "status": null, "owner": null
+    });
+    let snap = |r: Value| serde_json::json!({ "at": 1, "live": [], "sessions": [r] });
+    assert!(snapshot_schema.is_valid(&snap(row.clone())));
+    for (key, bad) in [
+        ("extra", Value::from(1)),
+        ("kind", Value::from("code")),
+        ("pid", Value::from(7)),
+        ("account", Value::Null),
+    ] {
+        let mut r = row.clone();
+        r[key] = bad;
+        assert!(!snapshot_schema.is_valid(&snap(r)), "{key}");
+    }
+    let mut r = as_session_v1(&row);
+    r["kind"] = Value::from("code");
+    assert!(!v1_session.is_valid(&r));
 }

@@ -9,6 +9,7 @@
 //! Phase 1 declares the seam only. Phase 2 ports Claude Code (ccsession `reader.py` + `owner.py`,
 //! function names kept); phase 5 fills in opencode and agy from research R1.
 
+use std::any::Any;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -27,6 +28,30 @@ pub enum Scan {
     /// Everything, dropping the provider's incremental state (after an archive write, or when the
     /// engine wants a cold re-read).
     Full,
+    /// The engine's quick first read (ccsessiond `prime`, `scan_index(only=...)`): only what the
+    /// sessions of the provider's last `live()` need, plus whatever is cheap; everything else is
+    /// left for the next `Changed` scan, which then reads it. Otherwise like `Changed`.
+    Live,
+}
+
+/// An index scan detached from its provider (`SessionProvider::index_job`), so the engine can run
+/// it on another thread while the provider keeps answering `live()` from its previous index.
+pub type IndexJob = Box<dyn FnOnce() -> IndexResult + Send>;
+
+/// What an `IndexJob` produced, for `SessionProvider::apply_index` of the provider that made it.
+pub type IndexResult = Box<dyn Any + Send>;
+
+/// An `IndexJob` whose work is already done: `delta` comes back as it is (see `apply_ready`).
+pub(crate) fn ready(delta: IndexDelta) -> IndexJob {
+    Box::new(move || Box::new(delta) as IndexResult)
+}
+
+/// `apply_index` for a provider whose jobs come from `ready`.
+pub(crate) fn apply_ready(result: IndexResult) -> Result<IndexDelta, ProviderError> {
+    result
+        .downcast::<IndexDelta>()
+        .map(|d| *d)
+        .map_err(|_| ProviderError::Format("index result from another provider".into()))
 }
 
 /// What `index` found.
@@ -121,14 +146,33 @@ pub trait SessionProvider: Send {
         procs: &[ProcInfo],
     ) -> Result<Vec<LiveSession>, ProviderError>;
 
-    /// Sessions changed since the provider's last scan, or all of them (see `Scan`).
-    fn index(&mut self, scan: Scan) -> Result<IndexDelta, ProviderError>;
+    /// Sessions changed since the provider's last scan, or all of them (see `Scan`): `index_job`
+    /// run in place, then `apply_index`.
+    fn index(&mut self, scan: Scan) -> Result<IndexDelta, ProviderError> {
+        let job = self.index_job(scan);
+        self.apply_index(job())
+    }
+
+    /// The expensive part of `index`, detached: it takes the provider's incremental scan state
+    /// with it (the provider keeps what `live()` needs) and may run on another thread. At most
+    /// one job per provider is outstanding; a job that never comes back (it panicked) costs the
+    /// next one a re-read of everything.
+    fn index_job(&mut self, scan: Scan) -> IndexJob;
+
+    /// Merge a finished `index_job`'s result back and say what changed (as `index`).
+    fn apply_index(&mut self, result: IndexResult) -> Result<IndexDelta, ProviderError>;
 
     /// The text of a session's turns. Empty when the id is unknown.
     fn prose(&self, id: &str) -> Result<Vec<ProseEntry>, ProviderError>;
 
     /// The app instance that owns a session, if this provider routes Open through one.
     fn owner(&self, of: &Session, procs: &[ProcInfo]) -> Option<Owner>;
+
+    /// `owner` for many sessions against one process table, which a provider can prepare once
+    /// (the engine resolves every row whenever the table changes).
+    fn owners(&self, of: &[&Session], procs: &[ProcInfo]) -> Vec<Option<Owner>> {
+        of.iter().map(|s| self.owner(s, procs)).collect()
+    }
 
     /// How to resume a session in a terminal, if it can be resumed there.
     fn resume_cmd(&self, s: &Session) -> Option<ResumeCmd>;

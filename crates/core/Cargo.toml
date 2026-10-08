@@ -14,3 +14,7 @@ ts-rs.workspace = true
 
 # Process info for platform/ (kill, sysctl, proc_pidinfo, sysconf). No heavier crate needed.
 libc = "0.2"
+
+[dev-dependencies]
+# Schema validation of snapshot rows, in tests only; no network or file resolvers.
+jsonschema = { version = "0.58", default-features = false }

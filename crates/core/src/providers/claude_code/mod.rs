@@ -29,13 +29,13 @@
 //! - `machine` is left empty: the engine stamps it. `class` is the base rule
 //!   (`classify::base_class`); the engine applies the per-project flip.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{
-    IndexDelta, Owner, ProseEntry, ProseRole, ProviderError, ResumeCmd, Scan, SessionProvider,
-    program, resume_in_cwd,
+    IndexDelta, IndexJob, IndexResult, Owner, ProseEntry, ProseRole, ProviderError, ResumeCmd,
+    Scan, SessionProvider, program, resume_in_cwd,
 };
 use crate::classify::base_class;
 use crate::model::{
@@ -88,6 +88,57 @@ pub struct ClaudeCode {
     rows: HashMap<String, Row>,
     primed: bool,
     stats: ReadStats,
+    /// Session ids of the last `live()` read's files, for `Scan::Live`.
+    live_ids: HashSet<String>,
+}
+
+/// One detached index scan (`index_job`): the scan state it took from the provider.
+struct IndexRun {
+    full: bool,
+    only: Option<HashSet<String>>,
+    cfg: Config,
+    root: String,
+    files: Files,
+    scans: HashMap<PathBuf, TranscriptScan>,
+    cache: Cache,
+}
+
+/// What an `IndexRun` read, with the scan state to hand back.
+struct IndexDone {
+    full: bool,
+    desk: DesktopIndex,
+    failures: Vec<PathBuf>,
+    changed: HashMap<String, Row>,
+    files: Files,
+    counts: rows::ScanCounts,
+    scans: HashMap<PathBuf, TranscriptScan>,
+    cache: Cache,
+}
+
+impl IndexRun {
+    fn run(mut self) -> IndexDone {
+        let mut failures = Vec::new();
+        let dirs = desktop::data_dirs(&self.cfg);
+        let desk = desktop::read_desktop_index(&dirs, &mut self.cache, &mut failures);
+        let (changed, files, counts) = rows::scan_index(
+            &self.cfg.claude_dir,
+            &self.root,
+            &desk,
+            &self.files,
+            &mut self.scans,
+            self.only.as_ref(),
+        );
+        IndexDone {
+            full: self.full,
+            desk,
+            failures,
+            changed,
+            files,
+            counts,
+            scans: self.scans,
+            cache: self.cache,
+        }
+    }
 }
 
 impl ClaudeCode {
@@ -102,6 +153,7 @@ impl ClaudeCode {
             rows: HashMap::new(),
             primed: false,
             stats: ReadStats::default(),
+            live_ids: HashSet::new(),
         }
     }
 
@@ -217,6 +269,7 @@ impl SessionProvider for ClaudeCode {
             &mut failures,
         );
         self.stats.live_failures = failures;
+        self.live_ids = raw.iter().map(|lv| lv.id.clone()).collect();
         let joined = rows::join_live(&raw, &self.desktop, &self.root);
         let mut copies: HashMap<String, Row> = joined
             .iter()
@@ -233,25 +286,51 @@ impl SessionProvider for ClaudeCode {
 
     /// ccsessiond `refresh_index`: every desktop record (re-read only when changed), then the
     /// transcripts and records whose signature changed, each transcript read from where its last
-    /// read stopped.
-    fn index(&mut self, scan: Scan) -> Result<IndexDelta, ProviderError> {
-        let full = scan == Scan::Full || !self.primed;
-        if scan == Scan::Full {
-            self.files.clear();
-            self.scans.clear();
-            self.desktop_cache.clear();
+    /// read stopped. `Scan::Live` reads only the transcripts of the last `live()`'s sessions
+    /// (ccsessiond `prime`'s `only`). The job takes the scan state (signatures, transcript scans,
+    /// record cache); `live()` keeps using the rows and desktop index until `apply_index`.
+    fn index_job(&mut self, scan: Scan) -> IndexJob {
+        let job = IndexRun {
+            full: scan == Scan::Full || !self.primed,
+            only: (scan == Scan::Live).then(|| self.live_ids.clone()),
+            cfg: self.cfg.clone(),
+            root: self.root.clone(),
+            files: std::mem::take(&mut self.files),
+            scans: std::mem::take(&mut self.scans),
+            cache: std::mem::take(&mut self.desktop_cache),
+        };
+        let job = if scan == Scan::Full {
+            IndexRun {
+                files: Files::new(),
+                scans: HashMap::new(),
+                cache: Cache::new(),
+                ..job
+            }
+        } else {
+            job
+        };
+        Box::new(move || Box::new(job.run()) as IndexResult)
+    }
+
+    fn apply_index(&mut self, result: IndexResult) -> Result<IndexDelta, ProviderError> {
+        let done = *result
+            .downcast::<IndexDone>()
+            .map_err(|_| ProviderError::Format("index result from another provider".into()))?;
+        let IndexDone {
+            full,
+            desk,
+            failures,
+            changed,
+            files,
+            counts,
+            scans,
+            cache,
+        } = done;
+        self.scans = scans;
+        self.desktop_cache = cache;
+        if full {
             self.rows.clear();
         }
-        let mut failures = Vec::new();
-        let dirs = desktop::data_dirs(&self.cfg);
-        let desk = desktop::read_desktop_index(&dirs, &mut self.desktop_cache, &mut failures);
-        let (changed, files, counts) = rows::scan_index(
-            &self.cfg.claude_dir,
-            &self.root,
-            &desk,
-            &self.files,
-            &mut self.scans,
-        );
         self.scans
             .retain(|p, _| files.contains_key(&rows::FileKey::Transcript(p.clone())));
         // ccsessiond `_apply`: rows whose files are gone are removed.
@@ -347,17 +426,30 @@ impl SessionProvider for ClaudeCode {
     /// ccsession `owner.resolve` for one session: the record's data dir, and that instance's
     /// main pid (the live process's ppid chain first, else the data dir's running instance).
     fn owner(&self, of: &Session, procs: &[ProcInfo]) -> Option<Owner> {
-        if of.kind == SessionKind::Cli {
-            return None;
-        }
-        let meta = self.meta_of(of)?;
-        let data_dir = pytext::normpath(&meta.data_dir);
-        let default = owner::default_data_dir(&self.cfg.claude_data_root);
-        let pid = owner::resolve(&data_dir, of.pid, procs, &default);
-        Some(Owner {
-            pid,
-            data_dir: Some(PathBuf::from(data_dir)),
-        })
+        self.owners(&[of], procs).pop().flatten()
+    }
+
+    /// `owner` for each session, with the process table worked out once (and only when a
+    /// desktop session needs it).
+    fn owners(&self, of: &[&Session], procs: &[ProcInfo]) -> Vec<Option<Owner>> {
+        let mut table: Option<owner::OwnerTable> = None;
+        of.iter()
+            .map(|s| {
+                if s.kind == SessionKind::Cli {
+                    return None;
+                }
+                let meta = self.meta_of(s)?;
+                let data_dir = pytext::normpath(&meta.data_dir);
+                let table = table.get_or_insert_with(|| {
+                    let default = owner::default_data_dir(&self.cfg.claude_data_root);
+                    owner::OwnerTable::new(procs, &default)
+                });
+                Some(Owner {
+                    pid: table.resolve(&data_dir, s.pid),
+                    data_dir: Some(PathBuf::from(data_dir)),
+                })
+            })
+            .collect()
     }
 
     /// CLI sessions only: desktop sessions open in their owning instance instead.

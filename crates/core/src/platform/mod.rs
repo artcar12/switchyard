@@ -136,6 +136,20 @@ fn pid_alive(pid: u32) -> bool {
     r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
+/// This machine's name as ccsessiond takes it (`socket.gethostname().split(".")[0]`): the host
+/// name up to its first dot. Empty when the OS won't say.
+pub fn host_name() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: the buffer is valid for `len` bytes; gethostname NUL-terminates when the name fits.
+    let r = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+    if r != 0 {
+        return String::new();
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let name = String::from_utf8_lossy(&buf[..end]);
+    name.split('.').next().unwrap_or("").to_owned()
+}
+
 /// Drops trailing empty arguments (NUL padding after a rewritten process title).
 fn trim_trailing_empty(mut args: Vec<String>) -> Vec<String> {
     while args.last().is_some_and(String::is_empty) {
@@ -419,6 +433,13 @@ mod tests {
         let _ = p.cwd(1);
         let _ = p.open_files(1);
         assert!(table().iter().any(|r| r.pid == 1));
+    }
+
+    #[test]
+    fn host_name_is_the_first_label() {
+        let h = host_name();
+        assert!(!h.is_empty());
+        assert!(!h.contains('.') && !h.contains('\0'), "{h:?}");
     }
 
     #[test]

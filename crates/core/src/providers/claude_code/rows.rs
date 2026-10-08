@@ -236,19 +236,26 @@ fn transcript_paths(claude_dir: &Path, desktop: &DesktopIndex) -> Vec<PathBuf> {
 
 /// ccsession `scan_index` with `files` and `scans` kept between calls (the daemon's
 /// `refresh_index`): rows for every transcript or record whose signature changed since `files`,
-/// and the new `files`. A transcript is read from where its `TranscriptScan` stopped.
+/// and the new `files`. A transcript is read from where its `TranscriptScan` stopped. `only` (a
+/// set of session ids) skips every other transcript.
 pub(crate) fn scan_index(
     claude_dir: &Path,
     projects_root: &str,
     desktop: &DesktopIndex,
     files: &Files,
     scans: &mut HashMap<PathBuf, TranscriptScan>,
+    only: Option<&HashSet<String>>,
 ) -> (HashMap<String, Row>, Files, ScanCounts) {
     let mut seen: Files = HashMap::new();
     let mut rows: HashMap<String, Row> = HashMap::new();
     let mut counts = ScanCounts::default();
     let mut have: HashSet<String> = HashSet::new();
     for p in transcript_paths(claude_dir, desktop) {
+        // ccsession `only`: other transcripts are left out of the returned files, so the next
+        // call reads them.
+        if only.is_some_and(|o| !o.contains(&stem(&p))) {
+            continue;
+        }
         counts.transcripts += 1;
         let Ok(md) = fs::metadata(&p) else { continue };
         let sid = stem(&p);
