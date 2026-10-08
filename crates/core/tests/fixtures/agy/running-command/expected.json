@@ -1,0 +1,33 @@
+{
+  "agy_version": "1.3.1",
+  "captured": "not captured: built from waiting-permission after agy.md section 3, row 'approved, command running' (summary RUNNING, not_fully_idle 1; step 2 132/2 RUNNING). Only step 2's status differs from waiting-permission.",
+  "note": "lock_holder = the process holding presence/<uuid>.lock (start time, ISO UTC), null = lock free and no agy process has --conversation=<uuid>. Step creation time is decoded from steps.metadata field 1. Stale guard: an active/WAITING step created more than 2 s before the holder started is ignored. Rules: agy.md section 4.",
+  "timing": "step 2 was created at 19:24:54.182Z; the holder start times are the waiting-permission ones.",
+  "cases": [
+    {
+      "name": "lock held by the agy process that started the conversation",
+      "lock_holder": {
+        "start": "2026-10-07T19:24:20Z"
+      },
+      "expect": {
+        "status": "busy"
+      }
+    },
+    {
+      "name": "stale guard: holder started minutes after the running step (left by a crashed run)",
+      "lock_holder": {
+        "start": "2026-10-07T19:30:00Z"
+      },
+      "expect": {
+        "status": "idle"
+      }
+    },
+    {
+      "name": "lock free",
+      "lock_holder": null,
+      "expect": {
+        "status": "idle"
+      }
+    }
+  ]
+}
