@@ -1,0 +1,3 @@
+Here is the summary you asked for.
+
+{"summary": "The lighthouse project keeps an invented beacon on time and its keeper's log in order.", "highlights": [], "open_items": [{"text": "Choose a format for the log export", "kind": "decision", "waiting_on": "the harbour office"}], "decisions": ["The beacon timer stays in Rust"], "confidence": "high"}

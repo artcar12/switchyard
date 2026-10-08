@@ -10,7 +10,8 @@
 //!   store file on disk and a real `sleep` child standing in for the opencode process (its argv as
 //!   the process table row reports it is replaced by opencode's; pid, start time and cwd are the
 //!   child's own). The store's times are shifted so the case's process start is the child's.
-//! - process matching, summary-run exclusion, the read-only open, and the engine.
+//! - process matching, summary-run exclusion (also end to end: a summary run of a fake opencode),
+//!   the read-only open, and the engine.
 
 use std::collections::HashMap;
 use std::fs;
@@ -761,6 +762,150 @@ fn summary_runs_are_left_out() {
         .unwrap();
     let d = Opencode::new(&home.cfg).index(Scan::Changed).unwrap();
     assert_eq!(d.sessions.len(), 1);
+}
+
+/// A summary run's own session, end to end (spec §2: never a user session). `Summaries` runs a
+/// fake `opencode` (a `/bin/sh` script; the real one is never run) with opencode's example
+/// template; while it waits, the store gets a session in the dir the fake reports as its cwd,
+/// as `opencode run` would write it (the fake can't write SQLite itself). Neither the index nor
+/// live lists it, during the run or after; with the summary dir elsewhere, both would.
+#[test]
+fn a_summary_runs_own_session_is_never_a_user_session() {
+    use std::sync::mpsc;
+    use switchyard_core::model::Class;
+    use switchyard_core::open::SystemSpawner;
+    use switchyard_core::summaries::{Job, Runner, Source, Summaries, example_template};
+
+    let mut home = Home::new("e2e");
+    let cap = home.tmp.0.join("capture");
+    let bin = home.tmp.0.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("opencode");
+    fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\n\
+             cap='{cap}'\n\
+             mkdir -p \"$cap\"\n\
+             cat > /dev/null\n\
+             pwd -P > \"$cap/cwd.tmp\" && mv \"$cap/cwd.tmp\" \"$cap/cwd\"\n\
+             echo $$ > \"$cap/pid.tmp\" && mv \"$cap/pid.tmp\" \"$cap/pid\"\n\
+             n=0; while [ ! -e \"$cap/go\" ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done\n\
+             printf 'Plain words.'\n",
+            cap = cap.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let mut cfg = home.cfg.clone();
+    for p in [Provider::ClaudeCode, Provider::Agy] {
+        cfg.summary_templates.insert(p, String::new());
+    }
+    cfg.summary_templates.insert(
+        Provider::Opencode,
+        example_template(Provider::Opencode).into(),
+    );
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    let found = fake.clone();
+    let summaries = Summaries::new(Runner {
+        spawner: Box::new(SystemSpawner),
+        config: Box::new(move || Ok(cfg.clone())),
+        resolve: Box::new(move |_, word| {
+            assert_eq!(word, "opencode");
+            Ok(found.clone())
+        }),
+        save: Box::new(|_, _| Ok(())),
+        done: Box::new(move |key| {
+            let _ = tx.lock().unwrap().send(key.to_owned());
+        }),
+        log: Box::new(|_| {}),
+        wait: std::time::Duration::from_secs(30),
+    });
+    let mut session = sample();
+    session.id = "ses_user".into();
+    summaries
+        .start(Job {
+            key: "oc-proj".into(),
+            class: Class::Personal,
+            sources: vec![Source {
+                session,
+                prose: None,
+            }],
+        })
+        .unwrap();
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    while !cap.join("pid").is_file() && Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let pid: u32 = fs::read_to_string(cap.join("pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let run_dir = PathBuf::from(fs::read_to_string(cap.join("cwd")).unwrap().trim());
+    assert!(run_dir.starts_with(fs::canonicalize(&home.cfg.summary_dir).unwrap()));
+
+    // The run's session, in the run's dir, its process start the fake's.
+    let platform = Steady::new();
+    let start = platform.start_time(pid).and_then(|s| s.epoch_ms).unwrap();
+    let exp = expected("api-error");
+    let sid = exp["session"].as_str().unwrap();
+    let shift = start - exp["cases"][0]["process"]["start_ms"].as_i64().unwrap();
+    let now = exp["now_ms"].as_i64().unwrap() + shift;
+    home.cwd = run_dir.clone();
+    home.store("api-error", shift);
+    let row = |args: &[&str]| {
+        let mut r = native()
+            .process_table()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.pid == pid)
+            .expect("the fake's row");
+        // The table reads cwd only for agent names, and the fake runs as `sh`: its own cwd.
+        r.cwd = native().cwd(pid);
+        assert_eq!(
+            r.cwd.as_ref().map(|c| c.path.clone()),
+            Some(run_dir.clone())
+        );
+        r.args = args.iter().map(|a| a.to_string()).collect();
+        r
+    };
+    let argvs: [&[&str]; 3] = [
+        &["opencode", "run", "--pure"],
+        &["opencode", "-s", sid],
+        &["opencode"],
+    ];
+    let mut p = Opencode::new(&home.cfg);
+    let d = p.index(Scan::Changed).unwrap();
+    assert!(d.sessions.is_empty(), "{:?}", d.sessions);
+    for args in argvs {
+        assert!(
+            p.live_at(&platform, &[row(args)], now).unwrap().is_empty(),
+            "{args:?}"
+        );
+    }
+    // The same store and process with the summary dir elsewhere: the run would show up.
+    let mut elsewhere = home.cfg.clone();
+    elsewhere.summary_dir = PathBuf::from("/nonexistent/summaries");
+    let mut other = Opencode::new(&elsewhere);
+    assert_eq!(other.index(Scan::Changed).unwrap().sessions.len(), 1);
+    let live = other
+        .live_at(&platform, &[row(&["opencode", "-s", sid])], now)
+        .unwrap();
+    assert_eq!(live.len(), 1);
+
+    // The run ends; its dir is gone, and the session is still not a user's.
+    fs::write(cap.join("go"), "").unwrap();
+    assert_eq!(
+        rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap(),
+        "oc-proj"
+    );
+    assert_eq!(summaries.status("oc-proj"), (None, None));
+    assert!(!run_dir.exists());
+    let d = Opencode::new(&home.cfg).index(Scan::Changed).unwrap();
+    assert!(d.sessions.is_empty(), "{:?}", d.sessions);
 }
 
 /// Whether the store's files are as they were (no `-wal`/`-shm` made, nothing written).

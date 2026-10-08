@@ -62,7 +62,7 @@ use crate::model::{
 use crate::providers::ResumeCmd;
 
 pub use find::{FindEnv, Source};
-pub use spawn::{Cmd, OnTimeout, Ran, Spawner, SystemSpawner};
+pub use spawn::{Cmd, OUTPUT_CAP, OnTimeout, Ran, Spawner, SystemSpawner};
 
 /// How long claude-open gets: an Automation consent prompt, or a cold start of the account
 /// (ccsessiond `OPEN_TIMEOUT`).
@@ -499,6 +499,39 @@ impl Opener {
             .unwrap_or_else(|p| p.into_inner())
             .insert(provider, path.clone());
         Ok(path)
+    }
+
+    /// A summary template's program (`crate::summaries`): the provider's own agent, named as its
+    /// built-in template names it, is found as `agent_path` finds it; any other name (a wrapper)
+    /// is searched for the same way but never stored or kept, so a template can't change what
+    /// Open runs, and the stored agent path never stands in for another program.
+    pub fn program_path(&self, provider: Provider, word: &str) -> Result<PathBuf, OpenError> {
+        let given = Path::new(word);
+        if given.is_absolute() && find::is_executable(given) {
+            return Ok(given.to_path_buf());
+        }
+        let name = given
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let own = crate::summaries::agent_program(provider);
+        if !given.is_absolute() && name == own && name == word {
+            return self.agent_path(provider, word);
+        }
+        if !given.is_absolute()
+            && name == word
+            && find::valid_name(name)
+            && let Some((path, _)) = find::find_agent(name, &self.env, &*self.spawner)
+        {
+            return Ok(path);
+        }
+        Err(OpenError::new(
+            503,
+            "agent_not_found",
+            format!(
+                "{word} wasn't found on PATH, in the usual install dirs or through the login shell"
+            ),
+        ))
     }
 
     /// `resume_once`, at most once per session until the last one settled (`RESUME_SETTLE`,

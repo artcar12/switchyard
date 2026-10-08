@@ -48,6 +48,7 @@ use switchyard_core::engine::{ConfigStatus, Flips, Reindex, Row};
 use switchyard_core::model::{CONFIG_FILE, Class, Config, Paths};
 use switchyard_core::open::{FindEnv, OpenError, Opener, Os, SystemSpawner, script_dir};
 use switchyard_core::store::{DB_FILE, Store};
+use switchyard_core::summaries::{Runner, SUMMARY_WAIT, Summaries, load_config};
 use tauri::ipc::Invoke;
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, Runtime, Webview, WindowEvent};
@@ -86,11 +87,13 @@ async fn api<R: Runtime>(
         let opener = handle.try_state::<Opener>();
         let flips = handle.try_state::<Flips>();
         let config = handle.try_state::<ConfigStatus>();
+        let summaries = handle.try_state::<Summaries>();
         let host = AppHost {
             reindex: reindex.as_ref().map(|r| r.inner()),
             opener: opener.as_ref().map(|o| o.inner()),
             flips: flips.as_ref().map(|f| f.inner()),
             config: config.as_ref().map(|c| c.inner()),
+            summaries: summaries.as_ref().map(|s| s.inner()),
         };
         let ctx = Ctx::new(&snapshot)
             .with_store(store.as_ref().map(|s| s.inner()))
@@ -125,14 +128,16 @@ async fn api<R: Runtime>(
     res
 }
 
-/// The api's host in the app: the engine's re-read, flips and config-status handles and the
-/// opener, each `None` when not managed (tests): no re-read, flips not applied, no config error,
-/// and opens refused with 501 `open_unavailable`.
+/// The api's host in the app: the engine's re-read, flips and config-status handles, the opener
+/// and the summary runs, each `None` when not managed (tests): no re-read, flips not applied, no
+/// config error, opens refused with 501 `open_unavailable` and summary runs with 501
+/// `summaries_unavailable`.
 struct AppHost<'a> {
     reindex: Option<&'a Reindex>,
     opener: Option<&'a Opener>,
     flips: Option<&'a Flips>,
     config: Option<&'a ConfigStatus>,
+    summaries: Option<&'a Summaries>,
 }
 
 impl Host for AppHost<'_> {
@@ -156,6 +161,10 @@ impl Host for AppHost<'_> {
         self.opener
             .ok_or_else(OpenError::unavailable)?
             .open_state(token)
+    }
+
+    fn summaries(&self) -> Option<&Summaries> {
+        self.summaries
     }
 
     fn class_flips_changed(&self, flips: ClassFlips) {
@@ -208,6 +217,42 @@ pub fn opener(data_dir: Option<&Path>) -> Opener {
     opener
 }
 
+/// Summary runs (spec §5 phase 7) for this app: the real spawner, the engine's config at each
+/// run (the one its providers drop summary runs by; before the engine has one, `config.json` in
+/// `data_dir`, or the defaults without one), the provider's program found as Open finds it, the
+/// result saved to the store, and `changed` ("summary") when a run ends.
+pub fn summaries<R: Runtime>(app: &AppHandle<R>, data_dir: Option<&Path>) -> Summaries {
+    let file = data_dir.map(|d| d.join(CONFIG_FILE));
+    let (reading, finding, saving, telling) = (app.clone(), app.clone(), app.clone(), app.clone());
+    Summaries::new(Runner {
+        spawner: Box::new(SystemSpawner),
+        config: Box::new(move || {
+            let engine = reading
+                .try_state::<ConfigStatus>()
+                .and_then(|s| s.current());
+            match engine {
+                Some(c) => Ok(c),
+                None => load_config(file.as_deref(), Paths::from_env().as_ref()),
+            }
+        }),
+        resolve: Box::new(move |provider, word| {
+            let opener = finding
+                .try_state::<Opener>()
+                .ok_or("no opener in this app")?;
+            opener.program_path(provider, word).map_err(|e| e.detail)
+        }),
+        save: Box::new(move |key, topic| {
+            let store = saving
+                .try_state::<Store>()
+                .ok_or("no store: the summary can't be kept")?;
+            store.put_topic(key, topic).map_err(|e| e.kind())
+        }),
+        done: Box::new(move |_key| emit_changed(&telling, "summary")),
+        log: Box::new(|line| log!("{line}")),
+        wait: SUMMARY_WAIT,
+    })
+}
+
 /// The `changed` source for an answer that stored something other windows show: a settings save,
 /// a pin or other meta change, an archive. None for reads and refusals. (The engine announces
 /// what it sees itself, with source "engine".)
@@ -220,6 +265,10 @@ fn write_source(method: &str, path: &str, status: u16) -> Option<&'static str> {
         ("PUT", "/api/settings") => Some("settings"),
         ("POST", "/api/meta") => Some("meta"),
         ("POST", "/api/override") => Some("override"),
+        // A switch, or a run started (its end is announced by the run itself).
+        ("POST" | "PUT", r) if r.starts_with("/api/projects/") && r.ends_with("/summary") => {
+            Some("summary")
+        }
         ("POST", r) if r.starts_with("/api/sessions/") && r.ends_with("/archive") => {
             Some("archive")
         }
@@ -397,6 +446,7 @@ pub fn run() {
                 }
             };
             app.manage(opener(data_dir.as_deref()));
+            app.manage(summaries(handle, data_dir.as_deref()));
             // The Overlay setting as stored (macOS; spec §2); later saves apply it through the api
             // command.
             overlay::sync(handle);
@@ -540,6 +590,16 @@ mod tests {
             write_source("POST", "/api/sessions/s%201/archive", 200),
             Some("archive")
         );
+        assert_eq!(
+            write_source("PUT", "/api/projects/a%2Fb/summary", 200),
+            Some("summary")
+        );
+        assert_eq!(
+            write_source("POST", "/api/projects/a%2Fb/summary", 200),
+            Some("summary")
+        );
+        assert_eq!(write_source("POST", "/api/projects/a/summary", 409), None);
+        assert_eq!(write_source("GET", "/api/projects/a/summary", 200), None);
         // Reads, refusals and other routes announce nothing.
         assert_eq!(write_source("GET", "/api/settings", 200), None);
         assert_eq!(write_source("PUT", "/api/settings", 400), None);

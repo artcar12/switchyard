@@ -109,7 +109,13 @@
         "turns": 4,
         "waiting_for": null
       }
-    ]
+    ],
+    "summary": {
+      "enabled": false,
+      "failure": null,
+      "running": false,
+      "started": null
+    }
   },
   "request": "GET /api/projects/bike-log",
   "status": 200

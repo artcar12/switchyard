@@ -3274,6 +3274,8 @@ mod tests {
             |c: &mut Config| c.projects_root = "/elsewhere".into(),
             |c: &mut Config| c.cli_account = "me".into(),
             |c: &mut Config| c.claude_data_dirs = Some(vec![]),
+            // The providers drop summary runs by it.
+            |c: &mut Config| c.summary_dir = "/elsewhere/summaries".into(),
         ] {
             let mut c = base.clone();
             change(&mut c);

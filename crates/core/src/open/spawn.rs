@@ -5,25 +5,35 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt as _;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Bytes of stdout or stderr kept per stream; the rest is read and dropped.
-const OUTPUT_CAP: usize = 64 * 1024;
+pub const OUTPUT_CAP: usize = 64 * 1024;
 
 /// How long to wait, after the program exited, for output still in its pipes (a grandchild that
 /// inherited them may keep them open for as long as it runs).
 const DRAIN_GRACE: Duration = Duration::from_millis(200);
 
 /// A program to start: an absolute path or a name looked up on PATH, its arguments, and variables
-/// added to the inherited environment.
+/// added to the inherited environment. It inherits Switchyard's working directory and gets no
+/// stdin unless `current_dir` and `stdin_file` say otherwise (summary runs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cmd {
     pub program: OsString,
     pub args: Vec<OsString>,
     pub env: Vec<(OsString, OsString)>,
+    /// The working directory to start it in.
+    pub cwd: Option<PathBuf>,
+    /// A file it reads as its stdin (opened read-only when it starts).
+    pub stdin: Option<PathBuf>,
+    /// With `OnTimeout::Kill`: end its process group however the run ends, an exit too, so
+    /// nothing left in that group outlives it (summary runs). A process that leaves the group
+    /// (`setsid`, `setpgid`) is out of reach.
+    pub kill_group: bool,
 }
 
 impl Cmd {
@@ -32,7 +42,26 @@ impl Cmd {
             program: program.as_ref().to_owned(),
             args: Vec::new(),
             env: Vec::new(),
+            cwd: None,
+            stdin: None,
+            kill_group: false,
         }
+    }
+
+    /// Kill its process group when the run ends, however it ends (`kill_group`).
+    pub fn kill_group_at_end(mut self) -> Cmd {
+        self.kill_group = true;
+        self
+    }
+
+    pub fn current_dir(mut self, dir: impl Into<PathBuf>) -> Cmd {
+        self.cwd = Some(dir.into());
+        self
+    }
+
+    pub fn stdin_file(mut self, file: impl Into<PathBuf>) -> Cmd {
+        self.stdin = Some(file.into());
+        self
     }
 
     pub fn arg(mut self, a: impl AsRef<OsStr>) -> Cmd {
@@ -93,7 +122,8 @@ impl Ran {
 
 /// Starts programs. `SystemSpawner` really does; tests pass a fake that records the `Cmd`s.
 pub trait Spawner: Send + Sync {
-    /// Start `cmd` with stdin closed and wait up to `wait` for it to exit. An `Err` means it could
+    /// Start `cmd` with stdin closed (or reading its `stdin` file) and wait up to `wait` for it to
+    /// exit. An `Err` means it could
     /// not be started (not found, not executable).
     fn run(&self, cmd: &Cmd, wait: Duration, on_timeout: OnTimeout) -> io::Result<Ran>;
 }
@@ -109,11 +139,18 @@ impl Spawner for SystemSpawner {
     /// /dev/null and stderr to an unlinked temp file, read back if it exits within the wait.
     fn run(&self, cmd: &Cmd, wait: Duration, on_timeout: OnTimeout) -> io::Result<Ran> {
         let mut command = Command::new(&cmd.program);
+        let stdin = match &cmd.stdin {
+            Some(file) => Stdio::from(std::fs::File::open(file)?),
+            None => Stdio::null(),
+        };
         command
             .args(&cmd.args)
             .envs(cmd.env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .process_group(0);
+        if let Some(dir) = &cmd.cwd {
+            command.current_dir(dir);
+        }
         let mut err_file = None;
         match on_timeout {
             OnTimeout::Kill => {
@@ -131,8 +168,14 @@ impl Spawner for SystemSpawner {
         let stdout = drain(child.stdout.take());
         let stderr = drain(child.stderr.take());
         let deadline = Instant::now() + wait;
+        let kill_group = cmd.kill_group && on_timeout == OnTimeout::Kill;
         let exited = loop {
-            match child.try_wait() {
+            let done = if kill_group {
+                exited_then_group_killed(&mut child)
+            } else {
+                child.try_wait()
+            };
+            match done {
                 Ok(Some(status)) => break Some(status),
                 Ok(None) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(20));
@@ -165,6 +208,83 @@ impl Spawner for SystemSpawner {
             OnTimeout::Leave => reap(child),
         }
         Ok(Ran::TimedOut)
+    }
+}
+
+/// How long what is left of a run's process group gets after SIGTERM, once the program itself
+/// has exited, before SIGKILL.
+const GROUP_TERM_GRACE: Duration = Duration::from_millis(2000);
+
+/// The child's exit status once it has exited, after the rest of its process group was ended:
+/// the exit is seen without reaping the child (`waitid` with `WNOWAIT`, retried on `EINTR`), so
+/// its pid, which is the group's id, can't be reused before the SIGTERM; then it is reaped, and
+/// whatever is still in the group gets `GROUP_TERM_GRACE`, then SIGKILL. Only the group: a
+/// process that left it (`setsid`, `setpgid`) is not reached. Should `waitid` fail otherwise, the
+/// child is reaped with `try_wait` and the group still ended (it can't have been reused while a
+/// member lives). `None` while it runs.
+fn exited_then_group_killed(child: &mut Child) -> io::Result<Option<std::process::ExitStatus>> {
+    let pid: libc::id_t = child.id();
+    let group = libc::pid_t::try_from(pid).ok();
+    // SAFETY: an all-zero siginfo_t is a valid value for waitid to fill in.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let r = loop {
+        // SAFETY: `info` is a valid, writable siginfo_t; WNOWAIT leaves the child to be reaped
+        // below.
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if r != 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        break r;
+    };
+    if r != 0 {
+        let status = child.try_wait()?;
+        if status.is_some()
+            && let Some(g) = group
+        {
+            end_group(g, false);
+        }
+        return Ok(status);
+    }
+    // SAFETY: waitid filled `info`; si_pid is 0 when the child hasn't exited (WNOHANG).
+    if unsafe { info.si_pid() } == 0 {
+        return Ok(None);
+    }
+    if let Some(g) = group {
+        // SAFETY: killpg has no memory preconditions; the group is the child's own
+        // (`process_group(0)`), and the unreaped child keeps its id from being reused.
+        unsafe { libc::killpg(g, libc::SIGTERM) };
+    }
+    let status = child.wait()?;
+    if let Some(g) = group {
+        end_group(g, true);
+    }
+    Ok(Some(status))
+}
+
+/// End what is left of process group `group` once its leader is reaped: SIGTERM (unless `termed`
+/// already), up to `GROUP_TERM_GRACE` for it to empty, then SIGKILL.
+fn end_group(group: libc::pid_t, termed: bool) {
+    // SAFETY: killpg has no memory preconditions; the group is a run's own, and its id isn't
+    // reused while any member lives.
+    if !termed && unsafe { libc::killpg(group, libc::SIGTERM) } != 0 {
+        return;
+    }
+    let deadline = Instant::now() + GROUP_TERM_GRACE;
+    // SAFETY: as above; signal 0 only checks that a member is left.
+    while unsafe { libc::killpg(group, 0) } == 0 {
+        if Instant::now() >= deadline {
+            // SAFETY: as above.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -343,6 +463,101 @@ mod tests {
             panic!("{r:?}")
         };
         assert_eq!(stdout, b"1:");
+    }
+
+    /// Whether `pid` is gone, waiting up to 5 s (an orphan killed is reaped by init).
+    fn gone(pid: libc::pid_t) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            // SAFETY: signal 0 only checks that the process exists.
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[test]
+    fn a_kill_group_run_leaves_nothing_running_after_an_exit_or_a_timeout() {
+        let dir = std::env::temp_dir().join(format!("switchyard-group-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("pid");
+        let background = format!(
+            "sleep 30 </dev/null >/dev/null 2>&1 & echo $! > '{}'",
+            pid_file.display()
+        );
+        let bg_pid = || -> libc::pid_t {
+            std::fs::read_to_string(&pid_file)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap()
+        };
+        for (tag, script, wait, timed_out) in [
+            ("exit 0", format!("{background}; exit 0"), 10_000, false),
+            ("exit 3", format!("{background}; exit 3"), 10_000, false),
+            ("timeout", format!("{background}; sleep 30"), 300, true),
+        ] {
+            let _ = std::fs::remove_file(&pid_file);
+            let r = SystemSpawner
+                .run(
+                    &sh(&script).kill_group_at_end(),
+                    Duration::from_millis(wait),
+                    OnTimeout::Kill,
+                )
+                .unwrap();
+            assert_eq!(matches!(r, Ran::TimedOut), timed_out, "{tag}: {r:?}");
+            assert!(gone(bg_pid()), "{tag}: the background sleep still runs");
+        }
+        // Without it, an exit leaves the background job running (as Open's calls expect).
+        let _ = std::fs::remove_file(&pid_file);
+        let r = SystemSpawner
+            .run(
+                &sh(&format!("{background}; exit 0")),
+                Duration::from_secs(10),
+                OnTimeout::Kill,
+            )
+            .unwrap();
+        assert!(matches!(r, Ran::Exited { .. }));
+        let pid = bg_pid();
+        // SAFETY: signal 0 only checks that the process exists.
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
+        // SAFETY: the sleep this test started.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stdin_can_come_from_a_file_and_the_cwd_can_be_set() {
+        let dir = std::env::temp_dir().join(format!("switchyard-stdin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let input = dir.join("in.txt");
+        std::fs::write(&input, "from the file").unwrap();
+        let cmd = sh("printf '%s|' \"$(pwd -P)\"; cat")
+            .current_dir(&dir)
+            .stdin_file(&input);
+        let r = SystemSpawner
+            .run(&cmd, Duration::from_secs(10), OnTimeout::Kill)
+            .unwrap();
+        let Ran::Exited { stdout, code, .. } = r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(code, Some(0));
+        assert_eq!(
+            String::from_utf8(stdout).unwrap(),
+            format!("{}|from the file", dir.display())
+        );
+        // A stdin file that isn't there: not started.
+        let missing = sh("cat").stdin_file(dir.join("nope"));
+        let e = SystemSpawner
+            .run(&missing, Duration::from_secs(1), OnTimeout::Kill)
+            .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

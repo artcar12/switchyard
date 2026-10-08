@@ -19,26 +19,27 @@
 //!   else by url, else by number), newest session's first, a url another mention has filled in;
 //!   `open_prs` counts the open ones.
 //! - `latest` and `class`: the newest session (by activity, nulls last).
-//! - `topic`: none until phase 7 writes summaries.
+//! - `topic`: the project's stored summary (phase 7, `summary`), with the project's class.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{Ctx, Project, ProjectDetail, ProjectLatest, ProjectsResponse, SessionRow};
-use super::{cmp_nulls_last, live_stale, now_ms, project_key, session_meta};
+use super::{cmp_nulls_last, live_stale, now_ms, project_key, session_meta, summary};
 use crate::classify::{ClassFlips, class_of};
 use crate::engine::Row;
 use crate::model::Config;
-use crate::model::{Class, MetaKind, Pr, Session};
-use crate::store::MetaMap;
+use crate::model::{Class, MetaKind, Pr, Session, Topic};
+use crate::store::{MetaMap, StoredSummary};
 
 /// GET /api/projects: every project, most recent first (ties by key), only `class` when given.
 pub(super) fn projects(ctx: &Ctx, class: Option<Class>) -> ProjectsResponse {
     let meta = ctx.all_meta();
     let flips = class_overrides(ctx);
     let stale = live_stale(ctx.snapshot, now_ms(), &ctx.settings());
+    let stored = summary::stored(ctx);
     let mut projects: Vec<Project> = grouped(ctx)
         .into_iter()
-        .map(|(key, rows)| fold(ctx, &meta, flips.as_ref(), stale, key, &rows))
+        .map(|(key, rows)| fold(ctx, &meta, flips.as_ref(), &stored, stale, key, &rows))
         .filter(|p| class.is_none_or(|c| p.class == c))
         .collect();
     projects.sort_by(|a, b| cmp_nulls_last(a.last, b.last, true).then_with(|| a.key.cmp(&b.key)));
@@ -52,6 +53,8 @@ pub(super) fn project(ctx: &Ctx, key: &str) -> Option<ProjectDetail> {
     let flips = class_overrides(ctx);
     let stale = live_stale(ctx.snapshot, now_ms(), &ctx.settings());
     let cfg = ctx.host.class_config();
+    let stored = summary::stored(ctx);
+    let enabled = stored.get(key).is_some_and(|s| s.enabled);
     let sessions = rows
         .iter()
         .map(|r| SessionRow {
@@ -65,9 +68,30 @@ pub(super) fn project(ctx: &Ctx, key: &str) -> Option<ProjectDetail> {
         })
         .collect();
     Some(ProjectDetail {
-        project: fold(ctx, &meta, flips.as_ref(), stale, key.to_owned(), &rows),
+        project: fold(
+            ctx,
+            &meta,
+            flips.as_ref(),
+            &stored,
+            stale,
+            key.to_owned(),
+            &rows,
+        ),
         sessions,
+        summary: summary::status(ctx, key, enabled),
     })
+}
+
+/// The project `key`'s class (as its page shows it) and its sessions, newest first, for a summary
+/// run. None for an unknown key.
+pub(super) fn sessions_of<'a>(ctx: &Ctx<'a>, key: &str) -> Option<(Class, Vec<&'a Row>)> {
+    let rows = grouped(ctx).remove(key)?;
+    let flips = class_overrides(ctx);
+    let cfg = ctx.host.class_config();
+    let class = rows.first().map_or(Class::Personal, |r| {
+        class_now(cfg.as_ref(), flips.as_ref(), &r.session)
+    });
+    Some((class, rows))
 }
 
 /// `session`'s class as the engine will set it at its next tick: by `cfg` (the engine's) and the
@@ -147,6 +171,7 @@ fn fold(
     ctx: &Ctx,
     meta: &MetaMap,
     flips: Option<&ClassFlips>,
+    stored: &HashMap<String, StoredSummary>,
     stale: bool,
     key: String,
     rows: &[&Row],
@@ -194,7 +219,10 @@ fn fold(
             last_prompt: s.last_prompt.clone(),
         }),
         meta: meta.get(&(MetaKind::Project, key.clone())).cloned(),
-        topic: None,
+        topic: stored
+            .get(&key)
+            .and_then(|s| s.topic.clone())
+            .map(|t| Topic { class, ..t }),
         key,
     }
 }

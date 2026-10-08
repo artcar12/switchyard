@@ -1,21 +1,33 @@
-import { useEffect, useState } from 'preact/hooks';
-import { api, ApiError, type Meta, type Project, type SessionRow, type Topic } from '../api';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { api, ApiError, type Meta, type ProjectDetail as ProjectDetailData, type SummaryStatus, type Topic } from '../api';
 import { saveMeta } from '../actions';
 import { Empty, PrChip, Skel, Star, StatusPill, TagEditor } from '../components/ui';
 import { ClsToggle } from '../components/session';
 import { ago, clock, dateTime, toMs } from '../format';
 import { href } from '../router';
 import { bump, dataVersion, drawerStore, liveStore, loadedProject, projectStore, toast, useStore } from '../state';
-import { branchCounts, timeline } from './model';
+import { SUMMARY_POLL_MS, branchCounts, refusal, summaryView, timeline } from './model';
 
 export function ProjectDetail({ pkey }: { pkey: string }) {
   const ver = useStore(dataVersion);
   useStore(liveStore);
-  const [data, setData] = useState<{ project: Project; sessions: SessionRow[] } | null>(null);
+  const [data, setData] = useState<ProjectDetailData | null>(null);
   const [err, setErr] = useState<{ status: number; msg: string } | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [running, setRunning] = useState(false);
-  const [runErr, setRunErr] = useState<string | null>(null);
+  // A summary start or switch on its way; `tick` refetches while a run is in progress.
+  const [busy, setBusy] = useState(false);
+  // The last Re-run or switch refusal, with its code, until the next one of those works.
+  const [refused, setRefused] = useState<{ code: string | null; text: string } | null>(null);
+  const [tick, setTick] = useState(0);
+  const wasRunning = useRef(false);
+
+  // Another project: drop the last one's page and run state.
+  useEffect(() => {
+    setData(null);
+    setNote(null);
+    setRefused(null);
+    wasRunning.current = false;
+  }, [pkey]);
 
   useEffect(() => {
     let off = false;
@@ -27,7 +39,23 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
     })
       .catch((e) => !off && setErr({ status: e instanceof ApiError ? e.status : 0, msg: e.message }));
     return () => { off = true; };
-  }, [pkey, ver]);
+  }, [pkey, ver, tick]);
+
+  // While a summary run is in progress, ask again now and then (its end also sends `changed`);
+  // say so once it has ended.
+  const sumRunning = !!data?.summary.running;
+  useEffect(() => {
+    if (wasRunning.current && !sumRunning && data) {
+      if (data.summary.failure) toast(`Summary failed: ${data.summary.failure.error}`, true);
+      else toast('Summary updated');
+    }
+    // A run started (here or in another window) or ended: an older refusal no longer applies.
+    if (sumRunning || wasRunning.current) setRefused(null);
+    wasRunning.current = sumRunning;
+    if (!sumRunning) return;
+    const t = setTimeout(() => setTick((n) => n + 1), SUMMARY_POLL_MS);
+    return () => clearTimeout(t);
+  }, [data]);
 
   const p = data?.project;
 
@@ -55,18 +83,38 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
   const noteVal = note ?? meta.note;
   const liveById = new Map((liveStore.get().data?.sessions || []).map((s) => [s.id, s]));
 
+  const sv = summaryView(data.summary, topic);
+  const withSummary = (summary: SummaryStatus) => setData((d) => (d ? { ...d, summary } : d));
   const rerun = async () => {
-    setRunning(true);
-    setRunErr(null);
+    setBusy(true);
     try {
-      await api.summarize(p.key);
-      bump();
-      toast('Summary updated');
+      withSummary(await api.summarize(p.key));
+      setRefused(null);
     } catch (e) {
-      setRunErr((e as Error).message || 'failed');
-      toast(`Re-run failed: ${(e as Error).message}`, true);
+      const r = refusal(e);
+      // Started from another window: follow that run. Other refusals show with their code; the
+      // ones kept as the last failure (no_template, ...) show there after the refetch.
+      if (r.code !== 'already_running') {
+        setRefused(r);
+        toast(`Re-run refused: ${r.text}`, true);
+      }
+      setTick((n) => n + 1);
     } finally {
-      setRunning(false);
+      setBusy(false);
+    }
+  };
+  const toggle = async () => {
+    setBusy(true);
+    try {
+      withSummary(await api.setSummary(p.key, !data.summary.enabled));
+      setRefused(null);
+      bump();
+    } catch (e) {
+      const r = refusal(e);
+      setRefused(r);
+      toast(`Couldn't change the summary switch: ${r.text}`, true);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -102,14 +150,19 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
           <section class="panel">
             <div class="panel-head">
               <h2>Summary</h2>
-              <span class="faint xsmall">
-                {topic ? `summarised ${ago(topic.updated)}${topic.model ? ' · ' + topic.model : ''}` : 'no summary yet'}
-              </span>
+              <span class="faint xsmall">{sv.line}</span>
               <span style="flex:1" />
-              {runErr && <span class="xsmall outcome-err">Last re-run: {runErr}</span>}
-              <button class="btn sm" onClick={rerun} disabled={running}>{running ? 'Running…' : 'Re-run'}</button>
+              <label class="small" style="display:flex;align-items:center;gap:6px" title="Summaries send this project's recent sessions to a CLI agent">
+                <input type="checkbox" checked={data.summary.enabled} disabled={busy} onChange={toggle} />
+                Summaries
+              </label>
+              <button class="btn sm" onClick={rerun} disabled={busy || !sv.canRun}>{data.summary.running ? 'Running…' : 'Re-run'}</button>
             </div>
             <div style="padding:14px 16px;display:flex;flex-direction:column;gap:14px">
+              {refused && refused.code !== data.summary.failure?.code && (
+                <span class="xsmall outcome-err">Refused: {refused.text}</span>
+              )}
+              {sv.failure && <span class="xsmall outcome-err">Last run failed: {sv.failure}</span>}
               {topic ? <TopicBody t={topic} /> : (
                 <span class="muted small">{p.latest?.summary || 'No summary has been made for this project yet.'}</span>
               )}

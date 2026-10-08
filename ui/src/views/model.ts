@@ -2,9 +2,9 @@
 // DOM: the Needs-you strip, the live list's idle cutoff, project sorting, the project timeline and
 // the drawer's merge of what it has for a session.
 import type {
-  AnySession, LiveResponse, LiveRow, OpenItem, Project, ProseTurn, RowStatus, SessionDetail, SessionRow,
+  AnySession, LiveResponse, LiveRow, OpenItem, Project, ProseTurn, RowStatus, SessionDetail, SessionRow, SummaryStatus, Topic,
 } from '../api';
-import { dayLabel, toMs } from '../format';
+import { ago, dayLabel, toMs } from '../format';
 
 // ---- Needs you: live sessions waiting or in error, and open items from project summaries.
 
@@ -153,4 +153,49 @@ export function turnRuns(turns: ProseTurn[]): ProseTurn[][] {
     else runs.push([t]);
   }
   return runs;
+}
+
+// ---- Project summary: the switch, a run in progress, the last failure (spec §5 phase 7).
+
+/** How often the project page asks again while a summary run is in progress. The run's end also
+ *  sends `changed`, so this is the fallback. */
+export const SUMMARY_POLL_MS = 2500;
+
+export interface SummaryView {
+  /** The line beside the Summary heading. */
+  line: string;
+  /** Re-run can be clicked: summaries on and no run in progress. */
+  canRun: boolean;
+  /** The last run's failure for people, with its code; null when the last run worked. */
+  failure: string | null;
+}
+
+const PROVIDER_NAMES: Record<string, string> = { claude_code: 'Claude Code', opencode: 'opencode', agy: 'agy' };
+
+export function summaryView(s: SummaryStatus, topic: Topic | null, now = Date.now()): SummaryView {
+  let line: string;
+  if (s.running) {
+    const secs = s.started ? Math.max(0, Math.round((now - s.started) / 1000)) : 0;
+    line = `running for ${secs} s`;
+  } else if (topic) {
+    const by = [topic.provider ? PROVIDER_NAMES[topic.provider] ?? topic.provider : null, topic.model].filter(Boolean);
+    line = `summarised ${ago(topic.updated, now)}${by.length ? ' · ' + by.join(' · ') : ''}`;
+  } else {
+    line = s.enabled ? 'no summary yet' : 'summaries off';
+  }
+  return {
+    line,
+    canRun: s.enabled && !s.running,
+    failure: s.failure ? `${s.failure.error} (${s.failure.code}, ${ago(s.failure.at, now)})` : null,
+  };
+}
+
+/** A refused summary request (Re-run or the switch), for people: the message with its code, as
+ *  run failures show it. `code` is null when the body has none (a transport error). */
+export function refusal(e: unknown): { code: string | null; text: string } {
+  const body = e && typeof e === 'object' && 'body' in e ? (e as { body?: unknown }).body : undefined;
+  const raw = body && typeof body === 'object' ? (body as { code?: unknown }).code : undefined;
+  const code = typeof raw === 'string' && raw ? raw : null;
+  const msg = e instanceof Error ? e.message : String(e);
+  return { code, text: code ? `${msg} (${code})` : msg };
 }

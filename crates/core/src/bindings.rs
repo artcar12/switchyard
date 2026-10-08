@@ -20,7 +20,7 @@ use ts_rs::{Config, ExportError, TS};
 use crate::api::{
     ApiErrorBody, ApiResponse, ArchiveRequest, Facets, LiveResponse, MetaRequest, MetaResponse,
     OkResponse, OpenResponse, OpenStatus, OverrideRequest, ProjectDetail, ProjectsResponse,
-    SearchResponse, SessionDetail, SessionsResponse,
+    SearchResponse, SessionDetail, SessionsResponse, SummaryRequest, SummaryStatus,
 };
 use crate::model::{Session, Settings};
 
@@ -55,6 +55,8 @@ fn write_all(dir: &Path) -> Result<(), ExportError> {
     MetaResponse::export_all(&cfg)?;
     OverrideRequest::export_all(&cfg)?;
     ArchiveRequest::export_all(&cfg)?;
+    SummaryRequest::export_all(&cfg)?;
+    SummaryStatus::export_all(&cfg)?;
     OpenResponse::export_all(&cfg)?;
     OpenStatus::export_all(&cfg)?;
     OkResponse::export_all(&cfg)?;
