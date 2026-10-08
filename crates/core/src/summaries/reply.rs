@@ -3,14 +3,15 @@
 //! The prompt asks for one JSON object (`prompt::INSTRUCTIONS`). The reply is read as:
 //!
 //! 1. Text: not UTF-8, or blank, is `unparsable_reply`.
-//! 2. A JSON envelope (`claude -p --output-format json`: an object with `"type": "result"` and a
-//!    string `result`) is unwrapped to its `result`; one with `is_error: true` is
-//!    `provider_error`. Its `modelUsage`'s first key, if any, is the model.
+//! 2. A JSON envelope (`claude -p --output-format json`: an object with `"type": "result"`) is
+//!    unwrapped to its string `result`; one with `is_error: true` or an `error…` subtype is
+//!    `provider_error`, with or without a `result`. The model is its `model`, else the
+//!    `modelUsage` entry with the most output tokens.
 //! 3. A Markdown code fence around the text is taken off.
-//! 4. Text that starts with `{` must be the object asked for (`unparsable_reply` if it isn't).
-//!    Other text with an object in it (from its first `{` to its last `}`) uses that object when
-//!    it is the one asked for; otherwise the whole text is the summary, with no lists (a provider
-//!    that answered in prose).
+//! 4. Text that starts with `{` must hold the object asked for: the whole text, else from its
+//!    first `{` to its last `}` (text after the object); `unparsable_reply` if neither is. Other
+//!    text with an object in it uses that object when it is the one asked for; otherwise the
+//!    whole text is the summary, with no lists (a provider that answered in prose).
 //!
 //! The object needs a non-blank `summary` or at least one entry in a list. Unknown keys are
 //! ignored; an open item's `kind` is `decision` or else `task`. Every text is trimmed and clipped
@@ -59,6 +60,26 @@ fn entries(v: Option<Value>) -> Vec<Value> {
     }
 }
 
+/// The envelope's model: its own `model`, else the `modelUsage` entry with the most output
+/// tokens (the one that wrote the answer, not a helper model).
+fn envelope_model(env: &serde_json::Map<String, Value>) -> Option<String> {
+    if let Some(m) = env.get("model").and_then(Value::as_str).map(str::trim)
+        && !m.is_empty()
+    {
+        return Some(clip(m, 100));
+    }
+    let out = |u: &Value| {
+        u.get("outputTokens")
+            .and_then(Value::as_u64)
+            .unwrap_or_default()
+    };
+    env.get("modelUsage")?
+        .as_object()?
+        .iter()
+        .max_by(|a, b| out(a.1).cmp(&out(b.1)).then_with(|| b.0.cmp(a.0)))
+        .map(|(name, _)| clip(name, 100))
+}
+
 fn unparsable(why: &str) -> RunError {
     RunError::new(502, "unparsable_reply", format!("the reply {why}"))
 }
@@ -74,37 +95,43 @@ pub fn parse(stdout: &[u8]) -> Result<Reply, RunError> {
     if text.starts_with('{')
         && let Ok(Value::Object(env)) = serde_json::from_str::<Value>(&text)
         && env.get("type").and_then(Value::as_str) == Some("result")
-        && let Some(result) = env.get("result").and_then(Value::as_str)
     {
-        if env.get("is_error").and_then(Value::as_bool) == Some(true) {
+        let result = env.get("result").and_then(Value::as_str);
+        let subtype = env.get("subtype").and_then(Value::as_str).unwrap_or("");
+        if env.get("is_error").and_then(Value::as_bool) == Some(true)
+            || subtype.starts_with("error")
+        {
+            let why = match result.map(str::trim).filter(|r| !r.is_empty()) {
+                Some(r) => clip(r, 300),
+                None if !subtype.is_empty() => clip(subtype, 100),
+                None => "no detail".to_owned(),
+            };
             return Err(RunError::new(
                 502,
                 "provider_error",
-                format!(
-                    "the provider answered with an error: {}",
-                    clip(result.trim(), 300)
-                ),
+                format!("the provider answered with an error: {why}"),
             ));
         }
-        model = env
-            .get("modelUsage")
-            .and_then(Value::as_object)
-            .and_then(|m| m.keys().next().cloned());
-        text = result.trim().to_owned();
+        model = envelope_model(&env);
+        text = result.unwrap_or_default().trim().to_owned();
         if text.is_empty() {
             return Err(unparsable("was empty"));
         }
     }
     let text = unfence(&text);
+    let object = |t: &str| serde_json::from_str::<Wire>(t).ok();
+    let inner = || match (text.find('{'), text.rfind('}')) {
+        (Some(a), Some(b)) if a < b => object(&text[a..=b]),
+        _ => None,
+    };
     let wire = if text.starts_with('{') {
-        let w: Wire = serde_json::from_str(text)
-            .map_err(|_| unparsable("isn't the JSON object the prompt asks for"))?;
+        // The object, or the object with text after it.
+        let w = object(text)
+            .or_else(inner)
+            .ok_or_else(|| unparsable("isn't the JSON object the prompt asks for"))?;
         Some(w)
     } else {
-        match (text.find('{'), text.rfind('}')) {
-            (Some(a), Some(b)) if a < b => serde_json::from_str::<Wire>(&text[a..=b]).ok(),
-            _ => None,
-        }
+        inner()
     };
     let reply = match wire {
         Some(w) => from_wire(w),
@@ -242,6 +269,21 @@ mod tests {
         let r = ok("The project {mostly} works.");
         assert_eq!(r.summary.as_deref(), Some("The project {mostly} works."));
         assert!(r.open_items.is_empty());
+        // The object with text after it.
+        let r = ok("{\"summary\": \"U\"}\nHope that helps.");
+        assert_eq!(r.summary.as_deref(), Some("U"));
+    }
+
+    #[test]
+    fn the_model_is_the_envelopes_own_else_the_one_that_wrote_most() {
+        let usage =
+            r#""modelUsage": {"a-small": {"outputTokens": 20}, "b-main": {"outputTokens": 900}}"#;
+        let env = format!(r#"{{"type":"result","result":"{{\"summary\": \"S\"}}",{usage}}}"#);
+        assert_eq!(ok(&env).model.as_deref(), Some("b-main"));
+        let env = format!(
+            r#"{{"type":"result","result":"{{\"summary\": \"S\"}}","model":"m-own",{usage}}}"#
+        );
+        assert_eq!(ok(&env).model.as_deref(), Some("m-own"));
     }
 
     #[test]
@@ -262,6 +304,19 @@ mod tests {
         assert_eq!(
             code(br#"{"type":"result","is_error":false,"result":"  "}"#),
             "unparsable_reply"
+        );
+        // Error envelopes without a string result.
+        assert_eq!(
+            code(br#"{"type":"result","subtype":"error_max_turns","is_error":false}"#),
+            "provider_error"
+        );
+        assert_eq!(
+            code(br#"{"type":"result","subtype":"error_during_execution","result":null}"#),
+            "provider_error"
+        );
+        assert_eq!(
+            code(br#"{"type":"result","is_error":true}"#),
+            "provider_error"
         );
     }
 

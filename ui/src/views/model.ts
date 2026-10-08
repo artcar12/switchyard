@@ -166,8 +166,6 @@ export interface SummaryView {
   line: string;
   /** Re-run can be clicked: summaries on and no run in progress. */
   canRun: boolean;
-  /** Ask again in SUMMARY_POLL_MS. */
-  poll: boolean;
   /** The last run's failure for people, with its code; null when the last run worked. */
   failure: string | null;
 }
@@ -188,7 +186,16 @@ export function summaryView(s: SummaryStatus, topic: Topic | null, now = Date.no
   return {
     line,
     canRun: s.enabled && !s.running,
-    poll: s.running,
     failure: s.failure ? `${s.failure.error} (${s.failure.code}, ${ago(s.failure.at, now)})` : null,
   };
+}
+
+/** A refused summary request (Re-run or the switch), for people: the message with its code, as
+ *  run failures show it. `code` is null when the body has none (a transport error). */
+export function refusal(e: unknown): { code: string | null; text: string } {
+  const body = e && typeof e === 'object' && 'body' in e ? (e as { body?: unknown }).body : undefined;
+  const raw = body && typeof body === 'object' ? (body as { code?: unknown }).code : undefined;
+  const code = typeof raw === 'string' && raw ? raw : null;
+  const msg = e instanceof Error ? e.message : String(e);
+  return { code, text: code ? `${msg} (${code})` : msg };
 }

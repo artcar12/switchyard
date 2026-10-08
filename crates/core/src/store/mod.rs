@@ -535,9 +535,14 @@ impl Store {
             .map(|(key, enabled, text)| {
                 let topic = text.and_then(|t| match serde_json::from_str::<Topic>(&t) {
                     Ok(topic) => Some(topic),
+                    // Where and what kind only: serde's message can quote the stored text.
                     Err(e) => {
                         self.log_once(&format!(
-                            "[store] summary: a stored topic doesn't read ({e}); left out"
+                            "[store] summary: a stored topic doesn't read ({:?} error at line {} \
+                             column {}); left out",
+                            e.classify(),
+                            e.line(),
+                            e.column()
                         ));
                         None
                     }

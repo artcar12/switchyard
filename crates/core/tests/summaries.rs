@@ -27,11 +27,14 @@ use switchyard_core::model::{
     Class, Config, Outcome, Paths, Pr, ProjectSource, Provider, Session, SessionKind, Topic,
 };
 use switchyard_core::open::SystemSpawner;
-use switchyard_core::platform::native;
+use switchyard_core::platform::{Platform as _, native};
+use switchyard_core::providers::agy::Agy;
 use switchyard_core::providers::claude_code::ClaudeCode;
 use switchyard_core::providers::{ProseSource, Scan, SessionProvider};
 use switchyard_core::store::Store;
-use switchyard_core::summaries::{Runner, Summaries, Template, default_template};
+use switchyard_core::summaries::{
+    RUNS_DIR, Runner, Summaries, Template, agent_program, example_template,
+};
 
 const MIN: i64 = 60_000;
 /// "Now" for the sessions' times: 2026-03-01 10:00 UTC.
@@ -59,6 +62,10 @@ impl Home {
 
     fn summary_dir(&self) -> PathBuf {
         self.0.join("summaries")
+    }
+
+    fn runs_dir(&self) -> PathBuf {
+        self.summary_dir().join(RUNS_DIR)
     }
 
     fn capture(&self, name: &str) -> PathBuf {
@@ -242,6 +249,20 @@ fn config_of(home: &Path, edit: &dyn Fn(&mut Config)) -> Config {
     cfg
 }
 
+/// Summaries by `provider` only: its example template (Claude Code's is its default; opencode
+/// and agy are off unless the file sets one), every other provider off.
+fn only(c: &mut Config, provider: Provider) {
+    for p in Provider::ALL {
+        let t = if p == provider {
+            example_template(p)
+        } else {
+            ""
+        };
+        c.summary_templates.insert(p, t.to_owned());
+    }
+}
+
+/// An app whose runs use `provider` (`only`), with `edit` on top of its config.
 fn app(
     provider: Provider,
     wait: Duration,
@@ -256,7 +277,12 @@ fn app(
     let saving = Arc::clone(&store);
     let summaries = Summaries::new(Runner {
         spawner: Box::new(SystemSpawner),
-        config: Box::new(move || Ok(config_of(&h, &edit))),
+        config: Box::new(move || {
+            Ok(config_of(&h, &|c| {
+                only(c, provider);
+                edit(c)
+            }))
+        }),
         // As Open finds an agent: here, only in the home's bin dir.
         resolve: Box::new(move |_, word| {
             let p = bin.join(word);
@@ -341,7 +367,7 @@ fn golden(file: &Path, actual: &str) {
 }
 
 fn program(p: Provider) -> &'static str {
-    default_template(p).split(' ').next().unwrap()
+    agent_program(p)
 }
 
 #[test]
@@ -385,14 +411,14 @@ fn each_providers_run_sends_the_fixture_prompt_and_stores_the_fixture_reply() {
         // now), the prompt on stdin.
         let argv = fs::read_to_string(cap.join("argv")).unwrap();
         // One line per argument (`--tools ""` gives an empty one).
-        let t = Template::parse(default_template(provider)).unwrap();
+        let t = Template::parse(example_template(provider)).unwrap();
         let want = t.fill(Path::new("/unused"), Path::new("/unused"));
         let want: Vec<&str> = want.iter().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(argv.lines().collect::<Vec<_>>(), want, "{provider:?}");
         let cwd = PathBuf::from(fs::read_to_string(cap.join("cwd")).unwrap().trim());
-        assert_eq!(cwd.parent(), Some(a.home.summary_dir().as_path()));
+        assert_eq!(cwd.parent(), Some(a.home.runs_dir().as_path()));
         assert!(!cwd.exists(), "the private dir is removed");
-        assert_eq!(fs::read_dir(a.home.summary_dir()).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(a.home.runs_dir()).unwrap().count(), 0);
         // Its own dir first on PATH (an npm CLI's `env node`).
         let path = fs::read_to_string(cap.join("path")).unwrap();
         let bin = a.home.0.join("bin");
@@ -527,7 +553,7 @@ fn failures_come_back_with_codes() {
         a.project("lighthouse")["summary"]["failure"]["code"],
         "timeout"
     );
-    assert_eq!(fs::read_dir(a.home.summary_dir()).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(a.home.runs_dir()).unwrap().count(), 0);
 
     // A reply that isn't the object asked for.
     let a = app(Provider::Agy, Duration::from_secs(20), |_| {});
@@ -573,7 +599,7 @@ fn failures_come_back_with_codes() {
 /// A summary run's own session (spec §2: never a user session): the fake claude writes a
 /// transcript and a live file in Claude's store with the private dir as their cwd, as
 /// `claude -p` would. The Claude provider doesn't list it; with the summary dir elsewhere, it
-/// would. (opencode and agy drop summary runs in their own tests.)
+/// would. (agy below; opencode in `tests/opencode_provider.rs`, beside its store fixtures.)
 #[test]
 fn a_runs_own_session_is_never_a_user_session() {
     let a = app(Provider::ClaudeCode, Duration::from_secs(20), |_| {});
@@ -637,4 +663,107 @@ fn a_runs_own_session_is_never_a_user_session() {
     assert!(delta.sessions.iter().any(|s| s.id == "s-run"));
     let live = claude.live(&native(), &[]).unwrap();
     assert!(live.iter().any(|l| l.session.id == "s-run"));
+}
+
+/// The same for agy: the fake `agy` holds its conversation's presence lock open from the run's
+/// dir, as `agy -p` would, and the conversation's summaries row gets the dir the fake reports as
+/// its workspace (written by the test while the fake waits: it can't write SQLite itself). Neither
+/// the index nor live lists it; with the summary dir elsewhere, both would.
+#[test]
+fn an_agy_runs_own_session_is_never_a_user_session() {
+    const ID: &str = "0b7e3c2a-1f4d-4e6a-9c8b-2d5f6a7e8c90";
+    let a = app(Provider::Agy, Duration::from_secs(20), |_| {});
+    let cfg = config_of(&a.home.0, &|_| {});
+    let agy = cfg.agy_dir.clone();
+    fs::create_dir_all(agy.join("presence")).unwrap();
+    fs::create_dir_all(agy.join("conversations")).unwrap();
+    let db = agy.join("conversation_summaries.db");
+    let ddl = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/agy/idle-final/conversation_summaries.sql"),
+    )
+    .unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(&ddl).unwrap();
+    conn.execute("DELETE FROM conversation_summaries", [])
+        .unwrap();
+    let cap = a.home.capture("agy");
+    let extra = format!(
+        "exec 9>'{lock}'\n\
+         echo $$ > \"$cap/pid.tmp\" && mv \"$cap/pid.tmp\" \"$cap/pid\"",
+        lock = agy.join(format!("presence/{ID}.lock")).display(),
+    );
+    fake(
+        &a.home,
+        "agy",
+        Fake {
+            reply: fixtures().join("agy/reply.txt"),
+            gate: true,
+            extra,
+            ..Fake::default()
+        },
+    );
+    a.enable("lighthouse");
+    assert_eq!(a.rerun("lighthouse").status, 200);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !cap.join("pid").is_file() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pid: u32 = fs::read_to_string(cap.join("pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let run_dir = PathBuf::from(fs::read_to_string(cap.join("cwd")).unwrap().trim());
+    assert!(run_dir.starts_with(a.home.runs_dir()));
+    conn.execute(
+        "INSERT INTO conversation_summaries (conversation_id, title, last_modified_time, \
+         workspace_uris, last_user_input_time, app_data_dir, status) VALUES (?1, 'T', \
+         '2026-03-01 10:00:00.0+00:00', ?2, '0001-01-01 00:00:00+00:00', 'antigravity-cli', \
+         'CASCADE_RUN_STATUS_RUNNING')",
+        rusqlite::params![ID, format!("[\"file://{}\"]", run_dir.display())],
+    )
+    .unwrap();
+    drop(conn);
+    // The fake's process row as agy's would read: its argv replaced (it runs as `sh`), its own
+    // cwd (the table reads cwd only for agent names).
+    let row = || {
+        let mut r = native()
+            .process_table()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.pid == pid)
+            .expect("the fake's row");
+        r.args = ["agy", "-p", "--mode", "plan", "--sandbox"]
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+        r.cwd = native().cwd(pid);
+        assert_eq!(
+            r.cwd.as_ref().map(|c| c.path.clone()),
+            Some(run_dir.clone())
+        );
+        r
+    };
+    let mut p = Agy::new(&cfg);
+    let d = p.index(Scan::Changed).unwrap();
+    assert!(d.sessions.is_empty(), "{:?}", d.sessions);
+    assert!(p.live(&native(), &[row()]).unwrap().is_empty());
+
+    // The same store and process with the summary dir elsewhere: the run would show up.
+    let elsewhere = config_of(&a.home.0, &|c| {
+        c.summary_dir = PathBuf::from("/nonexistent/summaries")
+    });
+    let mut other = Agy::new(&elsewhere);
+    let d = other.index(Scan::Changed).unwrap();
+    assert!(d.sessions.iter().any(|s| s.id == ID), "{:?}", d.sessions);
+    let live = other.live(&native(), &[row()]).unwrap();
+    assert!(live.iter().any(|l| l.session.id == ID), "{live:?}");
+
+    fs::write(cap.join("go"), "").unwrap();
+    assert_eq!(a.wait(), "lighthouse");
+    assert!(!run_dir.exists());
+    assert!(a.project("lighthouse")["summary"]["failure"].is_null());
+    let d = Agy::new(&cfg).index(Scan::Changed).unwrap();
+    assert!(d.sessions.is_empty(), "{:?}", d.sessions);
 }

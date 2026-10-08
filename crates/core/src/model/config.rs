@@ -105,9 +105,12 @@ pub struct Config {
     /// Summary command template per provider (`crate::summaries::template`): one line, the
     /// program and its arguments, `{prompt_file}` and `{dir}` as whole words; the prompt also goes
     /// to stdin. A provider left out gets its built-in template
-    /// (`summaries::default_template`); an empty string turns it off. Summaries run only for
-    /// projects they are turned on for (the project page), so the defaults run nothing by
-    /// themselves.
+    /// (`summaries::default_template`); an empty string turns it off. Only Claude Code's is on by
+    /// default (no tools, no MCP, no transcript); opencode and agy are empty, so off, until the
+    /// file sets one, e.g. `opencode run --pure --agent plan` or `agy -p --mode plan --sandbox`
+    /// (`summaries::example_template`: plan mode, whose read and web tools stay available to an
+    /// agent reading session text; spec §12). Summaries run only for projects they are turned on
+    /// for (the project page), so the defaults run nothing by themselves.
     pub summary_templates: BTreeMap<Provider, String>,
     /// Resolved path of each provider's CLI (spec §3 Finding `claude`). Resume commands use it as
     /// argv[0]; until it is set they use the bare program name.

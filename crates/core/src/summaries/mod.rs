@@ -5,30 +5,35 @@
 //! ## A run
 //!
 //! `POST /api/projects/{key}/summary` hands `Summaries::start` the project's sessions (newest
-//! first). `start` answers at once: it reads the config file, picks the provider and parses its
+//! first). `start` answers at once: it reads the config (`Runner::config`), picks the provider and parses its
 //! template, marks the project running and starts a thread for the rest, so the run is never on
 //! the async runtime or the engine thread. The thread:
 //!
 //! 1. builds the prompt (`prompt`: the project's newest sessions, their details and newest turns,
 //!    within `Config::max_input_chars`);
-//! 2. makes a fresh private dir under `Config::summary_dir` (`run-…`, mode 0700) and writes the
-//!    prompt there (`prompt.txt`, mode 0600);
+//! 2. makes a fresh private dir `<summary_dir>/switchyard-runs/run-…` (mode 0700, holding the
+//!    `RUN_MARKER` file) and writes the prompt there (`prompt.txt`, mode 0600);
 //! 3. runs the template's program in that dir, the prompt on its stdin, the placeholders filled as
-//!    single arguments, in its own process group, for at most `SUMMARY_WAIT` (the group is killed
-//!    after that);
+//!    single arguments, in its own process group, which is killed when the program ends, however it
+//!    ends, so nothing it started in the background outlives the run. `SUMMARY_WAIT` bounds the
+//!    whole run from step 1: the program gets what is left (and is killed after that);
 //! 4. reads the reply (`reply`) into a `Topic`, hands it to `Runner::save` (the store), and
 //!    removes the private dir: always, after a failure too (it holds session text; the failure's
 //!    code and stderr excerpt are what's kept for debugging). Run dirs left by a crash are removed
-//!    by a later run once they're older than twice `SUMMARY_WAIT`.
+//!    by a later run once their marker is older than twice `SUMMARY_WAIT`; nothing else under
+//!    `summary_dir` is ever removed.
 //!
 //! One run per project at a time: a second request while one runs is refused with
-//! `already_running`, and starts nothing. A run that worked clears the project's last failure; a
+//! `already_running`, and starts nothing. A run still going `STUCK_MARGIN` past its limit (a hang
+//! before its program started) counts as a `timeout` failure, and a new one may start. A run that worked clears the project's last failure; a
 //! run that failed keeps it (`status`) until the next run starts. `Runner::done` is called after
 //! every run (the app emits `changed`).
 //!
-//! Which provider: the newest session's whose template isn't empty, else the first provider (in
-//! `Provider::ALL` order) with one. `Config` fills in `template::default_template` for providers
-//! the config file doesn't list; an empty template turns a provider off.
+//! Which provider: Claude Code whenever its template isn't empty (it is the one whose template
+//! turns the agent's tools off); else the newest session's provider with a template, else the
+//! first provider (in `Provider::ALL` order) with one. `Config` fills in
+//! `template::default_template` for providers the config file doesn't list (Claude Code's; empty,
+//! so off, for opencode and agy); an empty template turns a provider off.
 //!
 //! Runs work under `Config::summary_dir`; providers drop sessions and processes whose cwd is under
 //! it (compared as given and after `realpath`), so a run is never counted as a user session.
@@ -45,12 +50,15 @@
 //! | 500 | `config_invalid` | the config file can't be read or parsed |
 //! | 409 | `no_template` | no provider has a template |
 //! | 500 | `template_invalid` | the template doesn't parse (`template`) |
-//! | 503 | `binary_missing` | the template's program isn't found or can't be started |
+//! | 503 | `binary_missing` | the template's program isn't found |
+//! | 503 | `not_executable` | the program can't be run (permissions) |
+//! | 500 | `start_failed` | the program couldn't be started for another reason |
 //! | 500 | `run_failed` | the private dir or the prompt file can't be written, or no thread |
-//! | 504 | `timeout` | no answer within `SUMMARY_WAIT` |
+//! | 504 | `timeout` | no answer within `SUMMARY_WAIT`, or a run stuck past it |
 //! | 502 | `exit_nonzero` | the program exited non-zero (or was killed by a signal) |
 //! | 502 | `provider_error` | the reply is an error envelope |
 //! | 502 | `unparsable_reply` | the reply isn't readable (`reply`) |
+//! | 502 | `reply_too_large` | the reply reached the output cap (64 KiB) and was cut |
 //! | 500 | `store_failed` | the summary couldn't be stored |
 //!
 //! Nothing here logs session content or project names: the provider and the outcome only.
@@ -70,10 +78,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::api::SummaryFailure;
 use crate::model::{Class, Config, Paths, Provider, Session, Topic};
-use crate::open::{Cmd, OnTimeout, Ran, Spawner};
+use crate::open::{Cmd, OUTPUT_CAP, OnTimeout, Ran, Spawner};
 use crate::providers::ProseSource;
 
-pub use template::{PROMPT_FILE, Template, default_template};
+pub use template::{PROMPT_FILE, Template, agent_program, default_template, example_template};
 
 /// How long a run may take before its process group is killed.
 pub const SUMMARY_WAIT: Duration = Duration::from_secs(300);
@@ -140,11 +148,22 @@ pub struct Runner {
     pub wait: Duration,
 }
 
-/// A project's run state.
+/// A project's run state. `id` tells a run's own state from a later run's.
 enum Run {
-    Running { started: i64 },
+    Running { started: i64, id: u64 },
     Failed(SummaryFailure),
 }
+
+/// How long past `Runner::wait` a run may still show as running. The program's own limit covers
+/// only the program; a hang before it starts (reading a transcript on a stuck mount, the login
+/// shell's agent search) could otherwise keep the project "running", refusing every Re-run, until
+/// the app restarts. Past it the run counts as failed (`timeout`) and a new one may start; the
+/// stuck thread's result, if it ever comes, is dropped once a newer run has started.
+const STUCK_MARGIN: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(60)
+};
 
 struct Shared {
     runner: Runner,
@@ -179,12 +198,37 @@ impl Summaries {
         }
     }
 
-    /// The run in progress for `key` (when it started), and the last run's failure.
+    /// The run in progress for `key` (when it started), and the last run's failure. A run past
+    /// its limit and `STUCK_MARGIN` is a `timeout` failure.
     pub fn status(&self, key: &str) -> (Option<i64>, Option<SummaryFailure>) {
         match self.shared.runs().get(key) {
-            Some(Run::Running { started }) => (Some(*started), None),
+            Some(Run::Running { started, .. }) if self.stuck(*started) => {
+                (None, Some(self.stuck_failure(*started)))
+            }
+            Some(Run::Running { started, .. }) => (Some(*started), None),
             Some(Run::Failed(f)) => (None, Some(f.clone())),
             None => (None, None),
+        }
+    }
+
+    /// A run that started at `started` is past its limit and `STUCK_MARGIN`.
+    fn stuck(&self, started: i64) -> bool {
+        let limit = self.shared.runner.wait + STUCK_MARGIN;
+        now_ms().saturating_sub(started) > i64::try_from(limit.as_millis()).unwrap_or(i64::MAX)
+    }
+
+    fn stuck_failure(&self, started: i64) -> SummaryFailure {
+        let limit = self.shared.runner.wait + STUCK_MARGIN;
+        SummaryFailure {
+            at: started + i64::try_from(limit.as_millis()).unwrap_or(i64::MAX - started),
+            ..failure(&RunError::new(
+                504,
+                "timeout",
+                format!(
+                    "the run didn't end within {} s and was given up",
+                    limit.as_secs()
+                ),
+            ))
         }
     }
 
@@ -194,7 +238,9 @@ impl Summaries {
     pub fn start(&self, job: Job) -> Result<i64, RunError> {
         let shared = &self.shared;
         let mut runs = shared.runs();
-        if let Some(Run::Running { .. }) = runs.get(&job.key) {
+        if let Some(Run::Running { started, .. }) = runs.get(&job.key)
+            && !self.stuck(*started)
+        {
             return Err(RunError::new(
                 409,
                 "already_running",
@@ -212,9 +258,9 @@ impl Summaries {
             }
         };
         let started = now_ms();
-        runs.insert(job.key.clone(), Run::Running { started });
-        drop(runs);
         let seq = shared.seq.fetch_add(1, Ordering::Relaxed);
+        runs.insert(job.key.clone(), Run::Running { started, id: seq });
+        drop(runs);
         let thread = Arc::clone(shared);
         let key = job.key.clone();
         let spawned = std::thread::Builder::new()
@@ -224,20 +270,49 @@ impl Summaries {
                 let t = Instant::now();
                 // A panic anywhere before the state is final is a failure, never a run that
                 // stays "running" for good.
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let topic = run(&shared.runner, &cfg, provider, &template, &job, seq)?;
-                    (shared.runner.save)(&job.key, &topic).map_err(|e| {
-                        RunError::new(500, "store_failed", format!("couldn't store it: {e}"))
-                    })
+                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let deadline = t + shared.runner.wait;
+                    run(
+                        &shared.runner,
+                        &cfg,
+                        provider,
+                        &template,
+                        &job,
+                        seq,
+                        deadline,
+                    )
                 }))
                 .unwrap_or_else(|_| Err(RunError::new(500, "run_failed", "the run panicked")));
-                {
+                // Stored and recorded only while the project's state is still this run's: a run
+                // given up as stuck and followed by a newer one drops its result.
+                let outcome = {
                     let mut runs = shared.runs();
+                    let own =
+                        matches!(runs.get(&job.key), Some(Run::Running { id, .. }) if *id == seq);
+                    if !own {
+                        drop(runs);
+                        shared.log(&format!(
+                            "[summary] {}: a run given up ended after {:.1} s; dropped",
+                            provider.as_str(),
+                            t.elapsed().as_secs_f64()
+                        ));
+                        return;
+                    }
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let topic = made?;
+                        (shared.runner.save)(&job.key, &topic).map_err(|e| {
+                            RunError::new(500, "store_failed", format!("couldn't store it: {e}"))
+                        })
+                    }))
+                    .unwrap_or_else(|_| {
+                        Err(RunError::new(500, "store_failed", "storing it panicked"))
+                    });
                     match &outcome {
                         Ok(()) => runs.remove(&job.key),
                         Err(e) => runs.insert(job.key.clone(), Run::Failed(failure(e))),
                     };
-                }
+                    outcome
+                };
                 match &outcome {
                     Ok(()) => shared.log(&format!(
                         "[summary] {}: made in {:.1} s",
@@ -273,9 +348,8 @@ fn plan(cfg: &Config, sources: &[Source]) -> Result<(Provider, Template), RunErr
             .filter(|t| !t.trim().is_empty())
             .map(|t| (p, t))
     };
-    let (provider, text) = sources
-        .iter()
-        .map(|s| s.session.provider)
+    let (provider, text) = std::iter::once(Provider::ClaudeCode)
+        .chain(sources.iter().map(|s| s.session.provider))
         .chain(Provider::ALL)
         .find_map(usable)
         .ok_or_else(|| {
@@ -303,6 +377,7 @@ fn run(
     template: &Template,
     job: &Job,
     seq: u64,
+    deadline: Instant,
 ) -> Result<Topic, RunError> {
     let max = usize::try_from(cfg.max_input_chars).unwrap_or(usize::MAX);
     let prompt = prompt::build(&job.key, &job.sources, max);
@@ -321,36 +396,38 @@ fn run(
         .unwrap_or(OsStr::new("the program"))
         .to_string_lossy()
         .into_owned();
+    // Its whole process group is killed when it ends, so nothing it started outlives the run.
     let mut cmd = Cmd::new(&program)
         .current_dir(&dir.0)
-        .stdin_file(&prompt_file);
+        .stdin_file(&prompt_file)
+        .kill_group_at_end();
     cmd.args = template.fill(&prompt_file, &dir.0);
     // An app started from Finder or the Dock has a bare PATH; an npm-installed CLI's
     // `#!/usr/bin/env node` finds node beside it.
     if let Some(path) = path_with(program.parent(), std::env::var_os("PATH")) {
         cmd = cmd.env("PATH", path);
     }
+    // The limit is for the whole run: the program gets what the prompt and the search left.
+    let timeout = || {
+        RunError::new(
+            504,
+            "timeout",
+            format!(
+                "{name} didn't answer within {} s and was stopped",
+                runner.wait.as_secs()
+            ),
+        )
+    };
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(timeout());
+    }
     let ran = runner
         .spawner
-        .run(&cmd, runner.wait, OnTimeout::Kill)
-        .map_err(|e| {
-            RunError::new(
-                503,
-                "binary_missing",
-                format!("{} didn't start: {e}", program.display()),
-            )
-        })?;
+        .run(&cmd, left, OnTimeout::Kill)
+        .map_err(|e| start_failed(&program, &e))?;
     let stdout = match ran {
-        Ran::TimedOut => {
-            return Err(RunError::new(
-                504,
-                "timeout",
-                format!(
-                    "{name} didn't answer within {} s and was stopped",
-                    runner.wait.as_secs()
-                ),
-            ));
-        }
+        Ran::TimedOut => return Err(timeout()),
         Ran::Exited {
             code: Some(0),
             stdout,
@@ -371,6 +448,16 @@ fn run(
             return Err(RunError::new(502, "exit_nonzero", detail));
         }
     };
+    if stdout.len() >= OUTPUT_CAP {
+        return Err(RunError::new(
+            502,
+            "reply_too_large",
+            format!(
+                "{name}'s reply is over {} KiB, more than a summary can be",
+                OUTPUT_CAP / 1024
+            ),
+        ));
+    }
     let r = reply::parse(&stdout)?;
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let decisions = r
@@ -394,22 +481,50 @@ fn run(
     })
 }
 
+/// The error for a program that couldn't be started: not there (`binary_missing`), not
+/// executable (`not_executable`), anything else (`start_failed`).
+fn start_failed(program: &Path, e: &io::Error) -> RunError {
+    let (status, code) = match e.kind() {
+        io::ErrorKind::NotFound => (503, "binary_missing"),
+        io::ErrorKind::PermissionDenied => (503, "not_executable"),
+        _ => (500, "start_failed"),
+    };
+    RunError::new(
+        status,
+        code,
+        format!("{} didn't start: {e}", program.display()),
+    )
+}
+
+/// The dir under `Config::summary_dir` that holds the run dirs. It is Switchyard's own, so a
+/// `summary_dir` the user shares with other things (say `~/Projects`) never has its own entries
+/// touched.
+pub const RUNS_DIR: &str = "switchyard-runs";
+
+/// The file each run dir gets first. Only dirs holding it are ever removed as left behind.
+pub const RUN_MARKER: &str = ".switchyard-run";
+
 /// A run's private dir, removed (with everything in it) when dropped.
 struct RunDir(PathBuf);
 
 impl RunDir {
-    /// A new dir `run-<pid>-<seq>-<n>` under `root` (made, 0700, if missing), mode 0700, never
-    /// one that exists already.
-    fn create(root: &Path, seq: u64) -> io::Result<RunDir> {
+    /// A new dir `run-<pid>-<seq>-<n>` under `<summary_dir>/switchyard-runs` (both made, 0700,
+    /// if missing), mode 0700, never one that exists already, holding the `RUN_MARKER` file.
+    fn create(summary_dir: &Path, seq: u64) -> io::Result<RunDir> {
+        let root = summary_dir.join(RUNS_DIR);
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(root)?;
+            .create(&root)?;
         let pid = std::process::id();
         for n in 0..100 {
             let dir = root.join(format!("run-{pid}-{seq}-{n}"));
             match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
-                Ok(()) => return Ok(RunDir(dir)),
+                Ok(()) => {
+                    let made = RunDir(dir);
+                    write_private(&made.0.join(RUN_MARKER), b"")?;
+                    return Ok(made);
+                }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
@@ -437,27 +552,30 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     f.write_all(bytes)
 }
 
-/// Remove `run-*` dirs under `root` older than twice `wait`: left by a run that never got to
-/// remove its own (Switchyard quit or crashed meanwhile). A live run's dir is younger.
-fn remove_stale(root: &Path, wait: Duration) {
-    let Ok(entries) = std::fs::read_dir(root) else {
+/// Remove run dirs left by a run that never got to remove its own (Switchyard quit or crashed
+/// meanwhile): only under `<summary_dir>/switchyard-runs`, only real dirs (not links) named
+/// `run-*` that hold the `RUN_MARKER` file, and only once the marker is older than twice `wait`
+/// (a live run's is younger).
+fn remove_stale(summary_dir: &Path, wait: Duration) {
+    let Ok(entries) = std::fs::read_dir(summary_dir.join(RUNS_DIR)) else {
         return;
     };
     let limit = wait * 2;
     for e in entries.flatten() {
+        let path = e.path();
         let is_run = e
             .file_name()
             .to_str()
-            .is_some_and(|n| n.starts_with("run-"));
-        let old = e
-            .metadata()
+            .is_some_and(|n| n.starts_with("run-"))
+            && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir());
+        let old = std::fs::symlink_metadata(path.join(RUN_MARKER))
             .ok()
-            .filter(|m| m.is_dir())
+            .filter(|m| m.is_file())
             .and_then(|m| m.modified().ok())
             .and_then(|t| SystemTime::now().duration_since(t).ok())
             .is_some_and(|age| age > limit);
         if is_run && old {
-            let _ = std::fs::remove_dir_all(e.path());
+            let _ = std::fs::remove_dir_all(&path);
         }
     }
 }

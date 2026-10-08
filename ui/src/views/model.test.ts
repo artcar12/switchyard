@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { LiveResponse, LiveRow, LiveStatus, OpenItem, Project, ProseTurn, SessionDetail, SessionRow, SummaryStatus, Topic } from '../api';
 import { dayLabel } from '../format';
 import {
-  branchCounts, detailKey, drawerView, idleHidden, isFor, needs, omittedNote, projectList, showsLiveError, shownLive, summaryView, timeline, turnRuns, withRowOf,
+  branchCounts, detailKey, drawerView, idleHidden, isFor, needs, omittedNote, projectList, refusal, showsLiveError, shownLive, summaryView, timeline, turnRuns, withRowOf,
 } from './model';
 
 const NOW = Date.UTC(2026, 9, 8, 12, 0, 0);
@@ -207,11 +207,20 @@ describe('summaryView', () => {
     open_count: 0, decision_count: 0, sessions: 3, updated: NOW - 2 * 3_600_000, provider: 'claude_code', model: 'model-alpha',
   };
 
-  it('can run only when on and idle, and polls while a run is in progress', () => {
-    expect(summaryView(off, null, NOW)).toMatchObject({ line: 'summaries off', canRun: false, poll: false });
-    expect(summaryView(on, null, NOW)).toMatchObject({ line: 'no summary yet', canRun: true, poll: false });
+  it('can run only when on and idle', () => {
+    expect(summaryView(off, null, NOW)).toMatchObject({ line: 'summaries off', canRun: false });
+    expect(summaryView(on, null, NOW)).toMatchObject({ line: 'no summary yet', canRun: true });
     const running = { ...on, running: true, started: NOW - 12_000 };
-    expect(summaryView(running, topic, NOW)).toMatchObject({ line: 'running for 12 s', canRun: false, poll: true });
+    expect(summaryView(running, topic, NOW)).toMatchObject({ line: 'running for 12 s', canRun: false });
+  });
+
+  it('shows a refusal with its code, or the message alone without one', () => {
+    const err = (message: string, body?: unknown) => Object.assign(new Error(message), { status: 503, body });
+    expect(refusal(err('summaries aren\'t available', { error: 'x', code: 'summaries_unavailable' })))
+      .toEqual({ code: 'summaries_unavailable', text: 'summaries aren\'t available (summaries_unavailable)' });
+    expect(refusal(err('no such project', { error: 'x', code: 'not_found' })).code).toBe('not_found');
+    expect(refusal(err('network down'))).toEqual({ code: null, text: 'network down' });
+    expect(refusal(err('odd', { code: 7 }))).toEqual({ code: null, text: 'odd' });
   });
 
   it('names the provider and model of the stored summary, and shows a failure with its code', () => {

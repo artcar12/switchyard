@@ -78,6 +78,15 @@ fn rig_with(
     answer: Answer,
     save: impl Fn(&str, &Topic) -> Result<(), String> + Send + Sync + 'static,
 ) -> Rig {
+    rig_full(cfg_edit, answer, save, Duration::from_secs(5))
+}
+
+fn rig_full(
+    cfg_edit: impl Fn(&mut Config) + Send + Sync + 'static,
+    answer: Answer,
+    save: impl Fn(&str, &Topic) -> Result<(), String> + Send + Sync + 'static,
+    wait: Duration,
+) -> Rig {
     let dir = Dir::new("rig");
     let home = dir.0.clone();
     let (tx, rx) = mpsc::channel();
@@ -110,7 +119,7 @@ fn rig_with(
             let _ = tx.lock().unwrap().send(key.to_owned());
         }),
         log: Box::new(|_| {}),
-        wait: Duration::from_secs(5),
+        wait,
     });
     Rig {
         dir,
@@ -149,6 +158,9 @@ fn a_run_works_in_a_fresh_private_dir_that_is_removed_after() {
     let look = Arc::clone(&seen);
     let r = rig(
         |c| {
+            // Claude Code off: the newest session's provider with a template runs.
+            c.summary_templates
+                .insert(Provider::ClaudeCode, String::new());
             c.summary_templates.insert(
                 Provider::Opencode,
                 "opencode run --file {prompt_file} --dir {dir} 'two words'".into(),
@@ -156,6 +168,7 @@ fn a_run_works_in_a_fresh_private_dir_that_is_removed_after() {
         },
         Box::new(move |cmd| {
             let dir = cmd.cwd.clone().unwrap();
+            assert!(dir.join(RUN_MARKER).is_file());
             let prompt = std::fs::read_to_string(cmd.stdin.as_ref().unwrap()).unwrap();
             let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
             *look.lock().unwrap() = Some((
@@ -177,7 +190,7 @@ fn a_run_works_in_a_fresh_private_dir_that_is_removed_after() {
 
     let (cmd, prompt, dir_mode, file_mode) = seen.lock().unwrap().clone().unwrap();
     let dir = cmd.cwd.clone().unwrap();
-    assert_eq!(dir.parent(), Some(r.summary_dir().as_path()));
+    assert_eq!(dir.parent(), Some(r.summary_dir().join(RUNS_DIR).as_path()));
     assert!(
         dir.file_name()
             .unwrap()
@@ -348,6 +361,21 @@ fn failures_during_the_run_have_codes_and_leave_no_dir() {
             "binary_missing",
         ),
         (
+            "eacces",
+            Box::new(|_| Err(io::Error::from(io::ErrorKind::PermissionDenied))),
+            "not_executable",
+        ),
+        (
+            "other",
+            Box::new(|_| Err(io::Error::other("too many open files"))),
+            "start_failed",
+        ),
+        (
+            "large",
+            Box::new(|_| exited(&"x".repeat(OUTPUT_CAP))),
+            "reply_too_large",
+        ),
+        (
             "garbage",
             Box::new(|_| exited("{\"summ")),
             "unparsable_reply",
@@ -366,7 +394,9 @@ fn failures_during_the_run_have_codes_and_leave_no_dir() {
             (0, code.into()),
             "{tag}"
         );
-        let left: Vec<_> = std::fs::read_dir(r.summary_dir()).unwrap().collect();
+        let left: Vec<_> = std::fs::read_dir(r.summary_dir().join(RUNS_DIR))
+            .unwrap()
+            .collect();
         assert!(left.is_empty(), "{tag}: {left:?}");
         assert!(r.saved.lock().unwrap().is_empty());
     }
@@ -412,6 +442,58 @@ fn failures_during_the_run_have_codes_and_leave_no_dir() {
 }
 
 #[test]
+fn a_run_stuck_past_its_limit_is_a_timeout_and_its_late_result_is_dropped() {
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let go = Mutex::new(go_rx);
+    let calls = Arc::new(AtomicU64::new(0));
+    let counted = Arc::clone(&calls);
+    // The first call hangs (as a stuck transcript read would, past the program's own limit);
+    // later ones answer at once.
+    let r = rig_full(
+        |_| {},
+        Box::new(move |_| {
+            if counted.fetch_add(1, Ordering::Relaxed) == 0 {
+                let _ = go.lock().unwrap().recv_timeout(Duration::from_secs(10));
+                exited("Late words.")
+            } else {
+                exited("Fresh words.")
+            }
+        }),
+        |_, _| Ok(()),
+        Duration::from_millis(100),
+    );
+    let started = r
+        .summaries
+        .start(job("garden", &[Provider::ClaudeCode]))
+        .unwrap();
+    assert_eq!(r.summaries.status("garden").0, Some(started));
+    assert_eq!(
+        r.summaries
+            .start(job("garden", &[Provider::ClaudeCode]))
+            .unwrap_err()
+            .code,
+        "already_running"
+    );
+    // Past the limit and the margin: a timeout, and a new run may start.
+    std::thread::sleep(Duration::from_millis(100) + STUCK_MARGIN + Duration::from_millis(100));
+    let (running, failure) = r.summaries.status("garden");
+    assert_eq!(running, None);
+    assert_eq!(failure.unwrap().code, "timeout");
+    r.summaries
+        .start(job("garden", &[Provider::ClaudeCode]))
+        .unwrap();
+    assert_eq!(r.wait(), "garden");
+    assert_eq!(r.summaries.status("garden"), (None, None));
+    // The stuck run ends late: its result is dropped, the newer one stays.
+    go_tx.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(r.done.try_recv().is_err(), "a dropped run reports nothing");
+    let saved = r.saved.lock().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].1.summary.as_deref(), Some("Fresh words."));
+}
+
+#[test]
 fn a_new_run_clears_the_last_failure_once_it_works() {
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let flag = Arc::clone(&fail);
@@ -441,19 +523,35 @@ fn a_new_run_clears_the_last_failure_once_it_works() {
 #[test]
 fn run_dirs_left_behind_are_removed_once_stale() {
     let r = rig(|_| {}, Box::new(|_| exited("ok")));
-    let root = r.summary_dir();
-    std::fs::create_dir_all(root.join("run-1-0-0")).unwrap();
-    std::fs::write(root.join("run-1-0-0/prompt.txt"), "old").unwrap();
-    std::fs::create_dir_all(root.join("keep-me")).unwrap();
+    let summary_dir = r.summary_dir();
+    let runs = summary_dir.join(RUNS_DIR);
+    let left = RunDir::create(&summary_dir, 7).unwrap();
+    let left_path = left.0.clone();
+    std::mem::forget(left);
+    std::fs::write(left_path.join("prompt.txt"), "old").unwrap();
+    // Not Switchyard's: a run-named dir without the marker (in its dir, or a shared summary dir's
+    // own repo), another name, a link to a marked dir.
+    std::fs::create_dir_all(runs.join("run-tracker")).unwrap();
+    std::fs::create_dir_all(summary_dir.join("run-tracker")).unwrap();
+    std::fs::write(summary_dir.join("run-tracker/.switchyard-run"), "").unwrap();
+    std::fs::create_dir_all(runs.join("keep-me")).unwrap();
+    std::fs::write(runs.join("keep-me").join(RUN_MARKER), "").unwrap();
+    std::os::unix::fs::symlink(&left_path, runs.join("run-link")).unwrap();
     // Young: kept.
-    remove_stale(&root, Duration::from_secs(60));
-    assert!(root.join("run-1-0-0").exists());
-    // Older than twice the wait: removed; other names never are.
-    remove_stale(&root, Duration::ZERO);
+    remove_stale(&summary_dir, Duration::from_secs(60));
+    assert!(left_path.exists());
+    // Older than twice the wait: removed; nothing else is.
     std::thread::sleep(Duration::from_millis(20));
-    remove_stale(&root, Duration::ZERO);
-    assert!(!root.join("run-1-0-0").exists());
-    assert!(root.join("keep-me").exists());
+    remove_stale(&summary_dir, Duration::ZERO);
+    assert!(!left_path.exists());
+    for kept in [
+        runs.join("run-tracker"),
+        summary_dir.join("run-tracker"),
+        runs.join("keep-me"),
+    ] {
+        assert!(kept.is_dir(), "{}", kept.display());
+    }
+    assert!(std::fs::symlink_metadata(runs.join("run-link")).is_ok());
 }
 
 #[test]

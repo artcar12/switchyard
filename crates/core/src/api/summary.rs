@@ -89,8 +89,15 @@ pub(super) fn run(ctx: &Ctx, key: &str) -> super::ApiResponse {
             })
             .collect(),
     };
+    // Running as started, not as read back: a run that fails at once has already ended by a
+    // read, and the page would never see it run (and end).
     match summaries.start(job) {
-        Ok(_) => ok(&status(ctx, key, true)),
+        Ok(started) => ok(&SummaryStatus {
+            enabled: true,
+            running: true,
+            started: Some(started),
+            failure: None,
+        }),
         Err(e) => coded(e.status, e.code, e.detail),
     }
 }

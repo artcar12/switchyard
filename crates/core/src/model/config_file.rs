@@ -5,7 +5,8 @@
 //!   twice (at any depth: `account_class` and the other maps too), an unknown key (with the known key it is probably a typo of), a value of the wrong
 //!   type or an unknown enum name (each key on its own, so one bad value doesn't hide the next),
 //!   and values serde accepts but that can't work (a relative path, a repo name with a slash, an
-//!   empty name, a tag colour that isn't a colour, `max_input_chars` 0). The config has no regex
+//!   empty name, a tag colour that isn't a colour, `max_input_chars` 0, a summary template that
+//!   doesn't parse; an empty one is off, not a problem). The config has no regex
 //!   or glob fields. `switchyard doctor` prints the lines; the engine refuses a reload with any.
 //! - `read_config` reads the file and checks it. A missing file is the defaults, not a problem:
 //!   the file is optional until the user opens it. A symlink whose target is missing is one.
@@ -380,13 +381,14 @@ fn values(key: &str, c: &Config, out: &mut Vec<String>) {
         "account_class" if c.account_class.keys().any(|a| a.trim().is_empty()) => {
             out.push("`account_class`: an account label is empty".into());
         }
+        // Empty is off; any other template must parse.
         "summary_templates" => {
             for (provider, t) in &c.summary_templates {
                 if t.trim().is_empty() {
-                    out.push(format!(
-                        "`summary_templates.{}` is empty",
-                        provider.as_str()
-                    ));
+                    continue;
+                }
+                if let Err(e) = crate::summaries::Template::parse(t) {
+                    out.push(format!("`summary_templates.{}`: {e}", provider.as_str()));
                 }
             }
         }
@@ -503,7 +505,8 @@ mod tests {
         let p = problems(
             r#"{"tags": [{"name": "a", "color": "red; x"}, {"name": "a"}, {"name": " "}],
                 "max_input_chars": 0, "claude_data_dirs": ["~/ok", "rel", ""],
-                "summary_templates": {"agy": " "}, "instance_accounts": {"Claude": ""},
+                "summary_templates": {"agy": " ", "opencode": "opencode 'x"},
+                "instance_accounts": {"Claude": ""},
                 "account_class": {"": "work"}}"#,
         );
         let joined = p.join("\n");
@@ -514,7 +517,7 @@ mod tests {
             "`max_input_chars` is 0",
             "`claude_data_dirs[1]`: \"rel\" is a relative path",
             "`claude_data_dirs[2]` is empty",
-            "`summary_templates.agy` is empty",
+            "`summary_templates.opencode`: a ' quote isn't closed",
             "`instance_accounts.Claude`: the account label is empty",
             "`account_class`: an account label is empty",
         ] {

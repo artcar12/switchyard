@@ -62,7 +62,7 @@ use crate::model::{
 use crate::providers::ResumeCmd;
 
 pub use find::{FindEnv, Source};
-pub use spawn::{Cmd, OnTimeout, Ran, Spawner, SystemSpawner};
+pub use spawn::{Cmd, OUTPUT_CAP, OnTimeout, Ran, Spawner, SystemSpawner};
 
 /// How long claude-open gets: an Automation consent prompt, or a cold start of the account
 /// (ccsessiond `OPEN_TIMEOUT`).
@@ -514,10 +514,7 @@ impl Opener {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default();
-        let own = crate::summaries::default_template(provider)
-            .split(' ')
-            .next()
-            .unwrap_or_default();
+        let own = crate::summaries::agent_program(provider);
         if !given.is_absolute() && name == own && name == word {
             return self.agent_path(provider, word);
         }

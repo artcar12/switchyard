@@ -6,7 +6,7 @@ import { ClsToggle } from '../components/session';
 import { ago, clock, dateTime, toMs } from '../format';
 import { href } from '../router';
 import { bump, dataVersion, drawerStore, liveStore, loadedProject, projectStore, toast, useStore } from '../state';
-import { SUMMARY_POLL_MS, branchCounts, summaryView, timeline } from './model';
+import { SUMMARY_POLL_MS, branchCounts, refusal, summaryView, timeline } from './model';
 
 export function ProjectDetail({ pkey }: { pkey: string }) {
   const ver = useStore(dataVersion);
@@ -16,6 +16,8 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
   const [note, setNote] = useState<string | null>(null);
   // A summary start or switch on its way; `tick` refetches while a run is in progress.
   const [busy, setBusy] = useState(false);
+  // The last Re-run or switch refusal, with its code, until the next one of those works.
+  const [refused, setRefused] = useState<{ code: string | null; text: string } | null>(null);
   const [tick, setTick] = useState(0);
   const wasRunning = useRef(false);
 
@@ -23,6 +25,7 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
   useEffect(() => {
     setData(null);
     setNote(null);
+    setRefused(null);
     wasRunning.current = false;
   }, [pkey]);
 
@@ -84,11 +87,15 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
     setBusy(true);
     try {
       withSummary(await api.summarize(p.key));
+      setRefused(null);
     } catch (e) {
-      const code = e instanceof ApiError ? (e.body as { code?: unknown } | undefined)?.code : undefined;
-      // Started from another window: follow that run. Refusals before a run are kept as the
-      // failure too, so the refetch shows them.
-      if (code !== 'already_running') toast(`Re-run failed: ${(e as Error).message}`, true);
+      const r = refusal(e);
+      // Started from another window: follow that run. Other refusals show with their code; the
+      // ones kept as the last failure (no_template, ...) show there after the refetch.
+      if (r.code !== 'already_running') {
+        setRefused(r);
+        toast(`Re-run refused: ${r.text}`, true);
+      }
       setTick((n) => n + 1);
     } finally {
       setBusy(false);
@@ -98,9 +105,12 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
     setBusy(true);
     try {
       withSummary(await api.setSummary(p.key, !data.summary.enabled));
+      setRefused(null);
       bump();
     } catch (e) {
-      toast(`Couldn't change the summary switch: ${(e as Error).message}`, true);
+      const r = refusal(e);
+      setRefused(r);
+      toast(`Couldn't change the summary switch: ${r.text}`, true);
     } finally {
       setBusy(false);
     }
@@ -147,6 +157,9 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
               <button class="btn sm" onClick={rerun} disabled={busy || !sv.canRun}>{data.summary.running ? 'Running…' : 'Re-run'}</button>
             </div>
             <div style="padding:14px 16px;display:flex;flex-direction:column;gap:14px">
+              {refused && refused.code !== data.summary.failure?.code && (
+                <span class="xsmall outcome-err">Refused: {refused.text}</span>
+              )}
               {sv.failure && <span class="xsmall outcome-err">Last run failed: {sv.failure}</span>}
               {topic ? <TopicBody t={topic} /> : (
                 <span class="muted small">{p.latest?.summary || 'No summary has been made for this project yet.'}</span>

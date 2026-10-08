@@ -20,20 +20,40 @@ use crate::model::Provider;
 /// The prompt file's name inside the run's private dir.
 pub const PROMPT_FILE: &str = "prompt.txt";
 
-/// The built-in template for each provider, used for a provider the config file doesn't list
-/// (an empty string there turns the provider off). Each reads the prompt from stdin and keeps
-/// the agent from acting on the session text it is given: Claude Code with no tools
-/// (`--tools ""`), no MCP servers (`--strict-mcp-config` without `--mcp-config`) and no
-/// transcript saved (`--no-session-persistence`); opencode and agy in plan mode (agy also
-/// sandboxed). Written from each CLI's `--help`; never run by Switchyard's tests (they run
-/// fakes), and the opencode and agy restrictions are unverified (spec §12).
+/// The built-in template for each provider, used for a provider the config file doesn't list;
+/// an empty template (the default for opencode and agy) is off. Only Claude Code has one: it
+/// reads the prompt from stdin with no tools (`--tools ""`), no MCP servers (`--strict-mcp-config`
+/// without `--mcp-config`) and no transcript saved (`--no-session-persistence`), so the session
+/// text it is given can't make it act. opencode and agy have no flag that turns their tools off
+/// (spec §12): a user who wants them writes `example_template` into the config file. Written
+/// from each CLI's `--help`; never run by Switchyard's tests (they run fakes).
 pub fn default_template(provider: Provider) -> &'static str {
     match provider {
         Provider::ClaudeCode => {
             r#"claude -p --output-format json --tools "" --no-session-persistence --strict-mcp-config"#
         }
+        Provider::Opencode | Provider::Agy => "",
+    }
+}
+
+/// A template for each provider in its most restricted documented mode: the default for Claude
+/// Code; plan mode for opencode and agy, whose read and web tools stay available to the agent
+/// (unverified until a first real run; spec §12). For the docs and tests, never used unless the
+/// user writes it into the config file.
+pub fn example_template(provider: Provider) -> &'static str {
+    match provider {
+        Provider::ClaudeCode => default_template(provider),
         Provider::Opencode => "opencode run --pure --agent plan",
         Provider::Agy => "agy -p --mode plan --sandbox",
+    }
+}
+
+/// The provider's own program name (its CLI), as Open runs it.
+pub fn agent_program(provider: Provider) -> &'static str {
+    match provider {
+        Provider::ClaudeCode => "claude",
+        Provider::Opencode => "opencode",
+        Provider::Agy => "agy",
     }
 }
 
@@ -234,10 +254,16 @@ mod tests {
     }
 
     #[test]
-    fn every_default_template_parses() {
+    fn only_claude_is_on_by_default_and_every_example_parses() {
+        assert_eq!(default_template(Provider::Opencode), "");
+        assert_eq!(default_template(Provider::Agy), "");
         for p in Provider::ALL {
-            let t = Template::parse(default_template(p)).unwrap();
-            assert!(!t.program.contains('/'), "{p:?}: a name, found at run time");
+            let t = Template::parse(example_template(p)).unwrap();
+            assert_eq!(
+                t.program,
+                agent_program(p),
+                "{p:?}: a name, found at run time"
+            );
         }
     }
 }
