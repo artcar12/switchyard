@@ -4,7 +4,7 @@ title: 'Phase 1: bootstrap (workspace, app shell, UI, transport seam, CI)'
 status: Done
 assignee: []
 created_date: '2026-10-08 03:44'
-updated_date: '2026-10-08 05:18'
+updated_date: '2026-10-08 14:08'
 labels:
   - phase-1
 dependencies: []
@@ -33,6 +33,8 @@ Spec §5 phase 1. Arthur gave the go on 2026-10-08 after approving the phase 0 r
 UI gap for phase 2: OpenItem carries only project_key; add project name and class so the dashboard's Needs-you strip can show them (UI shows the key, no class chip, for now).
 
 Phase 1 automated gates pass (CI 37730711522). AC2 on macOS verified by the scripted launch check (windows + tray built); the visual tray/menu check and Ubuntu launch, and AC3 (Arthur's launch on both machines), are batched in SY-12 per Arthur's 2026-10-08 decision.
+
+2026-10-08, Arthur's S0+M1 on the Mac: signed release bundle installed in /Applications; panel and dashboard windows appear, tray icon shows, Show panel / Open dashboard / Quit work, a second launch focuses the first, no tray number at 0 with tooltip '0 waiting'. macOS halves of AC2 and AC3 passed; Ubuntu 24.04 waits for L1 on the Latitude.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

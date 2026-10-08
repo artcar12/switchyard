@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-08 14:07'
+updated_date: '2026-10-08 14:08'
 labels: []
 dependencies: []
 priority: low
@@ -72,4 +72,6 @@ M3 passed (Arthur, Mac, release build): both skins render live tiles, skin menu 
 M4 passed (Arthur, Mac, release build): overlay non-activating on top-bar click, drag and tile click; keystrokes go to the frontmost app; panel stays on top; Overlay off restores the titled window. Closes SY-14.3 AC1.
 
 M5 passed (Arthur, Mac, release build): waiting count appears within 2 s and clears on answer. SY-14.4 AC3 still needs the GNOME tray (L1).
+
+S0 and M1 passed (Arthur, Mac). Closes SY-11.3 AC2; SY-11 AC2/AC3 need L1.
 <!-- SECTION:NOTES:END -->
