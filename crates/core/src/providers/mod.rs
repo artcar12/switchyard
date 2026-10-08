@@ -325,8 +325,14 @@ pub(crate) fn program(cfg: &Config, provider: Provider, default: &str) -> String
         .unwrap_or_else(|| default.to_owned())
 }
 
-/// `resume_cmd` for providers whose resume is `<program> <args...>` in the session's cwd.
+/// `resume_cmd` for providers whose resume is `<program> <args...>` in the session's cwd. Every
+/// provider's argv carries the session id, which comes from a file on disk: an empty id, or one
+/// starting with `-` (it could be read as an option, `--port=…`), has no resume command, whatever
+/// form the provider passes it in.
 pub(crate) fn resume_in_cwd(s: &Session, argv: Vec<String>) -> Option<ResumeCmd> {
+    if s.id.is_empty() || s.id.starts_with('-') {
+        return None;
+    }
     let cwd = s.cwd.as_deref().filter(|c| !c.is_empty())?;
     Some(ResumeCmd {
         cwd: PathBuf::from(cwd),
@@ -365,6 +371,29 @@ mod tests {
             xdg_config_home: None,
             xdg_data_home: None,
         })
+    }
+
+    /// An id that could pass for an option has no resume command, for every provider: the guard
+    /// is `resume_in_cwd`'s, whatever form the id takes in the provider's argv.
+    #[test]
+    fn ids_that_look_like_options_are_never_resumed() {
+        for p in all(&config()) {
+            let s = |id: &str| Session {
+                id: id.into(),
+                provider: p.provider(),
+                ..sample_session()
+            };
+            let ok = p.resume_cmd(&s("0f3c2a8e-ok")).expect("a plain id resumes");
+            assert!(ok.argv.iter().any(|w| w.contains("0f3c2a8e-ok")));
+            for bad in ["", "-", "-x", "--port=4096", "--help"] {
+                assert_eq!(p.resume_cmd(&s(bad)), None, "{:?} {bad:?}", p.provider());
+            }
+        }
+        let argv = || vec!["/bin/x".to_owned(), "--flag".to_owned()];
+        let mut no_cwd = sample_session();
+        assert!(resume_in_cwd(&no_cwd, argv()).is_some());
+        no_cwd.cwd = Some(String::new());
+        assert_eq!(resume_in_cwd(&no_cwd, argv()), None);
     }
 
     #[test]

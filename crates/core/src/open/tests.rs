@@ -492,7 +492,7 @@ fn the_agent_path_is_found_once_stored_and_reused() {
         ),
     )
     .unwrap();
-    rig.dir.exe("bin/opencode");
+    let on_path = rig.dir.exe("bin/opencode");
     assert_eq!(
         rig.opener
             .agent_path(Provider::Opencode, "opencode")
@@ -505,26 +505,28 @@ fn the_agent_path_is_found_once_stored_and_reused() {
         r#"{"provider_paths": {"opencode": "/gone/opencode"}}"#,
     )
     .unwrap();
-    let rig2 = Rig::new(Os::Mac, vec![]);
-    let config2 = rig2.dir.0.join("data").join(CONFIG_FILE);
-    fs::create_dir_all(config2.parent().unwrap()).unwrap();
-    fs::write(
-        &config2,
-        r#"{"provider_paths": {"opencode": "/gone/opencode"}}"#,
-    )
-    .unwrap();
-    let on_path = rig2.dir.exe("bin/opencode");
     assert_eq!(
-        rig2.opener
+        rig.opener
             .agent_path(Provider::Opencode, "opencode")
             .unwrap(),
         on_path
     );
-    let text = fs::read_to_string(&config2).unwrap();
+    let text = fs::read_to_string(&config).unwrap();
     assert_eq!(
         crate::model::stored_provider_path(&text, Provider::Opencode, Path::new("/")),
-        Some(on_path.clone())
+        Some(on_path)
     );
+    // Found in a known dir (nothing on PATH yet), and stored.
+    let rig2 = Rig::new(Os::Mac, vec![]);
+    let config2 = rig2.dir.0.join("data").join(CONFIG_FILE);
+    let known = rig2.dir.exe("home/.local/bin/opencode");
+    assert_eq!(
+        rig2.opener
+            .agent_path(Provider::Opencode, "opencode")
+            .unwrap(),
+        known
+    );
+    assert!(config2.exists());
     // A hand edit counts at once, over the path found earlier.
     let edited = rig2.dir.exe("elsewhere/opencode");
     fs::write(
@@ -541,13 +543,24 @@ fn the_agent_path_is_found_once_stored_and_reused() {
             .unwrap(),
         edited
     );
-    // Kept for the run: found again without the file.
+    // Kept for the run: with the file gone, the path found first is used again, not searched
+    // for: a search would now find the one on PATH first.
     fs::remove_file(&config2).unwrap();
+    rig2.dir.exe("bin/opencode");
     assert_eq!(
         rig2.opener
             .agent_path(Provider::Opencode, "opencode")
             .unwrap(),
-        on_path
+        known
+    );
+    assert!(!config2.exists(), "a kept path isn't stored again");
+    // Once it is gone too, searched again.
+    fs::remove_file(&known).unwrap();
+    assert_eq!(
+        rig2.opener
+            .agent_path(Provider::Opencode, "opencode")
+            .unwrap(),
+        rig2.dir.0.join("bin/opencode")
     );
     // A name the search won't take.
     let e = rig2.opener.agent_path(Provider::Agy, "a;b").unwrap_err();
