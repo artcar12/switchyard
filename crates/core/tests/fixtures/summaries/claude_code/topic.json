@@ -11,13 +11,25 @@
       "text": "Decide whether the lamp dims at dawn",
       "kind": "decision",
       "waiting_on": "the keeper",
-      "since": "2026-03-01"
+      "since": "2026-03-01",
+      "sessions": [
+        {
+          "id": "s-beacon",
+          "provider": "claude_code"
+        }
+      ]
     },
     {
       "text": "Finish the log export",
       "kind": "task",
       "waiting_on": null,
-      "since": null
+      "since": null,
+      "sessions": [
+        {
+          "id": "s-log",
+          "provider": "claude_code"
+        }
+      ]
     }
   ],
   "decisions": [

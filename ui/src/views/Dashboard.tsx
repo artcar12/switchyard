@@ -1,5 +1,5 @@
-import { useEffect } from 'preact/hooks';
-import type { LiveRow, LiveResponse } from '../api';
+import { useEffect, useState } from 'preact/hooks';
+import type { LiveRow, LiveResponse, OpenItem } from '../api';
 import { saveMeta } from '../actions';
 import { AccountBadge, ClassChip, Empty, PrChip, Skel, Star, StatusPill } from '../components/ui';
 import { OpenBtn, ProjectLink, errorLine } from '../components/session';
@@ -7,7 +7,7 @@ import { ago, clock, waitAge } from '../format';
 import { href } from '../router';
 import { loadSettings, settingsStore } from '../settings/store';
 import { dataVersion, drawerStore, liveStore, useStore } from '../state';
-import { needs, shownLive, type Need } from './model';
+import { itemSession, needs, shownLive, type Need, type ProjectNeed } from './model';
 
 function Counts({ d }: { d: LiveResponse }) {
   const live = d.sessions.filter((s) => !s.stale);
@@ -63,22 +63,59 @@ function NeedRow({ n, now }: { n: Need; now: number }) {
       </div>
     );
   }
-  const it = n.it;
+  return <ProjectNeedRow p={n.p} waited={waited} />;
+}
+
+/** An open item's text: a button opening its newest session when it names one. */
+function ItemText({ it }: { it: OpenItem }) {
+  const s = itemSession(it);
+  if (!s) return <span class="detail" title={it.text}>{it.text}</span>;
+  return <button class="detail item-link" title={`${it.text}\nOpens the session it came from`} onClick={() => drawerStore.set(s)}>{it.text}</button>;
+}
+
+/** One summarised project's open items: the first decision (else the first item) on the row,
+ *  the rest behind a toggle. */
+function ProjectNeedRow({ p, waited }: { p: ProjectNeed; waited: string }) {
+  const [open, setOpen] = useState(false);
+  const top = p.top;
+  const more = p.items.length - 1;
+  const count = `${p.items.length} open item${p.items.length === 1 ? '' : 's'}`;
   return (
-    <div class="need">
-      <div class="age"><b>{waited || '—'}</b><span>{waited ? 'open' : 'open item'}</span></div>
-      <div class="who">
-        <a class="need-title" href={href('project', it.project_key)}>{it.project_key}</a>
-        <div class="repo-line">
-          {it.waiting_on && <span>waiting on {it.waiting_on}</span>}
+    <>
+      <div class="need">
+        <div class="age"><b>{waited || '—'}</b><span>{waited ? 'open' : 'open item'}</span></div>
+        <div class="who">
+          <a class="need-title" href={href('project', p.key)}>{p.key}</a>
+          <div class="repo-line">
+            <span>{count}{p.decisions ? ` · ${p.decisions} decision${p.decisions === 1 ? '' : 's'}` : ''}</span>
+            {top.waiting_on && <><span class="sep">·</span><span>waiting on {top.waiting_on}</span></>}
+          </div>
+        </div>
+        <div class="what">
+          <span class={`reason ${top.kind}`}>{top.kind === 'decision' ? 'decision needed' : 'open item'}</span>
+          <ItemText it={top} />
+        </div>
+        <div class="act">
+          {more > 0 && (
+            <button class="btn sm ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
+              {open ? 'Hide' : `+${more} more`}
+            </button>
+          )}
+          <a class="btn sm" href={href('project', p.key)}>View</a>
         </div>
       </div>
-      <div class="what">
-        <span class={`reason ${n.kind}`}>{n.kind === 'decision' ? 'decision needed' : 'open item'}</span>
-        <span class="detail" title={it.text}>{it.text}</span>
-      </div>
-      <div class="act"><a class="btn sm" href={href('project', it.project_key)}>View</a></div>
-    </div>
+      {open && (
+        <div class="need-items">
+          {p.items.slice(1).map((it, i) => (
+            <div key={i} class="need-item">
+              <span class={`reason ${it.kind}`}>{it.kind === 'decision' ? 'decision' : 'task'}</span>
+              <ItemText it={it} />
+              {it.waiting_on && <span class="faint xsmall">waiting on {it.waiting_on}</span>}
+            </div>
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -150,7 +187,7 @@ export function Dashboard() {
           <span class="needs-label">Needs you · {list.length}</span>
           <span class="small" style="color:var(--wait-ink)">Longest wait first</span>
         </div>
-        {list.length ? list.map((n, i) => <NeedRow key={i} n={n} now={now} />) : (
+        {list.length ? list.map((n) => <NeedRow key={n.kind === 'project' ? `p:${n.p.key}` : `${n.kind}:${n.s.provider}:${n.s.id}`} n={n} now={now} />) : (
           <div class="need"><span class="muted">Nothing is waiting on you.</span></div>
         )}
       </section>

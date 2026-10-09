@@ -5,6 +5,7 @@ export type * from './ApiResponse';
 export type * from './ArchiveRequest';
 export type * from './Class';
 export type * from './Facets';
+export type * from './ItemSession';
 export type * from './LiveResponse';
 export type * from './LiveRow';
 export type * from './LiveStatus';

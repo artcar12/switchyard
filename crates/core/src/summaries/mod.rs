@@ -548,7 +548,7 @@ fn run(
             ),
         ));
     }
-    let r = reply::parse(&stdout)?;
+    let r = reply::parse(&stdout, &prompt.sent)?;
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let decisions = r
         .open_items

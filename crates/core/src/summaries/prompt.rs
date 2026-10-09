@@ -11,7 +11,7 @@
 //!   cut short, and the sessions after it are left out.
 //! - Times are UTC, to the minute. The text is deterministic for the same sessions and turns.
 
-use crate::model::{Outcome, Session};
+use crate::model::{ItemSession, Outcome, Session};
 use crate::providers::{ProseEntry, ProseRole, TailLimits};
 
 use super::Source;
@@ -38,7 +38,8 @@ Reply with one JSON object and nothing else, in this shape:
 {\"summary\": \"what the project is and where it stands, 2 to 5 sentences\",
  \"highlights\": [\"recent progress worth knowing, one short line each\"],
  \"open_items\": [{\"text\": \"what is still open\", \"kind\": \"task\" or \"decision\", \
-\"waiting_on\": \"who or what it waits on, or null\", \"since\": \"YYYY-MM-DD, or null\"}],
+\"waiting_on\": \"who or what it waits on, or null\", \"since\": \"YYYY-MM-DD, or null\", \
+\"sessions\": [the n of each session it comes from]}],
  \"decisions\": [\"decisions already made, one short line each\"]}
 Use at most 8 entries per list. A decision is an open item only while it's still to be made.
 ";
@@ -48,6 +49,8 @@ Use at most 8 entries per list. A decision is an open item only while it's still
 pub struct Prompt {
     pub text: String,
     pub sessions: u32,
+    /// The sessions sent, in order: session `n` is `sent[n - 1]`.
+    pub sent: Vec<ItemSession>,
 }
 
 /// The prompt for `project` from `sources` (newest first), within `max_chars` characters (see
@@ -60,7 +63,7 @@ pub fn build(project: &str, sources: &[Source], max_chars: usize) -> Prompt {
     const TAIL: &str = "</sessions>\n";
     let mut text = head;
     let mut budget = max_chars.saturating_sub(chars(&text) + chars(TAIL));
-    let mut sessions = 0u32;
+    let mut sent = Vec::new();
     for (i, src) in sources.iter().take(MAX_SESSIONS).enumerate() {
         let open = format!(
             "<session n=\"{}\" provider=\"{}\">\n",
@@ -83,13 +86,20 @@ pub fn build(project: &str, sources: &[Source], max_chars: usize) -> Prompt {
         let block = format!("{open}{meta}{turns_text}{CLOSE}");
         budget = budget.saturating_sub(chars(&block));
         text.push_str(&block);
-        sessions += 1;
+        sent.push(ItemSession {
+            id: src.session.id.clone(),
+            provider: src.session.provider,
+        });
         if chars(&meta) < chars(&details(&src.session)) {
             break;
         }
     }
     text.push_str(TAIL);
-    Prompt { text, sessions }
+    Prompt {
+        text,
+        sessions: u32::try_from(sent.len()).unwrap_or(u32::MAX),
+        sent,
+    }
 }
 
 /// The session's details, one per line.
@@ -305,6 +315,8 @@ mod tests {
         ];
         let all = build("garden", &sources, 100_000);
         assert_eq!(all.sessions, 3);
+        let ids: Vec<&str> = all.sent.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
         assert!(all.text.starts_with(INSTRUCTIONS));
         assert!(all.text.contains("Project: garden\n"));
         assert!(all.text.contains("first prompt: Plan the beds\n"));
@@ -319,6 +331,7 @@ mod tests {
         let small = build("garden", &sources, limit);
         assert!(chars(&small.text) <= limit, "{}", chars(&small.text));
         assert_eq!(small.sessions, 1);
+        assert_eq!(small.sent.len(), 1);
         assert!(small.text.contains("Newest") && !small.text.contains("Older"));
         // Too small for any session: the instructions alone.
         let tiny = build("garden", &sources, 10);

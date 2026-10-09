@@ -257,6 +257,11 @@ function TopicBody({ t }: { t: Topic }) {
               {it.kind === 'decision' && <span class="reason decision">decision</span>}
               {it.waiting_on && <span class="faint xsmall">waiting on {it.waiting_on}</span>}
               {toMs(it.since) && <span class="faint xsmall">since {ago(toMs(it.since))}</span>}
+              {(it.sessions ?? []).slice(0, 3).map((s, j) => (
+                <button key={`${s.provider}:${s.id}`} class="btn sm" title="Show the session this item came from" onClick={() => drawerStore.set({ id: s.id, provider: s.provider })}>
+                  {j === 0 ? 'Session' : `Session ${j + 1}`}
+                </button>
+              ))}
             </div>
           ))}
         </div>

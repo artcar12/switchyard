@@ -8,7 +8,7 @@
 // session's status and `__mock.sessions()` lists the ids.
 import type {
   Facets, LiveResponse, LiveRow, LiveStatus, Meta, MetaRequest, MetaResponse, OkResponse, Pinned, Project, ProjectDetail, ProseTurn,
-  ProjectsResponse, SearchResponse, SessionDetail, SessionRow, SessionsResponse, Settings, SummaryStatus,
+  ProjectsResponse, SearchResponse, SessionDetail, SessionRow, SessionsResponse, Settings, SummaryStatus, Topic, TopicItem,
 } from '../api';
 import { DEFAULT_SETTINGS } from '../settings/defaults';
 import { TransportError, type Method, type Transport } from './types';
@@ -98,6 +98,23 @@ export function mockTransport(): Transport {
   // The source names the write, as the app's `api` command does (settings, meta, archive); "engine" otherwise.
   const changed = (source = 'engine') => listeners.forEach((l) => l({ source }));
   const summaryOn = new Map<string, boolean>();
+  // A made-up summary with open items, some naming the sessions they came from.
+  const topics = new Map<string, Topic>();
+  if (!empty) {
+    summaryOn.set('garden-planner', true);
+    const day = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString().slice(0, 10);
+    const cc = (id: string) => ({ id, provider: 'claude_code' as const });
+    const items: TopicItem[] = [
+      { text: 'Add frost dates for the northern zones', kind: 'task', waiting_on: null, since: day(3), sessions: [cc('s-wait-perm')] },
+      { text: 'Decide whether the calendar starts on Monday', kind: 'decision', waiting_on: 'you', since: day(2), sessions: [cc('s-idle-pin'), cc('s-wait-perm')] },
+      { text: 'Refresh the README screenshots', kind: 'task', waiting_on: null, since: null, sessions: [] },
+    ];
+    topics.set('garden-planner', {
+      project: 'garden-planner', class: 'personal', summary: 'A planting calendar for a home garden. Frost dates are going in.',
+      highlights: ['The calendar renders per zone'], open_items: items, decisions: ['Dates are stored per zone'],
+      open_count: items.length, decision_count: 1, sessions: 3, updated: Date.now() - 86_400_000, provider: 'agy', model: null,
+    });
+  }
   const summaryOf = (key: string): SummaryStatus => ({ enabled: summaryOn.get(key) ?? false, running: false, started: null, failure: null });
 
   const withMeta = (r: Row): Row => ({ ...r, meta: meta.get(r.id) ?? null });
@@ -153,7 +170,7 @@ export function mockTransport(): Transport {
       accounts: tally((r) => r.account), providers: tally((r) => r.provider), prs,
       open_prs: prs.filter((p) => p.state === 'open').length, live: tally((r) => r.status),
       latest: { id: n.id, title: n.title, summary: n.summary, last_prompt: n.last_prompt },
-      meta: projectMeta.get(key) ?? null, topic: null,
+      meta: projectMeta.get(key) ?? null, topic: topics.get(key) ?? null,
     } as Project;
   };
   const projects = (query: string): ProjectsResponse => {
@@ -187,7 +204,10 @@ export function mockTransport(): Transport {
     const [p0, query = ''] = path.split('?');
     const p = p0.replace(/^\/api(?=\/)/, '');
     if (method === 'GET') {
-      if (p === '/live') return { now: Date.now(), sessions: liveRows(), open_items: [], pinned: pinned() } satisfies LiveResponse;
+      if (p === '/live') {
+        const open_items = [...topics].flatMap(([k, t]) => t.open_items.map((it) => ({ ...it, project_key: k })));
+        return { now: Date.now(), sessions: liveRows(), open_items, pinned: pinned() } satisfies LiveResponse;
+      }
       if (p === '/projects') return projects(query);
       if (p.startsWith('/projects/')) {
         const key = decodeURIComponent(p.slice('/projects/'.length));

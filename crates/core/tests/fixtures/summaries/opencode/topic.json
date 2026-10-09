@@ -11,7 +11,17 @@
       "text": "Finish the keeper's log export",
       "kind": "task",
       "waiting_on": null,
-      "since": "2026-02-28"
+      "since": "2026-02-28",
+      "sessions": [
+        {
+          "id": "s-beacon",
+          "provider": "opencode"
+        },
+        {
+          "id": "s-log",
+          "provider": "opencode"
+        }
+      ]
     }
   ],
   "decisions": [],

@@ -313,6 +313,13 @@ textarea.input { height: auto; padding: 8px 10px; line-height: 1.5; resize: vert
 .reason.task { color: var(--ink-2); background: var(--sunken); border: 1px solid var(--line-strong); }
 .need .detail { font-size: 12.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .need code.detail { font-size: 12px; padding: 3px 7px; border-radius: 5px; background: var(--sunken); border: 1px solid var(--line); }
+.item-link { border: 0; background: transparent; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.item-link:hover { text-decoration: underline; }
+.need-items { display: flex; flex-direction: column; gap: 6px; padding: 0 14px 12px 86px; border-bottom: 1px solid var(--line); }
+.need-items:last-child { border-bottom: 0; }
+.need-item { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; font-size: 12.5px; }
+.need-item .detail { flex: 1 1 240px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) { .need-items { padding-left: 14px; } }
 
 .section-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .section-head .n { font-family: var(--mono); font-size: 13px; font-weight: 600; }

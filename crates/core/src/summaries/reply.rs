@@ -14,13 +14,15 @@
 //!    whole text is the summary, with no lists (a provider that answered in prose).
 //!
 //! The object needs a non-blank `summary` or at least one entry in a list. Unknown keys are
-//! ignored; an open item's `kind` is `decision` or else `task`. Every text is trimmed and clipped
+//! ignored; an open item's `kind` is `decision` or else `task`; its `sessions` are the prompt's
+//! session numbers (`n`, numbers or numeric strings), turned into the sessions sent (`sent`),
+//! newest first, each once; numbers that name no session sent are dropped. Every text is trimmed and clipped
 //! (`TEXT_CLIP`, `ITEM_CLIP`), each list to `LIST_MAX` entries, blank entries dropped.
 
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::model::{OpenItemKind, TopicItem};
+use crate::model::{ItemSession, OpenItemKind, TopicItem};
 
 use super::RunError;
 
@@ -84,8 +86,8 @@ fn unparsable(why: &str) -> RunError {
     RunError::new(502, "unparsable_reply", format!("the reply {why}"))
 }
 
-/// Read the provider's stdout (see the module docs).
-pub fn parse(stdout: &[u8]) -> Result<Reply, RunError> {
+/// Read the provider's stdout (see the module docs); `sent` is the prompt's sessions in order.
+pub fn parse(stdout: &[u8], sent: &[ItemSession]) -> Result<Reply, RunError> {
     let text = std::str::from_utf8(stdout).map_err(|_| unparsable("isn't UTF-8 text"))?;
     let mut text = text.trim().to_owned();
     if text.is_empty() {
@@ -134,7 +136,7 @@ pub fn parse(stdout: &[u8]) -> Result<Reply, RunError> {
         inner()
     };
     let reply = match wire {
-        Some(w) => from_wire(w),
+        Some(w) => from_wire(w, sent),
         None => Reply {
             summary: Some(clip(text, TEXT_CLIP)),
             ..Reply::default()
@@ -150,7 +152,7 @@ pub fn parse(stdout: &[u8]) -> Result<Reply, RunError> {
     Ok(Reply { model, ..reply })
 }
 
-fn from_wire(w: Wire) -> Reply {
+fn from_wire(w: Wire, sent: &[ItemSession]) -> Reply {
     let list = |v: Option<Value>| -> Vec<String> {
         entries(v)
             .iter()
@@ -170,6 +172,7 @@ fn from_wire(w: Wire) -> Reply {
                         kind: OpenItemKind::Task,
                         waiting_on: None,
                         since: None,
+                        sessions: Vec::new(),
                     });
                 }
                 Some(TopicItem {
@@ -182,6 +185,7 @@ fn from_wire(w: Wire) -> Reply {
                     },
                     waiting_on: text_of(i.get("waiting_on"), 200),
                     since: text_of(i.get("since"), 40),
+                    sessions: sessions_of(i.get("sessions"), sent),
                 })
             })
             .take(LIST_MAX)
@@ -189,6 +193,22 @@ fn from_wire(w: Wire) -> Reply {
         decisions: list(w.decisions),
         model: None,
     }
+}
+
+/// The sessions an item's session numbers name (see the module docs).
+fn sessions_of(v: Option<&Value>, sent: &[ItemSession]) -> Vec<ItemSession> {
+    let mut ns: Vec<usize> = entries(v.cloned())
+        .iter()
+        .filter_map(|n| match n {
+            Value::Number(n) => n.as_u64().and_then(|n| usize::try_from(n).ok()),
+            Value::String(s) => s.trim().parse().ok(),
+            _ => None,
+        })
+        .filter(|n| (1..=sent.len()).contains(n))
+        .collect();
+    ns.sort_unstable();
+    ns.dedup();
+    ns.into_iter().map(|n| sent[n - 1].clone()).collect()
 }
 
 /// A string value, trimmed and clipped; `None` for anything else or blank.
@@ -229,11 +249,39 @@ mod tests {
     use super::*;
 
     fn ok(s: &str) -> Reply {
-        parse(s.as_bytes()).unwrap()
+        parse(s.as_bytes(), &[]).unwrap()
     }
 
     fn code(s: &[u8]) -> &'static str {
-        parse(s).unwrap_err().code
+        parse(s, &[]).unwrap_err().code
+    }
+
+    #[test]
+    fn item_session_numbers_name_the_sessions_sent() {
+        let sent: Vec<ItemSession> = ["a", "b", "c"]
+            .iter()
+            .map(|id| ItemSession {
+                id: (*id).into(),
+                provider: crate::model::Provider::ClaudeCode,
+            })
+            .collect();
+        let r = parse(
+            br#"{"open_items": [
+                {"text": "x", "sessions": [3, "1", 0, 4, 3, -1, 1.5, null]},
+                {"text": "y", "sessions": "2"},
+                {"text": "z"}]}"#,
+            &sent,
+        )
+        .unwrap();
+        let ids = |i: usize| -> Vec<&str> {
+            r.open_items[i]
+                .sessions
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect()
+        };
+        assert_eq!(ids(0), ["a", "c"]);
+        assert!(ids(1).is_empty() && ids(2).is_empty());
     }
 
     #[test]

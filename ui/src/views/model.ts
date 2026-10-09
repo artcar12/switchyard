@@ -2,19 +2,45 @@
 // DOM: the Needs-you strip, the live list's idle cutoff, project sorting, the project timeline and
 // the drawer's merge of what it has for a session.
 import type {
-  AnySession, LiveResponse, LiveRow, OpenItem, Project, ProseTurn, RowStatus, SessionDetail, SessionRow, SummaryStatus, Topic,
+  AnySession, ItemSession, LiveResponse, LiveRow, OpenItem, Project, ProseTurn, RowStatus, SessionDetail, SessionRow, SummaryStatus, Topic,
 } from '../api';
 import { ago, dayLabel, toMs } from '../format';
 
-// ---- Needs you: live sessions waiting or in error, and open items from project summaries.
+// ---- Needs you: live sessions waiting or in error, and each summarised project's open items.
+
+/** One project's open items: decisions first, then as the summary listed them. `since` is the
+ *  oldest dated item's; `top` is the item the row shows. */
+export interface ProjectNeed { key: string; items: OpenItem[]; decisions: number; top: OpenItem }
 
 export type Need =
   | { kind: 'wait'; since: number | null; s: LiveRow }
   | { kind: 'err'; since: number | null; s: LiveRow }
-  | { kind: 'decision' | 'task'; since: number | null; it: OpenItem };
+  | { kind: 'project'; since: number | null; p: ProjectNeed };
 
-/** Waiting and errored live sessions (stale ones left out: their status may be gone), then open
- *  items. Longest wait first; items with no date go last, decisions ahead of tasks. */
+/** Open items grouped by project, in the order the projects first appear. */
+export function projectNeeds(items: OpenItem[]): ProjectNeed[] {
+  const by = new Map<string, OpenItem[]>();
+  for (const it of items) {
+    const l = by.get(it.project_key);
+    if (l) l.push(it);
+    else by.set(it.project_key, [it]);
+  }
+  return [...by].map(([key, list]) => {
+    const dec = list.filter((i) => i.kind === 'decision');
+    const items = [...dec, ...list.filter((i) => i.kind !== 'decision')];
+    return { key, items, decisions: dec.length, top: items[0] };
+  });
+}
+
+/** The oldest dated item's time, else null. */
+function oldest(items: OpenItem[]): number | null {
+  const ts = items.map((i) => toMs(i.since)).filter((t): t is number => t != null);
+  return ts.length ? Math.min(...ts) : null;
+}
+
+/** Waiting and errored live sessions (stale ones left out: their status may be gone), then one
+ *  row per project with open items. Longest wait first; rows with no date go last, projects with
+ *  a decision ahead of the rest. */
 export function needs(d: LiveResponse): Need[] {
   const out: Need[] = [];
   for (const s of d.sessions) {
@@ -23,16 +49,20 @@ export function needs(d: LiveResponse): Need[] {
     if (s.status === 'waiting') out.push({ kind: 'wait', since, s });
     else if (s.status === 'error') out.push({ kind: 'err', since, s });
   }
-  for (const it of d.open_items) {
-    out.push({ kind: it.kind === 'decision' ? 'decision' : 'task', since: toMs(it.since), it });
-  }
-  const rank = { wait: 0, err: 0, decision: 1, task: 2 } as const;
+  for (const p of projectNeeds(d.open_items)) out.push({ kind: 'project', since: oldest(p.items), p });
+  const rank = (n: Need) => (n.kind === 'project' ? (n.p.decisions ? 1 : 2) : 0);
   return out.sort((a, b) => {
     if (a.since != null && b.since != null) return a.since - b.since;
     if (a.since != null) return -1;
     if (b.since != null) return 1;
-    return rank[a.kind] - rank[b.kind];
+    return rank(a) - rank(b);
   });
+}
+
+/** What the drawer opens for an item: its newest session, or null when it names none. */
+export function itemSession(it: { sessions?: ItemSession[] | null }): AnySession | null {
+  const s = it.sessions?.[0];
+  return s ? { id: s.id, provider: s.provider } : null;
 }
 
 // ---- Live sessions: idle ones quiet for longer than the Live status setting drop off.

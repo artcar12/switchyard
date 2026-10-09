@@ -3,7 +3,7 @@ You are summarising one software project for its owner, from their recent coding
 Reply with one JSON object and nothing else, in this shape:
 {"summary": "what the project is and where it stands, 2 to 5 sentences",
  "highlights": ["recent progress worth knowing, one short line each"],
- "open_items": [{"text": "what is still open", "kind": "task" or "decision", "waiting_on": "who or what it waits on, or null", "since": "YYYY-MM-DD, or null"}],
+ "open_items": [{"text": "what is still open", "kind": "task" or "decision", "waiting_on": "who or what it waits on, or null", "since": "YYYY-MM-DD, or null", "sessions": [the n of each session it comes from]}],
  "decisions": ["decisions already made, one short line each"]}
 Use at most 8 entries per list. A decision is an open item only while it's still to be made.
 

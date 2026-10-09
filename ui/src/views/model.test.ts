@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { LiveResponse, LiveRow, LiveStatus, OpenItem, Project, ProseTurn, SessionDetail, SessionRow, SummaryStatus, Topic } from '../api';
 import { dayLabel } from '../format';
 import {
-  branchCounts, detailKey, drawerView, idleHidden, isFor, needs, omittedNote, projectList, refusal, showsLiveError, shownLive, summaryView, timeline, turnRuns, withRowOf,
+  branchCounts, detailKey, drawerView, idleHidden, isFor, itemSession, needs, projectNeeds, omittedNote, projectList, refusal, showsLiveError, shownLive, summaryView, timeline, turnRuns, withRowOf,
 } from './model';
 
 const NOW = Date.UTC(2026, 9, 8, 12, 0, 0);
@@ -21,8 +21,8 @@ function session(id: string, over: Partial<SessionRow> = {}): SessionRow {
 }
 const live = (id: string, status: LiveStatus, sinceMin: number, over: Partial<LiveRow> = {}): LiveRow =>
   ({ ...session(id, { status_since: NOW - sinceMin * MIN }), status, stale: false, ...over });
-const item = (text: string, kind: OpenItem['kind'], since: string | null): OpenItem =>
-  ({ text, kind, since, waiting_on: null, project_key: 'proj' });
+const item = (text: string, kind: OpenItem['kind'], since: string | null, project_key = 'proj', sessions: OpenItem['sessions'] = []): OpenItem =>
+  ({ text, kind, since, waiting_on: null, project_key, sessions });
 const resp = (sessions: LiveRow[], open_items: OpenItem[] = []): LiveResponse => ({ now: NOW, sessions, open_items, pinned: [] });
 
 function project(key: string, over: Partial<Project> = {}): Project {
@@ -34,16 +34,40 @@ function project(key: string, over: Partial<Project> = {}): Project {
 const meta = (over: Partial<NonNullable<Project['meta']>>) => ({ pinned: false, done: false, tags: [], note: '', updated: null, ...over });
 
 describe('needs', () => {
-  it('lists waiting and errored live sessions, longest wait first, then undated items', () => {
+  it('lists waiting and errored live sessions and one row per project, longest wait first', () => {
+    const ago = (m: number) => new Date(NOW - m * MIN).toISOString();
     const d = resp(
       [
         live('busy', 'busy', 50), live('w-new', 'waiting', 2), live('err', 'error', 30), live('w-old', 'waiting', 40),
         live('w-stale', 'waiting', 90, { stale: true }), live('idle', 'idle', 100),
       ],
-      [item('pick a format', 'task', null), item('choose a host', 'decision', null), item('old task', 'task', new Date(NOW - 60 * MIN).toISOString())],
+      [
+        item('pick a format', 'task', null, 'undated'), item('choose a host', 'decision', null, 'undated-dec'),
+        item('old task', 'task', ago(60), 'proj'), item('newer task', 'task', ago(10), 'proj'), item('undated', 'decision', null, 'proj'),
+      ],
     );
-    const got = needs(d).map((n) => ('s' in n ? `${n.kind}:${n.s.id}` : `${n.kind}:${n.it.text}`));
-    expect(got).toEqual(['task:old task', 'wait:w-old', 'err:err', 'wait:w-new', 'decision:choose a host', 'task:pick a format']);
+    const got = needs(d).map((n) => (n.kind === 'project' ? `${n.p.key}:${n.p.items.length}` : `${n.kind}:${n.s.id}`));
+    expect(got).toEqual(['proj:3', 'wait:w-old', 'err:err', 'wait:w-new', 'undated-dec:1', 'undated:1']);
+    // A project's row waits as long as its oldest dated item.
+    expect(needs(d)[0].since).toBe(NOW - 60 * MIN);
+  });
+
+  it('groups items per project, decisions first, otherwise in the summary\'s order', () => {
+    const ps = projectNeeds([
+      item('a1', 'task', null, 'a'), item('b1', 'task', null, 'b'), item('a2', 'decision', null, 'a'), item('a3', 'task', null, 'a'),
+    ]);
+    expect(ps.map((p) => [p.key, p.items.map((i) => i.text), p.decisions, p.top.text])).toEqual([
+      ['a', ['a2', 'a1', 'a3'], 1, 'a2'],
+      ['b', ['b1'], 0, 'b1'],
+    ]);
+  });
+
+  it('opens an item\'s newest session, or nothing for items that name none', () => {
+    const s = [{ id: 'new', provider: 'agy' as const }, { id: 'old', provider: 'claude_code' as const }];
+    expect(itemSession(item('x', 'task', null, 'p', s))).toEqual({ id: 'new', provider: 'agy' });
+    expect(itemSession(item('x', 'task', null))).toBeNull();
+    // A summary stored before items named sessions.
+    expect(itemSession({ sessions: undefined })).toBeNull();
   });
 
   it('falls back to last activity when the status has no start', () => {

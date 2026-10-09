@@ -8,7 +8,8 @@
       "text": "Choose a format for the log export",
       "kind": "decision",
       "waiting_on": "the harbour office",
-      "since": null
+      "since": null,
+      "sessions": []
     }
   ],
   "decisions": [

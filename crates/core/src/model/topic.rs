@@ -12,6 +12,13 @@ pub enum OpenItemKind {
     Task,
 }
 
+/// A session an open item came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ItemSession {
+    pub id: String,
+    pub provider: Provider,
+}
+
 /// An open item a summary found: a decision to make or a task to do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TopicItem {
@@ -20,6 +27,10 @@ pub struct TopicItem {
     pub waiting_on: Option<String>,
     /// As the summary wrote it (a date string).
     pub since: Option<String>,
+    /// The sessions the summary named for it, newest first; empty in summaries made before
+    /// items named their sessions.
+    #[serde(default)]
+    pub sessions: Vec<ItemSession>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -40,4 +51,18 @@ pub struct Topic {
     /// The CLI provider that wrote it.
     pub provider: Option<Provider>,
     pub model: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn items_stored_before_they_named_sessions_still_read() {
+        let it: TopicItem = serde_json::from_str(
+            r#"{"text": "x", "kind": "task", "waiting_on": null, "since": null}"#,
+        )
+        .unwrap();
+        assert!(it.sessions.is_empty());
+    }
 }

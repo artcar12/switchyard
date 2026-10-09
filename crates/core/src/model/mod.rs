@@ -19,7 +19,7 @@ pub use session::{
     Class, LiveSession, LiveStatus, Outcome, Pr, ProjectSource, Provider, Session, SessionKind,
 };
 pub use settings::{Settings, Skin};
-pub use topic::{OpenItemKind, Topic, TopicItem};
+pub use topic::{ItemSession, OpenItemKind, Topic, TopicItem};
 
 #[cfg(test)]
 pub(crate) mod tests {
