@@ -116,7 +116,12 @@ pub fn export_into(out: &Path) -> Result<(), ExportError> {
         let _ = fs::remove_dir_all(&new);
         return Err(e.into());
     }
-    remove_dir_if_present(&old)?;
+    // The swap is done; the old copy is only clutter under `target/`. On macOS `remove_dir_all`
+    // can miss an entry and fail with "Directory not empty" (seen on the CI Mac), so one retry,
+    // and a failure doesn't fail the export: the next export's pid-tagged dir won't collide.
+    if remove_dir_if_present(&old).is_err() {
+        let _ = remove_dir_if_present(&old);
+    }
     Ok(())
 }
 
