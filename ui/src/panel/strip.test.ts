@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { menuHorizontal, menuPlacement, scrollbarGutter } from './Strip';
+import { menuGutter, menuHorizontal, menuPlacement, scrollbarGutter } from './Strip';
 
 /** The menu's top edge (from the window's top) when it is as tall as allowed. */
 const top = (viewH: number, p: { bottom: number; maxHeight: number }) => viewH - p.bottom - p.maxHeight;
@@ -72,7 +72,26 @@ describe('the look menu’s scrollbar gutter', () => {
   it('is the width a classic scrollbar takes, and nothing for overlay scrollbars', () => {
     expect(scrollbarGutter(215, 200)).toBe(15);
     expect(scrollbarGutter(200, 200)).toBe(0);
-    expect(scrollbarGutter(200.4, 200)).toBe(0);
     expect(scrollbarGutter(199, 200)).toBe(0);
+  });
+
+  it('ignores WebKit’s rounding of offsetWidth against clientWidth', () => {
+    for (const d of [0.4, 1, 1.6, 2]) expect(scrollbarGutter(200 + d, 200), String(d)).toBe(0);
+    expect(scrollbarGutter(203, 200)).toBe(3);
+  });
+
+  it('widens the menu by the scrollbar only as far as the window allows', () => {
+    expect(menuGutter(200, 15, 352)).toBe(15);
+    expect(menuGutter(200, 0, 352)).toBe(0);
+    // At the cap, padding would only take width from the content.
+    expect(menuGutter(272, 15, 272)).toBe(0);
+    expect(menuGutter(265, 15, 272)).toBe(7);
+    // Measured from the width without the padding last applied, so the next measure agrees, also
+    // when the padding takes the menu to the cap.
+    for (const [base, sb, max] of [[200, 15, 352], [265, 15, 272], [272, 15, 272]]) {
+      const g = menuGutter(base, sb, max);
+      const shownWidth = Math.min(base + g, max);
+      expect(menuGutter(shownWidth - g, sb, max), `${base}/${max}`).toBe(g);
+    }
   });
 });

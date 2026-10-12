@@ -280,7 +280,9 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .strip .skin svg { width: 17px; height: 17px; }
 .strip .skin:active { transform: scale(.94); }
 
-.skin-menu { position: fixed; z-index: 10; min-width: 140px; padding: 4px; display: flex; flex-direction: column; gap: 1px;
+/* width: max-content, so the menu's width doesn't depend on the `right` it is placed at (with auto it
+   would shrink to fit beside it); the inline max-width (the window less 8 px) caps it. */
+.skin-menu { position: fixed; z-index: 10; width: max-content; min-width: 140px; padding: 4px; display: flex; flex-direction: column; gap: 1px;
              overflow-x: hidden; overflow-y: auto; font-size: calc(12px * var(--text-scale)); font-weight: 600; }
 .skin-menu button { display: flex; align-items: center; gap: 6px; padding: 5px 8px; text-align: left; white-space: nowrap; }
 .skin-menu .ck { width: 12px; flex: none; }
@@ -289,9 +291,10 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .skin-menu .mh { padding: 2px 8px 3px; font-size: calc(8px * var(--text-scale)); font-weight: 800; letter-spacing: .8px; text-transform: uppercase; opacity: .55; }
 /* A row of short choices (S M L): the current one is lit instead of ticked. */
 /* Rows wrap when the menu is capped at the window's width (large text, a narrow panel), so no row is
-   wider than the menu; at its own width a row is one line, its choices sharing it evenly. */
+   wider than the menu: line breaks go by each choice's min-content (min-width: auto), while the 0
+   basis keeps the choices on a line equally wide. */
 .skin-menu .row { display: flex; flex-wrap: wrap; gap: 2px; }
-.skin-menu .row button { flex: 1 1 auto; justify-content: center; }
+.skin-menu .row button { flex: 1 1 0; justify-content: center; }
 .skin-menu .row .ck { display: none; }
 .skin-menu .row [aria-checked="true"] { background: rgb(var(--hi) / .3); }
 

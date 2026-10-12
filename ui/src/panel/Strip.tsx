@@ -176,9 +176,19 @@ export function menuHorizontal(viewW: number, btnRight: number, menuW: number, m
 }
 
 /** The width a vertical scrollbar takes from the menu's content (classic scrollbars, as on Linux; 0
- *  for overlay ones): offsetWidth less clientWidth, the menu having no border. The menu adds it to
- *  its right padding, so the scrollbar doesn't narrow (and with overflow-x hidden, clip) the content. */
-export const scrollbarGutter = (offsetWidth: number, clientWidth: number) => Math.max(0, Math.round(offsetWidth - clientWidth));
+ *  for overlay ones): offsetWidth less clientWidth, the menu having no border. WebKit snaps
+ *  offsetWidth to the fractional position and rounds clientWidth, so 2 px or less is no scrollbar. */
+export function scrollbarGutter(offsetWidth: number, clientWidth: number): number {
+  const d = Math.round(offsetWidth - clientWidth);
+  return d <= 2 ? 0 : d;
+}
+
+/** How much the menu widens for its scrollbar (added to its right padding), so the scrollbar doesn't
+ *  narrow, and with overflow-x hidden clip, the content: the scrollbar's width, but only as far as
+ *  `maxWidth` allows; at the cap, padding would only take width from the content. `contentWidth` is
+ *  the menu's width without that padding, so the answer doesn't depend on the padding last applied. */
+export const menuGutter = (contentWidth: number, scrollbar: number, maxWidth: number) =>
+  Math.max(0, Math.min(scrollbar, Math.floor(maxWidth - contentWidth)));
 
 type MenuPos = { right: number; maxWidth: number; bottom: number; maxHeight: number; gutter: number };
 const samePos = (a: MenuPos, b: MenuPos) =>
@@ -203,6 +213,9 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<MenuPos>({ right: 8, maxWidth: 400, bottom: 60, maxHeight: 400, gutter: 0 });
+  // The placement as last rendered, for measuring from the ResizeObserver's callback too.
+  const shown = useRef(pos);
+  shown.current = pos;
 
   useEffect(() => {
     if (!open) return;
@@ -232,9 +245,10 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
     const r = btn.current!.getBoundingClientRect();
     // The menu's own width once it's shown (0 before): it is measured, then placed, before paint.
     const m = menu.current;
-    const w = m?.getBoundingClientRect().width ?? 0;
-    const gutter = m ? scrollbarGutter(m.offsetWidth, m.clientWidth) : 0;
-    return { ...menuHorizontal(window.innerWidth, r.right, w), ...menuPlacement(window.innerHeight, r.top), gutter };
+    // Its width is max-content (panel.css), so it doesn't depend on where it was placed.
+    const base = m ? m.getBoundingClientRect().width - shown.current.gutter : 0;
+    const gutter = m ? menuGutter(base, scrollbarGutter(m.offsetWidth, m.clientWidth), Math.max(0, window.innerWidth - 8)) : 0;
+    return { ...menuHorizontal(window.innerWidth, r.right, base + gutter), ...menuPlacement(window.innerHeight, r.top), gutter };
   };
   const place = () => {
     if (!btn.current) return;
