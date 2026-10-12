@@ -19,9 +19,9 @@
 //! - **Class flips**: one row per project key that has a per-project flip (spec §2
 //!   Classification); clearing the flip deletes the row. The engine applies them over the base
 //!   rule (`classify::Rules`) while there is no shared project-classes file; with the file, they
-//!   are unused (the owner moves them into it with `switchyard classes migrate`) and kept, except
-//!   that a UI flip of a project, written to the file, deletes that project's row (so a later
-//!   migration can't undo it). The CLI reads them read-only (`read_class_overrides`).
+//!   are unused (the owner moves them into it with `switchyard classes migrate`) and kept; a UI
+//!   flip of a project, written to the file, is mirrored here (personal stores a personal row,
+//!   work deletes the row), so a later migration can't undo it. The CLI reads them read-only (`read_class_overrides`).
 //!
 //! - **Journal**: WAL with `synchronous = NORMAL` (see `from_conn`).
 //!
@@ -618,7 +618,9 @@ impl Store {
 /// `providers::opencode` opens opencode's store: `mode=ro&readonly_shm=1` while `-shm` is there
 /// (the app's WAL index, read but never written), else `mode=ro&immutable=1` (no `-wal`/`-shm` is
 /// made; frames left in a `-wal` without its `-shm`, after a crash, are not seen until the app
-/// opens the store again). An error when there is no DB there or it can't be read.
+/// opens the store again; when `-shm` appears during such a read, the app started meanwhile and
+/// may have checkpointed, so the read is done again the first way). An error when there is no DB
+/// there or it can't be read.
 pub fn read_class_overrides(path: &Path) -> Result<ClassFlips, StoreError> {
     if !path.is_file() {
         return Err(StoreError::Io(std::io::Error::new(
@@ -628,10 +630,24 @@ pub fn read_class_overrides(path: &Path) -> Result<ClassFlips, StoreError> {
     }
     let mut shm = path.as_os_str().to_owned();
     shm.push("-shm");
-    let mode = if Path::new(&shm).exists() {
-        "readonly_shm=1"
-    } else {
+    let shm = PathBuf::from(shm);
+    if shm.exists() {
+        return read_flips_ro(path, false);
+    }
+    // Also when the read failed: a checkpoint under it can make it fail.
+    let flips = read_flips_ro(path, true);
+    if shm.exists() {
+        return read_flips_ro(path, false);
+    }
+    flips
+}
+
+/// `read_class_overrides`' read, `immutable=1` or `readonly_shm=1`.
+fn read_flips_ro(path: &Path, immutable: bool) -> Result<ClassFlips, StoreError> {
+    let mode = if immutable {
         "immutable=1"
+    } else {
+        "readonly_shm=1"
     };
     let uri = format!("file:{}?mode=ro&{mode}", sqlite_uri_path(path));
     let conn = Connection::open_with_flags(

@@ -13,9 +13,10 @@
 //!   (`Host::project_classes`, spec §2; looked at on each request, not as of the engine's last
 //!   poll) it is written there (`model::set_project_class`; `null`
 //!   has nothing to clear in the file and is accepted), and the rules written are handed to the
-//!   engine through the same handle; a flip that succeeds (and `null`) also deletes the key's
-//!   stored flip, if any, so `switchyard classes migrate` can't undo it (a store that fails is
-//!   logged once, and the answer is still 200); a key that can't be an exact entry (empty, a slash, a
+//!   engine through the same handle; a flip that succeeds is mirrored in the store so
+//!   `switchyard classes migrate` can't undo it (personal stores a personal flip, work deletes
+//!   the key's stored flip; `null` leaves the store alone; a store that fails is logged once,
+//!   and the answer is still 200); a key that can't be an exact entry (empty, a slash, a
 //!   trailing `*`) is 400 `bad_request`; a flip the file can't express is refused (409
 //!   `classes_file_cannot`, nothing written), as is any flip while the file has problems (409
 //!   `classes_file_invalid`), and a write that fails is 500 `classes_file_write`. Without the
@@ -527,25 +528,24 @@ fn shared_override(
     if let Some(problem) = key_problem(key) {
         return coded(400, "bad_request", problem);
     }
-    // The flip is the file's now: the key's stored flip goes, so `classes migrate` can't bring
-    // it back over this one. A store that fails is logged; the answer is the file's.
-    let drop_stored = || {
-        if let Some(store) = ctx.store
-            && let Err(e) = store_flip(ctx, store, key, None)
-        {
-            store.log_once(&format!("[store] override: stored flip not cleared: {e}"));
-        }
-    };
     // The file's problems come from its own read below (`Invalid`), not the engine's last poll.
     let (Some(file), Some(class)) = (classes.file(), class) else {
-        // Nothing to clear in the file: the file decides.
-        drop_stored();
+        // Nothing to clear in the file: the file decides; the store is left as it is.
         return ok(&OkResponse { ok: true });
     };
     match set_project_class(&file, key, class) {
         Ok(rules) => {
             classes.wrote(rules);
-            drop_stored();
+            // The store follows, so `classes migrate` can't undo this flip: personal is kept as
+            // a stored personal flip (which keeps a `work_repos` entry from being moved), work
+            // drops the stored flip (the file has it). A store that fails is logged once; the
+            // answer is the file's.
+            let stored = (class == Class::Personal).then_some(Class::Personal);
+            if let Some(store) = ctx.store
+                && let Err(e) = store_flip(ctx, store, key, stored)
+            {
+                store.log_once(&format!("[store] override: stored flip not updated: {e}"));
+            }
             ok(&OkResponse { ok: true })
         }
         Err(e @ ClassesWriteError::Cannot(_)) => coded(409, "classes_file_cannot", e.to_string()),
@@ -1557,20 +1557,39 @@ mod tests {
         assert_eq!(
             store.class_override("garden").unwrap(),
             None,
-            "the stored flip goes, so a migration can't undo this one"
+            "a work flip drops the stored one: the file has it"
         );
         assert_eq!(store.class_override("kite").unwrap(), Some(Class::Work));
         // The new rules are in the handle at once, so the answers show them before the tick.
         assert!(classes.rules().unwrap().is_work("garden"));
         let one = api(&ctx, "GET", "/api/projects/garden", None).body;
         assert_eq!(one["project"]["class"], "work");
-        // Back: the exact entry goes. Clearing has nothing to clear in the file, but clears the
-        // key's stored flip.
+        // Back: the exact entry goes, and the store keeps a personal flip. Clearing has nothing
+        // to clear in the file and leaves the store alone.
         assert_eq!(post("garden", json!("personal")).status, 200);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        assert_eq!(
+            store.class_override("garden").unwrap(),
+            Some(Class::Personal)
+        );
         assert_eq!(post("kite", Value::Null).status, 200);
+        assert_eq!(post("garden", Value::Null).status, 200);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
-        assert_eq!(store.class_override("kite").unwrap(), None);
+        assert_eq!(store.class_override("kite").unwrap(), Some(Class::Work));
+        assert_eq!(
+            store.class_override("garden").unwrap(),
+            Some(Class::Personal)
+        );
+        // So with `work_repos: ["garden"]` (personal by its stored flip before the file), the
+        // toggles leave garden personal for `classes migrate` too: it is not added.
+        let rules = crate::model::ProjectClasses::parse(text).unwrap();
+        let plan = crate::classify::migration_plan(
+            &rules,
+            &["garden".to_owned()],
+            &store.class_overrides().unwrap(),
+        );
+        assert!(!plan.add.contains(&"garden".to_owned()), "{plan:?}");
+        assert_eq!(plan.overridden, 1);
         // A refused flip leaves the stored one.
         store
             .set_class_override("harbour-crane", Some(Class::Work), 2)
@@ -1593,7 +1612,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         let lines = logged.lock().unwrap().clone();
         assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].contains("stored flip not cleared"), "{lines:?}");
+        assert!(lines[0].contains("stored flip not updated"), "{lines:?}");
         rusqlite::Connection::open(&db)
             .unwrap()
             .execute_batch("ALTER TABLE class_override_gone RENAME TO class_override")

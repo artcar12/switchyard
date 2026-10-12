@@ -248,8 +248,14 @@ pub fn migration_runs(dir: &Path) -> Result<Option<Vec<MigrationRun>>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", file.display())),
     };
-    let record: MigrationRecord =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    // Not the parser's message: it can quote a value, and the record names the owner's keys.
+    let record: MigrationRecord = serde_json::from_str(&text).map_err(|e| {
+        let what = match e.classify() {
+            serde_json::error::Category::Data => "doesn't hold the expected runs",
+            _ => "isn't valid JSON",
+        };
+        format!("{}: the record {what} (line {})", file.display(), e.line())
+    })?;
     Ok(Some(record.runs))
 }
 
@@ -483,9 +489,18 @@ mod tests {
             migration_runs(&dir).unwrap().unwrap(),
             [run(1, &["toys"]), run(2, &[])]
         );
-        // A record that can't be read is an error, and the next run starts it afresh.
+        // A record that can't be read is an error that quotes nothing, and the next run starts
+        // it afresh.
         std::fs::write(dir.join(CLASSES_MIGRATED_FILE), "{").unwrap();
-        assert!(migration_runs(&dir).is_err());
+        let e = migration_runs(&dir).unwrap_err();
+        assert!(e.ends_with("the record isn't valid JSON (line 1)"), "{e}");
+        std::fs::write(dir.join(CLASSES_MIGRATED_FILE), "{\"runs\": [\"kite\"]}").unwrap();
+        let e = migration_runs(&dir).unwrap_err();
+        assert!(
+            e.ends_with("the record doesn't hold the expected runs (line 1)"),
+            "{e}"
+        );
+        assert!(!e.contains("kite"), "{e}");
         record_migration_run(&dir, run(3, &[])).unwrap();
         assert_eq!(migration_runs(&dir).unwrap().unwrap(), [run(3, &[])]);
         assert_eq!(
