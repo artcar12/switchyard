@@ -687,7 +687,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::model::{Skin, TileSize};
+    use crate::model::{PanelFont, Skin, TileSize};
 
     /// A temp dir, removed on drop.
     struct Dir(PathBuf);
@@ -779,6 +779,7 @@ mod tests {
             animations: false,
             tile_size: TileSize::Small,
             text_size: 130,
+            font: PanelFont::Geist,
             stale_after_s: 120,
             ..Settings::default()
         };
@@ -880,6 +881,7 @@ mod tests {
                 ("animations", "\"yes\""),
                 ("tile_size", "\"huge\""),
                 ("text_size", "300"),
+                ("font", "\"comic_sans\""),
                 ("refresh_s", "5"),
             ] {
                 conn.execute(
@@ -904,6 +906,7 @@ mod tests {
             "animations",
             "tile_size",
             "text_size",
+            "font",
             "refresh_s",
         ] {
             assert!(text.contains(word), "{word} not logged: {text}");

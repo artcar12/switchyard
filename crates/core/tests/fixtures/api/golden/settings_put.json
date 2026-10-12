@@ -2,6 +2,7 @@
   "body": {
     "animations": false,
     "autostart": false,
+    "font": "skin",
     "hide_idle_after_s": 1800,
     "overlay": false,
     "skin": "dj_deck",

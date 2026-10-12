@@ -5,6 +5,10 @@ import type { ComponentChildren } from 'preact';
 import type { Skin } from '../api';
 import { clock, summary, type SourceTag, type Tile, type TileStatus } from './model';
 
+// A new skin is one entry here, its header and tile components below, and one class in panel.css.
+// It must follow the skin contract at the top of panel.css, so the tile size, text size and font
+// settings (SY-27..29) work in it: grid metrics times --tile-scale, font sizes times --text-scale,
+// font families only through var(--font) and var(--font-mono), with its own as --skin-font.
 export const SKINS: { id: Skin; name: string; short: string }[] = [
   { id: 'dj_deck', name: 'DJ Deck', short: 'DJ DECK' },
   { id: 'starship', name: 'Starship', short: 'STARSHIP' },

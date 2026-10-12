@@ -1,16 +1,16 @@
-// Appearance: the panel's skin, tile size, text size, animations, (macOS) overlay mode and start at login,
+// Appearance: the panel's skin, tile size, text size, font, animations, (macOS) overlay mode and start at login,
 // stored by the backend; the dashboard's light/dark theme, kept in the app's local storage. The
-// panel's own skin menu changes the skin, tile size and text size too (panel/Strip.tsx).
-import type { Skin } from '../api';
-import { TEXT_SIZES, TILE_SIZES } from '../panel/appearance';
+// panel's own skin menu changes the skin, tile size, text size and font too (panel/Strip.tsx).
+import type { PanelFont, Skin } from '../api';
+import { FONTS, TEXT_SIZES, TILE_SIZES } from '../panel/appearance';
 import { Switch } from '../components/ui';
 import { setTheme, themeStore, useStore, type Theme } from '../state';
 import { Field, Loading, SaveBar, SectionHead } from './parts';
 import { edit, settingsStore, value } from './store';
 
 const SKINS: [Skin, string][] = [['dj_deck', 'DJ Deck'], ['starship', 'Starship']];
-export const APPEARANCE_KEYS = ['skin', 'tile_size', 'text_size', 'animations', 'overlay', 'autostart'] as const;
-const LABELS = { skin: 'Skin', tile_size: 'Tile size', text_size: 'Text size', animations: 'Animations', overlay: 'Overlay', autostart: 'Start at login' };
+export const APPEARANCE_KEYS = ['skin', 'tile_size', 'text_size', 'font', 'animations', 'overlay', 'autostart'] as const;
+const LABELS = { skin: 'Skin', tile_size: 'Tile size', text_size: 'Text size', font: 'Font', animations: 'Animations', overlay: 'Overlay', autostart: 'Start at login' };
 
 export function Appearance() {
   const st = useStore(settingsStore);
@@ -36,6 +36,11 @@ export function Appearance() {
               <div class="seg" role="group" aria-label="Text size">
                 {TEXT_SIZES.map((n) => <button key={n} aria-pressed={v.text_size === n} onClick={() => edit('text_size', n)}>{n}%</button>)}
               </div>
+            </Field>
+            <Field label="Font" hint="Skin default keeps each skin's own fonts. Geist ships with Switchyard; System, Serif and Monospace are this computer's own. A font that's missing falls back to the skin's.">
+              <select class="input" aria-label="Font" value={v.font} onChange={(e) => edit('font', (e.target as HTMLSelectElement).value as PanelFont)}>
+                {FONTS.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+              </select>
             </Field>
             <Field label="Animations" hint="The skins' blinking and moving lights. Off stops every animation; it starts off on Linux, where they cost far more CPU.">
               <Switch on={v.animations} onToggle={() => edit('animations', !v.animations)} label={v.animations ? 'On' : 'Off'} />

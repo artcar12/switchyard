@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Settings } from '../api';
 import { DEFAULT_SETTINGS } from '../settings/defaults';
-import { DEFAULT_LOOK, lookOf, shellProps, TEXT_SIZES, TILE_SIZES, tileScale } from './appearance';
+import { DEFAULT_LOOK, FONTS, lookOf, shellProps, TEXT_SIZES, TILE_SIZES, tileScale } from './appearance';
 import css from './panel.css?raw';
 
 // ---- a small reader for panel.css: its rules by selector, and calc() evaluated for given variables
@@ -180,5 +180,83 @@ describe('text size (SY-28)', () => {
       expect(decl(sel, 'overflow-wrap')).toBe('anywhere');
     }
     for (const sel of ['.pad .why', '.pad .proj', '.st .sector', '.st .status']) expect(decl(sel, 'text-overflow')).toBe('ellipsis');
+  });
+});
+
+/** Substitutes var(--x) and var(--x, fallback) in `value` from `vars`, as the browser does for a
+ *  custom property (an undefined one without a fallback makes the whole value invalid: null). */
+function resolve(value: string, vars: Record<string, string>): string | null {
+  let out = '', i = 0;
+  while (i < value.length) {
+    const at = value.indexOf('var(', i);
+    if (at < 0) { out += value.slice(i); break; }
+    out += value.slice(i, at);
+    let depth = 0, end = at + 4;
+    for (; end < value.length; end++) {
+      if (value[end] === '(') depth += 1;
+      else if (value[end] === ')') { if (depth === 0) break; depth -= 1; }
+    }
+    const inner = value.slice(at + 4, end);
+    const comma = split(inner, /,/);
+    const name = comma[0];
+    const fallback = inner.includes(',') ? inner.slice(inner.indexOf(',') + 1).trim() : null;
+    const v = name in vars ? resolve(vars[name], vars) : fallback === null ? null : resolve(fallback, vars);
+    if (v === null) return null;
+    out += v;
+    i = end + 1;
+  }
+  return out;
+}
+
+/** The font stacks a skin's tiles get for a look: --font and --font-mono on the shell. */
+function fontStacks(skin: '.dj' | '.ss', font: (typeof FONTS)[number]['id']) {
+  const p = shellProps({ ...DEFAULT_LOOK, font });
+  const shell = { ...CSS.get('.shell'), ...(p['data-font'] ? CSS.get('.shell[data-font]') : {}) };
+  const vars: Record<string, string> = {};
+  for (const [k, v] of Object.entries({ ...CSS.get(skin), ...p.style })) if (k.startsWith('--')) vars[k] = v;
+  return { font: resolve(shell['--font'], vars), mono: resolve(shell['--font-mono'], vars) };
+}
+
+const DJ_FONT = "ui-rounded, 'SF Pro Rounded', system-ui, sans-serif";
+const SS_FONT = 'ui-monospace, SFMono-Regular, Menlo, monospace';
+
+describe('font (SY-29)', () => {
+  it('offers the skin’s own (the default) and fonts every machine has', () => {
+    expect(FONTS.map((f) => f.id)).toEqual(['skin', 'geist', 'geist_mono', 'system', 'serif', 'mono']);
+    expect(FONTS[0]).toEqual({ id: 'skin', name: 'Skin default', family: null });
+    expect(DEFAULT_SETTINGS.font).toBe('skin');
+    expect(DEFAULT_LOOK.font).toBe('skin');
+    // Bundled (the dashboard's @fontsource packages) or ending in a generic family.
+    for (const f of FONTS.slice(1)) expect(f.family, f.id).toMatch(/^'Geist (Mono )?Variable'$|(system-ui|serif|monospace)$/);
+  });
+
+  it('reaches the skins as data-font and --panel-font, and not at all for the skin’s own', () => {
+    const skin = shellProps(DEFAULT_LOOK);
+    expect(skin['data-font']).toBeUndefined();
+    expect(skin.style['--panel-font']).toBeUndefined();
+    const geist = shellProps({ ...DEFAULT_LOOK, font: 'geist' });
+    expect(geist['data-font']).toBe('geist');
+    expect(geist.style['--panel-font']).toBe("'Geist Variable'");
+    expect(lookOf({ ...DEFAULT_SETTINGS, font: 'comic_sans' as Settings['font'] }).font).toBe('skin');
+  });
+
+  it('keeps each skin’s fonts by default', () => {
+    expect(fontStacks('.dj', 'skin')).toEqual({ font: DJ_FONT, mono: 'ui-monospace, monospace' });
+    expect(fontStacks('.ss', 'skin')).toEqual({ font: SS_FONT, mono: SS_FONT });
+  });
+
+  it('puts the chosen font in front of the skin’s, so a missing one falls back to it', () => {
+    for (const f of FONTS.slice(1)) {
+      expect(fontStacks('.dj', f.id)).toEqual({ font: `${f.family}, ${DJ_FONT}`, mono: `${f.family}, ui-monospace, monospace` });
+      expect(fontStacks('.ss', f.id)).toEqual({ font: `${f.family}, ${SS_FONT}`, mono: `${f.family}, ${SS_FONT}` });
+    }
+  });
+
+  it('leaves font families to the contract: only --skin-font names one', () => {
+    for (const [sel, d] of CSS) {
+      if (d['font-family'] !== undefined && sel !== '.shell') expect(d['font-family'], sel).toMatch(/^var\(--font(-mono)?\)$/);
+      if (d.font !== undefined && d.font !== 'inherit') expect(d.font, sel).toMatch(/var\(--font(-mono)?\)$/);
+    }
+    expect(decl('.shell', 'font-family')).toBe('var(--font)');
   });
 });

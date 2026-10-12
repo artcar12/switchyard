@@ -21,8 +21,13 @@
      own sizes (tiles, the control strip and its menu, banners), and so are lengths that line up with
      text (an LED centred on a title's first line). The header (rules under .hdr) keeps its sizes: its
      height is fixed.
+   - Fonts: the skin names its fonts as --skin-font (and --skin-font-mono for numerals, when it has
+     one) on its class, and uses var(--font) and var(--font-mono) for every font-family, never a
+     family of its own. .shell sets them: the skin's fonts, or, with data-font, the user's font
+     (--panel-font) followed by the skin's, so a font missing on this machine falls back to the skin's.
    - Text in a tile must wrap or truncate inside it (line clamp, ellipsis, a row that wraps), never
-     overflow, at the small size too. */
+     overflow, at the small size too.
+   appearance.test.ts reads this file and checks the scaling and font rules for every skin. */
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0b0d; }
@@ -32,7 +37,9 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 :focus { outline: none; }
 :focus-visible { outline: 1px solid rgb(var(--hi) / .9); outline-offset: 2px; }
 
-.shell { --tile-scale: 1; --text-scale: 1; height: 100%; display: flex; flex-direction: column; color: #fff; }
+.shell { --tile-scale: 1; --text-scale: 1; height: 100%; display: flex; flex-direction: column; color: #fff;
+         --font: var(--skin-font); --font-mono: var(--skin-font-mono, var(--skin-font)); font-family: var(--font); }
+.shell[data-font] { --font: var(--panel-font), var(--skin-font); --font-mono: var(--panel-font), var(--skin-font-mono, var(--skin-font)); }
 .panel { position: relative; flex: 1 1 0; min-height: 0; padding: 12px 10px 10px; display: flex; flex-direction: column; overflow: hidden; }
 .hdr { flex: none; height: 24px; }
 .grid { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; align-content: start;
@@ -105,7 +112,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .pad:hover .bdg:hover, .st:hover .bdg:hover { opacity: 1; }
 
 /* ---------- DJ Deck ---------- */
-.dj { --hi: 30 167 255; --muted: #8a8a95; font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
+.dj { --hi: 30 167 255; --muted: #8a8a95;
+      --skin-font: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif; --skin-font-mono: ui-monospace, monospace;
       background:
         repeating-linear-gradient(to bottom, rgb(255 255 255 / .0125) 0 1px, transparent 1px 2px),
         linear-gradient(#1c1c21, #0b0b0d); }
@@ -117,7 +125,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .dj .panel { gap: 8px; }
 .dj .hdr { display: flex; align-items: center; gap: 10px; }
 .dj .hdr .title { font-weight: 900; font-size: 11px; letter-spacing: 2.5px; color: rgb(255 255 255 / .85); white-space: nowrap; }
-.dj .hdr .ctr { display: flex; align-items: center; gap: 4px; font: 700 9.5px ui-monospace, monospace; color: rgb(255 255 255 / .6); white-space: nowrap; }
+.dj .hdr .ctr { display: flex; align-items: center; gap: 4px; font: 700 9.5px var(--font-mono); color: rgb(255 255 255 / .6); white-space: nowrap; }
 .dj .ctr .led { width: 6px; height: 6px; border-radius: 3px; background: rgb(var(--c) / .2); }
 .dj .ctr.on .led { background: rgb(var(--c)); box-shadow: 0 0 6px rgb(var(--c)); } /* glow 3 */
 .dj .grid { grid-template-columns: repeat(auto-fill, minmax(calc(112px * var(--tile-scale)), 1fr)); gap: calc(8px * var(--tile-scale)); }
@@ -155,11 +163,11 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .pad .foot .sp { flex: 0 0 2px; margin-left: auto; }
 .pad .tag { font-weight: 800; font-size: calc(8px * var(--text-scale)); color: rgb(var(--tc)); padding: 1px 3.5px; border-radius: 99px;
             background: rgb(0 0 0 / .55); text-shadow: 0 0 4px rgb(var(--tc) / .6); }
-.pad .clock { font: 700 calc(9.5px * var(--text-scale)) ui-monospace, monospace; }
+.pad .clock { font: 700 calc(9.5px * var(--text-scale)) var(--font-mono); font-variant-numeric: tabular-nums; }
 
 /* ---------- Starship ---------- */
 .ss { --cy: 57 197 255; --hi: var(--cy); --muted: #5e8aa0; color: #bfefff;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      --skin-font: ui-monospace, SFMono-Regular, Menlo, monospace;
       background:
         repeating-linear-gradient(to bottom, rgb(0 0 0 / .18) 0 1px, transparent 1px 3px),
         repeating-linear-gradient(to right, rgb(var(--cy) / .025) 0 1px, transparent 1px 24px),

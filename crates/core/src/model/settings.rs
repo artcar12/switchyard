@@ -28,6 +28,22 @@ pub enum TileSize {
     Large,
 }
 
+/// The panel's font (SY-29). `Skin` keeps each skin's own; the others replace it in the tiles, the
+/// control strip and the header, with the skin's font behind them in case one is missing. Geist and
+/// Geist Mono are bundled with the UI; the rest are the platform's own families, so every choice
+/// exists on macOS and Linux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelFont {
+    #[default]
+    Skin,
+    Geist,
+    GeistMono,
+    System,
+    Serif,
+    Mono,
+}
+
 /// Allowed `stale_after_s`: 15 s to 1 day.
 pub const STALE_AFTER_S: RangeInclusive<u32> = 15..=86_400;
 /// Allowed `hide_idle_after_s`: 1 min to 7 days.
@@ -49,6 +65,8 @@ pub struct Settings {
     pub tile_size: TileSize,
     /// Panel text size in percent of each skin's own sizes, tiles and control strip (`TEXT_SIZE`).
     pub text_size: u32,
+    /// Panel font; `skin` is the skin's own.
+    pub font: PanelFont,
     /// Start Switchyard at login (spec §7).
     pub autostart: bool,
     // Live status
@@ -66,6 +84,7 @@ impl Default for Settings {
             animations: !cfg!(target_os = "linux"),
             tile_size: TileSize::Medium,
             text_size: 100,
+            font: PanelFont::Skin,
             autostart: false,
             stale_after_s: 90,
             hide_idle_after_s: 1800,

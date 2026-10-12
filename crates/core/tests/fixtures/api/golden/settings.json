@@ -2,6 +2,7 @@
   "body": {
     "animations": true,
     "autostart": false,
+    "font": "serif",
     "hide_idle_after_s": 3600,
     "overlay": false,
     "skin": "starship",

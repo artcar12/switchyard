@@ -18,7 +18,7 @@ pub use meta::{MetaKind, UserMeta};
 pub use session::{
     Class, LiveSession, LiveStatus, Outcome, Pr, ProjectSource, Provider, Session, SessionKind,
 };
-pub use settings::{Settings, Skin, TileSize};
+pub use settings::{PanelFont, Settings, Skin, TileSize};
 pub use topic::{ItemSession, OpenItemKind, Topic, TopicItem};
 
 #[cfg(test)]
@@ -125,6 +125,7 @@ pub(crate) mod tests {
         let d = Settings::default();
         assert_eq!(d.tile_size, TileSize::Medium);
         assert_eq!(d.text_size, 100);
+        assert_eq!(d.font, PanelFont::Skin);
         let v = serde_json::to_value(&d).unwrap();
         assert_eq!(v["tile_size"], "medium");
         for (word, size) in [
@@ -136,6 +137,19 @@ pub(crate) mod tests {
             assert_eq!(got, size);
         }
         assert!(serde_json::from_value::<TileSize>("huge".into()).is_err());
+        assert_eq!(v["font"], "skin");
+        for (word, font) in [
+            ("skin", PanelFont::Skin),
+            ("geist", PanelFont::Geist),
+            ("geist_mono", PanelFont::GeistMono),
+            ("system", PanelFont::System),
+            ("serif", PanelFont::Serif),
+            ("mono", PanelFont::Mono),
+        ] {
+            let got: PanelFont = serde_json::from_value(word.into()).unwrap();
+            assert_eq!(got, font);
+        }
+        assert!(serde_json::from_value::<PanelFont>("comic_sans".into()).is_err());
     }
 
     #[test]

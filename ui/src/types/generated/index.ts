@@ -21,6 +21,7 @@ export type * from './OpenStatus';
 export type * from './OpenVia';
 export type * from './Outcome';
 export type * from './OverrideRequest';
+export type * from './PanelFont';
 export type * from './Pinned';
 export type * from './Pr';
 export type * from './Project';
