@@ -11,8 +11,8 @@ import { classic } from './classic';
 import { cyberpunk } from './cyberpunk';
 import { djDeck } from './dj_deck';
 import { medievalHall } from './medieval_hall';
-import { retroArcade } from './retro_arcade';
 import { reactor } from './reactor';
+import { retroArcade } from './retro_arcade';
 import type { SkinDef } from './shared';
 import { starship } from './starship';
 
@@ -22,10 +22,10 @@ export const SKIN_BY_ID = {
   dj_deck: djDeck,
   starship,
   classic,
-  medieval_hall: medievalHall,
-  retro_arcade: retroArcade,
   cyberpunk,
+  medieval_hall: medievalHall,
   reactor,
+  retro_arcade: retroArcade,
 } satisfies Record<Skin, SkinDef>;
 
 export const SKINS: SkinDef[] = Object.values(SKIN_BY_ID);

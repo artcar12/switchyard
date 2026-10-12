@@ -20,14 +20,14 @@ pub enum Skin {
     Starship,
     /// session-tiles' original look: flat rounded tiles, light or dark (SY-30).
     Classic,
-    /// Heraldic banners on a stone wall, a torch flickering on a summons (SY-32).
-    MedievalHall,
-    /// session-tiles' Retro Arcade: a CRT cabinet with pixel-art tiles and sprites (SY-34).
-    RetroArcade,
     /// Neon noir: clipped-corner tiles in glowing neon tubes, kanji status tags (SY-31).
     Cyberpunk,
+    /// Heraldic banners on a stone wall, a torch flickering on a summons (SY-32).
+    MedievalHall,
     /// session-tiles' Reactor Control Room: enamel panel, lamps and dials (SY-33).
     Reactor,
+    /// session-tiles' Retro Arcade: a CRT cabinet with pixel-art tiles and sprites (SY-34).
+    RetroArcade,
 }
 
 /// The panel's tile size (SY-27). Medium is each skin's own grid (session-tiles' `GridMetrics`);
@@ -140,10 +140,10 @@ mod tests {
             ("dj_deck", Skin::DjDeck),
             ("starship", Skin::Starship),
             ("classic", Skin::Classic),
-            ("medieval_hall", Skin::MedievalHall),
-            ("retro_arcade", Skin::RetroArcade),
             ("cyberpunk", Skin::Cyberpunk),
+            ("medieval_hall", Skin::MedievalHall),
             ("reactor", Skin::Reactor),
+            ("retro_arcade", Skin::RetroArcade),
         ] {
             let json = format!("\"{name}\"");
             assert_eq!(serde_json::from_str::<Skin>(&json).unwrap(), skin);
