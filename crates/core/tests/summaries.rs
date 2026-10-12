@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use switchyard_core::api::{ApiResponse, Ctx, Host, api};
@@ -37,6 +37,14 @@ use switchyard_core::summaries::{
 };
 
 const MIN: i64 = 60_000;
+/// How long a run's program may take (`Runner::wait`). Starting a program on the Mac sometimes
+/// stalls 3-5 s, in episodes of ~30 s (SY-36), and the fakes start several (`sh`, `mkdir`, `cat`,
+/// `sleep`), so this is far longer than they take even then. Shorter than `DEADLINE`: a run whose
+/// program hangs is stopped by its own limit, and the test reports that, before the test gives up.
+const RUN_WAIT: Duration = Duration::from_secs(50);
+/// How long the tests wait for anything a run does (a file the fake writes, the run's end)
+/// before failing with what they were waiting for.
+const DEADLINE: Duration = Duration::from_secs(60);
 /// "Now" for the sessions' times: 2026-03-01 10:00 UTC.
 const T0: i64 = 1_772_359_200_000;
 
@@ -85,7 +93,9 @@ struct Fake {
     /// Its reply (stdout).
     reply: PathBuf,
     exit: i32,
-    /// Wait for `capture/<name>/go` to exist before answering.
+    /// Wait for `capture/<name>/go` to exist before answering (giving up after 1200 sleeps, at
+    /// least `DEADLINE`, so a fake left by a failed test ends by itself; a run's own limit,
+    /// `RUN_WAIT`, stops it before then).
     gate: bool,
     /// Shell lines run before answering.
     extra: String,
@@ -98,7 +108,7 @@ fn fake(home: &Home, name: &str, f: Fake) -> PathBuf {
     fs::create_dir_all(&bin).unwrap();
     let cap = home.capture(name);
     let gate = if f.gate {
-        "n=0; while [ ! -e \"$cap/go\" ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done\n"
+        "n=0; while [ ! -e \"$cap/go\" ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done\n"
     } else {
         ""
     };
@@ -331,13 +341,32 @@ impl App {
         self.call("POST", &format!("/api/projects/{key}/summary"), None)
     }
 
-    /// The next run's end.
+    /// The next run's end, waiting up to `DEADLINE`.
     fn wait(&self) -> String {
-        self.done
-            .lock()
-            .unwrap()
-            .recv_timeout(Duration::from_secs(20))
-            .expect("the run ended")
+        let ended = self.done.lock().unwrap().recv_timeout(DEADLINE);
+        ended.unwrap_or_else(|e| {
+            panic!(
+                "no summary run ended (its done callback) within {} s: {e}",
+                DEADLINE.as_secs()
+            )
+        })
+    }
+
+    /// Wait up to `DEADLINE` for `file`, which the fake writes while `key`'s run is going, and
+    /// fail naming `what` it is and how the run stands.
+    fn wait_for_file(&self, key: &str, file: &Path, what: &str) {
+        let deadline = Instant::now() + DEADLINE;
+        while !file.exists() {
+            if Instant::now() >= deadline {
+                panic!(
+                    "the fake never wrote {what} ({}) within {} s; {key}'s summary: {}",
+                    file.display(),
+                    DEADLINE.as_secs(),
+                    self.project(key)["summary"]
+                );
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     fn project(&self, key: &str) -> Value {
@@ -374,7 +403,7 @@ fn program(p: Provider) -> &'static str {
 fn each_providers_run_sends_the_fixture_prompt_and_stores_the_fixture_reply() {
     for provider in Provider::ALL {
         let dir = fixtures().join(provider.as_str());
-        let a = app(provider, Duration::from_secs(20), |_| {});
+        let a = app(provider, RUN_WAIT, |_| {});
         let name = program(provider);
         fake(
             &a.home,
@@ -401,9 +430,7 @@ fn each_providers_run_sends_the_fixture_prompt_and_stores_the_fixture_reply() {
         assert_eq!(a.project("lighthouse")["summary"]["running"], true);
         // Let the fake answer once it has its stdin.
         let cap = a.home.capture(name);
-        while !cap.join("stdin").exists() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        a.wait_for_file("lighthouse", &cap.join("stdin"), "its stdin");
         fs::write(cap.join("go"), "").unwrap();
         assert_eq!(a.wait(), "lighthouse");
 
@@ -454,7 +481,7 @@ fn each_providers_run_sends_the_fixture_prompt_and_stores_the_fixture_reply() {
 
 #[test]
 fn a_rerun_replaces_the_summary_and_a_failure_keeps_it() {
-    let a = app(Provider::Opencode, Duration::from_secs(20), |_| {});
+    let a = app(Provider::Opencode, RUN_WAIT, |_| {});
     let reply = a.home.0.join("reply.txt");
     fake(
         &a.home,
@@ -513,7 +540,7 @@ fn a_rerun_replaces_the_summary_and_a_failure_keeps_it() {
 #[test]
 fn failures_come_back_with_codes() {
     // No template for any provider.
-    let a = app(Provider::Agy, Duration::from_secs(20), |c| {
+    let a = app(Provider::Agy, RUN_WAIT, |c| {
         for p in Provider::ALL {
             c.summary_templates.insert(p, String::new());
         }
@@ -526,7 +553,7 @@ fn failures_come_back_with_codes() {
     );
 
     // The program isn't there.
-    let a = app(Provider::Agy, Duration::from_secs(20), |_| {});
+    let a = app(Provider::Agy, RUN_WAIT, |_| {});
     a.enable("lighthouse");
     assert_eq!(a.rerun("lighthouse").status, 200);
     a.wait();
@@ -556,7 +583,7 @@ fn failures_come_back_with_codes() {
     assert_eq!(fs::read_dir(a.home.runs_dir()).unwrap().count(), 0);
 
     // A reply that isn't the object asked for.
-    let a = app(Provider::Agy, Duration::from_secs(20), |_| {});
+    let a = app(Provider::Agy, RUN_WAIT, |_| {});
     let bad = a.home.0.join("bad.txt");
     fs::write(&bad, "{\"summary\": [\"not text\"").unwrap();
     fake(
@@ -602,7 +629,7 @@ fn failures_come_back_with_codes() {
 /// would. (agy below; opencode in `tests/opencode_provider.rs`, beside its store fixtures.)
 #[test]
 fn a_runs_own_session_is_never_a_user_session() {
-    let a = app(Provider::ClaudeCode, Duration::from_secs(20), |_| {});
+    let a = app(Provider::ClaudeCode, RUN_WAIT, |_| {});
     let h = &a.home.0;
     let projects = h.join(".claude/projects");
     // A user session in the project.
@@ -672,7 +699,7 @@ fn a_runs_own_session_is_never_a_user_session() {
 #[test]
 fn an_agy_runs_own_session_is_never_a_user_session() {
     const ID: &str = "0b7e3c2a-1f4d-4e6a-9c8b-2d5f6a7e8c90";
-    let a = app(Provider::Agy, Duration::from_secs(20), |_| {});
+    let a = app(Provider::Agy, RUN_WAIT, |_| {});
     let cfg = config_of(&a.home.0, &|_| {});
     let agy = cfg.agy_dir.clone();
     fs::create_dir_all(agy.join("presence")).unwrap();
@@ -705,10 +732,7 @@ fn an_agy_runs_own_session_is_never_a_user_session() {
     );
     a.enable("lighthouse");
     assert_eq!(a.rerun("lighthouse").status, 200);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while !cap.join("pid").is_file() && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    a.wait_for_file("lighthouse", &cap.join("pid"), "its pid");
     let pid: u32 = fs::read_to_string(cap.join("pid"))
         .unwrap()
         .trim()
