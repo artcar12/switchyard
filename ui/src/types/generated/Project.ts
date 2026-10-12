@@ -15,7 +15,11 @@ class: Class,
 /**
  * The per-project flip, if set.
  */
-override: Class | null, project: string | null, sessions: number, first: number | null, last: number | null, 
+override: Class | null, 
+/**
+ * Internal tooling (the shared project-classes file's `tooling` list), and so work.
+ */
+tooling: boolean, project: string | null, sessions: number, first: number | null, last: number | null, 
 /**
  * Session count per account label.
  */
@@ -24,6 +28,12 @@ accounts: { [key in string]: number },
  * Session count per provider.
  */
 providers: { [key in Provider]?: number }, prs: Array<Pr>, open_prs: number, 
+/**
+ * Whether the project's work is finished by its PRs (`classify::pr_finished`, over `prs`):
+ * a work project's once one is open or merged, a tooling or personal project's only once
+ * none is still open. Null when none is open or merged.
+ */
+pr_finished: boolean | null, 
 /**
  * Live session count per status.
  */

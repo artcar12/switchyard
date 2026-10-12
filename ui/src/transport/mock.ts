@@ -23,8 +23,8 @@ function base(id: string, over: Partial<Row>): Row {
     project_source: 'cwd', cwd: null, branch: 'main', title: null, summary: null, needs_user: null,
     needs_action_text: null, first_prompt: null, last_prompt: null, last_reply: null, created: null, last: null,
     turns: 4, archived: false, dormant: false, outcome: 'ok', error_kind: null, api_status: null, resets_at: null,
-    prs: [], host_session_id: null, entrypoint: null, pid: null, started: null, status_since: null, waiting_for: null,
-    ...over,
+    prs: [], pr_finished: null, host_session_id: null, entrypoint: null, pid: null, started: null, status_since: null,
+    waiting_for: null, tooling: false, ...over,
   };
 }
 
@@ -77,13 +77,28 @@ function fakeSessions(t0: number): Row[] {
     base('s-cli-old', { project: 'trail-maps', cwd: '/home/dev/Projects/trail-maps', title: 'Fix the CI cache key',
       last: ago(95), created: ago(140), entrypoint: 'cli' }),
   ].map((r): Row => {
-    // Two work projects; a couple of PRs on the garden planner.
-    const work = r.project === 'trail-maps' || r.project === 'notes-sync';
+    // Two work projects, one of them tooling; a couple of PRs on the garden planner, an open one
+    // on each work project.
+    const tooling = r.project === 'notes-sync';
+    const work = r.project === 'trail-maps' || tooling;
+    const pr = (number: number, repo: string, state: string, branch: string) => ({ number, url: null, repo, state, branch });
     const prs = r.id === 's-wait-perm' || r.id === 's-dorm-1'
-      ? [{ number: 14, url: null, repo: 'dev/garden-planner', state: r.id === 's-dorm-1' ? 'merged' : 'open', branch: 'frost-dates' }]
+      ? [pr(14, 'dev/garden-planner', r.id === 's-dorm-1' ? 'merged' : 'open', 'frost-dates')]
+      : r.id === 's-busy-cli' ? [pr(31, 'dev/trail-maps', 'open', 'tiles')]
+      : r.id === 's-busy-oc' ? [pr(7, 'dev/notes-sync', 'open', 'merge-tests')]
       : [];
-    return { ...r, class: work ? 'work' : r.class, account: work && r.kind === 'cli' ? 'work' : r.account, prs };
+    const cls = work ? 'work' : r.class;
+    return { ...r, class: cls, tooling, account: work && r.kind === 'cli' ? 'work' : r.account, prs, pr_finished: prFinished(cls, tooling, prs) };
   });
+}
+
+/** As the core's `classify::pr_finished`: work is finished once a PR is open or merged, tooling
+ *  and personal only once merged with none still open; null when none is open or merged. */
+function prFinished(cls: string, tooling: boolean, prs: { state: string | null }[]): boolean | null {
+  const st = prs.map((p) => (p.state || '').toLowerCase());
+  const open = st.some((s) => s === 'open' || s === 'opened'), merged = st.includes('merged');
+  if (!open && !merged) return null;
+  return !(open && (tooling || cls === 'personal'));
 }
 
 export function mockTransport(): Transport {
@@ -134,6 +149,7 @@ export function mockTransport(): Transport {
       const st = p('status');
       if (st && (r.status ?? 'ended') !== st) return false;
       for (const k of ['kind', 'project', 'account', 'class'] as const) if (p(k) && r[k] !== p(k)) return false;
+      if (p('tooling') && r.tooling !== (p('tooling') === '1')) return false;
       if (p('archived') && r.archived !== (p('archived') === '1')) return false;
       if (p('from') && (r.last ?? 0) < Number(p('from'))) return false;
       if (p('to') && (r.last ?? 0) > Number(p('to'))) return false;
@@ -164,19 +180,20 @@ export function mockTransport(): Transport {
     const prs = mine.flatMap((r) => r.prs);
     const n = mine[0];
     return {
-      key, class: n.class, override: null, project: key, sessions: mine.length,
+      key, class: n.class, override: null, tooling: n.tooling, project: key, sessions: mine.length,
       first: Math.min(...mine.map((r) => r.created ?? r.last ?? Infinity)),
       last: Math.max(...mine.map((r) => r.last ?? 0)) || null,
       accounts: tally((r) => r.account), providers: tally((r) => r.provider), prs,
-      open_prs: prs.filter((p) => p.state === 'open').length, live: tally((r) => r.status),
+      open_prs: prs.filter((p) => p.state === 'open').length, pr_finished: prFinished(n.class, n.tooling, prs), live: tally((r) => r.status),
       latest: { id: n.id, title: n.title, summary: n.summary, last_prompt: n.last_prompt },
       meta: projectMeta.get(key) ?? null, topic: topics.get(key) ?? null,
     } as Project;
   };
   const projects = (query: string): ProjectsResponse => {
-    const cls = new URLSearchParams(query).get('class');
+    const q = new URLSearchParams(query);
+    const cls = q.get('class'), tooling = q.get('tooling');
     const keys = [...new Set(rows.map((r) => r.project).filter((p): p is string => !!p))];
-    const all = keys.map(project).filter((p): p is Project => !!p && (!cls || p.class === cls));
+    const all = keys.map(project).filter((p): p is Project => !!p && (!cls || p.class === cls) && (!tooling || p.tooling === (tooling === '1')));
     return { projects: all.sort((a, b) => (b.last ?? 0) - (a.last ?? 0)) };
   };
   const detail = (id: string, query: string): SessionDetail => {

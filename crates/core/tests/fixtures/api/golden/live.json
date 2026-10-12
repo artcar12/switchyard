@@ -51,6 +51,7 @@
         "needs_user": null,
         "outcome": "ok",
         "pid": 40000,
+        "pr_finished": null,
         "project": "garden-planner",
         "project_key": "garden-planner",
         "project_source": "cwd",
@@ -71,6 +72,7 @@
         "status_since": 1772359020000,
         "summary": null,
         "title": "Add frost dates to the planting calendar",
+        "tooling": false,
         "turns": 4,
         "waiting_for": "permission"
       },
@@ -100,6 +102,7 @@
         "needs_user": null,
         "outcome": "ok",
         "pid": 40000,
+        "pr_finished": null,
         "project": "trail-maps",
         "project_key": "trail-maps",
         "project_source": "cwd",
@@ -112,6 +115,7 @@
         "status_since": 1772358780000,
         "summary": null,
         "title": "Render elevation tiles",
+        "tooling": false,
         "turns": 4,
         "waiting_for": null
       },
@@ -141,6 +145,7 @@
         "needs_user": null,
         "outcome": "ok",
         "pid": 40000,
+        "pr_finished": null,
         "project": "bike-log",
         "project_key": "bike-log",
         "project_source": "cwd",
@@ -153,6 +158,7 @@
         "status_since": 1772359140000,
         "summary": null,
         "title": null,
+        "tooling": false,
         "turns": 0,
         "waiting_for": null
       },
@@ -182,6 +188,7 @@
         "needs_user": null,
         "outcome": "error",
         "pid": 40000,
+        "pr_finished": null,
         "project": "trail-maps",
         "project_key": "trail-maps",
         "project_source": "cwd",
@@ -194,6 +201,7 @@
         "status_since": 1772358120000,
         "summary": null,
         "title": "Import the county trail dataset",
+        "tooling": false,
         "turns": 4,
         "waiting_for": null
       }

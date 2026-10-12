@@ -20,7 +20,10 @@
 //! `Opener` (open a session, open the config file), built in `setup` with the real spawner, the
 //! claude-open sidecar beside the app's executable (macOS) and `config.json` in the app data dir.
 //! It also carries the engine's `Flips` (filled from the store in `setup`; a stored override sets
-//! it) and `ConfigStatus` (the config file's problems, for `/api/live`).
+//! it), `ConfigStatus` (the config file's problems, for `/api/live`) and `SharedClasses` (the
+//! shared project-classes file, spec §2: read in `setup`; an override writes to it while it
+//! exists; the owner moves the stored flips and `work_repos` into it with
+//! `switchyard classes migrate`).
 //!
 //! macOS activation: a Regular app (Dock icon, app menu, Cmd-Tab), because the dashboard is an
 //! ordinary window. With the Overlay setting on, the panel is a non-activating NSPanel (`overlay`),
@@ -44,8 +47,10 @@ use serde::Serialize;
 use serde_json::Value;
 use switchyard_core::api::{ApiResponse, Ctx, Host, OpenResponse, OpenState};
 use switchyard_core::classify::ClassFlips;
-use switchyard_core::engine::{ConfigStatus, Flips, Reindex, Row};
-use switchyard_core::model::{CONFIG_FILE, Class, Config, Paths};
+use switchyard_core::engine::{ConfigStatus, Flips, Reindex, Row, SharedClasses};
+use switchyard_core::model::{
+    CLASSES_LAST_GOOD_FILE, CONFIG_FILE, Class, Config, Paths, project_classes_file,
+};
 use switchyard_core::open::{FindEnv, OpenError, Opener, Os, SystemSpawner, script_dir};
 use switchyard_core::store::{DB_FILE, Store};
 use switchyard_core::summaries::{Runner, SUMMARY_WAIT, Summaries, load_config};
@@ -88,12 +93,14 @@ async fn api<R: Runtime>(
         let flips = handle.try_state::<Flips>();
         let config = handle.try_state::<ConfigStatus>();
         let summaries = handle.try_state::<Summaries>();
+        let classes = handle.try_state::<SharedClasses>();
         let host = AppHost {
             reindex: reindex.as_ref().map(|r| r.inner()),
             opener: opener.as_ref().map(|o| o.inner()),
             flips: flips.as_ref().map(|f| f.inner()),
             config: config.as_ref().map(|c| c.inner()),
             summaries: summaries.as_ref().map(|s| s.inner()),
+            classes: classes.as_ref().map(|c| c.inner()),
         };
         let ctx = Ctx::new(&snapshot)
             .with_store(store.as_ref().map(|s| s.inner()))
@@ -131,13 +138,14 @@ async fn api<R: Runtime>(
 /// The api's host in the app: the engine's re-read, flips and config-status handles, the opener
 /// and the summary runs, each `None` when not managed (tests): no re-read, flips not applied, no
 /// config error, opens refused with 501 `open_unavailable` and summary runs with 501
-/// `summaries_unavailable`.
+/// `summaries_unavailable`, no shared project-classes file.
 struct AppHost<'a> {
     reindex: Option<&'a Reindex>,
     opener: Option<&'a Opener>,
     flips: Option<&'a Flips>,
     config: Option<&'a ConfigStatus>,
     summaries: Option<&'a Summaries>,
+    classes: Option<&'a SharedClasses>,
 }
 
 impl Host for AppHost<'_> {
@@ -185,6 +193,10 @@ impl Host for AppHost<'_> {
 
     fn class_config(&self) -> Option<Config> {
         self.config.and_then(ConfigStatus::current)
+    }
+
+    fn project_classes(&self) -> Option<SharedClasses> {
+        self.classes.cloned()
     }
 }
 
@@ -347,6 +359,25 @@ pub fn flips_from(app: &AppHandle) -> Flips {
     flips
 }
 
+/// The shared project-classes file (spec §2) for this app: the handle, read now, with the last
+/// good copy in `data_dir`. Logs counts, never the entries.
+pub fn shared_classes(paths: &Paths, data_dir: Option<&Path>) -> SharedClasses {
+    let file = project_classes_file(paths);
+    let classes = SharedClasses::open(
+        file.clone(),
+        data_dir.map(|d| d.join(CLASSES_LAST_GOOD_FILE)),
+    );
+    match (classes.rules(), classes.error()) {
+        (_, Some(e)) => log!("[classes] {}: {e}", file.display()),
+        (Some(r), None) => log!("[classes] {}: {}", file.display(), r.describe()),
+        (None, None) => log!(
+            "[classes] {}: not found; classifying with config.json and the per-project flips",
+            file.display()
+        ),
+    }
+    classes
+}
+
 /// Single instance needs a D-Bus session bus on Linux; without one the plugin can't start, so it is
 /// left out there (logged) rather than taking the app down.
 fn single_instance_available() -> bool {
@@ -445,6 +476,9 @@ pub fn run() {
                     None
                 }
             };
+            if let Some(paths) = Paths::from_env() {
+                app.manage(shared_classes(&paths, data_dir.as_deref()));
+            }
             app.manage(opener(data_dir.as_deref()));
             app.manage(summaries(handle, data_dir.as_deref()));
             // The Overlay setting as stored (macOS; spec §2); later saves apply it through the api

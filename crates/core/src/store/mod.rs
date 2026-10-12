@@ -18,7 +18,10 @@
 //!   while unpinned), so other edits don't reorder the pins.
 //! - **Class flips**: one row per project key that has a per-project flip (spec §2
 //!   Classification); clearing the flip deletes the row. The engine applies them over the base
-//!   rule (`classify::class_of`).
+//!   rule (`classify::Rules`) while there is no shared project-classes file; with the file, they
+//!   are unused (the owner moves them into it with `switchyard classes migrate`) and kept; a UI
+//!   flip of a project, written to the file, is mirrored here (personal stores a personal row,
+//!   work deletes the row), so a later migration can't undo it. The CLI reads them read-only (`read_class_overrides`).
 //!
 //! - **Journal**: WAL with `synchronous = NORMAL` (see `from_conn`).
 //!
@@ -141,6 +144,9 @@ const MIGRATIONS: &[&str] = &[
          enabled INTEGER NOT NULL DEFAULT 0,
          topic   TEXT
      ) WITHOUT ROWID;",
+    // 5: drops `app_flag`, a table that interim SY-24 builds (never on main) made as their
+    // migration 5, so a store one of them opened (at version 5) opens here too.
+    "DROP TABLE IF EXISTS app_flag;",
 ];
 
 /// The schema version this build writes.
@@ -603,18 +609,84 @@ impl Store {
 
     /// Every class flip, by project key.
     pub fn class_overrides(&self) -> Result<ClassFlips, StoreError> {
-        let rows: Vec<(String, String)> = {
-            let conn = self.conn();
-            let mut st = conn.prepare("SELECT project, class FROM class_override")?;
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<_, _>>()?
-        };
-        // The CHECK constraint keeps `class` to the two names.
-        Ok(rows
-            .into_iter()
-            .filter_map(|(k, c)| Some((k, parse_class(&c)?)))
-            .collect())
+        flips_in(&self.conn())
     }
+}
+
+/// The class flips in the DB at `path`, read without creating, migrating or writing it (the
+/// CLI's `classes migrate` and `doctor`, which may run beside the app). It is opened read-only, as
+/// `providers::opencode` opens opencode's store: `mode=ro&readonly_shm=1` while `-shm` is there
+/// (the app's WAL index, read but never written), else `mode=ro&immutable=1` (no `-wal`/`-shm` is
+/// made; frames left in a `-wal` without its `-shm`, after a crash, are not seen until the app
+/// opens the store again; when `-shm` appears during such a read, the app started meanwhile and
+/// may have checkpointed, so the read is done again the first way). An error when there is no DB
+/// there or it can't be read.
+pub fn read_class_overrides(path: &Path) -> Result<ClassFlips, StoreError> {
+    if !path.is_file() {
+        return Err(StoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("{} not found", path.display()),
+        )));
+    }
+    let mut shm = path.as_os_str().to_owned();
+    shm.push("-shm");
+    let shm = PathBuf::from(shm);
+    if shm.exists() {
+        return read_flips_ro(path, false);
+    }
+    // Also when the read failed: a checkpoint under it can make it fail.
+    let flips = read_flips_ro(path, true);
+    if shm.exists() {
+        return read_flips_ro(path, false);
+    }
+    flips
+}
+
+/// `read_class_overrides`' read, `immutable=1` or `readonly_shm=1`.
+fn read_flips_ro(path: &Path, immutable: bool) -> Result<ClassFlips, StoreError> {
+    let mode = if immutable {
+        "immutable=1"
+    } else {
+        "readonly_shm=1"
+    };
+    let uri = format!("file:{}?mode=ro&{mode}", sqlite_uri_path(path));
+    let conn = Connection::open_with_flags(
+        uri,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    flips_in(&conn)
+}
+
+/// A path as a `file:` URI path: bytes outside the unreserved set and `/` are %-escaped, so `?`,
+/// `#` and `%` in a directory name can't end the path or start a parameter.
+pub(crate) fn sqlite_uri_path(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut out = String::new();
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Every class flip in `conn`'s DB.
+fn flips_in(conn: &Connection) -> Result<ClassFlips, StoreError> {
+    let rows: Vec<(String, String)> = {
+        let mut st = conn.prepare("SELECT project, class FROM class_override")?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    // The CHECK constraint keeps `class` to the two names.
+    Ok(rows
+        .into_iter()
+        .filter_map(|(k, c)| Some((k, parse_class(&c)?)))
+        .collect())
 }
 
 fn class_name(class: Class) -> &'static str {
@@ -717,6 +789,109 @@ mod tests {
         let sink = Arc::clone(&lines);
         store.set_log(move |l| sink.lock().unwrap().push(l.to_owned()));
         lines
+    }
+
+    #[test]
+    fn the_flips_are_read_from_a_db_without_making_one() {
+        let dir = Dir::new("read-flips");
+        let db = dir.0.join(DB_FILE);
+        assert!(read_class_overrides(&db).is_err(), "no DB: an error");
+        assert!(!db.exists() && !dir.0.exists(), "nothing made");
+        let store = Store::open(&db).unwrap();
+        store
+            .set_class_override("garden", Some(Class::Work), 1)
+            .unwrap();
+        let flips = read_class_overrides(&db).unwrap();
+        assert_eq!(flips.get("garden"), Some(&Class::Work));
+    }
+
+    fn sibling(db: &Path, suffix: &str) -> PathBuf {
+        let mut s = db.as_os_str().to_owned();
+        s.push(suffix);
+        PathBuf::from(s)
+    }
+
+    /// Each file's length, in order (`None`: not there).
+    fn sizes(files: &[&Path]) -> Vec<Option<u64>> {
+        files
+            .iter()
+            .map(|f| std::fs::metadata(f).ok().map(|m| m.len()))
+            .collect()
+    }
+
+    #[test]
+    fn the_flips_are_read_from_a_store_that_cant_be_written() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = Dir::new("read-only");
+        let db = dir.0.join(DB_FILE);
+        {
+            let store = Store::open(&db).unwrap();
+            store
+                .set_class_override("garden", Some(Class::Work), 1)
+                .unwrap();
+        }
+        assert!(!sibling(&db, "-wal").exists() && !sibling(&db, "-shm").exists());
+        std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let flips = read_class_overrides(&db).unwrap();
+        assert_eq!(flips.get("garden"), Some(&Class::Work));
+        assert!(
+            !sibling(&db, "-wal").exists() && !sibling(&db, "-shm").exists(),
+            "nothing made beside it"
+        );
+    }
+
+    #[test]
+    fn reading_the_flips_beside_the_app_leaves_its_wal_alone() {
+        let dir = Dir::new("wal");
+        let db = dir.0.join(DB_FILE);
+        // The app: its connection open, a flip committed to the WAL and not checkpointed.
+        let app = Store::open(&db).unwrap();
+        app.conn()
+            .execute_batch("PRAGMA wal_autocheckpoint = 0")
+            .unwrap();
+        app.set_class_override("garden", Some(Class::Work), 1)
+            .unwrap();
+        let (wal, shm) = (sibling(&db, "-wal"), sibling(&db, "-shm"));
+        let files = [db.as_path(), wal.as_path(), shm.as_path()];
+        let before = sizes(&files);
+        assert!(before[1].is_some_and(|n| n > 0), "the flip is in the WAL");
+        let (main, wal_bytes) = (std::fs::read(&db).unwrap(), std::fs::read(&wal).unwrap());
+        let flips = read_class_overrides(&db).unwrap();
+        assert_eq!(flips.get("garden"), Some(&Class::Work), "the WAL is read");
+        assert_eq!(sizes(&files), before);
+        assert_eq!(std::fs::read(&db).unwrap(), main, "not checkpointed");
+        assert_eq!(std::fs::read(&wal).unwrap(), wal_bytes);
+    }
+
+    #[test]
+    fn a_version_4_store_migrates_and_one_at_the_interim_version_5_opens() {
+        let dir = Dir::new("v5");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        // `extra`: SQL run after migrations 1-4, at `version`.
+        let make = |name: &str, version: i64, extra: &str| {
+            let path = dir.0.join(name);
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..4] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch(&format!(
+                "CREATE TABLE schema_version (version INTEGER NOT NULL);
+                 INSERT INTO schema_version (version) VALUES ({version});
+                 INSERT INTO class_override (project, class, updated) VALUES ('garden', 'work', 1);
+                 {extra}"
+            ))
+            .unwrap();
+            path
+        };
+        // Version 4, as main's builds left it: migrated, nothing lost.
+        let store = Store::open(&make("v4.db", 4, "")).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 5);
+        assert_eq!(store.class_override("garden").unwrap(), Some(Class::Work));
+        // Version 5 with the interim builds' `app_flag`: opens as it is, no longer refused.
+        let interim = "CREATE TABLE app_flag (key TEXT PRIMARY KEY, value TEXT NOT NULL);";
+        let store = Store::open(&make("v5.db", 5, interim)).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(store.class_override("garden").unwrap(), Some(Class::Work));
     }
 
     #[test]

@@ -92,7 +92,10 @@ pub struct Config {
     /// `~/Library/Application Support/com.artcar12.switchyard`, Linux
     /// `${XDG_DATA_HOME:-~/.local/share}/com.artcar12.switchyard`).
     pub summary_dir: PathBuf,
-    /// Repo names that classify as work; any other repo is personal.
+    /// Deprecated (spec §2 Classification): repo names that classify as work, any other repo
+    /// being personal, used only while the shared project-classes file
+    /// (`~/.config/project-classes.json`, `model::project_classes`) doesn't exist. The owner moves
+    /// these into that file with `switchyard classes migrate`.
     pub work_repos: Vec<String>,
     /// Account label by desktop instance (data dir name). Unlisted instances keep their name.
     pub instance_accounts: BTreeMap<String, String>,
@@ -348,10 +351,30 @@ pub fn store_provider_path(
     provider: Provider,
     path: &Path,
 ) -> Result<(), ConfigError> {
-    let err = |what: &str, e: &dyn fmt::Display| ConfigError(format!("{what}: {e}"));
     let path = path
         .to_str()
         .ok_or_else(|| ConfigError("the path isn't UTF-8".into()))?;
+    rewrite(
+        file,
+        |what, e| ConfigError(format!("{what}: {e}")),
+        || ConfigError("the file kept changing while the path was stored".into()),
+        |text| with_provider_path(text.unwrap_or(&Config::template()), provider, path).map(Some),
+    )
+    .map(|_| ())
+}
+
+/// Replace a hand-edited JSON file with `edit`'s text (`edit` gets the file's text, `None` when
+/// it is missing, and answers `None` when nothing needs to change), as `store_provider_path`
+/// describes: atomically, keeping the file's mode, through a symlink (`write_target`), one write
+/// at a time in this process, and again on the new text when the file changed while the new one
+/// was written. True when the file was written. `err` makes an i/o error (what failed, why);
+/// `busy` the error for a file that kept changing.
+pub(super) fn rewrite<E>(
+    file: &Path,
+    err: impl Fn(&str, &dyn fmt::Display) -> E,
+    busy: impl Fn() -> E,
+    mut edit: impl FnMut(Option<&str>) -> Result<Option<String>, E>,
+) -> Result<bool, E> {
     let _lock = write_lock();
     let target = write_target(file).map_err(|e| err("write", &e))?;
     /// The file's text (`None` when missing) and mode.
@@ -370,11 +393,9 @@ pub fn store_provider_path(
     }
     for _ in 0..5 {
         let (text, mode) = read(&target).map_err(|e| err("read", &e))?;
-        let out = with_provider_path(
-            text.as_deref().unwrap_or(&Config::template()),
-            provider,
-            path,
-        )?;
+        let Some(out) = edit(text.as_deref())? else {
+            return Ok(false);
+        };
         let tmp = write_temp(&target, out.as_bytes(), mode).map_err(|e| err("write", &e))?;
         #[cfg(test)]
         tests::MID_WRITE.with(|h| h.borrow_mut().as_mut().map(|f| f(&target)));
@@ -385,14 +406,12 @@ pub fn store_provider_path(
             now.map_err(|e| err("read", &e))?;
             continue;
         }
-        return std::fs::rename(&tmp, &target).map_err(|e| {
+        return std::fs::rename(&tmp, &target).map(|()| true).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             err("write", &e)
         });
     }
-    Err(ConfigError(
-        "the file kept changing while the path was stored".into(),
-    ))
+    Err(busy())
 }
 
 /// `text` (a JSON object) with `provider_paths[provider]` set to `path`; see
@@ -430,7 +449,7 @@ fn with_provider_path(text: &str, provider: Provider, path: &str) -> Result<Stri
 /// Its mode is `mode` (an existing file's, kept), else 0666 less the umask, as a new file of any
 /// program's. Each temp file has its own name (pid and a counter) and is created with
 /// `create_new`, so two writes never share one, and a file left by a crash is never reused.
-fn write_temp(file: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<PathBuf> {
+pub(super) fn write_temp(file: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<PathBuf> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
     use std::os::unix::fs::PermissionsExt as _;
@@ -472,7 +491,7 @@ fn write_temp(file: &Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<P
     }
     Err(std::io::Error::new(
         std::io::ErrorKind::AlreadyExists,
-        "no free temp file name beside the config file",
+        "no free temp file name beside the file",
     ))
 }
 

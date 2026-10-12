@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, type AnySession, type Meta, type ProseTurn, type SessionDetail } from '../api';
 import { saveMeta } from '../actions';
-import { ClassChip, CopyBtn, PrChip, StatusPill, Star, TagEditor, useEscape } from '../components/ui';
+import { ClassChip, CopyBtn, PrChip, PrVerdict, Star, StatusPill, TagEditor, useEscape } from '../components/ui';
 import { ClsToggle, OpenBtn, ProjectLink, errorLine } from '../components/session';
 import { clock, dateTime, ago } from '../format';
 import { dataVersion, drawerStore, liveStore, useStore } from '../state';
@@ -77,7 +77,7 @@ export function SessionDrawer() {
         <div class="dr-head">
           <div style="display:flex;align-items:center;gap:8px">
             <StatusPill status={status} />
-            <ClassChip cls={s.class} />
+            <ClassChip cls={s.class} tooling={s.tooling} />
             {override && <span class="manual" title="The project's class was set by hand">manual</span>}
             {status === 'waiting' && s.waiting_for && <span class="faint xsmall mono">{s.waiting_for}</span>}
             <span style="flex:1" />
@@ -108,7 +108,7 @@ export function SessionDrawer() {
             <dt>Outcome</dt><dd><Outcome s={s} /></dd>
             {showsLiveError(status, s) && <><dt>Error</dt><dd class="outcome-err">{errorLine(s, clock)}</dd></>}
             <dt>Branches</dt><dd>{branches.length ? branches.map((b) => <span key={b} class="badge sm">{b}</span>) : '—'}</dd>
-            <dt>PRs</dt><dd>{s.prs?.length ? s.prs.map((p, i) => <PrChip key={i} pr={p} />) : '—'}</dd>
+            <dt>PRs</dt><dd>{s.prs?.length ? <>{s.prs.map((p, i) => <PrChip key={i} pr={p} />)} <PrVerdict finished={s.pr_finished} /></> : '—'}</dd>
             <dt>Tags</dt>
             <dd><TagEditor tags={meta.tags} onChange={(tags) => saveMeta('session', s.id, { tags }, true)} /></dd>
           </dl>

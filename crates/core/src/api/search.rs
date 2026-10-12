@@ -1,5 +1,6 @@
 //! GET /api/search and GET /api/facets, answered from the store's search index
-//! (`store::search`), which the app keeps in step with the engine's snapshot. Without a store
+//! (`store::search`), which the app keeps in step with the engine's snapshot; a hit's class and
+//! tooling mark follow the shared project-classes file when there is one. Without a store
 //! (the CLI, or a DB that couldn't be opened) both answer empty lists.
 
 use super::{ApiResponse, Ctx, Facets, SearchResponse, error, ok, query_param};
@@ -27,7 +28,22 @@ pub(super) fn search(ctx: &Ctx, query: &str) -> ApiResponse {
         });
     };
     match store.search(&q, limit) {
-        Ok(r) => ok(&r),
+        Ok(mut r) => {
+            // The index keeps the class the engine gave; the shared file's rules, as the host has
+            // them now, set the class and the tooling mark.
+            if let Some(shared) = ctx.host.project_classes().and_then(|h| h.rules()) {
+                let of = |key: &str| (shared.class_of(key), shared.is_tooling(key));
+                for p in &mut r.projects {
+                    (p.class, p.tooling) = of(&p.key);
+                }
+                for s in &mut r.sessions {
+                    if let Some(key) = &s.project_key {
+                        (s.class, s.tooling) = of(key);
+                    }
+                }
+            }
+            ok(&r)
+        }
         // The error never repeats the query: it is session-like text.
         Err(e) => {
             store.log_once(&format!("[store] search failed: {}", e.kind()));
@@ -36,7 +52,8 @@ pub(super) fn search(ctx: &Ctx, query: &str) -> ApiResponse {
     }
 }
 
-/// GET /api/facets: the filter values, from the same index (and the tags from the user meta).
+/// GET /api/facets: the filter values, from the same index (and the tags from the user meta); a
+/// project's class follows the shared project-classes file as the hits' does.
 pub(super) fn facets(ctx: &Ctx) -> ApiResponse {
     let Some(store) = ctx.store else {
         return ok(&Facets {
@@ -47,7 +64,17 @@ pub(super) fn facets(ctx: &Ctx) -> ApiResponse {
         });
     };
     match store.facets() {
-        Ok(f) => ok(&f),
+        Ok(mut f) => {
+            // As the hits: the shared file's rules, as the app has them now, over the index's.
+            if let Some(shared) = ctx.host.project_classes().and_then(|h| h.rules()) {
+                for (class, project) in &mut f.projects {
+                    if let Some(key) = super::project_key(Some(project)) {
+                        *class = shared.class_of(&key);
+                    }
+                }
+            }
+            ok(&f)
+        }
         Err(e) => {
             store.log_once(&format!("[store] facets failed: {}", e.kind()));
             error(500, "could not read the facets")
@@ -163,6 +190,59 @@ mod tests {
         (r.status, r.body)
     }
 
+    /// A host whose shared project-classes handle is `0`.
+    struct ClassesHost(crate::engine::SharedClasses);
+
+    impl super::super::Host for ClassesHost {
+        fn project_classes(&self) -> Option<crate::engine::SharedClasses> {
+            Some(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn the_shared_file_sets_the_hits_class_and_tooling_mark() {
+        let snap = golden_snapshot();
+        let store = golden_store(&snap);
+        let dir = std::env::temp_dir().join(format!("switchyard-search-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("project-classes.json");
+        std::fs::write(&file, r#"{"work": [], "tooling": ["lighthouse"]}"#).unwrap();
+        let host = ClassesHost(crate::engine::SharedClasses::open(file.clone(), None));
+        let ctx = Ctx::new(&snap).with_store(Some(&store)).with_host(&host);
+        let body = api(&ctx, "GET", "/api/search?q=lantern", None).body;
+        let marks: Vec<_> = body["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| (s["id"].clone(), s["class"].clone(), s["tooling"].clone()))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                (json!("s-lantern"), json!("work"), json!(true)),
+                (json!("s-loose"), json!("personal"), json!(false)),
+            ]
+        );
+        let body = api(&ctx, "GET", "/api/search?q=light", None).body;
+        assert_eq!(body["projects"][0]["tooling"], json!(true));
+        // The facets agree with the hits: the file's class, not the index's.
+        std::fs::write(&file, r#"{"work": []}"#).unwrap();
+        host.0
+            .set_rules(Some(crate::model::ProjectClasses::default()));
+        let hits = api(&ctx, "GET", "/api/search?q=light", None).body;
+        assert_eq!(hits["projects"][0]["class"], json!("personal"));
+        let facets = api(&ctx, "GET", "/api/facets", None).body;
+        let lighthouse = facets["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p[1] == "lighthouse")
+            .cloned();
+        assert_eq!(lighthouse, Some(json!(["personal", "lighthouse"])));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn search_golden() {
         let snap = golden_snapshot();
@@ -176,13 +256,13 @@ mod tests {
                     "projects": [],
                     "sessions": [
                         {
-                            "id": "s-lantern", "provider": "claude_code", "class": "work",
+                            "id": "s-lantern", "provider": "claude_code", "class": "work", "tooling": false,
                             "project": "lighthouse", "project_key": "lighthouse",
                             "title": "Tune the lantern rotation", "last": 1_700_000_300_000_i64,
                             "snippet": "Tune the \u{2}lantern\u{3} rotation"
                         },
                         {
-                            "id": "s-loose", "provider": "claude_code", "class": "personal",
+                            "id": "s-loose", "provider": "claude_code", "class": "personal", "tooling": false,
                             "project": null, "project_key": null, "title": null, "last": null,
                             "snippet": "what does a \u{2}lantern\u{3} fish eat"
                         }
@@ -199,7 +279,7 @@ mod tests {
                 json!({
                     "projects": [],
                     "sessions": [{
-                        "id": "s-fog", "provider": "claude_code", "class": "work",
+                        "id": "s-fog", "provider": "claude_code", "class": "work", "tooling": false,
                         "project": "lighthouse", "project_key": "lighthouse",
                         "title": "Fog horn schedule", "last": 1_700_000_200_000_i64,
                         "snippet": "Sound the \u{2}horn\u{3} every [30] \u{2}seconds\u{3} in fog"
@@ -212,7 +292,7 @@ mod tests {
         assert_eq!(
             body["projects"],
             json!([{
-                "key": "lighthouse", "class": "work", "project": "lighthouse", "sessions": 2,
+                "key": "lighthouse", "class": "work", "tooling": false, "project": "lighthouse", "sessions": 2,
                 "last": 1_700_000_300_000_i64
             }])
         );

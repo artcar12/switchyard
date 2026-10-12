@@ -2,7 +2,11 @@
 import type { Class } from "./Class";
 import type { Provider } from "./Provider";
 
-export type SessionHit = { id: string, provider: Provider, class: Class, project: string | null, 
+export type SessionHit = { id: string, provider: Provider, class: Class, 
+/**
+ * See `Project::tooling`.
+ */
+tooling: boolean, project: string | null, 
 /**
  * See `api::project_key`; null when the session has no project.
  */

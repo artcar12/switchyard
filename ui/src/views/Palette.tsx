@@ -147,7 +147,7 @@ export function Palette() {
                       <span class="a"><Hl text={it.p.project || '(no project)'} q={q} /></span>
                       <span class="b">{it.p.sessions} sessions · {age(it.p.last)}</span>
                     </span>
-                    <ClassChip cls={it.p.class} />
+                    <ClassChip cls={it.p.class} tooling={it.p.tooling} />
                   </>
                 )}
                 {it.g === 'Sessions' && (
@@ -157,7 +157,7 @@ export function Palette() {
                       <span class="a"><Hl text={it.s.title || '(untitled)'} q={q} /></span>
                       <span class="b"><Snippet text={it.s.snippet || ''} /></span>
                     </span>
-                    <ClassChip cls={it.s.class} />
+                    <ClassChip cls={it.s.class} tooling={it.s.tooling} />
                   </>
                 )}
               </div>,

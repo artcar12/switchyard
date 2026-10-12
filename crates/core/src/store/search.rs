@@ -378,6 +378,7 @@ impl Store {
                 id,
                 provider,
                 class,
+                tooling: false,
                 project_key: crate::api::project_key(project.as_deref()),
                 project,
                 title,
@@ -413,6 +414,7 @@ impl Store {
             found.projects.push(ProjectHit {
                 key: project.clone(),
                 class,
+                tooling: false,
                 project: Some(project),
                 sessions: u32::try_from(sessions).unwrap_or(u32::MAX),
                 last,

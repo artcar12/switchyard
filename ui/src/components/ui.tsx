@@ -14,9 +14,31 @@ export function StatusPill({ status, sm, label }: { status: RowStatus | null | u
   );
 }
 
-export function ClassChip({ cls }: { cls: Cls | null | undefined }) {
+export function ClassChip({ cls, tooling }: { cls: Cls | null | undefined; tooling?: boolean | null }) {
   if (!cls) return null;
-  return <span class={`cls ${cls}`}>{cls === 'work' ? 'Work' : 'Personal'}</span>;
+  return (
+    <>
+      <span class={`cls ${cls}`}>{cls === 'work' ? 'Work' : 'Personal'}</span>
+      {tooling && <ToolingMark />}
+    </>
+  );
+}
+
+/** The project is internal tooling: work, but finished only once its PR is merged (spec §2). */
+export function ToolingMark() {
+  return <span class="cls tooling" title="Tooling: counts as work; finished only once its PR is merged">Tooling</span>;
+}
+
+/** Whether the work is finished by its PRs, as the core decides it (`pr_finished`): a work
+ *  project's once a PR is open or merged, a tooling or personal project's only once merged.
+ *  Nothing when no PR is open or merged. */
+export function PrVerdict({ finished }: { finished: boolean | null | undefined }) {
+  if (finished == null) return null;
+  return finished ? (
+    <span class="verdict done" title="Finished: its PR is open or merged as this project's class requires">finished</span>
+  ) : (
+    <span class="verdict waiting" title="Still open: a tooling or personal project counts as finished only once its PR is merged">awaiting merge</span>
+  );
 }
 
 export function prLabel(pr: Pr): string {

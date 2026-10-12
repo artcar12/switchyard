@@ -960,12 +960,12 @@ fn snapshot_rows_match_the_successor_schema() {
     // The schemas reject what they should (not vacuous through an unresolved $ref).
     let row = serde_json::json!({
         "id": "s", "provider": "claude_code", "machine": "host", "account": "cli",
-        "instance": null, "account_id": null, "kind": "cli", "class": "personal",
+        "instance": null, "account_id": null, "kind": "cli", "class": "personal", "tooling": false,
         "project": null, "project_source": "none", "cwd": null, "branch": null, "title": null,
         "summary": null, "needs_user": null, "needs_action_text": null, "first_prompt": null, "last_prompt": null,
         "last_reply": null, "created": null, "last": null, "turns": 0, "archived": false,
         "dormant": false, "outcome": "ok", "error_kind": null, "api_status": null,
-        "resets_at": null, "prs": [], "host_session_id": null, "entrypoint": null, "pid": null,
+        "resets_at": null, "prs": [], "pr_finished": null, "host_session_id": null, "entrypoint": null, "pid": null,
         "started": null, "status_since": null, "waiting_for": null, "status": null, "owner": null
     });
     let snap = |r: Value| serde_json::json!({ "at": 1, "live": [], "sessions": [r] });

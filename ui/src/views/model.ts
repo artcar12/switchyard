@@ -85,12 +85,23 @@ export function shownLive(sessions: LiveRow[], now: number, hideIdleS: number | 
 
 export type ProjectSort = 'recent' | 'name' | 'sessions';
 
-/** One class's projects, done ones only when asked, only `tag` when given; pinned first, then by
- *  `sort` (most recent, name, or most sessions), ties by name. */
-export function projectList(all: Project[], cls: string, opts: { sort: ProjectSort; tag?: string; showDone?: boolean }): Project[] {
+/** Which projects a tooling filter keeps: all, only tooling, or none of it. */
+export type ToolingFilter = 'all' | 'only' | 'none';
+
+/** Whether a row passes a tooling filter. */
+export function toolingKept(tooling: boolean | null | undefined, f: ToolingFilter | undefined): boolean {
+  return !f || f === 'all' || (f === 'only') === !!tooling;
+}
+
+/** One class's projects, done ones only when asked, only `tag` when given, tooling as `tooling`
+ *  says; pinned first, then by `sort` (most recent, name, or most sessions), ties by name. */
+export function projectList(
+  all: Project[], cls: string, opts: { sort: ProjectSort; tag?: string; showDone?: boolean; tooling?: ToolingFilter },
+): Project[] {
   const name = (p: Project) => (p.project || p.key).toLowerCase();
   return all
-    .filter((p) => p.class === cls && (opts.showDone || !p.meta?.done) && (!opts.tag || !!p.meta?.tags.includes(opts.tag)))
+    .filter((p) => p.class === cls && (opts.showDone || !p.meta?.done) && (!opts.tag || !!p.meta?.tags.includes(opts.tag))
+      && toolingKept(p.tooling, opts.tooling))
     .sort((a, b) => {
       const pa = a.meta?.pinned ? 0 : 1, pb = b.meta?.pinned ? 0 : 1;
       if (pa !== pb) return pa - pb;

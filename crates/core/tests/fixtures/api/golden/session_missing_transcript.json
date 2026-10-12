@@ -30,6 +30,7 @@
       "needs_user": null,
       "outcome": "ok",
       "pid": null,
+      "pr_finished": null,
       "project": "bike-log",
       "project_key": "bike-log",
       "project_source": "cwd",
@@ -41,6 +42,7 @@
       "status_since": null,
       "summary": null,
       "title": null,
+      "tooling": false,
       "turns": 4,
       "waiting_for": null
     }

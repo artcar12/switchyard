@@ -164,6 +164,19 @@ function ConfigProblem() {
   );
 }
 
+/** The shared project-classes file (~/.config/project-classes.json) has problems: the backend keeps
+ * the last classification that checked out, and refuses class flips, until it's fixed. */
+function ClassesProblem() {
+  const live = useStore(liveStore);
+  const problem = live.data?.classes_error;
+  if (!problem) return null;
+  return (
+    <div class="config-problem" role="alert">
+      <span><b>project-classes.json has problems; the last good classification stays:</b> {problem}</span>
+    </div>
+  );
+}
+
 function Toasts() {
   const toasts = useStore(toastStore);
   return (
@@ -212,6 +225,7 @@ export function App() {
         <Topbar route={route} />
         <Offline />
         <ConfigProblem />
+        <ClassesProblem />
         <main class="scroll" id="main">
           <View route={route} />
         </main>

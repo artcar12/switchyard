@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { LiveResponse, LiveRow, LiveStatus, OpenItem, Project, ProseTurn, SessionDetail, SessionRow, SummaryStatus, Topic } from '../api';
 import { dayLabel } from '../format';
 import {
-  branchCounts, detailKey, drawerView, idleHidden, isFor, itemSession, needs, projectNeeds, omittedNote, projectList, refusal, showsLiveError, shownLive, summaryView, timeline, turnRuns, withRowOf,
+  branchCounts, detailKey, drawerView, idleHidden, isFor, itemSession, needs, projectNeeds, omittedNote, projectList, refusal, toolingKept, showsLiveError, shownLive, summaryView, timeline, turnRuns, withRowOf,
 } from './model';
 
 const NOW = Date.UTC(2026, 9, 8, 12, 0, 0);
@@ -15,8 +15,8 @@ function session(id: string, over: Partial<SessionRow> = {}): SessionRow {
     account_id: null, kind: 'cli', class: 'personal', project: 'proj', project_source: 'cwd', cwd: '/p/proj', branch: null,
     title: `title ${id}`, summary: null, needs_user: null, needs_action_text: null, first_prompt: null, last_prompt: null,
     last_reply: null, created: null, last: null, turns: 1, archived: false, dormant: false, outcome: 'ok', error_kind: null,
-    api_status: null, resets_at: null, prs: [], host_session_id: null, entrypoint: null, pid: null, started: null,
-    status_since: null, waiting_for: null, ...over,
+    api_status: null, resets_at: null, prs: [], pr_finished: null, host_session_id: null, entrypoint: null, pid: null, started: null,
+    status_since: null, waiting_for: null, tooling: false, ...over,
   };
 }
 const live = (id: string, status: LiveStatus, sinceMin: number, over: Partial<LiveRow> = {}): LiveRow =>
@@ -27,8 +27,8 @@ const resp = (sessions: LiveRow[], open_items: OpenItem[] = []): LiveResponse =>
 
 function project(key: string, over: Partial<Project> = {}): Project {
   return {
-    key, class: 'personal', override: null, project: key, sessions: 1, first: null, last: null, accounts: {}, providers: {},
-    prs: [], open_prs: 0, live: {}, latest: null, meta: null, topic: null, ...over,
+    key, class: 'personal', override: null, tooling: false, project: key, sessions: 1, first: null, last: null, accounts: {}, providers: {},
+    prs: [], open_prs: 0, pr_finished: null, live: {}, latest: null, meta: null, topic: null, ...over,
   };
 }
 const meta = (over: Partial<NonNullable<Project['meta']>>) => ({ pinned: false, done: false, tags: [], note: '', updated: null, ...over });
@@ -107,6 +107,7 @@ describe('projectList', () => {
     project('pinned-old', { last: 1, sessions: 2, meta: meta({ pinned: true }) }),
     project('done', { last: NOW, meta: meta({ done: true, tags: ['x'] }) }),
     project('work', { class: 'work', last: NOW }),
+    project('toolbox', { class: 'work', tooling: true, last: NOW - DAY }),
   ];
   const keys = (ps: Project[]) => ps.map((p) => p.key);
 
@@ -117,9 +118,17 @@ describe('projectList', () => {
   });
 
   it('filters by class, done and tag', () => {
-    expect(keys(projectList(all, 'work', { sort: 'recent' }))).toEqual(['work']);
+    expect(keys(projectList(all, 'work', { sort: 'recent' }))).toEqual(['work', 'toolbox']);
     expect(keys(projectList(all, 'personal', { sort: 'recent', tag: 'x' }))).toEqual(['gamma']);
     expect(keys(projectList(all, 'personal', { sort: 'recent', tag: 'x', showDone: true }))).toEqual(['done', 'gamma']); // same last: by name
+  });
+
+  it('keeps tooling projects (which are work) only, all, or none', () => {
+    expect(keys(projectList(all, 'work', { sort: 'recent', tooling: 'all' }))).toEqual(['work', 'toolbox']);
+    expect(keys(projectList(all, 'work', { sort: 'recent', tooling: 'only' }))).toEqual(['toolbox']);
+    expect(keys(projectList(all, 'work', { sort: 'recent', tooling: 'none' }))).toEqual(['work']);
+    expect(toolingKept(undefined, 'none')).toBe(true);
+    expect(toolingKept(true, undefined)).toBe(true);
   });
 });
 

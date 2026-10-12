@@ -101,6 +101,9 @@ Any `cargo test` also regenerates them. Commit the result; CI fails if the folde
 ```sh
 cargo run -p switchyard-cli -- --once --json   # one snapshot as JSON, then exit
 cargo run -p switchyard-cli -- doctor          # check the config file and each provider's CLI
+cargo run -p switchyard-cli -- classes migrate # counts of the stored flips and work_repos to move
+                                               # into ~/.config/project-classes.json; --apply adds
+                                               # them once (recorded; --again to rerun)
 ```
 
 The built binary is `target/debug/switchyard` (or `target/release/switchyard`).

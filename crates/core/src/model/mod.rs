@@ -5,6 +5,7 @@
 pub mod config;
 pub mod config_file;
 pub mod meta;
+pub mod project_classes;
 pub mod session;
 pub mod settings;
 pub mod topic;
@@ -15,6 +16,11 @@ pub use config::{
 };
 pub use config_file::{ConfigWatch, LAST_GOOD_FILE, check_config, read_config};
 pub use meta::{MetaKind, UserMeta};
+pub use project_classes::{
+    CLASSES_LAST_GOOD_FILE, ClassesRead, ClassesWatch, ClassesWriteError, PROJECT_CLASSES_FILE,
+    ProjectClasses, key_problem, migrate_into, project_classes_file, read_project_classes,
+    set_project_class,
+};
 pub use session::{
     Class, LiveSession, LiveStatus, Outcome, Pr, ProjectSource, Provider, Session, SessionKind,
 };
@@ -35,6 +41,7 @@ pub(crate) mod tests {
             account_id: None,
             kind: SessionKind::Cli,
             class: Class::Personal,
+            tooling: false,
             project: Some("switchyard".into()),
             project_source: ProjectSource::Cwd,
             cwd: Some("/tmp/switchyard".into()),
@@ -56,6 +63,7 @@ pub(crate) mod tests {
             api_status: None,
             resets_at: None,
             prs: vec![],
+            pr_finished: None,
             host_session_id: None,
             entrypoint: Some("cli".into()),
             pid: None,

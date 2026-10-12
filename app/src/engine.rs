@@ -26,7 +26,9 @@
 //! poll; an edit with problems keeps the previous config, and the problems go to the log and,
 //! through the managed `ConfigStatus`, to `/api/live`. Without a data dir, the defaults. The
 //! per-project flips come from the managed `Flips`, which `setup` fills from the store and the
-//! api's override route updates; both handles outlive an engine restart.
+//! api's override route updates, and the shared project-classes file through the managed
+//! `SharedClasses` (read in `setup`, watched by the engine like `config.json`, written by the
+//! override route while it exists); the handles outlive an engine restart.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicBool;
@@ -34,7 +36,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use switchyard_core::api::Ctx;
-use switchyard_core::engine::{ConfigStatus, Engine, Flips, Reindex, Snapshot};
+use switchyard_core::engine::{ConfigStatus, Engine, Flips, Reindex, SharedClasses, Snapshot};
 use switchyard_core::model::{CONFIG_FILE, Config, ConfigWatch, Paths};
 use switchyard_core::platform::native;
 use switchyard_core::providers::panic_message;
@@ -162,6 +164,9 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
     }
     if let Some(flips) = app.try_state::<Flips>() {
         engine.set_flips(flips.inner().clone());
+    }
+    if let Some(classes) = app.try_state::<SharedClasses>() {
+        engine.set_shared_classes(classes.inner().clone());
     }
     if let Some(w) = watch {
         log!("[engine] config file: {}", w.file().display());
