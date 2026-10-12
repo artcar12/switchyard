@@ -29,5 +29,5 @@
                        background: rgb(var(--tc) / .12); box-shadow: inset 0 0 0 1px rgb(var(--tc) / .7); }
 .classic .tag-legend .tag { font-weight: 600; font-size: calc(9.5px * var(--text-scale)); line-height: 1.25; padding: .5px 4px; border-radius: 99px;
                             color: #fff; background: rgb(var(--tc)); box-shadow: inset 0 0 0 .5px rgb(255 255 255 / .35); }
-.mh .tag-legend .tag { font-weight: 700; font-size: calc(9px * var(--text-scale)); line-height: 1.25; color: rgb(var(--tc)); padding: .5px 3px; border-radius: 2px;
-                      background: rgb(0 0 0 / .3); box-shadow: inset 0 0 0 .8px rgb(var(--tc) / .8); }
+.mhall .tag-legend .tag { font-weight: 700; font-size: calc(9px * var(--text-scale)); line-height: 1.25; color: rgb(var(--tc)); padding: .5px 3px; border-radius: 2px;
+                         background: rgb(0 0 0 / .3); box-shadow: inset 0 0 0 .8px rgb(var(--tc) / .8); }

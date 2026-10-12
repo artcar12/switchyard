@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import type { Settings } from '../api';
 import { DEFAULT_SETTINGS } from '../settings/defaults';
 import { DEFAULT_LOOK, FONTS, lookOf, shellProps, TEXT_SIZES, TILE_SIZES, tileScale } from './appearance';
+import legendCss from './legend.css?raw';
 import css from './panel.css?raw';
+import panelTsx from './Panel.tsx?raw';
+import sharedTsx from './skins/shared.tsx?raw';
+import stripTsx from './Strip.tsx?raw';
 import { SKIN_BY_ID, SKINS, skinDef } from './skins';
 
 // The skin contract (top of panel.css) is checked for every skin in the registry, against the shared
@@ -343,6 +347,47 @@ function keyframes(text: string): { name: string; props: string[] }[] {
   return out;
 }
 
+/** Every class name a JSX file puts in a `class` attribute: the literal text of `class="..."`, and
+ *  the string literals and template text of `class={...}`. */
+function jsxClasses(src: string): Set<string> {
+  const out = new Set<string>();
+  const words = (text: string) => { for (const w of text.split(/\s+/)) if (/^-?[_a-zA-Z][\w-]*$/.test(w)) out.add(w); };
+  for (const m of src.matchAll(/\bclass=/g)) {
+    let i = m.index! + m[0].length;
+    if (src[i] === '"') { words(src.slice(i + 1, src.indexOf('"', i + 1))); continue; }
+    if (src[i] !== '{') continue;
+    let depth = 0;
+    const start = i;
+    for (; i < src.length; i++) {
+      if (src[i] === '{') depth += 1;
+      else if (src[i] === '}' && --depth === 0) break;
+    }
+    const expr = src.slice(start + 1, i);
+    for (const q of expr.matchAll(/'([^']*)'|"([^"]*)"/g)) words(q[1] ?? q[2]);
+    for (const t of expr.matchAll(/`([^`]*)`/g)) {
+      let text = t[1];
+      while (/\$\{[^{}]*\}/.test(text)) text = text.replace(/\$\{[^{}]*\}/g, ' ');
+      words(text);
+    }
+  }
+  return out;
+}
+
+/** Every class name in a stylesheet's selectors, but a skin's own shell class leading a selector
+ *  (legend.css styles each skin's legend chips under it). */
+function cssClasses(text: string, shells: Set<string>): Set<string> {
+  const out = new Set<string>();
+  for (const sel of rules(text).keys()) {
+    for (const part of split(sel, /,/)) {
+      for (const [k, m] of [...part.matchAll(/\.(-?[_a-zA-Z][\w-]*)/g)].entries()) {
+        if (k === 0 && part.startsWith(`.${m[1]}`) && shells.has(m[1])) continue;
+        out.add(m[1]);
+      }
+    }
+  }
+  return out;
+}
+
 describe('the skins', () => {
   it('each have their own CSS file, named after the id, and a menu name that fits under SKIN', () => {
     for (const [id, d] of Object.entries(SKIN_BY_ID)) expect(d.id, id).toBe(id);
@@ -351,6 +396,20 @@ describe('the skins', () => {
     expect(new Set(SKINS.map((d) => d.tile)).size).toBe(SKINS.length);
     expect(Object.keys(SKIN_CSS).sort()).toEqual(SKINS.map((d) => d.id).sort());
     for (const d of SKINS) expect(d.short.length, d.id).toBeLessThanOrEqual(9);
+  });
+
+  it('use shell and tile classes that no shared markup or stylesheet uses', () => {
+    const shells = new Set(SKINS.map((d) => d.shell));
+    const shared = new Set([
+      ...cssClasses(css, shells), ...cssClasses(legendCss, shells),
+      ...jsxClasses(stripTsx), ...jsxClasses(panelTsx), ...jsxClasses(sharedTsx),
+    ]);
+    expect(legendCss, 'legend.css read as text').toContain('.tag-legend');
+    // The readers find what they should: the menu's group heading, the tile's open button, a tag.
+    for (const c of ['mh', 'hit', 'tag', 'skin-menu', 'strip', 'shell']) expect(shared, c).toContain(c);
+    for (const d of SKINS) {
+      for (const c of [d.shell, d.tile]) expect(shared.has(c), `${d.id}: .${c} is a shared class`).toBe(false);
+    }
   });
 
   it('keep their rules to their own classes, so no skin touches another or the shared rules', () => {

@@ -93,7 +93,7 @@ function MhBanner({ t, now, badges }: { t: Tile; now: number; badges: ComponentC
 }
 
 export const medievalHall: SkinDef = {
-  id: 'medieval_hall', name: 'Medieval Hall', short: 'MEDIEVAL', shell: 'mh', tile: 'hb',
+  id: 'medieval_hall', name: 'Medieval Hall', short: 'MEDIEVAL', shell: 'mhall', tile: 'hb',
   Header: MhHeader,
   Tile: MhBanner,
   tags: MH_TAGS,
@@ -101,5 +101,5 @@ export const medievalHall: SkinDef = {
   // GridMetrics(minTileWidth: 120, spacing: 10); the banner's frame is 112 high: the 5 px rod and
   // 5 above the charge, 9 at the sides, 15 at the foot (above the 12 px point).
   metrics: { minWidth: 120, minHeight: 112, gap: 10, padding: [10, 9, 15] },
-  numerals: ['.mh .hdr .cnt', '.hb .dur'],
+  numerals: ['.mhall .hdr .cnt', '.hb .dur'],
 };
