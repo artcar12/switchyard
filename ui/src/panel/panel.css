@@ -9,6 +9,17 @@
    by script, and the 0.5 px background lines become 1 px at half the alpha on 1x screens (S3 saw
    uneven bands there). */
 
+/* ---------- Skin contract (SY-27..29) ----------
+   Every skin is one class on .shell (.dj, .ss, ...) plus its header and tile markup in skins.tsx. The
+   shell carries the user's appearance settings (Panel.tsx, appearance.ts); a skin honours them so
+   that each setting works in every skin, and at the defaults changes nothing:
+   - --tile-scale (0.8 small, 1 medium, 1.25 large; also data-tile-size="small|medium|large"): the
+     skin writes its own grid metrics, session-tiles' GridMetrics, as Npx * var(--tile-scale): the
+     column min width, the tile's min height, the grid gap, the tile padding and its inner gaps.
+     Text sizes never use it. A skin may tune one size further with [data-tile-size=...] rules.
+   - Text in a tile must wrap or truncate inside it (line clamp, ellipsis, a row that wraps), never
+     overflow, at the small size too. */
+
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0b0d; }
 body { -webkit-user-select: none; user-select: none; cursor: default; -webkit-font-smoothing: antialiased; }
@@ -17,7 +28,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 :focus { outline: none; }
 :focus-visible { outline: 1px solid rgb(var(--hi) / .9); outline-offset: 2px; }
 
-.shell { height: 100%; display: flex; flex-direction: column; color: #fff; }
+.shell { --tile-scale: 1; height: 100%; display: flex; flex-direction: column; color: #fff; }
 .panel { position: relative; flex: 1 1 0; min-height: 0; padding: 12px 10px 10px; display: flex; flex-direction: column; overflow: hidden; }
 .hdr { flex: none; height: 24px; }
 .grid { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; align-content: start;
@@ -105,10 +116,11 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .dj .ctr { display: flex; align-items: center; gap: 4px; font: 700 9.5px ui-monospace, monospace; color: rgb(255 255 255 / .6); white-space: nowrap; }
 .dj .ctr .led { width: 6px; height: 6px; border-radius: 3px; background: rgb(var(--c) / .2); }
 .dj .ctr.on .led { background: rgb(var(--c)); box-shadow: 0 0 6px rgb(var(--c)); } /* glow 3 */
-.dj .grid { grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
+.dj .grid { grid-template-columns: repeat(auto-fill, minmax(calc(112px * var(--tile-scale)), 1fr)); gap: calc(8px * var(--tile-scale)); }
 
 /* level: waiting .95, busy .85, idle .72, unknown .4, asleep .3; +0.15 hovering, +0.2 pressed (DJPad.level). */
-.pad { --lv: var(--lv0); position: relative; min-height: 84px; padding: 7px; display: flex; flex-direction: column; gap: 3px;
+.pad { --lv: var(--lv0); position: relative; min-height: calc(84px * var(--tile-scale)); padding: calc(7px * var(--tile-scale));
+       display: flex; flex-direction: column; gap: calc(3px * var(--tile-scale));
        color: #fff; transition: transform .12s ease-out; }
 .pad:hover { --lv: min(1, calc(var(--lv0) + .15)); }
 .pad:hover:active { --lv: min(1, calc(var(--lv0) + .35)); }
@@ -129,9 +141,14 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .pad .why { align-self: flex-start; max-width: 100%; font-weight: 800; font-size: 8.5px; letter-spacing: .5px; padding: 1px 4px;
             border-radius: 99px; background: rgb(0 0 0 / .35); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pad .why.plain { background: none; padding: 0; letter-spacing: 0; }
-.pad .foot { display: flex; align-items: flex-end; gap: 4px; }
+/* The foot wraps rather than overflow when the tags, meter and clock don't fit on one line (small tiles,
+   large text). The project name takes the room that's left up to its own width (its basis is 0, so it
+   never forces a wrap) and the spacer's auto margin keeps the meter and clock on the right: on one line
+   this lays out as before. */
+.pad .foot { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 4px; }
 .pad .proj { font-weight: 600; font-size: 8.5px; letter-spacing: .4px; opacity: .85; white-space: nowrap;
-             overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+             overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 0; max-width: max-content; }
+.pad .foot .sp { flex: 0 0 2px; margin-left: auto; }
 .pad .tag { font-weight: 800; font-size: 8px; color: rgb(var(--tc)); padding: 1px 3.5px; border-radius: 99px;
             background: rgb(0 0 0 / .55); text-shadow: 0 0 4px rgb(var(--tc) / .6); }
 .pad .clock { font: 700 9.5px ui-monospace, monospace; }
@@ -169,9 +186,10 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
     linear-gradient(rgb(var(--cy) / .4), rgb(var(--cy) / .4)) left bottom / 100% 1px no-repeat,
     repeating-linear-gradient(to right, rgb(var(--cy) / .4) 0 1px, transparent 1px 30px) left bottom 1px / 100% 4px no-repeat,
     repeating-linear-gradient(to right, rgb(var(--cy) / .4) 0 1px, transparent 1px 6px) left bottom 1px / 100% 2px no-repeat; }
-.ss .grid { grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 7px; }
+.ss .grid { grid-template-columns: repeat(auto-fill, minmax(calc(165px * var(--tile-scale)), 1fr)); gap: calc(7px * var(--tile-scale)); }
 
-.st { position: relative; min-height: 62px; padding: 7px 9px; display: flex; flex-direction: column; gap: 4px;
+.st { position: relative; min-height: calc(62px * var(--tile-scale)); padding: calc(7px * var(--tile-scale)) calc(9px * var(--tile-scale));
+      display: flex; flex-direction: column; gap: calc(4px * var(--tile-scale));
       --cut: polygon(9px 0, 100% 0, 100% calc(100% - 9px), calc(100% - 9px) 100%, 0 100%, 0 9px);
       transition: transform .12s ease-out; }
 .st:active { transform: scale(.97); }
@@ -199,7 +217,9 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .st .tplus { color: rgb(var(--c)); white-space: nowrap; }
 .st .status { font-weight: 800; font-size: 9px; color: rgb(var(--c)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .st .status.dim { opacity: .85; }
-.st .eng { display: inline-flex; gap: 6px; align-items: center; }
+/* Busy: the word truncates before the tags are pushed out; the chase lights keep their size. */
+.st .eng { display: inline-flex; gap: 6px; align-items: center; min-width: 0; }
+.st .eng .chase { flex: none; }
 .st .tag { font-weight: 700; font-size: 8.5px; color: rgb(var(--tc)); padding: .5px 3px;
            background: rgb(var(--tc) / .12); box-shadow: inset 0 0 0 1px rgb(var(--tc) / .7); }
 
@@ -240,9 +260,17 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .strip .skin:active { transform: scale(.94); }
 
 .skin-menu { position: fixed; z-index: 10; min-width: 140px; padding: 4px; display: flex; flex-direction: column; gap: 1px;
-             font-size: 12px; font-weight: 600; }
+             overflow-y: auto; font-size: 12px; font-weight: 600; }
 .skin-menu button { display: flex; align-items: center; gap: 6px; padding: 5px 8px; text-align: left; white-space: nowrap; }
 .skin-menu .ck { width: 12px; flex: none; }
+.skin-menu .mg { display: flex; flex-direction: column; gap: 1px; }
+.skin-menu .mg + .mg { margin-top: 3px; padding-top: 4px; border-top: 1px solid rgb(255 255 255 / .1); }
+.skin-menu .mh { padding: 2px 8px 3px; font-size: 8px; font-weight: 800; letter-spacing: .8px; text-transform: uppercase; opacity: .55; }
+/* A row of short choices (S M L): the current one is lit instead of ticked. */
+.skin-menu .row { display: flex; gap: 2px; }
+.skin-menu .row button { flex: 1 1 0; justify-content: center; }
+.skin-menu .row .ck { display: none; }
+.skin-menu .row [aria-checked="true"] { background: rgb(var(--hi) / .3); }
 
 /* ---- DJ Deck: grey hardware, blue light ---- */
 .dj .strip { background: linear-gradient(#141418, #0e0e11); border-top: 1px solid rgb(255 255 255 / .12); }

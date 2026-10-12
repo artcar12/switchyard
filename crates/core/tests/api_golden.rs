@@ -19,7 +19,7 @@ use switchyard_core::api::{Ctx, api};
 use switchyard_core::engine::{Row, Snapshot};
 use switchyard_core::model::{
     Class, LiveStatus, MetaKind, Outcome, Pr, ProjectSource, Provider, Session, SessionKind,
-    Settings, Skin,
+    Settings, Skin, TileSize,
 };
 use switchyard_core::providers::ProseSource;
 use switchyard_core::store::Store;
@@ -223,6 +223,7 @@ fn store() -> Store {
         skin: Skin::Starship,
         overlay: false,
         animations: true,
+        tile_size: TileSize::Large,
         autostart: false,
         stale_after_s: 120,
         hide_idle_after_s: 3600,

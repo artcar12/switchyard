@@ -687,7 +687,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::model::Skin;
+    use crate::model::{Skin, TileSize};
 
     /// A temp dir, removed on drop.
     struct Dir(PathBuf);
@@ -777,6 +777,7 @@ mod tests {
             skin: Skin::Starship,
             overlay: true,
             animations: false,
+            tile_size: TileSize::Small,
             stale_after_s: 120,
             ..Settings::default()
         };
@@ -876,6 +877,7 @@ mod tests {
                 ("overlay", "not json"),
                 ("stale_after_s", "1"),
                 ("animations", "\"yes\""),
+                ("tile_size", "\"huge\""),
                 ("refresh_s", "5"),
             ] {
                 conn.execute(
@@ -894,7 +896,13 @@ mod tests {
             }
         );
         let text = lines.lock().unwrap().join("\n");
-        for word in ["overlay", "stale_after_s", "animations", "refresh_s"] {
+        for word in [
+            "overlay",
+            "stale_after_s",
+            "animations",
+            "tile_size",
+            "refresh_s",
+        ] {
             assert!(text.contains(word), "{word} not logged: {text}");
         }
         // Read again: the same problems aren't logged again.

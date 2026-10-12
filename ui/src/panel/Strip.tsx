@@ -1,14 +1,15 @@
 // The bottom control strip (session-tiles Controls.swift ControlDeck; drawn per skin as in the S3
 // spike's strip.css): SHOW ALL, PINNED and DORMANT switches, the STATUS knob, the STANDBY slider,
-// Switchyard's ANIM switch and the SKIN button with its menu.
+// Switchyard's ANIM switch and the SKIN button with its menu (skin and tile size).
 //
 // The skin menu is HTML, not a native popup. S3 found that a native GTK popup opened from inside a
 // WebKit signal handler never returns (nested main loop) and lands about 26 x 60 px off on GNOME's
 // decorated windows; an HTML menu has neither problem, needs no IPC or menu permission, opens in the
 // same place on macOS and Linux, and works in the non-activating Mac panel without it becoming key.
 import type { ComponentChildren } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
-import type { Skin } from '../api';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import type { Settings } from '../api';
+import { TILE_SIZES, type Look } from './appearance';
 import {
   clampStop, clickKnob, KNOB, KNOB_LABEL, STANDBY_STOPS, standbyLabel, standbyLive, turnKnob, type Filter,
 } from './model';
@@ -19,8 +20,9 @@ interface Props {
   setFilter: (p: Partial<Filter>) => void;
   hidden: number;
   dormant: number;
-  skin: Skin;
-  setSkin: (s: Skin) => void;
+  look: Look;
+  /** Saves a change to the look (skin, tile size); it shows at once. */
+  setLook: (patch: Partial<Settings>) => void;
   animations: boolean;
   setAnimations: (on: boolean) => void;
 }
@@ -148,8 +150,19 @@ function Fader({ filter, setFilter, disabled }: Pick<Props, 'filter' | 'setFilte
 
 const PALETTE = 'M12 3a9 9 0 0 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.8-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.7 1.8-1.7H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3zM6 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0zM8.5 7.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0zM13 7.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0zM15.5 11a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0z';
 
-/** The palette button and its drop-up menu of skins, the current one checked. */
-function SkinButton({ skin, setSkin }: Pick<Props, 'skin' | 'setSkin'>) {
+/** One radio item in the look menu: a row in a list, or a cell in a row of short choices. */
+function Choice({ on, label, name, onPick }: { on: boolean; label: string; name?: string; onPick: () => void }) {
+  return (
+    <button role="menuitemradio" aria-checked={on} aria-label={name} title={name} onClick={onPick}>
+      <span class="ck" aria-hidden="true">{on ? '✓' : ''}</span>{label}
+    </button>
+  );
+}
+
+/** The palette button and its drop-up menu: the skin, then the tile size (SY-27). A pick applies at
+ *  once and the menu stays open, so the next choice can be tried against the tiles; Escape, a click
+ *  elsewhere or Tab closes it. */
+function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -175,26 +188,42 @@ function SkinButton({ skin, setSkin }: Pick<Props, 'skin' | 'setSkin'>) {
     };
   }, [open]);
 
-  const toggle = () => {
+  // Opens upward from the button (the strip is at the bottom of the panel), right edges aligned.
+  // Measured again after every render while open: a pick can move the button (another skin's strip,
+  // larger strip text that wraps it).
+  const measure = () => {
     const r = btn.current!.getBoundingClientRect();
-    // Opens upward from the button (the strip is at the bottom of the panel), right edges aligned.
-    setPos({ right: Math.max(4, window.innerWidth - r.right), bottom: window.innerHeight - r.top + 4 });
+    return { right: Math.max(4, window.innerWidth - r.right), bottom: window.innerHeight - r.top + 4 };
+  };
+  useLayoutEffect(() => {
+    if (!open || !btn.current) return;
+    const p = measure();
+    if (p.right !== pos.right || p.bottom !== pos.bottom) setPos(p);
+  });
+  const toggle = () => {
+    setPos(measure());
     setOpen((o) => !o);
+  };
+  const pick = (patch: Partial<Settings>) => {
+    const k = Object.keys(patch) as (keyof Settings)[];
+    if (k.some((key) => patch[key] !== (look as Partial<Settings>)[key])) setLook(patch);
   };
 
   return (
     <>
-      <button ref={btn} class="skin" aria-label="Skin" aria-haspopup="menu" aria-expanded={open} title="Change the panel's skin" onClick={toggle}>
+      <button ref={btn} class="skin" aria-label="Skin and tile size" aria-haspopup="menu" aria-expanded={open}
+        title="Change the panel's skin and tile size" onClick={toggle}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d={PALETTE} /></svg>
       </button>
       {open && (
-        <div ref={menu} class="skin-menu" role="menu" aria-label="Skins" style={{ right: `${pos.right}px`, bottom: `${pos.bottom}px` }}
+        <div ref={menu} class="skin-menu" role="menu" aria-label="Panel look"
+          style={{ right: `${pos.right}px`, bottom: `${pos.bottom}px`, maxHeight: `${Math.max(120, window.innerHeight - pos.bottom - 8)}px` }}
           onKeyDown={(e) => {
             // Tab leaves the menu (menu button pattern): it closes and focus moves on as usual.
             if (e.key === 'Tab') { setOpen(false); return; }
             const items = [...(menu.current?.querySelectorAll<HTMLElement>('[role=menuitemradio]') ?? [])];
             const k = items.indexOf(document.activeElement as HTMLElement);
-            const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+            const d = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 0;
             if (d && items.length) { e.preventDefault(); items[(k + d + items.length) % items.length].focus(); }
           }}
           onFocusOut={(e) => {
@@ -204,12 +233,18 @@ function SkinButton({ skin, setSkin }: Pick<Props, 'skin' | 'setSkin'>) {
             if (to && !menu.current?.contains(to) && !btn.current?.contains(to)) setOpen(false);
           }}
         >
-          {SKINS.map((s) => (
-            <button key={s.id} role="menuitemradio" aria-checked={s.id === skin}
-              onClick={() => { setOpen(false); if (s.id !== skin) setSkin(s.id); }}>
-              <span class="ck" aria-hidden="true">{s.id === skin ? '✓' : ''}</span>{s.name}
-            </button>
-          ))}
+          <div role="group" aria-label="Skin" class="mg">
+            <span class="mh" aria-hidden="true">Skin</span>
+            {SKINS.map((s) => <Choice key={s.id} on={s.id === look.skin} label={s.name} onPick={() => pick({ skin: s.id })} />)}
+          </div>
+          <div role="group" aria-label="Tile size" class="mg">
+            <span class="mh" aria-hidden="true">Tile size</span>
+            <div class="row">
+              {TILE_SIZES.map((t) => (
+                <Choice key={t.id} on={t.id === look.tile_size} label={t.short} name={`${t.name} tiles`} onPick={() => pick({ tile_size: t.id })} />
+              ))}
+            </div>
+          </div>
         </div>
       )}
     </>
@@ -218,7 +253,7 @@ function SkinButton({ skin, setSkin }: Pick<Props, 'skin' | 'setSkin'>) {
 
 export function Strip(p: Props) {
   const f = p.filter;
-  const skinName = SKINS.find((s) => s.id === p.skin)?.short ?? p.skin.toUpperCase();
+  const skinName = SKINS.find((s) => s.id === p.look.skin)?.short ?? p.look.skin.toUpperCase();
   return (
     <footer class="strip" aria-label="Panel controls">
       <Control caption="SHOW ALL" value={f.showAll ? 'ON' : p.hidden > 0 ? `${p.hidden} HIDDEN` : 'OFF'}>
@@ -240,7 +275,7 @@ export function Strip(p: Props) {
         <Sw on={p.animations} label="Skin animations" onToggle={() => p.setAnimations(!p.animations)} />
       </Control>
       <Control caption="SKIN" value={skinName}>
-        <SkinButton skin={p.skin} setSkin={p.setSkin} />
+        <LookButton look={p.look} setLook={p.setLook} />
       </Control>
     </footer>
   );

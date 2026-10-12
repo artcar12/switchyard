@@ -1,14 +1,16 @@
-// Appearance: the panel's skin, its animations, (macOS) overlay mode and start at login, stored by the backend; the dashboard's
-// light/dark theme, kept in the app's local storage.
+// Appearance: the panel's skin, tile size, animations, (macOS) overlay mode and start at login,
+// stored by the backend; the dashboard's light/dark theme, kept in the app's local storage. The
+// panel's own skin menu changes the skin and tile size too (panel/Strip.tsx).
 import type { Skin } from '../api';
+import { TILE_SIZES } from '../panel/appearance';
 import { Switch } from '../components/ui';
 import { setTheme, themeStore, useStore, type Theme } from '../state';
 import { Field, Loading, SaveBar, SectionHead } from './parts';
 import { edit, settingsStore, value } from './store';
 
 const SKINS: [Skin, string][] = [['dj_deck', 'DJ Deck'], ['starship', 'Starship']];
-export const APPEARANCE_KEYS = ['skin', 'animations', 'overlay', 'autostart'] as const;
-const LABELS = { skin: 'Skin', animations: 'Animations', overlay: 'Overlay', autostart: 'Start at login' };
+export const APPEARANCE_KEYS = ['skin', 'tile_size', 'animations', 'overlay', 'autostart'] as const;
+const LABELS = { skin: 'Skin', tile_size: 'Tile size', animations: 'Animations', overlay: 'Overlay', autostart: 'Start at login' };
 
 export function Appearance() {
   const st = useStore(settingsStore);
@@ -23,6 +25,11 @@ export function Appearance() {
             <Field label="Skin">
               <div class="seg" role="group" aria-label="Skin">
                 {SKINS.map(([k, l]) => <button key={k} aria-pressed={v.skin === k} onClick={() => edit('skin', k)}>{l}</button>)}
+              </div>
+            </Field>
+            <Field label="Tile size" hint="Medium is the skin's own size. Small fits more tiles in the panel, large is easier to read at a glance; the text keeps its size.">
+              <div class="seg" role="group" aria-label="Tile size">
+                {TILE_SIZES.map((t) => <button key={t.id} aria-pressed={v.tile_size === t.id} onClick={() => edit('tile_size', t.id)}>{t.name}</button>)}
               </div>
             </Field>
             <Field label="Animations" hint="The skins' blinking and moving lights. Off stops every animation; it starts off on Linux, where they cost far more CPU.">

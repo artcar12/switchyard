@@ -43,6 +43,7 @@ export type * from './Skin';
 export type * from './SummaryFailure';
 export type * from './SummaryRequest';
 export type * from './SummaryStatus';
+export type * from './TileSize';
 export type * from './Topic';
 export type * from './TopicItem';
 export type * from './TurnRole';
