@@ -1,6 +1,6 @@
 {
-  "rule": "A live session the live file calls idle is busy while a background shell it launched is running: from a Bash result with toolUseResult.backgroundTaskId (run_in_background, or sent to the background while running), from the Bash call's timestamp, until a <task-notification> for that <task-id> with a final <status> (any but running) or a TaskStop on that id. Busy from the earliest running launch; once the last one ends, idle from then if that is later than the live file's statusUpdatedAt. A shell launched more than a second before the process started (startedAt) is from an earlier run and does not count. Monitor tasks (toolUseResult.taskId) do not count: one that reaches its timeout writes no final <status>, only an <event> notification like the events it streams, so the transcript has no reliable end. An <event> notification has no status and stops nothing.",
-  "divergence": "Hand-written, not produced by ccsession. ccsession v0.5.1 tracks background agents only, so it reports the live file as it is: s-running idle from 1790856070000 and s-finished idle from 1790856126000. The live file says idle here because desktop sessions write idle, not shell, while a background shell runs. s-stopped, s-restarted and s-monitor read the same in both.",
+  "rule": "A live session the live file calls idle is busy while a background shell it launched is running: from a Bash result with toolUseResult.backgroundTaskId (run_in_background, or sent to the background while running), from the Bash call's timestamp, until a <task-notification> for that <task-id> with a final <status> (any but running) or a TaskStop on that id (from the TaskStop result). Busy from the earliest running launch; once the last one ends, idle from then if that is later than the live file's statusUpdatedAt. A long-lived run_in_background process (a dev server, tail -f) keeps the session busy while the Claude process lives. A shell launched more than a second before the process started (startedAt) is from an earlier run and does not count. Monitor tasks (toolUseResult.taskId) do not count: one that reaches its timeout writes no final <status>, only an <event> notification like the events it streams. Launch + timeoutMs bounds it, but the reader has no notion of now and the transcript doesn't change when the timeout passes, so nothing would end it. An <event> notification has no status and stops nothing.",
+  "divergence": "Hand-written, not produced by ccsession. ccsession v0.5.1 tracks background agents only, so it reports the live file as it is: s-running idle from 1790856070000, s-finished idle from 1790856126000 and s-stopped idle from 1790856070000. The live file says idle here because desktop sessions write idle, not shell, while a background shell runs. s-restarted and s-monitor read the same in both.",
   "dirs": [
     "Projects/garden"
   ],
@@ -564,7 +564,7 @@
       "entrypoint": "claude-desktop",
       "kind": "interactive",
       "startedAt": 1790856000000,
-      "statusUpdatedAt": 1790856130000
+      "statusUpdatedAt": 1790856070000
     },
     ".claude/sessions/4.json": {
       "pid": "{{PID}}",
@@ -599,7 +599,7 @@
       },
       "s-stopped": {
         "status": "idle",
-        "status_since": 1790856130000
+        "status_since": 1790856126000
       },
       "s-restarted": {
         "status": "idle",
@@ -621,7 +621,7 @@
       },
       "s-stopped": {
         "status": "idle",
-        "status_since": 1790856130000
+        "status_since": 1790856126000
       },
       "s-restarted": {
         "status": "idle",

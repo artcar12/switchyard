@@ -22,11 +22,15 @@ const AGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
 /// final notification for that id or a TaskStop on it, like a background agent (switchyard only;
 /// ccsession v0.5.1 tracks agents alone).
 ///
-/// Monitor tasks (`toolUseResult.taskId`) are not counted: a Monitor that reaches its timeout writes
-/// no final `<status>`. Its expiry notice is an `<event>` notification like the events it streams,
-/// told apart only by wording inside the event text, which the watched command's output can contain
-/// too; so the transcript has no reliable end and a timed-out Monitor would hold the session busy
-/// until the process restarts.
+/// A long-lived `run_in_background` process (a dev server, `tail -f`) is busy for as long as it
+/// runs, which can be the whole life of the Claude process.
+///
+/// Monitor tasks (`toolUseResult.taskId`) are not counted. A Monitor that reaches its timeout writes
+/// no final `<status>`: its expiry notice is an `<event>` notification like the events it streams.
+/// Every Monitor result seen has `persistent: false` and a `timeoutMs`, so launch + timeoutMs bounds
+/// it, but this reader has no notion of "now", and the transcript doesn't change when the timeout
+/// passes, so nothing would trigger the re-read that ends it; a timed-out Monitor would stay busy
+/// until the process restarts. A time-based end is possible later.
 const SHELL_TOOL: &str = "Bash";
 
 const ALL: Want = Want::All;
@@ -472,6 +476,10 @@ impl TranscriptScan {
                     self.last_asst = Some(txt.to_owned());
                 }
                 if let Some(Json::Arr(blocks)) = content {
+                    // Whether this entry is a first copy, asked once per entry (on its first
+                    // tracked call): ccsession asks `_first_copy(e)` per block, so the second
+                    // tracked call in one entry ([Bash, Agent], [Agent, Agent]) was dropped.
+                    let mut first_copy: Option<bool> = None;
                     for b in blocks {
                         if !(b.is_obj() && get_str(Some(b), "type") == Some("tool_use")) {
                             continue;
@@ -483,7 +491,9 @@ impl TranscriptScan {
                         }) else {
                             continue;
                         };
-                        if !get_truthy(Some(b), "id") || !self.first_copy_uuid(&e) {
+                        if !get_truthy(Some(b), "id")
+                            || !*first_copy.get_or_insert_with(|| self.first_copy_uuid(&e))
+                        {
                             continue;
                         }
                         // ccsession keys calls by any truthy id; only a string id can match a
@@ -793,6 +803,29 @@ mod tests {
         ]);
         assert_eq!(f.agents, vec![]);
         assert_eq!(f.agents_done_at, Some(T0 + 61_000));
+    }
+
+    #[test]
+    fn every_tracked_call_in_one_entry_counts() {
+        let entry = r#"{"type":"assistant","uuid":"u1","timestamp":"2026-10-01T12:00:05Z","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"sleep 9","run_in_background":true}},{"type":"tool_use","id":"t2","name":"Agent","input":{"prompt":"go","run_in_background":true}}]}}"#;
+        let lines = [
+            entry.to_owned(),
+            result("12:00:06", "t1", r#"{"backgroundTaskId":"b1"}"#),
+            result(
+                "12:00:07",
+                "t2",
+                r#"{"status":"async_launched","agentId":"a1"}"#,
+            ),
+            // A second copy of the entry (same uuid) launches nothing again.
+            entry.to_owned(),
+        ];
+        let f = scan(&lines);
+        assert_eq!(f.agents, vec![Some(T0 + 5_000), Some(T0 + 5_000)]);
+        let mut s = TranscriptScan::new(Path::new("/x/s.jsonl"), "/r/P");
+        for l in &lines {
+            s.feed(l);
+        }
+        assert!(s.calls.is_empty());
     }
 
     #[test]
