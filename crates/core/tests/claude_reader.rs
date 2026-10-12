@@ -405,7 +405,7 @@ fn reader_cases_match_ccsession() {
 
 #[test]
 fn divergence_cases_match_switchyard() {
-    assert_eq!(run_folder("divergences"), (2, 1));
+    assert_eq!(run_folder("divergences"), (3, 1));
 }
 
 #[test]
@@ -954,7 +954,7 @@ fn snapshot_rows_match_the_successor_schema() {
     }
     println!("schema: {cases} cases, {rows} rows ({live_rows} live, {desktop} desktop)");
     assert!(errs.is_empty(), "{}", errs.join("\n"));
-    assert_eq!(cases, 26);
+    assert_eq!(cases, 27);
     assert!(rows > 0 && live_rows > 0 && desktop > 0);
 
     // The schemas reject what they should (not vacuous through an unresolved $ref).
