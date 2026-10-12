@@ -278,7 +278,7 @@ fn known_keys() -> Vec<String> {
 
 /// serde's message without its " at line L column C", which points into the one-key text
 /// `check_config` parsed, not into the file.
-pub(super) fn no_position(e: &serde_json::Error) -> String {
+fn no_position(e: &serde_json::Error) -> String {
     let text = e.to_string();
     match text.rfind(" at line ") {
         Some(i) => text[..i].to_owned(),

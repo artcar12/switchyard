@@ -24,8 +24,8 @@ use std::time::Instant;
 use clap::{Parser, Subcommand};
 use switchyard_core::engine::{Engine, Snapshot};
 use switchyard_core::model::{
-    CONFIG_FILE, Config, Paths, app_data_dir, dev_app_data_dir, project_classes_file, read_config,
-    read_project_classes,
+    CONFIG_FILE, Config, Paths, app_data_dir, dev_app_data_dir, migration_marker,
+    project_classes_file, read_config, read_project_classes,
 };
 use switchyard_core::platform::{Platform, native};
 use switchyard_core::providers::agy::Agy;
@@ -214,11 +214,26 @@ fn check_classes(file: &Path, cfg: &Config, out: &mut impl Write) -> io::Result<
         }
         Ok(Some(rules)) => {
             writeln!(out, "project classes: {shown}: ok ({})", rules.describe())?;
+            let marker = migration_marker(file);
+            if marker.exists() {
+                writeln!(
+                    out,
+                    "  - the class flips and work_repos were moved into it once ({}); remove that \
+                     file to move them again",
+                    marker.display()
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "  - the class flips and work_repos are not moved into it yet; the app does it \
+                     once, while the file and config.json check out"
+                )?;
+            }
             if !cfg.work_repos.is_empty() {
                 writeln!(
                     out,
                     "  - note: work_repos in config.json is deprecated and not used while this file \
-                     exists; the app moves it into the file once"
+                     exists"
                 )?;
             }
             Ok(true)
@@ -529,24 +544,43 @@ mod tests {
         assert!(ok, "{text}");
         assert!(
             text.contains(&format!(
-                "project classes: {}: ok (2 work entries, 1 tooling, default personal)\n  - note: \
-                 work_repos in config.json is deprecated",
+                "project classes: {}: ok (2 work entries, 1 tooling, default personal)\n  - the \
+                 class flips and work_repos are not moved into it yet; the app does it once, while \
+                 the file and config.json check out\n  - note: work_repos in config.json is \
+                 deprecated",
                 file.display()
             )),
             "{text}"
         );
         assert!(!text.contains("harbour"), "counts only: {text}");
+        let marker = home
+            .0
+            .join(".config/switchyard/project-classes.migrated.json");
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, "{}").unwrap();
+        let (text, _) = run_with(&["doctor"], &paths);
+        assert!(
+            text.contains(&format!(
+                "  - the class flips and work_repos were moved into it once ({})",
+                marker.display()
+            )),
+            "{text}"
+        );
         std::fs::write(&file, r#"{"default": "wrk", "work": "garden"}"#).unwrap();
         let (text, ok) = run_with(&["doctor"], &paths);
         assert!(!ok);
         assert!(
             text.contains(&format!(
                 "project classes: {}: 2 problems; the app keeps the last classification that \
-                 checked out\n  - `default`: unknown variant `wrk`, expected `work` or \
-                 `personal`\n  - `work`: invalid type",
+                 checked out\n  - `default` must be \"work\" or \"personal\"\n  - `work` must \
+                 be a list of project keys\n",
                 file.display()
             )),
             "{text}"
+        );
+        assert!(
+            !text.contains("wrk") && !text.contains("garden"),
+            "positions only: {text}"
         );
     }
 

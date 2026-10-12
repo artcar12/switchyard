@@ -10,9 +10,11 @@
 //!   couldn't be opened) settings are the defaults, writes are validated and echoed but not kept,
 //!   and no session has meta.
 //! - `POST /api/override` sets a project's class. While the shared project-classes file exists
-//!   (`Host::project_classes`, spec §2) it is written there (`model::set_project_class`; `null`
+//!   (`Host::project_classes`, spec §2; looked at on each request, not as of the engine's last
+//!   poll) it is written there (`model::set_project_class`; `null`
 //!   has nothing to clear and is accepted as is), and the rules written are handed to the
-//!   engine through the same handle; a flip the file can't express is refused (409
+//!   engine through the same handle; a key that can't be an exact entry (empty, a slash, a
+//!   trailing `*`) is 400 `bad_request`; a flip the file can't express is refused (409
 //!   `classes_file_cannot`, nothing written), as is any flip while the file has problems (409
 //!   `classes_file_invalid`), and a write that fails is 500 `classes_file_write`. Without the
 //!   file it stores the flip (`null` clears it) and hands the whole set to the host
@@ -67,7 +69,8 @@ pub use types::*;
 use crate::classify::ClassFlips;
 use crate::engine::{Reindex, Row, SharedClasses, Snapshot};
 use crate::model::{
-    Class, ClassesWriteError, Config, LiveStatus, MetaKind, Settings, UserMeta, set_project_class,
+    Class, ClassesWriteError, Config, LiveStatus, MetaKind, Settings, UserMeta, key_problem,
+    set_project_class,
 };
 use crate::open::{OpenError, Opener};
 use crate::providers::claude_code::{ArchiveError, set_archived};
@@ -502,13 +505,10 @@ fn open(ctx: &Ctx, id: &str) -> ApiResponse {
 
 /// `POST /api/override` while the shared project-classes file exists (see the module docs).
 fn shared_override(classes: &SharedClasses, key: &str, class: Option<Class>) -> ApiResponse {
-    if let Some(e) = classes.error() {
-        return coded(
-            409,
-            "classes_file_invalid",
-            format!("project-classes.json has problems; fix it first: {e}"),
-        );
+    if let Some(problem) = key_problem(key) {
+        return coded(400, "bad_request", problem);
     }
+    // The file's problems come from its own read below (`Invalid`), not the engine's last poll.
     let (Some(file), Some(class)) = (classes.file(), class) else {
         // Nothing to clear: the file decides.
         return ok(&OkResponse { ok: true });
@@ -520,6 +520,7 @@ fn shared_override(classes: &SharedClasses, key: &str, class: Option<Class>) -> 
         }
         Err(e @ ClassesWriteError::Cannot(_)) => coded(409, "classes_file_cannot", e.to_string()),
         Err(e @ ClassesWriteError::Invalid(_)) => coded(409, "classes_file_invalid", e.to_string()),
+        Err(e @ ClassesWriteError::BadKey(_)) => coded(400, "bad_request", e.to_string()),
         Err(e @ ClassesWriteError::Io(_)) => coded(500, "classes_file_write", e.to_string()),
     }
 }
@@ -1525,6 +1526,17 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         assert_eq!(post("garden", Value::Null).status, 200);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        // A key that can't be an exact entry: 400, nothing written (the file would no longer
+        // check out, or the key would become a prefix rule).
+        for key in ["a/b", "*", "harbour-*"] {
+            let r = post(key, json!("work"));
+            assert_eq!(
+                (r.status, r.body["code"].as_str()),
+                (400, Some("bad_request")),
+                "{key}"
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         // A prefix entry can't be undone here: refused, nothing written.
         let r = post("harbour-crane", json!("personal"));
         assert_eq!(
@@ -1553,12 +1565,15 @@ mod tests {
             live["classes_error"]
                 .as_str()
                 .unwrap()
-                .starts_with("`work`: invalid type"),
+                .starts_with("`work` must be a list"),
             "{live}"
         );
-        // No file (or a handle naming none): the store, as before.
+        // No file (or a handle naming none): the store, as before; also right after the file
+        // is removed, before the engine's poll drops the rules it had (the first handle).
         std::fs::remove_file(&file).unwrap();
+        assert!(classes.rules().is_some(), "not polled yet");
         for host in [
+            ClassesHost(classes.clone()),
             ClassesHost(SharedClasses::open(file.clone(), None)),
             ClassesHost(broken),
         ] {
@@ -1580,6 +1595,24 @@ mod tests {
                     .is_none()
             );
         }
+        // A file made a moment ago, before any poll has read it: the flip goes to it.
+        let fresh = ClassesHost(SharedClasses::open(file.clone(), None));
+        assert!(fresh.0.rules().is_none());
+        std::fs::write(&file, r#"{"work": []}"#).unwrap();
+        let ctx = with_store(&snap, &store).with_host(&fresh);
+        let r = api(
+            &ctx,
+            "POST",
+            "/api/override",
+            Some(&json!({ "key": "pond", "class": "work" })),
+        );
+        assert_eq!(r.status, 200);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            r#"{"work": ["pond"]}"#
+        );
+        assert_eq!(store.class_override("pond").unwrap(), None);
+        assert!(fresh.0.rules().unwrap().is_work("pond"), "applied at once");
     }
 
     #[test]

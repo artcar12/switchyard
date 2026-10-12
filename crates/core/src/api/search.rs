@@ -52,7 +52,8 @@ pub(super) fn search(ctx: &Ctx, query: &str) -> ApiResponse {
     }
 }
 
-/// GET /api/facets: the filter values, from the same index (and the tags from the user meta).
+/// GET /api/facets: the filter values, from the same index (and the tags from the user meta); a
+/// project's class follows the shared project-classes file as the hits' does.
 pub(super) fn facets(ctx: &Ctx) -> ApiResponse {
     let Some(store) = ctx.store else {
         return ok(&Facets {
@@ -63,7 +64,17 @@ pub(super) fn facets(ctx: &Ctx) -> ApiResponse {
         });
     };
     match store.facets() {
-        Ok(f) => ok(&f),
+        Ok(mut f) => {
+            // As the hits: the shared file's rules, as the app has them now, over the index's.
+            if let Some(shared) = ctx.host.project_classes().and_then(|h| h.rules()) {
+                for (class, project) in &mut f.projects {
+                    if let Some(key) = super::project_key(Some(project)) {
+                        *class = shared.class_of(&key);
+                    }
+                }
+            }
+            ok(&f)
+        }
         Err(e) => {
             store.log_once(&format!("[store] facets failed: {}", e.kind()));
             error(500, "could not read the facets")
@@ -197,7 +208,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("project-classes.json");
         std::fs::write(&file, r#"{"work": [], "tooling": ["lighthouse"]}"#).unwrap();
-        let host = ClassesHost(crate::engine::SharedClasses::open(file, None));
+        let host = ClassesHost(crate::engine::SharedClasses::open(file.clone(), None));
         let ctx = Ctx::new(&snap).with_store(Some(&store)).with_host(&host);
         let body = api(&ctx, "GET", "/api/search?q=lantern", None).body;
         let marks: Vec<_> = body["sessions"]
@@ -215,6 +226,20 @@ mod tests {
         );
         let body = api(&ctx, "GET", "/api/search?q=light", None).body;
         assert_eq!(body["projects"][0]["tooling"], json!(true));
+        // The facets agree with the hits: the file's class, not the index's.
+        std::fs::write(&file, r#"{"work": []}"#).unwrap();
+        host.0
+            .set_rules(Some(crate::model::ProjectClasses::default()));
+        let hits = api(&ctx, "GET", "/api/search?q=light", None).body;
+        assert_eq!(hits["projects"][0]["class"], json!("personal"));
+        let facets = api(&ctx, "GET", "/api/facets", None).body;
+        let lighthouse = facets["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p[1] == "lighthouse")
+            .cloned();
+        assert_eq!(lighthouse, Some(json!(["personal", "lighthouse"])));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

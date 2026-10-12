@@ -21,9 +21,9 @@
 //! claude-open sidecar beside the app's executable (macOS) and `config.json` in the app data dir.
 //! It also carries the engine's `Flips` (filled from the store in `setup`; a stored override sets
 //! it), `ConfigStatus` (the config file's problems, for `/api/live`) and `SharedClasses` (the
-//! shared project-classes file, spec §2: read in `setup`, after the one-off move of the stored
-//! flips and `work_repos` into it, `classify::migrate_to_shared`; an override writes to it while
-//! it exists).
+//! shared project-classes file, spec §2: read in `setup`; the engine moves the stored flips and
+//! `work_repos` into it once per machine, `classify::migrate_to_shared`; an override writes to it
+//! while it exists).
 //!
 //! macOS activation: a Regular app (Dock icon, app menu, Cmd-Tab), because the dashboard is an
 //! ordinary window. With the Overlay setting on, the panel is a non-activating NSPanel (`overlay`),
@@ -49,7 +49,7 @@ use switchyard_core::api::{ApiResponse, Ctx, Host, OpenResponse, OpenState};
 use switchyard_core::classify::ClassFlips;
 use switchyard_core::engine::{ConfigStatus, Flips, Reindex, Row, SharedClasses};
 use switchyard_core::model::{
-    CLASSES_LAST_GOOD_FILE, CONFIG_FILE, Class, Config, Paths, project_classes_file, read_config,
+    CLASSES_LAST_GOOD_FILE, CONFIG_FILE, Class, Config, Paths, project_classes_file,
 };
 use switchyard_core::open::{FindEnv, OpenError, Opener, Os, SystemSpawner, script_dir};
 use switchyard_core::store::{DB_FILE, Store};
@@ -359,44 +359,11 @@ pub fn flips_from(app: &AppHandle) -> Flips {
     flips
 }
 
-/// The shared project-classes file (spec §2) for this app: first the one-off move of the
-/// store's flips and `config.json`'s `work_repos` into it (`classify::migrate_to_shared`, only
-/// when the file exists and the config checks out; otherwise a later launch tries), then the
-/// handle, read now, with the last good copy in `data_dir`. Logs counts, never the entries.
-pub fn shared_classes(
-    paths: &Paths,
-    store: Option<&Store>,
-    data_dir: Option<&Path>,
-) -> SharedClasses {
+/// The shared project-classes file (spec §2) for this app: the handle, read now, with the last
+/// good copy in `data_dir`. Logs counts, never the entries. The one-off move of the stored flips
+/// and `work_repos` into the file is the engine's (`Engine::set_shared_classes`).
+pub fn shared_classes(paths: &Paths, data_dir: Option<&Path>) -> SharedClasses {
     let file = project_classes_file(paths);
-    if let (Some(store), Some(dir)) = (store, data_dir) {
-        match read_config(&dir.join(CONFIG_FILE), paths) {
-            Ok(cfg) => {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-                match switchyard_core::classify::migrate_to_shared(
-                    store,
-                    &file,
-                    &cfg.work_repos,
-                    now,
-                ) {
-                    Ok(Some(m)) => log!(
-                        "[classes] moved the class flips and work_repos into {}: {} added, {} \
-                         personal flips left as the file says",
-                        file.display(),
-                        m.added,
-                        m.left
-                    ),
-                    Ok(None) => {}
-                    Err(e) => log!("[classes] not moved into {} yet: {e}", file.display()),
-                }
-            }
-            Err(_) => {
-                log!("[classes] config.json has problems: the flips are moved at a later launch")
-            }
-        }
-    }
     let classes = SharedClasses::open(
         file.clone(),
         data_dir.map(|d| d.join(CLASSES_LAST_GOOD_FILE)),
@@ -511,9 +478,7 @@ pub fn run() {
                 }
             };
             if let Some(paths) = Paths::from_env() {
-                let store = app.try_state::<Store>();
-                let store = store.as_ref().map(|s| s.inner());
-                app.manage(shared_classes(&paths, store, data_dir.as_deref()));
+                app.manage(shared_classes(&paths, data_dir.as_deref()));
             }
             app.manage(opener(data_dir.as_deref()));
             app.manage(summaries(handle, data_dir.as_deref()));

@@ -13,9 +13,11 @@
 //! are internal tooling (each normally also in `work`; one listed only there is work too).
 //!
 //! The file belongs to its owner and to the other tools that read it, so Switchyard is lenient
-//! where they may differ: keys it doesn't read (`_doc`, anything else) are kept and never a
-//! problem. What it does read must be right: `default` is `work` or `personal`, the lists are
-//! arrays of non-empty strings without a slash, no entry twice, no key set twice.
+//! where they may differ: keys it doesn't read (`_doc`, anything else, even set twice) are kept
+//! and never a problem. What it does read must be right: `default` is `work` or `personal`, the
+//! lists are arrays of non-empty strings without a slash, no entry twice, and none of those three
+//! keys set twice. Problems name keys and entry positions, never an entry's text (the entries
+//! are the owner's; they reach logs, `doctor` and the UI).
 //!
 //! - `ClassesWatch` reads the file again when it changed, as `ConfigWatch` reads `config.json`
 //!   (mtime, size, inode; a vanished file counts at the second poll, a young file with problems
@@ -23,14 +25,23 @@
 //!   app's data dir, not beside the shared file), which a cold start over a file with problems
 //!   starts from.
 //! - `set_project_class` is the UI's per-project flip while the file exists: it adds the key to
-//!   `work`, or takes its exact entry out of `work` and `tooling`. A flip the file can't express
-//!   (a prefix entry or a work default keeps the key work) is refused, and nothing is written.
-//! - `migrate_into` adds the old per-project flips and `work_repos` (spec §2: migrated once).
+//!   `work`, or takes its exact entry out of `work` and `tooling`. A key that can't be an exact
+//!   entry (empty, a slash, a trailing `*`) is refused (`BadKey`); so is a flip the file can't
+//!   express (a prefix entry or a work default keeps the key work); nothing is written then.
+//! - `migrate_into` adds the old per-project flips and `work_repos` (spec §2: migrated once per
+//!   machine; `classify::migrate_to_shared` and its marker, `migration_marker`).
 //!
 //! Writes go through `config::rewrite` (atomic, mode kept, through a symlink, again on the new
 //! text when the file changed meanwhile) and change only the list they must: the rest of the
 //! file stays byte for byte, the changed list keeps its entries' order (a new key goes last) and
 //! its layout (one line, or one entry per line at the indentation it had).
+//!
+//! Accepted limits of a rewrite (no entry is ever lost to them): the rewritten list is written
+//! with `\n` line ends, its entries re-escaped the standard way and one per line when it spanned
+//! lines (a CRLF file, odd escapes or several entries on one line of a multi-line list come back
+//! normalised in that list only); another process that writes the file between the re-read and
+//! the rename can lose its write (the re-read narrows that window, nothing closes it); and a file
+//! that is a hard link becomes a file of its own at the rename (a symlink is followed and kept).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -41,13 +52,41 @@ use serde_json::value::RawValue;
 
 use super::Class;
 use super::config::{Paths, rewrite};
-use super::config_file::{Stamp, no_position, read_text, stamp, young};
+use super::config_file::{Stamp, read_text, stamp, young};
 
 /// The shared file's name, in `~/.config` (Linux: `${XDG_CONFIG_HOME:-~/.config}`).
 pub const PROJECT_CLASSES_FILE: &str = "project-classes.json";
 
 /// The copy of the last shared-file text that checked out, in the app data dir.
 pub const CLASSES_LAST_GOOD_FILE: &str = "project-classes.last-good.json";
+
+/// The marker that the old flips and `work_repos` were moved into the shared file, once per
+/// machine (`classify::migrate_to_shared`), named in the `switchyard` dir beside the shared file.
+pub const MIGRATED_MARKER_FILE: &str = "project-classes.migrated.json";
+
+/// The migration marker for the shared file at `file`: `<its dir>/switchyard/` +
+/// `MIGRATED_MARKER_FILE`, beside the shared file so every build and every store on the machine
+/// (a dev build, a rebuilt DB) finds the same one.
+pub fn migration_marker(file: &Path) -> PathBuf {
+    file.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("switchyard")
+        .join(MIGRATED_MARKER_FILE)
+}
+
+/// Why `key` can't be an exact entry in the shared file (empty, a slash, or a trailing `*`, which
+/// would make it a prefix rule); `None` when it can.
+pub fn key_problem(key: &str) -> Option<&'static str> {
+    if key.trim().is_empty() {
+        Some("a project key can't be empty")
+    } else if key.contains('/') {
+        Some("a project key can't contain a slash")
+    } else if key.ends_with('*') {
+        Some("a project key can't end in * (that would be a prefix rule)")
+    } else {
+        None
+    }
+}
 
 /// Where the shared file is for this environment.
 pub fn project_classes_file(paths: &Paths) -> PathBuf {
@@ -94,51 +133,65 @@ pub fn entry_matches(entry: &str, key: &str) -> bool {
 impl ProjectClasses {
     /// The rules in the file's `text`, or every problem in it, one line each.
     pub fn parse(text: &str) -> Result<ProjectClasses, Vec<String>> {
+        // serde's messages for a wrong value quote it, and the values are the owner's: the
+        // problems below say what is wrong by key and position instead.
         let Borrowed(keys) = match serde_json::from_str::<Borrowed>(text) {
             Ok(k) => k,
             Err(e) if e.is_syntax() || e.is_eof() => {
                 return Err(vec![format!("not valid JSON: {e}")]);
             }
-            Err(e) => return Err(vec![format!("not a JSON object: {}", no_position(&e))]),
+            Err(_) => return Err(vec!["not a JSON object".to_owned()]),
         };
         let mut out = ProjectClasses::default();
         let mut problems = Vec::new();
         let mut seen = BTreeSet::new();
         for (key, raw) in &keys {
+            let ours = matches!(key.as_str(), "default" | "work" | "tooling");
+            // `_doc` and any other key: another reader's, kept as it is, even set twice.
+            if !ours {
+                continue;
+            }
             if !seen.insert(key.as_str()) {
                 problems.push(format!("`{key}` is set more than once"));
                 continue;
             }
-            match key.as_str() {
-                "default" => match serde_json::from_str::<Class>(raw.get()) {
+            if key == "default" {
+                match serde_json::from_str::<Class>(raw.get()) {
                     Ok(c) => out.default = c,
-                    Err(e) => problems.push(format!("`default`: {}", no_position(&e))),
-                },
-                "work" | "tooling" => match serde_json::from_str::<Vec<String>>(raw.get()) {
-                    Ok(list) => {
-                        let mut dup = BTreeSet::new();
-                        for (i, entry) in list.iter().enumerate() {
-                            if entry.trim().is_empty() {
-                                problems.push(format!("`{key}[{i}]` is empty"));
-                            } else if entry.contains('/') {
-                                problems.push(format!(
-                                    "`{key}[{i}]`: {entry:?} has a slash; list project keys (the \
-                                     folder under projects_root) or a prefix and *, not paths"
-                                ));
-                            } else if !dup.insert(entry.as_str()) {
-                                problems.push(format!("`{key}`: {entry:?} is listed twice"));
-                            }
-                        }
-                        if key == "work" {
-                            out.work = list;
-                        } else {
-                            out.tooling = list;
-                        }
-                    }
-                    Err(e) => problems.push(format!("`{key}`: {}", no_position(&e))),
-                },
-                // `_doc` and any other key: another reader's, kept as it is.
-                _ => {}
+                    Err(_) => problems.push("`default` must be \"work\" or \"personal\"".into()),
+                }
+                continue;
+            }
+            let Ok(values) = serde_json::from_str::<Vec<serde_json::Value>>(raw.get()) else {
+                problems.push(format!("`{key}` must be a list of project keys"));
+                continue;
+            };
+            let mut list = Vec::with_capacity(values.len());
+            let mut first = std::collections::HashMap::new();
+            for (i, value) in values.into_iter().enumerate() {
+                let n = i + 1;
+                let serde_json::Value::String(entry) = value else {
+                    problems.push(format!("`{key}` entry {n} is not a string"));
+                    continue;
+                };
+                if entry.trim().is_empty() {
+                    problems.push(format!("`{key}` entry {n} is empty"));
+                } else if entry.contains('/') {
+                    problems.push(format!(
+                        "`{key}` entry {n} has a slash; list project keys (the folder under \
+                         projects_root) or a prefix and *, not paths"
+                    ));
+                } else if let Some(m) = first.get(&entry) {
+                    problems.push(format!("`{key}` entry {n} repeats entry {m}"));
+                } else {
+                    first.insert(entry.clone(), n);
+                }
+                list.push(entry);
+            }
+            if key == "work" {
+                out.work = list;
+            } else {
+                out.tooling = list;
             }
         }
         if problems.is_empty() {
@@ -225,6 +278,8 @@ pub enum ClassesWriteError {
     /// The file can't say this (a prefix entry or the default keeps the key work); nothing was
     /// written.
     Cannot(String),
+    /// The key can't be an exact entry (`key_problem`); nothing was written.
+    BadKey(String),
     /// It couldn't be read or written.
     Io(String),
 }
@@ -235,7 +290,9 @@ impl fmt::Display for ClassesWriteError {
             ClassesWriteError::Invalid(e) => {
                 write!(f, "{PROJECT_CLASSES_FILE} has problems: {e}")
             }
-            ClassesWriteError::Cannot(e) | ClassesWriteError::Io(e) => f.write_str(e),
+            ClassesWriteError::Cannot(e)
+            | ClassesWriteError::BadKey(e)
+            | ClassesWriteError::Io(e) => f.write_str(e),
         }
     }
 }
@@ -296,8 +353,11 @@ pub fn set_project_class(
     key: &str,
     class: Class,
 ) -> Result<ProjectClasses, ClassesWriteError> {
+    if let Some(problem) = key_problem(key) {
+        return Err(ClassesWriteError::BadKey(problem.to_owned()));
+    }
     write(file, |rules| match class {
-        Class::Work if rules.is_work(key) => Ok(None),
+        Class::Work if rules.class_of(key) == Class::Work => Ok(None),
         Class::Work => {
             let mut new = rules.clone();
             new.work.push(key.to_owned());
@@ -308,16 +368,16 @@ pub fn set_project_class(
             let mut new = rules.clone();
             new.work.retain(|e| e != key);
             new.tooling.retain(|e| e != key);
-            if let Some(entry) = new.work_entry(key) {
+            if let Some(at) = entry_position(&new, key) {
                 return Err(ClassesWriteError::Cannot(format!(
-                    "{key:?} matches {entry:?} in {PROJECT_CLASSES_FILE}; edit the file to make \
-                     it personal"
+                    "{at} in {PROJECT_CLASSES_FILE} (a prefix) makes this project work; edit the \
+                     file to make it personal"
                 )));
             }
             if new.default == Class::Work {
                 return Err(ClassesWriteError::Cannot(format!(
                     "{PROJECT_CLASSES_FILE}'s default is work and it has no personal list; edit \
-                     the file to make {key:?} personal"
+                     the file to make this project personal"
                 )));
             }
             Ok(Some(new))
@@ -325,40 +385,61 @@ pub fn set_project_class(
     })
 }
 
+/// Which entry of `rules` makes `key` work, by list and position (`work entry 3`).
+fn entry_position(rules: &ProjectClasses, key: &str) -> Option<String> {
+    let find = |list: &[String]| list.iter().position(|e| entry_matches(e, key));
+    find(&rules.work)
+        .map(|i| format!("work entry {}", i + 1))
+        .or_else(|| find(&rules.tooling).map(|i| format!("tooling entry {}", i + 1)))
+}
+
 /// What `migrate_into` did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Migrated {
     /// Keys added to `work`.
     pub added: usize,
-    /// Personal flips the file already makes work: left as the file says (it never loses an
-    /// entry).
+    /// Personal flips the file makes work (by an entry or its work default): left as the file
+    /// says (it never loses an entry, and has no personal list).
     pub left: usize,
+    /// `work_repos` entries a personal flip overrode (personal before, so not moved as work).
+    pub overridden: usize,
+    /// Keys that can't be an exact entry (`key_problem`), skipped.
+    pub skipped: usize,
 }
 
-/// Add to the shared file's `work` list each key of `work` (the old `work_repos` and work flips)
-/// that it doesn't already make work, in the order given, after its own entries. `personal` (the
-/// old personal flips) never removes an entry: one the file makes work is counted in `left`.
-/// Running it again changes nothing.
+/// Add to the shared file's `work` list each key of `work` (the projects that were work) that
+/// the file doesn't already make work (by an entry or its default), in the order given, after its
+/// own entries. `personal` (the projects that were personal by a flip) never removes an entry:
+/// one the file makes work is counted in `left`. Keys that can't be an exact entry are skipped
+/// and counted. Running it again changes nothing. The rules in force afterwards.
 pub fn migrate_into(
     file: &Path,
     work: &[String],
     personal: &[String],
-) -> Result<Migrated, ClassesWriteError> {
+) -> Result<(Migrated, ProjectClasses), ClassesWriteError> {
     let mut done = Migrated::default();
-    write(file, |rules| {
+    let rules = write(file, |rules| {
         let mut new = rules.clone();
-        for key in work.iter().filter(|k| !k.is_empty() && !k.contains('/')) {
-            if !new.is_work(key) {
+        let mut skipped = 0;
+        for key in work {
+            if key_problem(key).is_some() {
+                skipped += 1;
+            } else if new.class_of(key) != Class::Work {
                 new.work.push(key.clone());
             }
         }
         done = Migrated {
             added: new.work.len() - rules.work.len(),
-            left: personal.iter().filter(|k| new.is_work(k)).count(),
+            left: personal
+                .iter()
+                .filter(|k| new.class_of(k) == Class::Work)
+                .count(),
+            overridden: 0,
+            skipped,
         };
         Ok((new.work != rules.work).then_some(new))
     })?;
-    Ok(done)
+    Ok((done, rules))
 }
 
 /// `text` (a JSON object without problems) with its top-level `name` list replaced by `items`;
@@ -613,26 +694,38 @@ mod tests {
     #[test]
     fn problems_are_named_and_unknown_keys_are_not_one() {
         let p = ProjectClasses::parse(
-            r#"{"default": "wrk", "work": ["a/b", "", "c", "c"], "tooling": "kit",
-                "_doc": 1, "other": [], "work": []}"#,
+            r#"{"default": "wrk", "work": ["a/b", "", "c", 7, "c"], "tooling": "kit",
+                "_doc": 1, "other": [], "work": [], "_doc": 2, "other": 3}"#,
         )
         .unwrap_err();
+        // By key and position: never an entry's text (it is the owner's).
         assert_eq!(
             p,
             [
-                "`default`: unknown variant `wrk`, expected `work` or `personal`",
-                "`work[0]`: \"a/b\" has a slash; list project keys (the folder under \
-                 projects_root) or a prefix and *, not paths",
-                "`work[1]` is empty",
-                "`work`: \"c\" is listed twice",
-                "`tooling`: invalid type: string \"kit\", expected a sequence",
+                "`default` must be \"work\" or \"personal\"",
+                "`work` entry 1 has a slash; list project keys (the folder under projects_root) \
+                 or a prefix and *, not paths",
+                "`work` entry 2 is empty",
+                "`work` entry 4 is not a string",
+                "`work` entry 5 repeats entry 3",
+                "`tooling` must be a list of project keys",
                 "`work` is set more than once",
             ]
         );
+        for problem in &p {
+            assert!(
+                !problem.contains("wrk") && !problem.contains("kit") && !problem.contains("a/b")
+            );
+        }
         assert!(
             ProjectClasses::parse("{\"work\": [").unwrap_err()[0].starts_with("not valid JSON")
         );
-        assert!(ProjectClasses::parse("[1]").unwrap_err()[0].starts_with("not a JSON object"));
+        assert_eq!(
+            ProjectClasses::parse(r#""garden""#).unwrap_err(),
+            ["not a JSON object"]
+        );
+        // Keys Switchyard doesn't read may be set twice.
+        assert!(ProjectClasses::parse(r#"{"_doc": "a", "_doc": "b", "work": ["c"]}"#).is_ok());
     }
 
     #[test]
@@ -695,11 +788,24 @@ mod tests {
         // A prefix entry or a work default can't be undone from here: refused, nothing written.
         let e = set_project_class(&file, "harbour-crane", Class::Personal).unwrap_err();
         assert!(
-            matches!(&e, ClassesWriteError::Cannot(m) if m.contains("\"harbour-*\"")),
+            matches!(&e, ClassesWriteError::Cannot(m) if m.starts_with("work entry 2 ")
+                && !m.contains("harbour")),
             "{e}"
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        // A key that can't be an exact entry: refused before the file is read.
+        for key in ["", " ", "a/b", "*", "harbour-*"] {
+            let e = set_project_class(&file, key, Class::Work).unwrap_err();
+            assert!(matches!(e, ClassesWriteError::BadKey(_)), "{key:?}: {e}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        // A work default: a work flip has nothing to add, a personal one can't be said.
         std::fs::write(&file, r#"{"default": "work"}"#).unwrap();
+        set_project_class(&file, "garden", Class::Work).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            r#"{"default": "work"}"#
+        );
         let e = set_project_class(&file, "garden", Class::Personal).unwrap_err();
         assert!(matches!(e, ClassesWriteError::Cannot(_)), "{e}");
         // A file with problems is left alone.
@@ -788,8 +894,14 @@ mod tests {
             "garden".into(),
         ];
         let personal = ["toolbox".to_owned(), "meadow".into()];
-        let done = migrate_into(&file, &work, &personal).unwrap();
-        assert_eq!(done, Migrated { added: 2, left: 1 });
+        let (done, rules) = migrate_into(&file, &work, &personal).unwrap();
+        let want = Migrated {
+            added: 2,
+            left: 1,
+            ..Migrated::default()
+        };
+        assert_eq!(done, want);
+        assert!(rules.is_work("garden") && rules.is_work("pond"));
         let text = std::fs::read_to_string(&file).unwrap();
         let r = ProjectClasses::parse(&text).unwrap();
         assert_eq!(
@@ -807,10 +919,22 @@ mod tests {
         );
         // Again: nothing to add, nothing written.
         assert_eq!(
-            migrate_into(&file, &work, &personal).unwrap(),
-            Migrated { added: 0, left: 1 }
+            migrate_into(&file, &work, &personal).unwrap().0,
+            Migrated { added: 0, ..want }
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        // Keys that can't be entries are skipped; a work default adds nothing and leaves every
+        // personal flip as it says.
+        let bad = ["a/b".to_owned(), "*".into(), String::new()];
+        assert_eq!(migrate_into(&file, &bad, &[]).unwrap().0.skipped, 3);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        std::fs::write(&file, r#"{"default": "work"}"#).unwrap();
+        let (done, _) = migrate_into(&file, &work, &personal).unwrap();
+        assert_eq!((done.added, done.left), (0, 2));
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            r#"{"default": "work"}"#
+        );
     }
 
     #[test]
@@ -834,7 +958,7 @@ mod tests {
         std::fs::write(&file, r#"{"work": "garden"}"#).unwrap();
         assert_eq!(w.poll(), None, "young: read once more first");
         let e = w.poll().unwrap().unwrap_err();
-        assert!(e.starts_with("`work`: invalid type"), "{e}");
+        assert_eq!(e, "`work` must be a list of project keys");
         // A cold start over it: the copy's rules and the problem.
         let mut cold = ClassesWatch::new(file.clone(), Some(copy.clone()));
         let (rules, e) = cold.load();
