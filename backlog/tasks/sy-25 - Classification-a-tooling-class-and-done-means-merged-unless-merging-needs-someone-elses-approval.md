@@ -3,11 +3,11 @@ id: SY-25
 title: >-
   Classification: a tooling class, and done means merged unless merging needs
   someone else's approval
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-08 15:50'
-updated_date: '2026-10-12 16:25'
+updated_date: '2026-10-12 19:34'
 labels: []
 dependencies:
   - SY-24
@@ -23,7 +23,13 @@ The shared project-classes file (SY-24) now has a third group: "tooling", work p
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Switchyard reads the shared file's tooling list; a tooling project is shown as work with a visible tooling mark, and can be filtered on in Projects, Sessions and Search
-- [ ] #2 Wherever Switchyard says a session or project is finished or still open on its PR, a work project counts as finished with its PR open or merged, and a tooling or personal project only with it merged
-- [ ] #3 The rule is stated in spec §2 Classification; tests cover all three kinds with generic fixture names
+- [x] #1 Switchyard reads the shared file's tooling list; a tooling project is shown as work with a visible tooling mark, and can be filtered on in Projects, Sessions and Search
+- [x] #2 Wherever Switchyard says a session or project is finished or still open on its PR, a work project counts as finished with its PR open or merged, and a tooling or personal project only with it merged
+- [x] #3 The rule is stated in spec §2 Classification; tests cover all three kinds with generic fixture names
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Tooling projects (the shared file's tooling list) show as work with a tooling mark and filter in Projects (Work tab seg), Sessions (tooling=1|0) and Search. A PR verdict (pr_finished) is shown next to PR chips across the dashboard: work is finished with its PR open or merged, tooling and personal only once merged with none open; closed and unknown PRs count for neither. Rule in spec §2 and the §12 SY-25 entry. Verified by classify, api and UI tests with generic names (merged 57ff491; workspace 402 tests and ui 171 pass on main).
+<!-- SECTION:FINAL_SUMMARY:END -->

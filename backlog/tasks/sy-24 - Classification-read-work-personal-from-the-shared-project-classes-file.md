@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-10-08 15:45'
-updated_date: '2026-10-12 16:26'
+updated_date: '2026-10-12 19:34'
 labels: []
 dependencies: []
 type: feature
@@ -20,11 +20,11 @@ The owner's work/personal split is now needed outside Switchyard: a Claude skill
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Switchyard classifies projects from ~/.config/project-classes.json when it exists: listed keys and prefix matches are work, everything else takes the file's default; the account rule still decides only for sessions with no project
-- [ ] #2 Editing the file reclassifies at the next tick without a restart, like config.json today; a malformed file keeps the last good classification and is reported by switchyard doctor
+- [x] #1 Switchyard classifies projects from ~/.config/project-classes.json when it exists: listed keys and prefix matches are work, everything else takes the file's default; the account rule still decides only for sessions with no project
+- [x] #2 Editing the file reclassifies at the next tick without a restart, like config.json today; a malformed file keeps the last good classification and is reported by switchyard doctor
 - [ ] #3 A per-project flip made in the UI writes to the shared file, so the file stays the one source; existing class_override rows and any work_repos entries are migrated into it once, and work_repos is then dropped or documented as deprecated
-- [ ] #4 Without the file, behaviour is as today (work_repos, flips, default_class)
-- [ ] #5 Spec §2 Classification and the config docs name the shared file; tests use generic fixture project names only
+- [x] #4 Without the file, behaviour is as today (work_repos, flips, default_class)
+- [x] #5 Spec §2 Classification and the config docs name the shared file; tests use generic fixture project names only
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -42,4 +42,6 @@ The owner's work/personal split is now needed outside Switchyard: a Claude skill
 The file also has an optional "tooling" list: work projects that are internal tooling, each also listed in "work". Switchyard must accept the key (and the "_doc" key) rather than fail on unknown keys; whether it shows tooling as a tag or a filter is open.
 
 Implemented on wave1/project-classes 11a2a5e (SY-25: 3950fbf). Defaults are in spec §12 entries marked default (change if wrong). First launch of the new build on the Mac: if config.json checks out, the one-time move appends stored work flips and work_repos entries the file doesn't already make work to its work list; nothing is removed; a store flag stops it running again. Not covered (out of scope): switchyard --once (CLI) ignores the shared file; the move runs only at launch.
+
+Merged 57ff491 (11a2a5e, 3950fbf, 14cd4bd, feeea67, 7fbd285, 60131ea, 36199be). Four review rounds (Claude + opencode each of rounds 1 and 3, Claude rounds 2 and 4). The automatic one-off move was replaced by an explicit command, `switchyard classes migrate` (dry run counts; --apply adds; a record in the app data dir makes a later --apply refuse unless --again). Under the shared file, a UI flip writes the file and mirrors in the store (personal kept as a stored personal flip, work drops it, null leaves it), so the move can't undo a later UI choice. The store is read read-only (mode=ro, readonly_shm or immutable with a -shm re-check). Store migration 5 drops the interim app_flag table. Full gates on main: ui 171, workspace 402 tests. AC3 stays open until Arthur runs the move on his Mac (SY-12): the code is merged, his 2 stored flips are not in the file yet.
 <!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-12 18:27'
+updated_date: '2026-10-12 19:34'
 labels: []
 dependencies: []
 priority: low
@@ -112,4 +112,6 @@ SY-27..29 check (Mac, build from main after 4f15ddc; Latitude later): show the p
 SY-30 Classic (by eye): pick CLASSIC in the skin menu; tiles, header and strip look like session-tiles' Classic in both light and dark (System appearance and the app's Theme setting); every status is told apart; the skin menu's group separators show in light mode; animations off changes nothing visible (Classic has none); S/M/L and the largest text size don't overflow. Also check Starship at 150% text for overflow (possible pre-existing).
 
 SY-23 tag legend (by eye): with sessions from two Claude instances or accounts, open TAGS in the strip: each tag listed once with what it stands for, in the tile's colour (try Classic too, light and dark); hover a tagged tile: the Tags: line names each tag and the second line no longer repeats the letters; dashboard Settings > Panel tags shows the same list with the report time; hide the panel for over 10 minutes and the dashboard says the report is old (closed, hidden or not running), and is current again straight after showing it.
+
+SY-24 classes move (Arthur, on the Mac, after installing a build from main 57ff491 or later): run `switchyard classes migrate` (dry run: counts only), then `switchyard classes migrate --apply`; check the 2 stored flips' projects keep their class in the dashboard and that ~/.config/project-classes.json gained only the expected work keys, its other entries unchanged and in order. Then `switchyard doctor` notes the move ran. Then tick SY-24 AC3 and close SY-24. SY-25 (by eye): a tooling project shows the tooling mark; Projects Work tab has All/Tooling/No tooling; PR chips say finished / awaiting merge as the rule says.
 <!-- SECTION:NOTES:END -->
