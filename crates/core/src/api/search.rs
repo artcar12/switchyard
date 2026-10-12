@@ -355,9 +355,31 @@ mod tests {
             .collect()
     }
 
+    /// This thread's CPU time: the query runs on it (in-memory SQLite, no other thread), so this is
+    /// its cost without the time the thread spent waiting for a core.
+    #[cfg(unix)]
+    fn thread_cpu() -> Duration {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid timespec for clock_gettime to write.
+        let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        assert_eq!(rc, 0, "clock_gettime(CLOCK_THREAD_CPUTIME_ID)");
+        Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+    }
+
+    /// Elsewhere, wall time (best of three still absorbs one descheduling).
+    #[cfg(not(unix))]
+    fn thread_cpu() -> Duration {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        START.get_or_init(Instant::now).elapsed()
+    }
+
     /// Spec: a search answers within 50 ms on 1,000 sessions. The bound holds in release
     /// (`cargo test --release -p switchyard-core search_is_fast`); a debug build (SQLite and the
-    /// api unoptimised) gets 250 ms.
+    /// api unoptimised) gets 100 ms. Timed in this thread's CPU time, not wall time, so a busy
+    /// machine (parallel builds, SY-38) can't fail it while a slow query still does.
     #[test]
     fn search_is_fast_on_1000_sessions() {
         let rows = corpus(1000);
@@ -384,9 +406,9 @@ mod tests {
             let mut best = Duration::MAX;
             let mut answer = (0, Value::Null);
             for _ in 0..3 {
-                let t = Instant::now();
+                let t = thread_cpu();
                 answer = get(&snap, Some(&store), path);
-                best = best.min(t.elapsed());
+                best = best.min(thread_cpu().saturating_sub(t));
             }
             (best, answer)
         };
