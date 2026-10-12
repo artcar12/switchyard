@@ -204,6 +204,10 @@ h1 { font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
 .cls { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; flex: none; }
 .cls.work { color: var(--work); background: var(--work-bg); }
 .cls.personal { color: var(--pers); background: var(--pers-bg); }
+.cls.tooling { color: var(--work); background: transparent; border: 1px dashed var(--work); }
+.verdict { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 11px; white-space: nowrap; flex: none; }
+.verdict.done { color: var(--pr-merged); background: var(--sunken); }
+.verdict.waiting { color: var(--ink-2); border: 1px dashed var(--line-strong); }
 .manual { font-size: 10.5px; color: var(--ink-2); padding: 0 5px; border-radius: 3px; border: 1px dashed var(--line-strong); white-space: nowrap; }
 
 .badge {

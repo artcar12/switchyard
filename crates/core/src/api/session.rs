@@ -61,9 +61,8 @@ pub(super) fn session_detail(
     };
     let classes = Classes::of(ctx);
     let class_override = key.as_deref().and_then(|k| classes.flip(k));
-    let mut session = row.session.clone();
     // A flip just stored or cleared applies before the engine's next tick does.
-    session.class = classes.class(&session);
+    let session = classes.applied(&row.session);
     Some(SessionDetail {
         class_override,
         session: SessionRow {

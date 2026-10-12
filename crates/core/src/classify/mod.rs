@@ -19,7 +19,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::model::{Class, Config, Migrated, ProjectClasses, Session, migrate_into};
+use crate::model::{Class, Config, Migrated, Pr, ProjectClasses, Session, migrate_into};
 use crate::store::Store;
 
 /// The per-project flips, by project key (the project name, as `api::project_key`).
@@ -67,12 +67,64 @@ impl Rules<'_> {
         }
     }
 
+    /// The session's project is tooling: listed in the shared file's `tooling` list (never
+    /// without the file, nor for a session with no project).
+    pub fn tooling_of(&self, session: &Session) -> bool {
+        let project = session.project.as_deref().filter(|p| !p.is_empty());
+        match (project, self.shared) {
+            (Some(p), Some(shared)) => shared.is_tooling(p),
+            _ => false,
+        }
+    }
+
+    /// Set the session's class, tooling mark and PR verdict from these rules. True when any of
+    /// them changed.
+    pub fn apply(&self, session: &mut Session) -> bool {
+        let (class, tooling) = (self.class_of(session), self.tooling_of(session));
+        let finished = pr_finished(class, tooling, &session.prs);
+        let changed =
+            (session.class, session.tooling, session.pr_finished) != (class, tooling, finished);
+        session.class = class;
+        session.tooling = tooling;
+        session.pr_finished = finished;
+        changed
+    }
+
+    /// Whether `apply` would change the session.
+    pub fn differs(&self, session: &Session) -> bool {
+        let (class, tooling) = (self.class_of(session), self.tooling_of(session));
+        (session.class, session.tooling, session.pr_finished)
+            != (class, tooling, pr_finished(class, tooling, &session.prs))
+    }
+
     /// Project `key`'s flip as it applies: none while the shared file classifies.
     pub fn flip(&self, key: &str) -> Option<Class> {
         match self.shared {
             Some(_) => None,
             None => self.flips.get(key).copied(),
         }
+    }
+}
+
+/// Whether work with these PRs is finished (spec §2 Classification): a work project's once a PR
+/// is open or merged; a tooling or personal project's only once its PRs are merged (an open one
+/// means still open). Closed and unknown-state PRs don't count. `None` when no PR is open or
+/// merged.
+pub fn pr_finished<'a>(
+    class: Class,
+    tooling: bool,
+    prs: impl IntoIterator<Item = &'a Pr>,
+) -> Option<bool> {
+    let merged_only = tooling || class == Class::Personal;
+    let (mut open, mut merged) = (false, false);
+    for pr in prs {
+        open |= pr.is_open();
+        merged |= pr.is_merged();
+    }
+    match (open, merged) {
+        (false, false) => None,
+        (true, _) if merged_only => Some(false),
+        _ => Some(true),
     }
 }
 
@@ -215,6 +267,74 @@ mod tests {
         assert_eq!(rules.class_of(&s), Class::Personal, "the account rule");
         s.account = "work".into();
         assert_eq!(rules.class_of(&s), Class::Work);
+    }
+
+    fn pr(state: &str) -> Pr {
+        Pr {
+            number: Some(1),
+            url: None,
+            repo: None,
+            state: Some(state.into()),
+            branch: None,
+        }
+    }
+
+    #[test]
+    fn work_is_finished_with_its_pr_open_tooling_and_personal_only_merged() {
+        let (open, merged, closed) = (pr("OPEN"), pr("merged"), pr("closed"));
+        let kinds = [
+            ("work", Class::Work, false),
+            ("tooling", Class::Work, true),
+            ("personal", Class::Personal, false),
+        ];
+        for (kind, class, tooling) in kinds {
+            let v = |prs: &[&Pr]| pr_finished(class, tooling, prs.iter().copied());
+            let merged_only = kind != "work";
+            assert_eq!(v(&[]), None, "{kind}: no PR");
+            assert_eq!(v(&[&closed]), None, "{kind}: closed doesn't count");
+            assert_eq!(v(&[&merged]), Some(true), "{kind}: merged");
+            assert_eq!(v(&[&open]), Some(!merged_only), "{kind}: open");
+            assert_eq!(
+                v(&[&merged, &open]),
+                Some(!merged_only),
+                "{kind}: one still open"
+            );
+        }
+    }
+
+    #[test]
+    fn apply_marks_tooling_and_the_verdict_from_the_shared_file() {
+        let cfg = cfg();
+        let shared = ProjectClasses {
+            default: Class::Personal,
+            work: vec!["lighthouse".into()],
+            tooling: vec!["toolbox".into()],
+        };
+        let flips = ClassFlips::new();
+        let rules = Rules {
+            config: &cfg,
+            shared: Some(&shared),
+            flips: &flips,
+        };
+        let mut s = crate::model::tests::sample_session();
+        s.prs = vec![pr("open")];
+        let mut verdict = |p: &str| {
+            s.project = Some(p.into());
+            rules.apply(&mut s);
+            assert!(!rules.differs(&s) && !rules.apply(&mut s.clone()));
+            (s.class, s.tooling, s.pr_finished)
+        };
+        assert_eq!(verdict("lighthouse"), (Class::Work, false, Some(true)));
+        assert_eq!(verdict("garden"), (Class::Personal, false, Some(false)));
+        assert_eq!(verdict("toolbox"), (Class::Work, true, Some(false)));
+        // Without the file nothing is tooling.
+        let rules = Rules {
+            shared: None,
+            ..rules
+        };
+        s.project = Some("toolbox".into());
+        assert!(rules.apply(&mut s));
+        assert_eq!((s.class, s.tooling), (Class::Personal, false));
     }
 
     #[test]

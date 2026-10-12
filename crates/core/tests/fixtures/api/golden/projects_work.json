@@ -31,12 +31,14 @@
         },
         "open_prs": 0,
         "override": null,
+        "pr_finished": null,
         "project": "trail-maps",
         "providers": {
           "claude_code": 2
         },
         "prs": [],
         "sessions": 2,
+        "tooling": false,
         "topic": null
       }
     ]

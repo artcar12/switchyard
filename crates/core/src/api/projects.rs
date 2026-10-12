@@ -18,7 +18,9 @@
 //!   the live rows are stale, as `/api/live` marks them).
 //! - `prs`: every PR the sessions mention, once each (by repo and number when both are known,
 //!   else by url, else by number), newest session's first, a url another mention has filled in;
-//!   `open_prs` counts the open ones.
+//!   `open_prs` counts the open ones; `pr_finished` is `classify::pr_finished` over them.
+//! - `tooling`: the shared file's `tooling` list names the project (the engine's mark when the
+//!   host doesn't say whether it has the file).
 //! - `latest` and `class`: the newest session (by activity, nulls last).
 //! - `topic`: the project's stored summary (phase 7, `summary`), with the project's class.
 
@@ -28,14 +30,15 @@ use super::{Ctx, Project, ProjectDetail, ProjectLatest, ProjectsResponse, Sessio
 use super::{cmp_nulls_last, live_stale, now_ms, project_key, session_meta, summary};
 use std::sync::Arc;
 
-use crate::classify::{ClassFlips, Rules};
+use crate::classify::{ClassFlips, Rules, pr_finished};
 use crate::engine::Row;
 use crate::model::{Class, MetaKind, Pr, Session, Topic};
 use crate::model::{Config, ProjectClasses};
 use crate::store::{MetaMap, StoredSummary};
 
-/// GET /api/projects: every project, most recent first (ties by key), only `class` when given.
-pub(super) fn projects(ctx: &Ctx, class: Option<Class>) -> ProjectsResponse {
+/// GET /api/projects: every project, most recent first (ties by key), only `class` and only
+/// tooling (or only not) when given.
+pub(super) fn projects(ctx: &Ctx, class: Option<Class>, tooling: Option<bool>) -> ProjectsResponse {
     let meta = ctx.all_meta();
     let classes = Classes::of(ctx);
     let stale = live_stale(ctx.snapshot, now_ms(), &ctx.settings());
@@ -43,7 +46,7 @@ pub(super) fn projects(ctx: &Ctx, class: Option<Class>) -> ProjectsResponse {
     let mut projects: Vec<Project> = grouped(ctx)
         .into_iter()
         .map(|(key, rows)| fold(ctx, &meta, &classes, &stored, stale, key, &rows))
-        .filter(|p| class.is_none_or(|c| p.class == c))
+        .filter(|p| class.is_none_or(|c| p.class == c) && tooling.is_none_or(|t| p.tooling == t))
         .collect();
     projects.sort_by(|a, b| cmp_nulls_last(a.last, b.last, true).then_with(|| a.key.cmp(&b.key)));
     ProjectsResponse { projects }
@@ -60,10 +63,7 @@ pub(super) fn project(ctx: &Ctx, key: &str) -> Option<ProjectDetail> {
     let sessions = rows
         .iter()
         .map(|r| SessionRow {
-            session: Session {
-                class: classes.class(&r.session),
-                ..r.session.clone()
-            },
+            session: classes.applied(&r.session),
             status: r.status,
             project_key: Some(key.to_owned()),
             meta: session_meta(&meta, &r.session.id),
@@ -130,6 +130,31 @@ impl Classes {
             (None, Some(flips)) => key
                 .and_then(|k| flips.get(&k).copied())
                 .unwrap_or(session.class),
+        }
+    }
+
+    /// Project `key` is tooling: by the shared file's rules when there are any; else `engine`,
+    /// the mark the engine gave its sessions, when the host doesn't say whether it has a file;
+    /// else not.
+    pub(super) fn tooling(&self, key: Option<&str>, engine: bool) -> bool {
+        match (&self.shared, key) {
+            (Some(Some(shared)), Some(k)) => shared.is_tooling(k),
+            (Some(_), _) => false,
+            (None, _) => engine,
+        }
+    }
+
+    /// A copy of `session` with its class, tooling mark and PR verdict as the engine will set
+    /// them at its next tick.
+    pub(super) fn applied(&self, session: &Session) -> Session {
+        let class = self.class(session);
+        let key = project_key(session.project.as_deref());
+        let tooling = self.tooling(key.as_deref(), session.tooling);
+        Session {
+            class,
+            tooling,
+            pr_finished: pr_finished(class, tooling, &session.prs),
+            ..session.clone()
         }
     }
 
@@ -225,11 +250,14 @@ fn fold(
             *live.entry(status).or_insert(0) += 1;
         }
     }
-    let open_prs = prs.iter().filter(|p| is_open(p)).count();
+    let open_prs = prs.iter().filter(|p| p.is_open()).count();
     let class = newest.map_or(Class::Personal, |s| classes.class(s));
+    let tooling = classes.tooling(Some(&key), newest.is_some_and(|s| s.tooling));
     Project {
         class,
         class_override: classes.flip(&key),
+        tooling,
+        pr_finished: pr_finished(class, tooling, &prs),
         project: Some(key.clone()),
         sessions: count(rows.len()),
         first: rows
@@ -314,13 +342,6 @@ fn distinct_prs<'a>(mentions: impl Iterator<Item = &'a Pr>) -> Vec<Pr> {
         }
     }
     prs.into_iter().flatten().collect()
-}
-
-/// A PR whose state says it's open (`open`, or GitLab's `opened`), in any case.
-fn is_open(pr: &Pr) -> bool {
-    pr.state
-        .as_deref()
-        .is_some_and(|s| s.eq_ignore_ascii_case("open") || s.eq_ignore_ascii_case("opened"))
 }
 
 fn count(n: usize) -> u32 {

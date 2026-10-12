@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, ApiError, type Meta, type ProjectDetail as ProjectDetailData, type SummaryStatus, type Topic } from '../api';
 import { saveMeta } from '../actions';
-import { Empty, PrChip, Skel, Star, StatusPill, TagEditor } from '../components/ui';
+import { Empty, PrChip, PrVerdict, Skel, Star, StatusPill, TagEditor } from '../components/ui';
 import { ClsToggle } from '../components/session';
 import { ago, clock, dateTime, toMs } from '../format';
 import { href } from '../router';
@@ -128,7 +128,7 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
         <a class="linkish desk-only" href={href('projects', p.class)}>‹ {p.class === 'work' ? 'Work' : 'Personal'} projects</a>
         <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px">
           <h1 style="font-size:22px;overflow-wrap:anywhere">{p.project || p.key}</h1>
-          <ClsToggle pkey={p.key} cls={p.class} override={p.override} big />
+          <ClsToggle pkey={p.key} cls={p.class} override={p.override} big tooling={p.tooling} />
           {meta.done && <span class="pill ended">done</span>}
           <Star on={meta.pinned} onToggle={() => saveMeta('project', p.key, { pinned: !meta.pinned }, true)} />
           <span style="flex:1" />
@@ -186,6 +186,7 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
                           {st && <StatusPill status={st} sm />}
                           {s.meta?.pinned && <span aria-label="Pinned">★</span>}
                           {(s.prs || []).slice(0, 2).map((pr, i) => <PrChip key={i} pr={pr} />)}
+                          <PrVerdict finished={s.pr_finished} />
                           <div class="meta">
                             <span>{s.last ? clock(s.last) : '—'}</span>
                             {s.account && <span>{s.account}</span>}
@@ -228,7 +229,7 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
           {p.prs.length > 0 && (
             <section class="panel">
               <div class="panel-head"><h2>Pull requests</h2></div>
-              <div style="padding:12px;display:flex;flex-wrap:wrap;gap:6px">{p.prs.map((pr, i) => <PrChip key={i} pr={pr} />)}</div>
+              <div style="padding:12px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">{p.prs.map((pr, i) => <PrChip key={i} pr={pr} />)}<PrVerdict finished={p.pr_finished} /></div>
             </section>
           )}
         </aside>

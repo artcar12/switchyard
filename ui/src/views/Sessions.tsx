@@ -2,7 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { api, type Facets, type SessionRow } from '../api';
 import { reclassify, saveMeta } from '../actions';
-import { ClassChip, Empty, PrChip, SearchIcon, Skel, StatusPill, useEscape } from '../components/ui';
+import { ClassChip, Empty, PrChip, PrVerdict, SearchIcon, Skel, StatusPill, useEscape } from '../components/ui';
 import { ClsToggle, OpenBtn, ProjectLink } from '../components/session';
 import { age, ago } from '../format';
 import { href, navigate } from '../router';
@@ -12,10 +12,10 @@ const PAGE = 50;
 const DAY = 86_400_000;
 
 // Every filter lives in the URL, so a filtered view can be bookmarked or linked from the dashboard.
-const FILTER_KEYS = ['class', 'status', 'outcome', 'account', 'project', 'when', 'tag', 'archived', 'pinned'] as const;
+const FILTER_KEYS = ['class', 'tooling', 'status', 'outcome', 'account', 'project', 'when', 'tag', 'archived', 'pinned'] as const;
 type FKey = (typeof FILTER_KEYS)[number];
 const LABEL: Record<FKey, string> = {
-  class: 'Class', status: 'Status', outcome: 'Outcome', account: 'Account', project: 'Project',
+  class: 'Class', tooling: 'Tooling', status: 'Status', outcome: 'Outcome', account: 'Account', project: 'Project',
   when: 'Date', tag: 'Tag', archived: 'Archived', pinned: 'Pinned',
 };
 const WHEN: Record<string, [string, number]> = { '24h': ['Last 24 hours', DAY], '7d': ['Last 7 days', 7 * DAY], '30d': ['Last 30 days', 30 * DAY] };
@@ -26,12 +26,13 @@ function display(k: FKey, v: string): string {
   if (k === 'when') return WHEN[v]?.[0] || v;
   if (k === 'archived') return v === '1' ? 'only' : 'hidden';
   if (k === 'pinned') return 'yes';
+  if (k === 'tooling') return v === '1' ? 'only' : 'hidden';
   return v;
 }
 
 function toParams(q: URLSearchParams): Record<string, string> {
   const p: Record<string, string> = {};
-  for (const k of ['q', 'class', 'status', 'outcome', 'account', 'project', 'tag', 'archived', 'pinned', 'sort']) {
+  for (const k of ['q', 'class', 'tooling', 'status', 'outcome', 'account', 'project', 'tag', 'archived', 'pinned', 'sort']) {
     const v = q.get(k);
     if (v) p[k] = v;
   }
@@ -220,11 +221,11 @@ export function Sessions({ q }: { q: URLSearchParams }) {
                           {r.outcome && r.outcome !== 'ok' && <span class={`tg${r.outcome === 'error' ? ' outcome-err' : ''}`}>{r.outcome}</span>}
                         </div>
                       </td>
-                      <td>{r.project_key ? <ClsToggle pkey={r.project_key} cls={r.class} /> : <ClassChip cls={r.class} />}</td>
+                      <td>{r.project_key ? <ClsToggle pkey={r.project_key} cls={r.class} tooling={r.tooling} /> : <ClassChip cls={r.class} tooling={r.tooling} />}</td>
                       <td class="m"><ProjectLink pkey={r.project_key} onClick={(e) => e.stopPropagation()}>{r.project || '—'}</ProjectLink></td>
                       <td class="m" style="max-width:130px;overflow:hidden;text-overflow:ellipsis">{r.branch || '—'}</td>
                       <td class="m">{r.account}</td>
-                      <td><span style="display:inline-flex;gap:4px;align-items:center">{(r.prs || []).slice(0, 1).map((p, i) => <PrChip key={i} pr={p} />)}{(r.prs?.length || 0) > 1 && <span class="faint xsmall">+{r.prs!.length - 1}</span>}</span></td>
+                      <td><span style="display:inline-flex;gap:4px;align-items:center">{(r.prs || []).slice(0, 1).map((p, i) => <PrChip key={i} pr={p} />)}{(r.prs?.length || 0) > 1 && <span class="faint xsmall">+{r.prs!.length - 1}</span>}<PrVerdict finished={r.pr_finished} /></span></td>
                       <td class="r">{r.turns ?? '—'}</td>
                       <td class="r faint">{age(r.created)}</td>
                       <td class="r" title={ago(r.last)}>{age(r.last)}</td>
@@ -252,8 +253,9 @@ export function Sessions({ q }: { q: URLSearchParams }) {
                 </div>
                 <div class="l2">{r.project || '—'}{r.branch ? ` / ${r.branch}` : ''}{r.account ? ` · ${r.account}` : ''}</div>
                 <div class="l3">
-                  <ClassChip cls={r.class} />
+                  <ClassChip cls={r.class} tooling={r.tooling} />
                   {(r.prs || []).slice(0, 2).map((p, i) => <PrChip key={i} pr={p} />)}
+                  <PrVerdict finished={r.pr_finished} />
                   {(r.meta?.tags || []).map((t) => <span key={t} class="tag">#{t}</span>)}
                   {r.meta?.pinned && <span aria-label="Pinned">★</span>}
                 </div>
@@ -329,6 +331,7 @@ function FilterPanel({ q, facets, set, close, total }: {
         <div class="dr-body">
           <div class="fgroups">
             <Group title="Class"><Opt k="class" v="work" label="Work" /><Opt k="class" v="personal" label="Personal" /></Group>
+            <Group title="Tooling"><Opt k="tooling" v="1" label="Tooling only" /><Opt k="tooling" v="0" label="Hide tooling" /></Group>
             <Group title="Status">{STATUSES.map((s) => <Opt key={s} k="status" v={s} />)}</Group>
             <Group title="Outcome">{OUTCOMES.map((s) => <Opt key={s} k="outcome" v={s} />)}</Group>
             <Group title="Date">{Object.entries(WHEN).map(([k, [l]]) => <Opt key={k} k="when" v={k} label={l} />)}</Group>

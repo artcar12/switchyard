@@ -28,12 +28,14 @@
         },
         "open_prs": 0,
         "override": null,
+        "pr_finished": null,
         "project": "trail-maps",
         "providers": {
           "claude_code": 2
         },
         "prs": [],
         "sessions": 2,
+        "tooling": false,
         "topic": null
       },
       {
@@ -54,12 +56,14 @@
         "meta": null,
         "open_prs": 0,
         "override": null,
+        "pr_finished": null,
         "project": "bike-log",
         "providers": {
           "claude_code": 2
         },
         "prs": [],
         "sessions": 2,
+        "tooling": false,
         "topic": null
       },
       {
@@ -87,6 +91,7 @@
         },
         "open_prs": 1,
         "override": null,
+        "pr_finished": false,
         "project": "garden-planner",
         "providers": {
           "claude_code": 2,
@@ -109,6 +114,7 @@
           }
         ],
         "sessions": 3,
+        "tooling": false,
         "topic": null
       }
     ]

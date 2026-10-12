@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { LiveRow, LiveResponse, OpenItem } from '../api';
 import { saveMeta } from '../actions';
-import { AccountBadge, ClassChip, Empty, PrChip, Skel, Star, StatusPill } from '../components/ui';
+import { AccountBadge, ClassChip, Empty, PrChip, PrVerdict, Skel, Star, StatusPill } from '../components/ui';
 import { OpenBtn, ProjectLink, errorLine } from '../components/session';
 import { ago, clock, waitAge } from '../format';
 import { href } from '../router';
@@ -40,7 +40,7 @@ function NeedRow({ n, now }: { n: Need; now: number }) {
         <div class="who">
           <button class="need-title" onClick={() => drawerStore.set(s)}>{s.title || s.project || s.id.slice(0, 8)}</button>
           <div class="repo-line">
-            <ClassChip cls={s.class} />
+            <ClassChip cls={s.class} tooling={s.tooling} />
             <ProjectLink pkey={s.project_key}>{s.project || '(no project)'}</ProjectLink>
             {s.branch && <><span class="sep">/</span><span>{s.branch}</span></>}
             <AccountBadge account={s.account} sm />
@@ -126,7 +126,7 @@ function LiveCard({ s, now }: { s: LiveRow; now: number }) {
     <div class="card live-card">
       <div class="top">
         <StatusPill status={s.status} />
-        <ClassChip cls={s.class} />
+        <ClassChip cls={s.class} tooling={s.tooling} />
         {s.status === 'waiting' && s.waiting_for && <span class="faint xsmall mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{s.waiting_for}</span>}
         {s.status === 'error' && <span class="xsmall outcome-err">{errorLine(s, clock)}</span>}
         <span style="flex:1" />
@@ -137,6 +137,7 @@ function LiveCard({ s, now }: { s: LiveRow; now: number }) {
         <ProjectLink pkey={s.project_key}>{s.project || '(no project)'}</ProjectLink>
         {s.branch && <><span class="sep">/</span><span>{s.branch}</span></>}
         {(s.prs || []).slice(0, 3).map((p, i) => <PrChip key={i} pr={p} />)}
+        <PrVerdict finished={s.pr_finished} />
       </div>
       {activity && <p class="clamp2">{activity}</p>}
       <div class="card-foot">

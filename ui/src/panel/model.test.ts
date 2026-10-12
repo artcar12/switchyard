@@ -15,8 +15,8 @@ function session(id: string, over: Partial<SessionRow> = {}): SessionRow {
     account_id: null, kind: 'cli', class: 'personal', project: 'proj', project_source: 'cwd', cwd: '/p/proj', branch: null,
     title: `title ${id}`, summary: null, needs_user: null, needs_action_text: null, first_prompt: null, last_prompt: null,
     last_reply: null, created: null, last: null, turns: 1, archived: false, dormant: false, outcome: 'ok', error_kind: null,
-    api_status: null, resets_at: null, prs: [], host_session_id: null, entrypoint: null, pid: null, started: null,
-    status_since: null, waiting_for: null, ...over,
+    api_status: null, resets_at: null, prs: [], pr_finished: null, host_session_id: null, entrypoint: null, pid: null, started: null,
+    status_since: null, waiting_for: null, tooling: false, ...over,
   };
 }
 const live = (id: string, status: LiveStatus, sinceMin: number, over: Partial<SessionRow> = {}): LiveRow =>

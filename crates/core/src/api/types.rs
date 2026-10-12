@@ -118,6 +118,9 @@ pub struct Project {
     /// The per-project flip, if set.
     #[serde(rename = "override")]
     pub class_override: Option<Class>,
+    /// Internal tooling (the shared project-classes file's `tooling` list), and so work.
+    #[serde(default)]
+    pub tooling: bool,
     pub project: Option<String>,
     pub sessions: u32,
     pub first: Option<i64>,
@@ -128,6 +131,11 @@ pub struct Project {
     pub providers: BTreeMap<Provider, u32>,
     pub prs: Vec<Pr>,
     pub open_prs: u32,
+    /// Whether the project's work is finished by its PRs (`classify::pr_finished`, over `prs`):
+    /// a work project's once one is open or merged, a tooling or personal project's only once
+    /// none is still open. Null when none is open or merged.
+    #[serde(default)]
+    pub pr_finished: Option<bool>,
     /// Live session count per status.
     pub live: BTreeMap<LiveStatus, u32>,
     pub latest: Option<ProjectLatest>,
@@ -199,6 +207,9 @@ pub struct SessionsResponse {
 pub struct ProjectHit {
     pub key: String,
     pub class: Class,
+    /// See `Project::tooling`.
+    #[serde(default)]
+    pub tooling: bool,
     pub project: Option<String>,
     pub sessions: u32,
     pub last: Option<i64>,
@@ -209,6 +220,9 @@ pub struct SessionHit {
     pub id: String,
     pub provider: Provider,
     pub class: Class,
+    /// See `Project::tooling`.
+    #[serde(default)]
+    pub tooling: bool,
     pub project: Option<String>,
     /// See `api::project_key`; null when the session has no project.
     pub project_key: Option<String>,

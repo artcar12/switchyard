@@ -43,6 +43,11 @@ instance: string | null,
  */
 account_id: string | null, kind: SessionKind, class: Class, 
 /**
+ * The project is internal tooling (the shared project-classes file's `tooling` list, spec §2
+ * Classification), and so work. False without the file.
+ */
+tooling: boolean, 
+/**
  * Repo name, with `.claude/worktrees/<x>` folded into its repo.
  */
 project: string | null, project_source: ProjectSource, cwd: string | null, branch: string | null, 
@@ -83,6 +88,13 @@ error_kind: string | null, api_status: number | null,
  * When a limit resets, if the error names it.
  */
 resets_at: number | null, prs: Array<Pr>, 
+/**
+ * Whether the session's work is finished by its PRs (spec §2 Classification,
+ * `classify::pr_finished`): a work project's once a PR is open or merged, a tooling or
+ * personal project's only once merged with none still open. Null when none of its PRs is
+ * open or merged.
+ */
+pr_finished: boolean | null, 
 /**
  * Desktop record id (`local_...`); live files carry it as `hostSessionId`.
  */

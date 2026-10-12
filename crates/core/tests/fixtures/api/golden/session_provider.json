@@ -55,6 +55,7 @@
       "needs_user": null,
       "outcome": "ok",
       "pid": 40000,
+      "pr_finished": false,
       "project": "garden-planner",
       "project_key": "garden-planner",
       "project_source": "cwd",
@@ -74,6 +75,7 @@
       "status_since": 1772359020000,
       "summary": null,
       "title": "Add frost dates to the planting calendar",
+      "tooling": false,
       "turns": 4,
       "waiting_for": "permission"
     }

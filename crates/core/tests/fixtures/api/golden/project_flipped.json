@@ -27,6 +27,7 @@
       },
       "open_prs": 1,
       "override": "work",
+      "pr_finished": true,
       "project": "garden-planner",
       "providers": {
         "claude_code": 2,
@@ -49,6 +50,7 @@
         }
       ],
       "sessions": 3,
+      "tooling": false,
       "topic": null
     },
     "sessions": [
@@ -78,6 +80,7 @@
         "needs_user": null,
         "outcome": "ok",
         "pid": 40000,
+        "pr_finished": true,
         "project": "garden-planner",
         "project_key": "garden-planner",
         "project_source": "cwd",
@@ -97,6 +100,7 @@
         "status_since": 1772359020000,
         "summary": null,
         "title": "Add frost dates to the planting calendar",
+        "tooling": false,
         "turns": 4,
         "waiting_for": "permission"
       },
@@ -134,6 +138,7 @@
         "needs_user": null,
         "outcome": "ok",
         "pid": null,
+        "pr_finished": true,
         "project": "garden-planner",
         "project_key": "garden-planner",
         "project_source": "cwd",
@@ -160,6 +165,7 @@
         "status_since": null,
         "summary": "Rewrote the setup section.",
         "title": "Tidy the README",
+        "tooling": false,
         "turns": 4,
         "waiting_for": null
       },
@@ -189,6 +195,7 @@
         "needs_user": null,
         "outcome": "interrupted",
         "pid": null,
+        "pr_finished": true,
         "project": "garden-planner",
         "project_key": "garden-planner",
         "project_source": "cwd",
@@ -208,6 +215,7 @@
         "status_since": null,
         "summary": null,
         "title": "Seed list import",
+        "tooling": false,
         "turns": 4,
         "waiting_for": null
       }

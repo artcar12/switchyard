@@ -38,6 +38,7 @@
       "needs_user": null,
       "outcome": "ok",
       "pid": null,
+      "pr_finished": true,
       "project": "garden-planner",
       "project_key": "garden-planner",
       "project_source": "cwd",
@@ -64,6 +65,7 @@
       "status_since": null,
       "summary": "Rewrote the setup section.",
       "title": "Tidy the README",
+      "tooling": false,
       "turns": 4,
       "waiting_for": null
     }

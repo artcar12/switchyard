@@ -1144,7 +1144,8 @@ impl Engine {
         }
     }
 
-    /// Set every row's class again if the config or the flips changed. True when one changed.
+    /// Set every row's class, tooling mark and PR verdict again if the config, the shared file or
+    /// the flips changed. True when one changed.
     fn reclassify(&mut self) -> bool {
         self.take_flips();
         self.take_shared();
@@ -1159,18 +1160,13 @@ impl Engine {
         let mut changed = false;
         for slot in &mut self.slots {
             for row in slot.index.values_mut() {
-                let class = rules.class_of(&row.session);
-                if row.session.class != class {
-                    Arc::make_mut(row).session.class = class;
+                if rules.differs(&row.session) {
+                    rules.apply(&mut Arc::make_mut(row).session);
                     changed = true;
                 }
             }
             for (live, _) in &mut slot.live {
-                let class = rules.class_of(&live.session);
-                if live.session.class != class {
-                    live.session.class = class;
-                    changed = true;
-                }
+                changed |= rules.apply(&mut live.session);
             }
         }
         self.base_dirty |= changed;
@@ -1611,7 +1607,7 @@ impl Engine {
         let rules = self.rules();
         for s in &mut sessions {
             s.machine.clone_from(&self.machine);
-            s.class = rules.class_of(s);
+            rules.apply(s);
         }
         let resolved = self.owners_of(i, &sessions.iter().collect::<Vec<_>>());
         let slot = &mut self.slots[i];
@@ -1689,12 +1685,12 @@ impl Engine {
                     self.clear(key);
                     for l in &mut rows {
                         l.session.machine.clone_from(&self.machine);
-                        l.session.class = Rules {
+                        Rules {
                             config: &self.config,
                             shared: self.shared.as_deref(),
                             flips: &self.flips,
                         }
-                        .class_of(&l.session);
+                        .apply(&mut l.session);
                     }
                     changed |= self.set_live(i, rows);
                 }
@@ -3229,18 +3225,30 @@ mod tests {
         edit(r#"{"work": []}"#);
         assert!(r.tick(8500));
         assert!(r.engine.errors().is_empty(), "{:?}", r.engine.errors());
+        let tooling = |r: &Rig| -> BTreeSet<bool> {
+            let snap = r.engine.snapshot();
+            snap.live
+                .iter()
+                .chain(snap.sessions.iter().map(|r| &**r))
+                .map(|r| r.session.tooling)
+                .collect()
+        };
+        assert_eq!(tooling(&r), BTreeSet::from([false]));
         classes.set_rules(Some(ProjectClasses {
-            default: Class::Work,
+            default: Class::Personal,
+            tooling: vec!["switchyard".into()],
             ..ProjectClasses::default()
         }));
         assert!(r.tick(8600));
-        assert_eq!(all(&r), BTreeSet::from([Class::Work]));
+        assert_eq!(all(&r), BTreeSet::from([Class::Work]), "tooling is work");
+        assert_eq!(tooling(&r), BTreeSet::from([true]));
         // Gone: the legacy rule (the flip) at the second poll.
         std::fs::remove_file(&file).unwrap();
         r.tick(10_500);
         r.tick(12_500);
         assert!(!classes.in_use());
         assert_eq!(all(&r), BTreeSet::from([Class::Personal]));
+        assert_eq!(tooling(&r), BTreeSet::from([false]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

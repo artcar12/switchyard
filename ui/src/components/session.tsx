@@ -3,6 +3,7 @@ import type { ComponentChildren } from 'preact';
 import { openSession, reclassify } from '../actions';
 import type { Cls } from '../api';
 import { href } from '../router';
+import { ToolingMark } from './ui';
 
 /** A link to the project page when the row has a project key (keys come from the backend only). */
 export function ProjectLink({ pkey, children, onClick }: { pkey: string | null | undefined; children: ComponentChildren; onClick?: (e: MouseEvent) => void }) {
@@ -19,7 +20,7 @@ export function OpenBtn({ s, sm = true }: { s: { id: string }; sm?: boolean }) {
 }
 
 /** W/P toggle for a project (the per-project flip), with a "manual" marker that clears the override. */
-export function ClsToggle({ pkey, cls, override, big }: { pkey: string; cls: Cls | null | undefined; override?: Cls | null; big?: boolean }) {
+export function ClsToggle({ pkey, cls, override, big, tooling }: { pkey: string; cls: Cls | null | undefined; override?: Cls | null; big?: boolean; tooling?: boolean | null }) {
   const scope = 'Sets the class of the whole project';
   return (
     <span style="display:inline-flex;align-items:center;gap:6px" onClick={(e) => e.stopPropagation()}>
@@ -31,6 +32,7 @@ export function ClsToggle({ pkey, cls, override, big }: { pkey: string; cls: Cls
           {big ? 'Personal' : 'P'}
         </button>
       </span>
+      {tooling && <ToolingMark />}
       {override && (
         <button class="manual" style="background:transparent;cursor:pointer" title="Set by hand. Click to go back to the automatic class." onClick={() => reclassify(pkey, null)}>
           manual ×

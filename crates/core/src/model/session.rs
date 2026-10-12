@@ -86,6 +86,22 @@ pub struct Pr {
     pub branch: Option<String>,
 }
 
+impl Pr {
+    /// Its state says it's open (`open`, or GitLab's `opened`), in any case.
+    pub fn is_open(&self) -> bool {
+        self.state
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("open") || s.eq_ignore_ascii_case("opened"))
+    }
+
+    /// Its state says it's merged, in any case.
+    pub fn is_merged(&self) -> bool {
+        self.state
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("merged"))
+    }
+}
+
 /// One session: index fields plus live fields (null when no process is running). The live status
 /// itself is not here: `LiveSession` carries it, non-null, and list rows carry it nullable.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -104,6 +120,10 @@ pub struct Session {
     pub account_id: Option<String>,
     pub kind: SessionKind,
     pub class: Class,
+    /// The project is internal tooling (the shared project-classes file's `tooling` list, spec §2
+    /// Classification), and so work. False without the file.
+    #[serde(default)]
+    pub tooling: bool,
     /// Repo name, with `.claude/worktrees/<x>` folded into its repo.
     pub project: Option<String>,
     pub project_source: ProjectSource,
@@ -136,6 +156,12 @@ pub struct Session {
     /// When a limit resets, if the error names it.
     pub resets_at: Option<i64>,
     pub prs: Vec<Pr>,
+    /// Whether the session's work is finished by its PRs (spec §2 Classification,
+    /// `classify::pr_finished`): a work project's once a PR is open or merged, a tooling or
+    /// personal project's only once merged with none still open. Null when none of its PRs is
+    /// open or merged.
+    #[serde(default)]
+    pub pr_finished: Option<bool>,
     /// Desktop record id (`local_...`); live files carry it as `hostSessionId`.
     pub host_session_id: Option<String>,
     /// Live file's entrypoint (`claude-desktop`, `cli`, ...).
