@@ -5,4 +5,4 @@
  * loading as variants are added; a name this build doesn't know keeps the default (the store logs
  * it).
  */
-export type Skin = "dj_deck" | "starship" | "classic";
+export type Skin = "dj_deck" | "starship" | "classic" | "cyberpunk";

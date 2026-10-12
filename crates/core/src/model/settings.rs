@@ -20,6 +20,8 @@ pub enum Skin {
     Starship,
     /// session-tiles' original look: flat rounded tiles, light or dark (SY-30).
     Classic,
+    /// Neon noir: clipped-corner tiles in glowing neon tubes, kanji status tags (SY-31).
+    Cyberpunk,
 }
 
 /// The panel's tile size (SY-27). Medium is each skin's own grid (session-tiles' `GridMetrics`);
@@ -132,6 +134,7 @@ mod tests {
             ("dj_deck", Skin::DjDeck),
             ("starship", Skin::Starship),
             ("classic", Skin::Classic),
+            ("cyberpunk", Skin::Cyberpunk),
         ] {
             let json = format!("\"{name}\"");
             assert_eq!(serde_json::from_str::<Skin>(&json).unwrap(), skin);
