@@ -288,8 +288,10 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .skin-menu .mg + .mg { margin-top: 3px; padding-top: 4px; border-top: 1px solid rgb(255 255 255 / .1); }
 .skin-menu .mh { padding: 2px 8px 3px; font-size: calc(8px * var(--text-scale)); font-weight: 800; letter-spacing: .8px; text-transform: uppercase; opacity: .55; }
 /* A row of short choices (S M L): the current one is lit instead of ticked. */
-.skin-menu .row { display: flex; gap: 2px; }
-.skin-menu .row button { flex: 1 1 0; justify-content: center; }
+/* Rows wrap when the menu is capped at the window's width (large text, a narrow panel), so no row is
+   wider than the menu; at its own width a row is one line, its choices sharing it evenly. */
+.skin-menu .row { display: flex; flex-wrap: wrap; gap: 2px; }
+.skin-menu .row button { flex: 1 1 auto; justify-content: center; }
 .skin-menu .row .ck { display: none; }
 .skin-menu .row [aria-checked="true"] { background: rgb(var(--hi) / .3); }
 

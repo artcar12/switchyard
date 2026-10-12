@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { menuHorizontal, menuPlacement } from './Strip';
+import { menuHorizontal, menuPlacement, scrollbarGutter } from './Strip';
 
 /** The menu's top edge (from the window's top) when it is as tall as allowed. */
 const top = (viewH: number, p: { bottom: number; maxHeight: number }) => viewH - p.bottom - p.maxHeight;
@@ -65,5 +65,14 @@ describe('the look menu, across', () => {
 
   it('places by the button alone before the menu has been measured', () => {
     expect(menuHorizontal(300, 50, 0).right).toBe(250);
+  });
+});
+
+describe('the look menu’s scrollbar gutter', () => {
+  it('is the width a classic scrollbar takes, and nothing for overlay scrollbars', () => {
+    expect(scrollbarGutter(215, 200)).toBe(15);
+    expect(scrollbarGutter(200, 200)).toBe(0);
+    expect(scrollbarGutter(200.4, 200)).toBe(0);
+    expect(scrollbarGutter(199, 200)).toBe(0);
   });
 });

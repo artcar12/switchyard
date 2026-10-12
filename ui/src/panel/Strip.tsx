@@ -175,6 +175,15 @@ export function menuHorizontal(viewW: number, btnRight: number, menuW: number, m
   return { right: Math.max(margin, right), maxWidth };
 }
 
+/** The width a vertical scrollbar takes from the menu's content (classic scrollbars, as on Linux; 0
+ *  for overlay ones): offsetWidth less clientWidth, the menu having no border. The menu adds it to
+ *  its right padding, so the scrollbar doesn't narrow (and with overflow-x hidden, clip) the content. */
+export const scrollbarGutter = (offsetWidth: number, clientWidth: number) => Math.max(0, Math.round(offsetWidth - clientWidth));
+
+type MenuPos = { right: number; maxWidth: number; bottom: number; maxHeight: number; gutter: number };
+const samePos = (a: MenuPos, b: MenuPos) =>
+  a.right === b.right && a.maxWidth === b.maxWidth && a.bottom === b.bottom && a.maxHeight === b.maxHeight && a.gutter === b.gutter;
+
 /** One radio item in the look menu: a row in a list, or a cell in a row of short choices. */
 function Choice({ on, label, name, font, onPick }: { on: boolean; label: string; name?: string; font?: string; onPick: () => void }) {
   return (
@@ -193,7 +202,7 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState({ right: 8, maxWidth: 400, bottom: 60, maxHeight: 400 });
+  const [pos, setPos] = useState<MenuPos>({ right: 8, maxWidth: 400, bottom: 60, maxHeight: 400, gutter: 0 });
 
   useEffect(() => {
     if (!open) return;
@@ -216,19 +225,29 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
   }, [open]);
 
   // Opens upward from the button (the strip is at the bottom of the panel), right edges aligned.
-  // Measured again after every render while open: a pick can move the button (another skin's strip,
-  // larger strip text that wraps it).
-  const measure = () => {
+  // Placed again after every render while open, since a pick can move the button (another skin's
+  // strip, larger strip text that wraps it), and whenever the menu itself changes size (a font
+  // finishing loading, a scrollbar appearing).
+  const measure = (): MenuPos => {
     const r = btn.current!.getBoundingClientRect();
     // The menu's own width once it's shown (0 before): it is measured, then placed, before paint.
-    const w = Math.ceil(menu.current?.offsetWidth ?? 0);
-    return { ...menuHorizontal(window.innerWidth, r.right, w), ...menuPlacement(window.innerHeight, r.top) };
+    const m = menu.current;
+    const w = m?.getBoundingClientRect().width ?? 0;
+    const gutter = m ? scrollbarGutter(m.offsetWidth, m.clientWidth) : 0;
+    return { ...menuHorizontal(window.innerWidth, r.right, w), ...menuPlacement(window.innerHeight, r.top), gutter };
   };
-  useLayoutEffect(() => {
-    if (!open || !btn.current) return;
+  const place = () => {
+    if (!btn.current) return;
     const p = measure();
-    if (p.right !== pos.right || p.maxWidth !== pos.maxWidth || p.bottom !== pos.bottom || p.maxHeight !== pos.maxHeight) setPos(p);
-  });
+    setPos((old) => (samePos(old, p) ? old : p));
+  };
+  useLayoutEffect(() => { if (open) place(); });
+  useEffect(() => {
+    if (!open || !menu.current || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => place());
+    ro.observe(menu.current);
+    return () => ro.disconnect();
+  }, [open]);
   const toggle = () => {
     setPos(measure());
     setOpen((o) => !o);
@@ -246,7 +265,12 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
       </button>
       {open && (
         <div ref={menu} class="skin-menu" role="menu" aria-label="Panel look"
-          style={{ right: `${pos.right}px`, bottom: `${pos.bottom}px`, maxWidth: `${pos.maxWidth}px`, maxHeight: `${pos.maxHeight}px` }}
+          style={{
+            right: `${pos.right}px`, bottom: `${pos.bottom}px`, maxWidth: `${pos.maxWidth}px`, maxHeight: `${pos.maxHeight}px`,
+            paddingRight: `${4 + pos.gutter}px`,
+          }}
+          // overflow-x is hidden, but focus() on a clipped item can still scroll it sideways.
+          onScroll={(e) => { const m = e.currentTarget as HTMLElement; if (m.scrollLeft) m.scrollLeft = 0; }}
           onKeyDown={(e) => {
             // Tab leaves the menu (menu button pattern): it closes and focus moves on as usual.
             if (e.key === 'Tab') { setOpen(false); return; }

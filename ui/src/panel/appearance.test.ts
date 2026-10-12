@@ -288,3 +288,13 @@ describe('what doesn’t fit in a tile', () => {
     }
   });
 });
+
+describe('the look menu', () => {
+  it('wraps its rows of short choices rather than clip them, and never scrolls sideways', () => {
+    expect(decl('.skin-menu .row', 'flex-wrap')).toBe('wrap');
+    // A basis of the button's own width, so a row too wide for the menu breaks onto a second line.
+    expect(decl('.skin-menu .row button', 'flex')).toBe('1 1 auto');
+    expect(decl('.skin-menu', 'overflow-x')).toBe('hidden');
+    expect(decl('.skin-menu', 'overflow-y')).toBe('auto');
+  });
+});
