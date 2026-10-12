@@ -6,13 +6,19 @@ Spec: [docs/switchyard-spec.md](docs/switchyard-spec.md). Work is tracked with B
 
 ## Source tags on the panel
 
-A panel tile can carry short coloured tags saying where its session comes from. A kind of tag shows when the sessions the panel counts have more than one value of it. The panel counts every session it has, not only the tiles on screen: every running session, hidden by a filter or not, plus dormant desktop sessions within the STANDBY window (all of them under SHOW ALL or ∞), whether DORMANT is on or off, and pinned sessions that ended. That is why every tile can show D while the only `Claude-personal` sessions are hidden. The kinds:
+A panel tile can carry short coloured tags saying where its session comes from. A kind of tag shows when the sessions the panel counts have more than one value of it. The panel counts every session it could show as a tile, not only the tiles on screen: every running session, hidden by a filter or not; desktop sessions dormant within the STANDBY window (any age under SHOW ALL or ∞), whether DORMANT is on or off; and pinned sessions that ended. An archived session counts only while it runs. That is why every tile can show D while the only `Claude-personal` sessions are hidden. The kinds:
 
-- **Desktop instance**, one letter: the counted sessions come from more than one Claude desktop data folder. The letter is the one after "Claude" in the folder's name (`Claude-personal` is P); the plain `Claude` folder is D.
-- **Account**, two letters: the counted sessions come from more than one Claude desktop account. The tag is the first two characters of the account id (the account's folder under `claude-code-sessions`); Claude's data doesn't name its accounts, so there is no email or name to show.
+- **Desktop instance**, one character: the counted sessions come from more than one Claude desktop data folder. It is the first character of the folder's name after a leading "Claude" and any `-`, `_` or space, upper-cased (`Claude-personal` is P). The plain `Claude` folder is D, and a configured data folder whose name doesn't start with "Claude" gives its own first character.
+- **Account**, two letters: the counted sessions come from more than one Claude desktop account. The tag is the first two characters of the account id (the account's folder under `claude-code-sessions`), upper-cased; Claude's data doesn't name its accounts, so there is no email or name to show.
 - **Agent**, `OC` or `AGY`: the counted sessions come from more than one agent. OC is opencode, AGY is agy; Claude Code sessions get none.
 
-Every value has its own colour, the same on every tile; the colours repeat once the skin's five are used up. To see what the tags on screen stand for, hover a tile (its tooltip has a `Tags:` line), click **TAGS** in the panel's control strip (it shows whenever there are tags), or open **Settings > Appearance > Panel tags** in the dashboard. The last two list every tag the panel gives out, mark the ones no tile shows right now, and name the instances an account's sessions were found in. The dashboard shows when the panel last reported its tags, and says so when that is more than 10 minutes ago (the panel reports every 2 minutes while it runs).
+Every tag value has its own colour, the same on every tile; the colours repeat only once the skin's run out (each skin has five).
+
+To see what the tags stand for:
+
+- hover a tile: its tooltip has a `Tags:` line;
+- click **TAGS** in the panel's control strip (it shows whenever there are tags): it lists every tag the panel gives out, marks the ones no tile shows right now, and names the instances an account's sessions were found in;
+- open **Settings > Appearance > Panel tags** in the dashboard. While the panel's report is there, this is the panel's own list, with the same colours and marks, and the time it was reported. The panel reports when its tags change, when it is shown or hidden, and every 2 minutes while it runs; a report more than 10 minutes old is shown as possibly out of date (the panel is closed, hidden or not running). Without a report, the list is worked out from the running sessions only: it has no "not on a tile" marks, misses tags only dormant or pinned sessions give, and its colours can differ from the panel's.
 
 ## Build from source
 

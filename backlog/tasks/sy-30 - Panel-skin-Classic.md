@@ -1,9 +1,11 @@
 ---
 id: SY-30
 title: 'Panel skin: Classic'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-12 15:07'
+updated_date: '2026-10-12 17:16'
 labels:
   - panel
   - skin

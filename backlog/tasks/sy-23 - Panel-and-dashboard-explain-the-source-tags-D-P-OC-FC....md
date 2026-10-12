@@ -1,9 +1,11 @@
 ---
 id: SY-23
 title: 'Panel and dashboard: explain the source tags (D, P, OC, FC...)'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-08 14:19'
+updated_date: '2026-10-12 17:16'
 labels: []
 dependencies: []
 ordinal: 47000

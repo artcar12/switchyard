@@ -160,8 +160,11 @@ export function projectOf(r: Pick<SessionRow, 'project' | 'cwd'>): string {
 export const hasRecord = (r: Pick<SessionRow, 'kind' | 'host_session_id' | 'instance'>) =>
   r.kind !== 'cli' || !!r.host_session_id || !!r.instance;
 
-/** Instance tag: the letter after "Claude" in the data folder ("Claude-personal" → "P"); the plain
- *  "Claude" folder is "D" (session-tiles SessionTags.instance, without its overrides). */
+/** Instance tag: the data folder's name with a leading "Claude" and any "-", "_" or spaces after it
+ *  taken off, then its first character, upper-cased ("Claude-personal" → "P", "Claude_2" → "2"); the
+ *  plain "Claude" folder is "D", and a configured folder whose name doesn't start with "Claude"
+ *  gives its own first character ("work" → "W"). session-tiles SessionTags.instance, without its
+ *  overrides. */
 export function instanceTag(name: string): string {
   const suffix = name.replace(/^Claude/, '').replace(/^[-_ ]+/, '');
   return suffix ? suffix[0].toUpperCase() : 'D';
@@ -185,6 +188,11 @@ export function sourceTags(rows: TagSource[]): Map<string, SourceTag[]> {
   const accounts = distinct(rows.map((r) => r.account_id));
   const providers = distinct(rows.map((r) => r.provider));
   const byInstance = instances.length > 1, byAccount = accounts.length > 1, byProvider = providers.length > 1;
+  // Colour slots run over the tags actually drawn, so N tags take N slots and the colours only repeat
+  // once a skin's run out: no slots for a kind that isn't shown, or for Claude Code (no agent tag).
+  const tagged = providers.filter((p) => p !== 'claude_code');
+  const accountBase = byInstance ? instances.length : 0;
+  const providerBase = accountBase + (byAccount ? accounts.length : 0);
   // Where each account was seen, so its tag can say which instances' sessions use it.
   const seenIn = new Map<string, string[]>();
   if (byAccount) for (const a of accounts) seenIn.set(a, distinct(rows.filter((r) => r.account_id === a).map((r) => r.instance)));
@@ -197,13 +205,13 @@ export function sourceTags(rows: TagSource[]): Map<string, SourceTag[]> {
     }
     if (byAccount && r.account_id) {
       t.push({
-        text: accountTag(r.account_id), slot: instances.length + accounts.indexOf(r.account_id), kind: 'account',
+        text: accountTag(r.account_id), slot: accountBase + accounts.indexOf(r.account_id), kind: 'account',
         source: r.account_id, seenIn: seenIn.get(r.account_id) ?? [],
       });
     }
     if (byProvider && r.provider !== 'claude_code') {
       t.push({
-        text: PROVIDER_TAG[r.provider], slot: instances.length + accounts.length + providers.indexOf(r.provider),
+        text: PROVIDER_TAG[r.provider], slot: providerBase + tagged.indexOf(r.provider),
         kind: 'provider', source: r.provider, seenIn: [],
       });
     }
@@ -291,16 +299,16 @@ export function tagLegend(all: Iterable<SourceTag[]>, shown: { tags: SourceTag[]
 }
 
 /** Which sessions the panel counts when it decides whether a kind of tag shows. */
-export const TAG_COUNTED = 'The panel counts every session it has, not only the tiles on screen: every running session, '
-  + 'hidden by a filter or not, plus dormant desktop sessions within the STANDBY window (all of them under SHOW ALL '
-  + 'or ∞), whether DORMANT is on or off, and pinned sessions that ended.';
+export const TAG_COUNTED = 'The panel counts every session it could show as a tile, not only the tiles on screen: every '
+  + 'running session, hidden by a filter or not; desktop sessions dormant within the STANDBY window (any age under SHOW '
+  + 'ALL or ∞), whether DORMANT is on or off; and pinned sessions that ended. An archived session counts only while it runs.';
 
 /** The kinds of tag and when each shows: the fixed text of the panel's legend and the dashboard's
  *  help (the README says the same). */
 export const TAG_KINDS: { kind: TagKind; title: string; text: string }[] = [
   {
-    kind: 'instance', title: 'Desktop instance: one letter',
-    text: 'Shown when the sessions the panel counts come from more than one Claude desktop data folder: the letter after “Claude” in the folder’s name (“Claude-personal” is P), and D for the plain “Claude” folder.',
+    kind: 'instance', title: 'Desktop instance: one character',
+    text: 'Shown when the sessions the panel counts come from more than one Claude desktop data folder: the first character after “Claude” and any -, _ or space in the folder’s name, upper-cased (“Claude-personal” is P), D for the plain “Claude” folder, and the name’s own first character for a configured folder whose name doesn’t start with “Claude”.',
   },
   {
     kind: 'account', title: 'Account: two letters',
@@ -313,7 +321,7 @@ export const TAG_KINDS: { kind: TagKind; title: string; text: string }[] = [
 ];
 
 /** How tag colours work, under the kinds. */
-export const TAG_COLOURS_NOTE = 'Every value has its own colour, the same on every tile; the colours repeat once the skin’s five are used up.';
+export const TAG_COLOURS_NOTE = 'Every value has its own colour, the same on every tile; the colours repeat only once the skin’s run out (each skin has five).';
 
 // ---- pins and archive: the backend's state with the user's pending changes on top
 
@@ -418,7 +426,13 @@ export function buildPanel(inp: PanelInput): PanelResult {
   const pinned = f.showPinned ? inp.pins : new Set<string>();
   const liveIds = new Set(live.map((r) => r.id));
   const endedById = new Map(ended.map((r) => [r.id, r]));
-  const tags = sourceTags([...live, ...ended.filter((r) => r.dormant || inp.pins.has(r.id))]);
+  // Tags count the sessions that could have a tile, whatever the filters hide (TAG_COUNTED): every
+  // live row, pinned ended ones, and dormant ones inside the standby window; never an archived
+  // ended one.
+  const cutoff = standbyCutoffMs(f);
+  const counted = ended.filter((r) => !liveIds.has(r.id) && !isArchived(r, inp.archived) && (inp.pins.has(r.id)
+    || (r.dormant && (f.showAll || cutoff === null || (endedSince(r) !== null && now - endedSince(r)! <= cutoff)))));
+  const tags = sourceTags([...live, ...counted]);
 
   const shown = live.filter((r) => {
     if (isArchived(r, inp.archived) || (!f.showPinned && inp.pins.has(r.id))) return f.showAll;

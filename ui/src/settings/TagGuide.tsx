@@ -3,9 +3,9 @@
 // whether a tile shows it now, and what each kind of tag means and when it shows. The panel reports
 // what it shows, with a timestamp (panel/legend.ts).
 import { useEffect, useState } from 'preact/hooks';
-import { guideLegend, LEGEND_KEY, LEGEND_STALE_MS, readLegend } from '../panel/legend';
+import { guideLegend, LEGEND_KEY, readLegend } from '../panel/legend';
 import { TAG_COLOURS_NOTE, TAG_COUNTED, TAG_KINDS } from '../panel/model';
-import { tagPalette } from '../panel/skins';
+import { skinDef } from '../panel/skins';
 import { liveStore, useStore } from '../state';
 import { SectionHead } from './parts';
 import { settingsStore } from './store';
@@ -32,8 +32,7 @@ export function TagGuide() {
   const live = useStore(liveStore).data?.sessions ?? [];
   // The saved skin, the one the panel draws in; an unsaved pick here hasn't reached it.
   const skin = useStore(settingsStore).saved?.skin ?? 'dj_deck';
-  const g = guideLegend(published, live, tagPalette(skin), now);
-  const minutes = Math.round(LEGEND_STALE_MS / 60_000);
+  const g = guideLegend(published, live, skinDef(skin).tags, now);
   return (
     <section class="panel sec" aria-labelledby="sec-tags">
       <SectionHead id="sec-tags" title="Panel tags" desc="What the short coloured tags on the panel's tiles mean." />
@@ -42,8 +41,8 @@ export function TagGuide() {
           <div class="field-l"><h3>Tags now</h3></div>
           {g.stale && g.at !== null && (
             <span class="tag-guide-stale" role="status">
-              The panel last reported its tags at {when(g.at, now)}, more than {minutes} minutes ago, so this list may be out
-              of date: the panel isn't running or has stopped updating.
+              The panel's report is {Math.round(Math.abs(now - g.at) / 60_000)} minutes old (from {when(g.at, now)}), so this list
+              may be out of date: the panel is closed, hidden or not running. It reports again as soon as it is shown.
             </span>
           )}
           {g.entries.length ? (
@@ -62,14 +61,14 @@ export function TagGuide() {
           ) : (
             <span class="muted small">
               {g.fromPanel
-                ? 'The panel gives no tags: every session it counts comes from one desktop instance, one account and one agent.'
-                : 'No live session gets a tag: they all come from one desktop instance, one account and one agent. The panel also counts dormant and pinned sessions, which can add tags there.'}
+                ? 'The panel gives no tags: the sessions it counts come from at most one desktop instance, at most one account and at most one agent.'
+                : 'No live session gets a tag: the live sessions come from at most one desktop instance, at most one account and at most one agent. The panel also counts dormant and pinned sessions, which can add tags there.'}
             </span>
           )}
           <span class="faint xsmall">
             {g.fromPanel
-              ? `As the panel reported them at ${when(g.at!, now)}. The panel lists them under TAGS in its control strip too.`
-              : 'Worked out from the live sessions, as the panel hasn’t reported its tags; dormant and pinned sessions can add more there.'}
+              ? `As the panel reported them at ${when(g.at!, now)}.${g.entries.length ? ' The panel lists them under TAGS in its control strip too.' : ''}`
+              : 'Worked out from the live sessions only, as the panel hasn’t reported its tags: dormant and pinned sessions can add more on the panel, and its colours can differ.'}
           </span>
         </div>
         <div class="field">

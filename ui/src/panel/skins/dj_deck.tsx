@@ -1,0 +1,77 @@
+// DJ Deck, ported from session-tiles (Skins/DJDeckSkin.swift) by spike S1 (spikes/s1-mac-overlay/ui)
+// and fed by real tiles here. Its CSS is dj_deck.css.
+import type { ComponentChildren } from 'preact';
+import { clock, summary, type Tile, type TileStatus } from '../model';
+import { blink, Tags, tileColor, upper, type SkinDef } from './shared';
+
+// Error is Switchyard's (session-tiles had no error status): magenta, apart from waiting's red,
+// idle's amber and the pinned-idle violet.
+const DJ: Record<TileStatus, string> = {
+  waiting: '255 45 85', idle: '255 164 27', busy: '30 167 255', error: '255 0 200',
+  unknown: '154 154 165', dormant: '62 74 99', offline: '74 74 85',
+};
+const DJ_PINNED_IDLE = '180 92 255';
+const DJ_LEVEL: Record<TileStatus, number> = { waiting: .95, busy: .85, idle: .72, error: .85, unknown: .4, dormant: .3, offline: .3 };
+const DJ_TAGS = ['79 240 224', '255 111 207', '168 255 96', '255 228 92', '255 255 255'];
+
+/** Level meter bars: rest scale and period (session-tiles LevelMeter). */
+const LM: [number, number][] = [[.6, .23], [.85, .31], [.5, .19], [.7, .27]];
+
+function djLabel(t: Tile): string | null {
+  switch (t.status) {
+    case 'waiting': return upper(t.waitingFor || 'waiting');
+    case 'error': return t.errorKind ? `ERROR · ${upper(t.errorKind)}` : 'ERROR';
+    case 'unknown': case 'dormant': case 'offline': return t.status.toUpperCase();
+    default: return null;
+  }
+}
+
+function DjHeader({ tiles, close }: { tiles: Tile[]; close: ComponentChildren }) {
+  const s = summary(tiles);
+  const ctr = (label: string, count: number, c: string, strobe = false) => {
+    const b = blink(strobe && count > 0, 25, .4);
+    return <div class={`ctr${count ? ' on' : ''}`} style={{ '--c': c }}><span class={`led${b.cls}`} style={b.style} />{label} {count}</div>;
+  };
+  return (
+    <div class="hdr" data-tauri-drag-region="deep">
+      <span class="title">SESSION DECK</span>
+      <span class="sp" />
+      {ctr('CUE', s.waiting, DJ.waiting, true)}{ctr('IDLE', s.idle, DJ.idle)}{ctr('LIVE', s.busy, DJ.busy)}
+      {close}
+    </div>
+  );
+}
+
+function DjPad({ t, now, badges }: { t: Tile; now: number; badges: ComponentChildren }) {
+  const label = djLabel(t);
+  const b = blink(t.status === 'waiting', 55, .5);
+  return (
+    <>
+      <div class="l glow" />
+      <div class={`l back${b.cls}`} style={b.style} />
+      <div class="l hot" /><div class="l rim" />
+      <div class="t name">{t.title}</div>
+      <div class="t fill" />
+      {label && <div class={`t why${t.status === 'waiting' ? '' : ' plain'}`}>{label}</div>}
+      <div class="t foot">
+        <span class="proj">{t.project.toUpperCase()}</span>
+        <Tags tags={t.tags} palette={DJ_TAGS} />
+        <span class="sp" />
+        {t.status === 'busy' && <span class="lm">{LM.map(([rest, p], k) => <i key={k} style={{ '--rest': rest, '--p': `${p}s` }} />)}</span>}
+        {t.since !== null && <span class="clock">{clock(t.since, now)}</span>}
+      </div>
+      {badges}
+    </>
+  );
+}
+
+export const djDeck: SkinDef = {
+  id: 'dj_deck', name: 'DJ Deck', short: 'DJ DECK', shell: 'dj', tile: 'pad',
+  Header: DjHeader,
+  Tile: DjPad,
+  tags: DJ_TAGS,
+  style: (t) => ({ '--c': tileColor(t, DJ, DJ_PINNED_IDLE), '--lv0': DJ_LEVEL[t.status] }),
+  // GridMetrics(minTileWidth: 112, spacing: 8); the pad's frame is 84 high with padding 7.
+  metrics: { minWidth: 112, minHeight: 84, gap: 8, padding: [7] },
+  numerals: ['.dj .hdr .ctr', '.pad .clock'],
+};

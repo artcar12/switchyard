@@ -465,9 +465,15 @@ mod tests {
         assert_eq!(stdout, b"1:");
     }
 
-    /// Whether `pid` is gone, waiting up to 5 s (an orphan killed is reaped by init).
+    /// How long the tests' background `sleep`s run: far longer than `gone` waits, so one that
+    /// survives is still there when the wait ends.
+    const BACKGROUND_SLEEP: &str = "sleep 300";
+
+    /// Whether `pid` is gone, waiting up to 60 s (an orphan killed is reaped by init; a SIGKILL
+    /// waits for an `execve` that may stall for seconds, SY-36). One still there is killed with
+    /// the rest of its process group, so a failing test leaves nothing running.
     fn gone(pid: libc::pid_t) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             // SAFETY: signal 0 only checks that the process exists.
             if unsafe { libc::kill(pid, 0) } != 0 {
@@ -475,7 +481,44 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+        // SAFETY: getpgid/getpgrp have no memory preconditions; the group is the one a run gave
+        // the sleep (`process_group(0)`), never the test's own, and holds only what the test started.
+        unsafe {
+            let group = libc::getpgid(pid);
+            if group > 0 && group != libc::getpgrp() {
+                libc::killpg(group, libc::SIGKILL);
+            }
+            libc::kill(pid, libc::SIGKILL);
+        }
         false
+    }
+
+    /// Waits tried in turn by `time_out_after_pid_file`. On a busy Mac starting `/bin/sh` alone
+    /// sometimes takes 3–5 s (SY-36), so one short wait can end before the script has done
+    /// anything. The longest stays well under `BACKGROUND_SLEEP`, so it still ends in a timeout.
+    const PID_FILE_WAITS: [Duration; 4] = [
+        Duration::from_millis(300),
+        Duration::from_secs(2),
+        Duration::from_secs(10),
+        Duration::from_secs(20),
+    ];
+
+    /// Runs `cmd`, a script that writes a background job's pid to `pid_file` and then keeps
+    /// running, until it times out (`OnTimeout::Kill`) after writing it: each wait in
+    /// `PID_FILE_WAITS` in turn, and returns the pid it wrote. A run killed before then started
+    /// nothing outside its group, so trying again leaves nothing behind.
+    fn time_out_after_pid_file(cmd: &Cmd, pid_file: &std::path::Path) -> libc::pid_t {
+        for wait in PID_FILE_WAITS {
+            let _ = std::fs::remove_file(pid_file);
+            let r = SystemSpawner.run(cmd, wait, OnTimeout::Kill).unwrap();
+            assert_eq!(r, Ran::TimedOut);
+            // Missing, or empty when the kill came between `>` and the write.
+            let written = std::fs::read_to_string(pid_file).ok();
+            if let Some(pid) = written.and_then(|p| p.trim().parse().ok()) {
+                return pid;
+            }
+        }
+        panic!("{} never wrote {}", cmd.display(), pid_file.display());
     }
 
     #[test]
@@ -485,7 +528,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let pid_file = dir.join("pid");
         let background = format!(
-            "sleep 30 </dev/null >/dev/null 2>&1 & echo $! > '{}'",
+            "{BACKGROUND_SLEEP} </dev/null >/dev/null 2>&1 & echo $! > '{}'",
             pid_file.display()
         );
         let bg_pid = || -> libc::pid_t {
@@ -495,28 +538,34 @@ mod tests {
                 .parse()
                 .unwrap()
         };
-        for (tag, script, wait, timed_out) in [
-            ("exit 0", format!("{background}; exit 0"), 10_000, false),
-            ("exit 3", format!("{background}; exit 3"), 10_000, false),
-            ("timeout", format!("{background}; sleep 30"), 300, true),
-        ] {
+        // An exit returns at once, so the wait is long: a slow start must not make it a timeout.
+        let exit_wait = Duration::from_secs(60);
+        for (tag, code) in [("exit 0", 0), ("exit 3", 3)] {
             let _ = std::fs::remove_file(&pid_file);
             let r = SystemSpawner
                 .run(
-                    &sh(&script).kill_group_at_end(),
-                    Duration::from_millis(wait),
+                    &sh(&format!("{background}; {tag}")).kill_group_at_end(),
+                    exit_wait,
                     OnTimeout::Kill,
                 )
                 .unwrap();
-            assert_eq!(matches!(r, Ran::TimedOut), timed_out, "{tag}: {r:?}");
+            assert!(
+                matches!(r, Ran::Exited { code: Some(c), .. } if c == code),
+                "{tag}: {r:?}"
+            );
             assert!(gone(bg_pid()), "{tag}: the background sleep still runs");
         }
+        let pid = time_out_after_pid_file(
+            &sh(&format!("{background}; {BACKGROUND_SLEEP}")).kill_group_at_end(),
+            &pid_file,
+        );
+        assert!(gone(pid), "timeout: the background sleep still runs");
         // Without it, an exit leaves the background job running (as Open's calls expect).
         let _ = std::fs::remove_file(&pid_file);
         let r = SystemSpawner
             .run(
                 &sh(&format!("{background}; exit 0")),
-                Duration::from_secs(10),
+                exit_wait,
                 OnTimeout::Kill,
             )
             .unwrap();
@@ -599,27 +648,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let pidfile = dir.join("pid");
-        let script = format!("sleep 30 & echo $! > '{}'; wait", pidfile.display());
-        let r = SystemSpawner
-            .run(&sh(&script), Duration::from_millis(300), OnTimeout::Kill)
-            .unwrap();
-        assert_eq!(r, Ran::TimedOut);
-        let pid: libc::pid_t = std::fs::read_to_string(&pidfile)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        // The grandchild is gone (reaped by init once killed).
-        let deadline = Instant::now() + Duration::from_secs(5);
-        // SAFETY: signal 0 only checks that the pid exists.
-        while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_ne!(
-            unsafe { libc::kill(pid, 0) },
-            0,
-            "grandchild {pid} survived"
+        let script = format!(
+            "{BACKGROUND_SLEEP} & echo $! > '{}'; wait",
+            pidfile.display()
         );
+        let pid = time_out_after_pid_file(&sh(&script), &pidfile);
+        assert!(gone(pid), "grandchild {pid} survived");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -631,25 +665,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("switchyard-drain-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mark = dir.join("epipe");
+        let (slept, mark) = (dir.join("slept"), dir.join("epipe"));
         let script = format!(
-            "trap '' PIPE; (sleep 3; echo late || touch '{}') & printf early; exit 0",
+            "trap '' PIPE; (sleep 3; : > '{}'; echo late || : > '{}') & printf early; exit 0",
+            slept.display(),
             mark.display()
         );
-        let t = Instant::now();
         let r = SystemSpawner
-            .run(&sh(&script), Duration::from_secs(10), OnTimeout::Kill)
+            .run(&sh(&script), Duration::from_secs(60), OnTimeout::Kill)
             .unwrap();
-        assert!(
-            t.elapsed() < Duration::from_millis(2500),
-            "{:?}",
-            t.elapsed()
-        );
+        // Back before the background sleep ended, however slowly the shell started.
+        assert!(!slept.exists(), "the run waited for the pipe to close");
         let Ran::Exited { stdout, code, .. } = r else {
             panic!("{r:?}")
         };
         assert_eq!((code, stdout), (Some(0), b"early".to_vec()));
-        let deadline = Instant::now() + Duration::from_secs(8);
+        // Generous: starting `sleep` can stall too (SY-36); the loop ends once the mark is there.
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !mark.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -684,16 +716,29 @@ mod tests {
 
     #[test]
     fn output_is_capped_and_a_grandchild_holding_the_pipe_doesnt_block() {
-        let cmd = sh("head -c 100000 /dev/zero; (sleep 3 &) ; exit 0");
-        let t = Instant::now();
+        let dir = std::env::temp_dir().join(format!("switchyard-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let slept = dir.join("slept");
+        let cmd = sh(&format!(
+            "head -c 100000 /dev/zero; (sleep 3; : > '{}') & exit 0",
+            slept.display()
+        ));
         let r = SystemSpawner
-            .run(&cmd, Duration::from_secs(10), OnTimeout::Kill)
+            .run(&cmd, Duration::from_secs(60), OnTimeout::Kill)
             .unwrap();
+        // Back before the grandchild's sleep ended, however slowly the shell started.
+        assert!(!slept.exists(), "the run waited for the grandchild");
         let Ran::Exited { stdout, code, .. } = r else {
             panic!("{r:?}")
         };
         assert_eq!(code, Some(0));
         assert_eq!(stdout.len(), OUTPUT_CAP);
-        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        // The grandchild is done before its dir goes.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !slept.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
