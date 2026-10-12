@@ -100,3 +100,24 @@ export function guideLegend(
   const tags = [...sourceTags(live).values()];
   return { entries: tagLegend(tags, tags.map((t) => ({ tags: t }))), palette, fromPanel: false, at: null, stale: false };
 }
+
+// ---- the dashboard's tag chips
+
+/** WCAG 2 relative luminance of an "r g b" colour (0-255 sRGB). */
+export function luminance(rgb: string): number {
+  const [r, g, b] = rgb.trim().split(/\s+/).map((v) => {
+    const c = Number(v) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** WCAG 2 contrast ratio between two "r g b" colours. */
+export function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** The text colour for a chip filled with a tag colour: black or white, whichever reads better.
+ *  One of the two always gets at least 4.58:1, so this holds for any skin's palette. */
+export const chipInk = (rgb: string): string => (contrast(rgb, '0 0 0') >= contrast(rgb, '255 255 255') ? '0 0 0' : '255 255 255');

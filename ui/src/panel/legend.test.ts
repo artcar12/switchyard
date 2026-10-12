@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionRow } from '../api';
 import {
-  guideLegend, LEGEND_HEARTBEAT_MS, LEGEND_KEY, LEGEND_STALE_MS, legendReport, parseLegend, publishLegend, touchLegend,
-  type PublishedLegend,
+  chipInk, contrast, guideLegend, LEGEND_HEARTBEAT_MS, LEGEND_KEY, LEGEND_STALE_MS, legendReport, luminance, parseLegend,
+  publishLegend, touchLegend, type PublishedLegend,
 } from './legend';
 import { describeTag, type SourceTag } from './model';
+import { SKINS } from './skins';
 
 const tag = (over: Partial<SourceTag>): SourceTag => ({ text: 'D', slot: 0, kind: 'instance', source: 'Claude', seenIn: [], ...over });
 const PALETTE = ['1 2 3', '4 5 6'];
@@ -86,5 +87,31 @@ describe('dashboard tag guide', () => {
       ['AB', 'Claude account ab12', true], ['CD', 'Claude account cd34', true], ['AGY', 'agy', true],
     ]);
     expect(guideLegend(null, [row('a', {})], PALETTE, AT).entries).toEqual([]);
+  });
+});
+
+describe('dashboard tag chips', () => {
+  it('measures contrast as WCAG 2 does', () => {
+    expect(luminance('0 0 0')).toBe(0);
+    expect(luminance('255 255 255')).toBeCloseTo(1, 6);
+    expect(contrast('0 0 0', '255 255 255')).toBeCloseTo(21, 6);
+    expect(contrast('255 255 255', '0 0 0')).toBeCloseTo(21, 6);
+    expect(contrast('118 118 118', '255 255 255')).toBeCloseTo(4.54, 2);
+  });
+
+  it('letters every skin’s tag colours legibly: at least 4.5:1 on the filled chip', () => {
+    for (const d of SKINS) {
+      expect(d.tags.length, d.id).toBeGreaterThan(0);
+      for (const tc of d.tags) {
+        const ink = chipInk(tc);
+        expect(['0 0 0', '255 255 255'], `${d.id} ${tc}`).toContain(ink);
+        expect(contrast(tc, ink), `${d.id} ${tc}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it('picks white on dark colours and black on light ones', () => {
+    expect(chipInk('22 24 26')).toBe('255 255 255');
+    expect(chipInk('255 228 92')).toBe('0 0 0');
   });
 });

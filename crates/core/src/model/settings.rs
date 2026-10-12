@@ -26,6 +26,8 @@ pub enum Skin {
     RetroArcade,
     /// Neon noir: clipped-corner tiles in glowing neon tubes, kanji status tags (SY-31).
     Cyberpunk,
+    /// session-tiles' Reactor Control Room: enamel panel, lamps and dials (SY-33).
+    Reactor,
 }
 
 /// The panel's tile size (SY-27). Medium is each skin's own grid (session-tiles' `GridMetrics`);
@@ -141,6 +143,7 @@ mod tests {
             ("medieval_hall", Skin::MedievalHall),
             ("retro_arcade", Skin::RetroArcade),
             ("cyberpunk", Skin::Cyberpunk),
+            ("reactor", Skin::Reactor),
         ] {
             let json = format!("\"{name}\"");
             assert_eq!(serde_json::from_str::<Skin>(&json).unwrap(), skin);
