@@ -86,8 +86,21 @@ export const standbyLive = (f: Filter) => !f.showAll && (f.status === 'any' || f
 
 // ---- tiles
 
-/** A source tag: which desktop instance or account a tile belongs to. `slot` picks the skin's colour. */
-export interface SourceTag { text: string; slot: number }
+/** What a source tag stands for: the Claude desktop instance (data folder), the Claude account, or
+ *  the agent. */
+export type TagKind = 'instance' | 'account' | 'provider';
+
+/** A source tag: which desktop instance, account or agent a tile belongs to. `slot` picks the
+ *  skin's colour. */
+export interface SourceTag {
+  text: string;
+  slot: number;
+  kind: TagKind;
+  /** The value behind the tag: the data folder's name, the whole account id, or the provider. */
+  source: string;
+  /** Account tags: the desktop instances whose sessions use the account, sorted; else empty. */
+  seenIn: string[];
+}
 
 export interface Tile {
   id: string;
@@ -158,6 +171,7 @@ export function instanceTag(name: string): string {
 export const accountTag = (id: string) => id.slice(0, 2).toUpperCase();
 
 const PROVIDER_TAG: Record<Provider, string> = { claude_code: 'CC', opencode: 'OC', agy: 'AGY' };
+const PROVIDER_NAME: Record<Provider, string> = { claude_code: 'Claude Code', opencode: 'opencode', agy: 'agy' };
 
 type TagSource = Pick<SessionRow, 'id' | 'instance' | 'account_id' | 'provider'>;
 
@@ -171,19 +185,117 @@ export function sourceTags(rows: TagSource[]): Map<string, SourceTag[]> {
   const accounts = distinct(rows.map((r) => r.account_id));
   const providers = distinct(rows.map((r) => r.provider));
   const byInstance = instances.length > 1, byAccount = accounts.length > 1, byProvider = providers.length > 1;
+  // Where each account was seen, so its tag can say which instance it is signed in to.
+  const seenIn = new Map<string, string[]>();
+  if (byAccount) for (const a of accounts) seenIn.set(a, distinct(rows.filter((r) => r.account_id === a).map((r) => r.instance)));
   const out = new Map<string, SourceTag[]>();
   for (const r of rows) {
     if (out.has(r.id)) continue;
     const t: SourceTag[] = [];
-    if (byInstance && r.instance) t.push({ text: instanceTag(r.instance), slot: instances.indexOf(r.instance) });
-    if (byAccount && r.account_id) t.push({ text: accountTag(r.account_id), slot: instances.length + accounts.indexOf(r.account_id) });
+    if (byInstance && r.instance) {
+      t.push({ text: instanceTag(r.instance), slot: instances.indexOf(r.instance), kind: 'instance', source: r.instance, seenIn: [] });
+    }
+    if (byAccount && r.account_id) {
+      t.push({
+        text: accountTag(r.account_id), slot: instances.length + accounts.indexOf(r.account_id), kind: 'account',
+        source: r.account_id, seenIn: seenIn.get(r.account_id) ?? [],
+      });
+    }
     if (byProvider && r.provider !== 'claude_code') {
-      t.push({ text: PROVIDER_TAG[r.provider], slot: instances.length + accounts.length + providers.indexOf(r.provider) });
+      t.push({
+        text: PROVIDER_TAG[r.provider], slot: instances.length + accounts.length + providers.indexOf(r.provider),
+        kind: 'provider', source: r.provider, seenIn: [],
+      });
     }
     out.set(r.id, t);
   }
   return out;
 }
+
+// ---- what the tags mean (SY-23)
+
+/** Claude's desktop data names no account beside a Code session (no email or name), so an account
+ *  is shown by the start of its id: enough to find its folder under `claude-code-sessions`. */
+const shortId = (id: string) => (id.length > 8 ? `${id.slice(0, 8)}…` : id);
+
+const providerName = (p: string) => PROVIDER_NAME[p as Provider] ?? p;
+
+/** A tag in a few words, as a tile's tooltip lists it: "P = desktop instance Claude-personal". */
+export function tagHint(g: SourceTag): string {
+  switch (g.kind) {
+    case 'instance': return `${g.text} = desktop instance ${g.source}`;
+    case 'account': return `${g.text} = account ${shortId(g.source)}`;
+    case 'provider': return `${g.text} = ${providerName(g.source)}`;
+  }
+}
+
+/** A tile's tooltip with a line naming what each of its tags stands for, put before the last line
+ *  (what a click does). Unchanged for a tile with no tags. */
+export function withTagLine(tip: string, tags: SourceTag[]): string {
+  if (!tags.length) return tip;
+  const lines = tip.split('\n');
+  const line = `Tags: ${tags.map(tagHint).join(' · ')}`;
+  return lines.length > 1 ? [...lines.slice(0, -1), line, lines[lines.length - 1]].join('\n') : `${tip}\n${line}`;
+}
+
+/** One row of the tag legend: the tag as tiles show it, what it stands for, and a plain-words
+ *  explanation. */
+export interface LegendEntry {
+  tag: SourceTag;
+  name: string;
+  detail: string;
+}
+
+/** What a tag means, in words a person can check against their own setup. */
+export function describeTag(g: SourceTag): Omit<LegendEntry, 'tag'> {
+  switch (g.kind) {
+    case 'instance':
+      return {
+        name: `Claude desktop instance “${g.source}”`,
+        detail: g.source === 'Claude'
+          ? 'Sessions recorded in the default Claude data folder, “Claude”.'
+          : `Sessions recorded in the Claude data folder “${g.source}”.`,
+      };
+    case 'account':
+      return {
+        name: `Claude account ${shortId(g.source)}`,
+        detail: 'The tag is the first two characters of the account id: Claude’s data doesn’t name its accounts.'
+          + (g.seenIn.length ? ` Signed in to ${g.seenIn.join(', ')}.` : ''),
+      };
+    case 'provider':
+      return { name: providerName(g.source), detail: `Sessions run by ${providerName(g.source)}. Claude Code sessions have no agent tag.` };
+  }
+}
+
+/** The legend for the tags on the given tiles: each distinct tag once, in colour-slot order
+ *  (instances, then accounts, then agents), so it lists exactly what the tiles show. */
+export function tagLegend(tiles: { tags: SourceTag[] }[]): LegendEntry[] {
+  const seen = new Map<string, SourceTag>();
+  for (const t of tiles) {
+    for (const g of t.tags) if (!seen.has(`${g.kind}:${g.source}`)) seen.set(`${g.kind}:${g.source}`, g);
+  }
+  return [...seen.values()].sort((a, b) => a.slot - b.slot).map((tag) => ({ tag, ...describeTag(tag) }));
+}
+
+/** The kinds of tag and when each shows: the fixed text of the panel's legend and the dashboard's
+ *  help (the README says the same). */
+export const TAG_KINDS: { kind: TagKind; title: string; text: string }[] = [
+  {
+    kind: 'instance', title: 'Desktop instance: one letter',
+    text: 'Shown when sessions come from more than one Claude desktop data folder: the letter after “Claude” in the folder’s name (“Claude-personal” is P), and D for the plain “Claude” folder.',
+  },
+  {
+    kind: 'account', title: 'Account: two letters',
+    text: 'Shown when sessions come from more than one Claude desktop account: the first two characters of the account id, as Claude’s data doesn’t name the account. The legend says which instance it is signed in to.',
+  },
+  {
+    kind: 'provider', title: 'Agent: OC, AGY',
+    text: 'Shown when more than one agent has sessions: OC for opencode, AGY for agy. Claude Code sessions get none.',
+  },
+];
+
+/** How tag colours work, under the kinds. */
+export const TAG_COLOURS_NOTE = 'Every value has its own colour, the same on every tile; the colours repeat once the skin’s five are used up.';
 
 // ---- pins and archive: the backend's state with the user's pending changes on top
 

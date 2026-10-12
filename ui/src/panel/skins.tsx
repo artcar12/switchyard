@@ -58,6 +58,9 @@ function Tags({ tags, palette }: { tags: SourceTag[]; palette: string[] }) {
   return <>{tags.map((g) => <span key={g.text} class="tag" style={{ '--tc': palette[g.slot % palette.length] }}>{g.text}</span>)}</>;
 }
 
+/** A skin's tag colours, for the tag legend (SY-23). */
+export const tagPalette = (skin: Skin) => (skin === 'starship' ? SS_TAGS : DJ_TAGS);
+
 // ---------- DJ Deck
 
 function djLabel(t: Tile): string | null {

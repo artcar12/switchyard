@@ -4,6 +4,16 @@ One desktop app (Tauri 2, Rust core, Preact UI) that shows every coding-agent se
 
 Spec: [docs/switchyard-spec.md](docs/switchyard-spec.md). Work is tracked with Backlog.md (`backlog task list --plain`). Phase 1 (bootstrap: workspace, app shell, UI, CI) is in progress.
 
+## Source tags on the panel
+
+A panel tile can carry short coloured tags saying where its session comes from. A kind of tag only shows when there is more than one of it among the tiles' sessions:
+
+- **Desktop instance**, one letter: sessions come from more than one Claude desktop data folder. The letter is the one after "Claude" in the folder's name (`Claude-personal` is P); the plain `Claude` folder is D.
+- **Account**, two letters: sessions come from more than one Claude desktop account. The tag is the first two characters of the account id (the account's folder under `claude-code-sessions`); Claude's data doesn't name its accounts, so there is no email or name to show.
+- **Agent**, `OC` or `AGY`: more than one agent has sessions. OC is opencode, AGY is agy; Claude Code sessions get none.
+
+Every value has its own colour, the same on every tile; the colours repeat once the skin's five are used up. To see what the tags on screen stand for, hover a tile (its tooltip has a `Tags:` line), click **TAGS** in the panel's control strip (it shows only while tiles carry tags), or open **Settings > Appearance > Panel tags** in the dashboard.
+
 ## Build from source
 
 Layout: `crates/core` (no Tauri), `crates/cli` (the `switchyard` command), `app/` (Tauri 2 shell), `ui/` (Preact + TS).

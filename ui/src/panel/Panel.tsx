@@ -16,8 +16,9 @@ import {
   startPanelData, togglePin,
 } from './data';
 import { lookOf, shellProps } from './appearance';
-import { buildPanel, nextChangeAt, type Tile } from './model';
-import { DjHeader, DjPad, djStyle, SsHeader, SsStation, ssStyle, tooltip } from './skins';
+import { publishLegend } from './legend';
+import { buildPanel, nextChangeAt, tagLegend, withTagLine, type Tile } from './model';
+import { DjHeader, DjPad, djStyle, SsHeader, SsStation, ssStyle, tagPalette, tooltip } from './skins';
 import { Strip } from './Strip';
 
 const PIN = 'M16 3l5 5-3 1-4 4 1 5-2 2-4-4-5 5-1-1 5-5-4-4 2-2 5 1 4-4z';
@@ -53,7 +54,8 @@ function Badges({ t }: { t: Tile }) {
  *  transparent button over the whole tile that opens the session, and the badges above it. */
 function TileView({ t, now, starship, opening }: { t: Tile; now: number; starship: boolean; opening: boolean }) {
   const cls = `${starship ? 'st' : 'pad'} s-${t.status}${t.pinned ? ' pinned' : ''}${t.archived ? ' archived' : ''}${t.stale ? ' stale' : ''}${opening ? ' opening' : ''}`;
-  const tip = opening ? `Opening in a terminal…\n${tooltip(t)}` : tooltip(t);
+  const base = withTagLine(tooltip(t), t.tags);
+  const tip = opening ? `Opening in a terminal…\n${base}` : base;
   const badges = <Badges t={t} />;
   return (
     <div class={cls} style={starship ? ssStyle(t) : djStyle(t)} role="listitem" title={tip} aria-busy={opening || undefined}>
@@ -122,6 +124,10 @@ export function Panel() {
   const look = lookOf(d.settings);
   const skin = look.skin;
   const starship = skin === 'starship';
+  const legend = tagLegend(result.tiles);
+  const palette = tagPalette(skin);
+  // The dashboard's tag guide shows what the panel shows (legend.ts), once there is something to show.
+  useEffect(() => { if (d.live) publishLegend({ palette, tags: legend.map((e) => e.tag) }); });
 
   useLayoutEffect(() => { if (animations) alignAnimations(); });
 
@@ -155,6 +161,7 @@ export function Panel() {
         filter={filter} setFilter={setFilter} hidden={result.hidden} dormant={result.dormant}
         look={look} setLook={saveSettings}
         animations={animations} setAnimations={(on) => saveSettings({ animations: on })}
+        legend={legend} palette={palette}
       />
     </div>
   );

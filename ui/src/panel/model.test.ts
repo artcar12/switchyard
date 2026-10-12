@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { LiveResponse, LiveRow, LiveStatus, SessionRow } from '../api';
 import {
-  applyOverrides, buildPanel, clickKnob, clock, DEFAULT_FILTER, endedFrom, instanceTag, nextChangeAt, parseFilter,
-  serverPins, settleOverrides, sourceTags, standbyCutoffMs, standbyLabel, STANDBY_STOPS, summary, titleOf, turnKnob,
-  updatePinCache, type Filter, type PanelInput,
+  applyOverrides, buildPanel, clickKnob, clock, DEFAULT_FILTER, describeTag, endedFrom, instanceTag, nextChangeAt, parseFilter,
+  serverPins, settleOverrides, sourceTags, standbyCutoffMs, standbyLabel, STANDBY_STOPS, summary, tagLegend, TAG_KINDS, titleOf,
+  turnKnob, updatePinCache, withTagLine, type Filter, type PanelInput,
 } from './model';
 
 const NOW = Date.UTC(2026, 9, 8, 12, 0, 0);
@@ -203,20 +203,103 @@ describe('source tags', () => {
       session('a', { instance: 'Claude', account_id: 'ab12' }),
       session('b', { instance: 'Claude-personal', account_id: 'cd34' }),
     ]);
-    expect(t.get('a')).toEqual([{ text: 'D', slot: 0 }, { text: 'AB', slot: 2 }]);
-    expect(t.get('b')).toEqual([{ text: 'P', slot: 1 }, { text: 'CD', slot: 3 }]);
+    expect(t.get('a')).toEqual([
+      { text: 'D', slot: 0, kind: 'instance', source: 'Claude', seenIn: [] },
+      { text: 'AB', slot: 2, kind: 'account', source: 'ab12', seenIn: ['Claude'] },
+    ]);
+    expect(t.get('b')).toEqual([
+      { text: 'P', slot: 1, kind: 'instance', source: 'Claude-personal', seenIn: [] },
+      { text: 'CD', slot: 3, kind: 'account', source: 'cd34', seenIn: ['Claude-personal'] },
+    ]);
   });
 
   it('a provider tag for non-Claude sessions when more than one agent is present', () => {
     const t = sourceTags([session('a'), session('o', { provider: 'opencode' })]);
     expect(t.get('a')).toEqual([]);
-    expect(t.get('o')).toEqual([{ text: 'OC', slot: 1 }]);
+    expect(t.get('o')).toEqual([{ text: 'OC', slot: 1, kind: 'provider', source: 'opencode', seenIn: [] }]);
+  });
+
+  it('an account tag knows every instance it was seen in', () => {
+    const t = sourceTags([
+      session('a', { instance: 'Claude', account_id: 'ab12' }),
+      session('b', { instance: 'Claude-personal', account_id: 'ab12' }),
+      session('c', { instance: 'Claude-personal', account_id: 'cd34' }),
+    ]);
+    expect(t.get('a')?.find((g) => g.kind === 'account')?.seenIn).toEqual(['Claude', 'Claude-personal']);
+    expect(t.get('c')?.find((g) => g.kind === 'account')?.seenIn).toEqual(['Claude-personal']);
   });
 
   it('instance tag letters', () => {
     expect(instanceTag('Claude')).toBe('D');
     expect(instanceTag('Claude-personal')).toBe('P');
     expect(instanceTag('Claude_work')).toBe('W');
+  });
+});
+
+const ACCT_A = 'ab12ef00-0000-4000-8000-000000000001';
+const ACCT_B = 'cd34ef00-0000-4000-8000-000000000002';
+
+describe('tag legend', () => {
+  // Two instances, an account each, and an opencode session: every kind of tag at once.
+  const rows = [
+    live('w', 'busy', 1, { kind: 'code', instance: 'Claude', account_id: ACCT_A }),
+    live('p', 'idle', 2, { kind: 'code', instance: 'Claude-personal', account_id: ACCT_B }),
+    live('o', 'busy', 3, { provider: 'opencode' }),
+  ];
+  const tiles = panel({ live: rows }).tiles;
+  const legend = tagLegend(tiles);
+
+  it('lists each tag on the tiles once, in colour-slot order, with its colour slot', () => {
+    expect(legend.map((e) => [e.tag.text, e.tag.kind, e.tag.slot])).toEqual([
+      ['D', 'instance', 0], ['P', 'instance', 1], ['AB', 'account', 2], ['CD', 'account', 3], ['OC', 'provider', 5],
+    ]);
+    // The same tag on two tiles is listed once.
+    expect(tagLegend([...tiles, ...tiles])).toEqual(legend);
+  });
+
+  it('names the instance folder behind an instance tag', () => {
+    const [d, p] = legend;
+    expect(d.name).toBe('Claude desktop instance “Claude”');
+    expect(d.detail).toContain('default Claude data folder');
+    expect(p.name).toBe('Claude desktop instance “Claude-personal”');
+    expect(p.detail).toContain('“Claude-personal”');
+  });
+
+  it('says plainly that an account tag is an account id prefix, and where the account is signed in', () => {
+    const ab = legend.find((e) => e.tag.text === 'AB')!;
+    expect(ab.name).toBe('Claude account ab12ef00…');
+    expect(ab.detail).toContain('first two characters of the account id');
+    expect(ab.detail).toContain('Signed in to Claude.');
+    expect(legend.find((e) => e.tag.text === 'CD')!.detail).toContain('Signed in to Claude-personal.');
+    // A short id is shown whole, and an account seen nowhere says nothing about where.
+    const short = describeTag({ text: 'XY', slot: 0, kind: 'account', source: 'xy9', seenIn: [] });
+    expect(short.name).toBe('Claude account xy9');
+    expect(short.detail).not.toContain('Signed in');
+  });
+
+  it('names the agent behind a provider tag', () => {
+    const oc = legend.find((e) => e.tag.kind === 'provider')!;
+    expect(oc.name).toBe('opencode');
+    expect(oc.detail).toContain('Claude Code sessions have no agent tag');
+    expect(describeTag({ text: 'AGY', slot: 0, kind: 'provider', source: 'agy', seenIn: [] }).name).toBe('agy');
+  });
+
+  it('is empty when no tile has a tag', () => {
+    expect(tagLegend(panel({ live: [live('a', 'busy', 1), live('b', 'idle', 1)] }).tiles)).toEqual([]);
+  });
+
+  it('documents every kind of tag', () => {
+    expect(TAG_KINDS.map((k) => k.kind)).toEqual(['instance', 'account', 'provider']);
+  });
+
+  it('adds a tag line to a tile tooltip, before what a click does', () => {
+    const w = tiles.find((t) => t.id === 'w')!;
+    expect(withTagLine('title\nproj · busy\nClick to open in Claude', w.tags)).toBe(
+      'title\nproj · busy\nTags: D = desktop instance Claude · AB = account ab12ef00…\nClick to open in Claude',
+    );
+    const o = tiles.find((t) => t.id === 'o')!;
+    expect(withTagLine('one line', o.tags)).toBe('one line\nTags: OC = opencode');
+    expect(withTagLine('a\nb', [])).toBe('a\nb');
   });
 });
 

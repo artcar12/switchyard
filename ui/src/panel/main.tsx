@@ -6,6 +6,7 @@ import '@fontsource-variable/geist';
 import '@fontsource-variable/geist-mono';
 import { render } from 'preact';
 import './panel.css';
+import './legend.css';
 import { Panel } from './Panel';
 
 render(<Panel />, document.getElementById('panel')!);

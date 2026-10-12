@@ -1,12 +1,14 @@
 // Appearance: the panel's skin, tile size, text size, font, animations, (macOS) overlay mode and start at login,
 // stored by the backend; the dashboard's light/dark theme, kept in the app's local storage. The
 // panel's own skin menu changes the skin, tile size, text size and font too (panel/Strip.tsx).
+// Below them, the guide to the panel's source tags (TagGuide.tsx).
 import type { PanelFont, Skin } from '../api';
 import { FONTS, TEXT_SIZES, TILE_SIZES } from '../panel/appearance';
 import { Switch } from '../components/ui';
 import { setTheme, themeStore, useStore, type Theme } from '../state';
 import { Field, Loading, SaveBar, SectionHead } from './parts';
 import { edit, settingsStore, value } from './store';
+import { TagGuide } from './TagGuide';
 
 const SKINS: [Skin, string][] = [['dj_deck', 'DJ Deck'], ['starship', 'Starship']];
 export const APPEARANCE_KEYS = ['skin', 'tile_size', 'text_size', 'font', 'animations', 'overlay', 'autostart'] as const;
@@ -55,6 +57,8 @@ export function Appearance() {
         )}
         <SaveBar keys={[...APPEARANCE_KEYS]} labels={LABELS} />
       </section>
+
+      <TagGuide />
 
       <section class="panel sec" aria-labelledby="sec-theme">
         <SectionHead id="sec-theme" title="Theme" desc="Light or dark for the dashboard and the panel." />
