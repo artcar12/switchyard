@@ -17,9 +17,9 @@ pub use config::{
 pub use config_file::{ConfigWatch, LAST_GOOD_FILE, check_config, read_config};
 pub use meta::{MetaKind, UserMeta};
 pub use project_classes::{
-    CLASSES_LAST_GOOD_FILE, ClassesRead, ClassesWatch, ClassesWriteError, MIGRATED_MARKER_FILE,
-    Migrated, PROJECT_CLASSES_FILE, ProjectClasses, key_problem, migrate_into, migration_marker,
-    project_classes_file, read_project_classes, set_project_class,
+    CLASSES_LAST_GOOD_FILE, ClassesRead, ClassesWatch, ClassesWriteError, Migrated,
+    PROJECT_CLASSES_FILE, ProjectClasses, key_problem, migrate_into, project_classes_file,
+    read_project_classes, set_project_class,
 };
 pub use session::{
     Class, LiveSession, LiveStatus, Outcome, Pr, ProjectSource, Provider, Session, SessionKind,

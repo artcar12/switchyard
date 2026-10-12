@@ -60,10 +60,6 @@
 //! rule (nothing is work) until `set_config`. Its rows also carry `tooling` (the file's `tooling`
 //! list) and `pr_finished` (`classify::pr_finished`), set with the class.
 //!
-//! The engine also moves the stored flips and `work_repos` into the shared file, once per machine
-//! (`classify::migrate_to_shared`): as soon as the file is there and checks out, the config checks
-//! out and the flips have been read, whether at launch or later in the run.
-//!
 //! With `watch_config` the engine polls the config file every `INDEX_POLL` (`ConfigWatch`: mtime,
 //! size, inode). A changed file that checks out (`check_config`) becomes the config: every row is
 //! classified again at once (the next snapshot shows it), and when a key the providers read
@@ -329,11 +325,6 @@ impl Flips {
         }
     }
 
-    /// A failed read of the stored flips is still to be tried again (`load`).
-    fn pending(&self) -> bool {
-        self.lock().load.is_some()
-    }
-
     /// The flips and their version (0: never set).
     fn get(&self) -> (u64, Arc<ClassFlips>) {
         let st = self.lock();
@@ -460,7 +451,14 @@ impl SharedClasses {
         self.file().is_some_and(|f| f.exists())
     }
 
-    /// Use `rules` (just written to the file) from the engine's next tick on.
+    /// Use `rules`, just written to the file (which so checks out), from the engine's next tick
+    /// on, and drop the problems an earlier read reported.
+    pub fn wrote(&self, rules: ProjectClasses) {
+        self.set_rules(Some(rules));
+        self.lock().error = None;
+    }
+
+    /// Use `rules` from the engine's next tick on.
     pub fn set_rules(&self, rules: Option<ProjectClasses>) {
         let mut st = self.lock();
         let rules = rules.map(Arc::new);
@@ -631,9 +629,6 @@ pub struct Engine {
     shared_handle: SharedClasses,
     classes_watch: Option<ClassesWatch>,
     last_classes: Option<Instant>,
-    /// The old flips and `work_repos` still have to be moved into the shared file
-    /// (`classify::migrate_to_shared`): tried once the file is there and checks out.
-    classes_migrate: bool,
     /// Every row needs its class set again (the config or the flips changed).
     reclassify_due: bool,
     /// The providers must be built again from `config` (a key they read changed).
@@ -725,7 +720,6 @@ impl Engine {
             shared_handle: SharedClasses::default(),
             classes_watch: None,
             last_classes: None,
-            classes_migrate: false,
             reclassify_due: false,
             providers_due: false,
             watch: None,
@@ -784,7 +778,6 @@ impl Engine {
     pub fn set_shared_classes(&mut self, classes: SharedClasses) {
         self.classes_watch = classes.watch();
         self.last_classes = None;
-        self.classes_migrate = classes.file().is_some();
         self.shared_seen = 0;
         match classes.error() {
             Some(e) => self.fail_text((ENGINE, CLASSES), e, false, false),
@@ -969,7 +962,6 @@ impl Engine {
             self.last_flips_try = Some(now);
             self.retry_flips();
         }
-        self.migrate_classes();
         dirty |= self.reclassify();
         // A requested scan starts once the running one is merged.
         let asked = self.pending.is_none() && self.reindex.take();
@@ -1114,57 +1106,6 @@ impl Engine {
         }
         self.shared_handle.read(read);
         before != self.errors.get(&key).cloned()
-    }
-
-    /// Move the old flips and `work_repos` into the shared file, once (spec §2,
-    /// `classify::migrate_to_shared`, whose marker makes it once per machine): as soon as the
-    /// file is there and checks out, the config checks out and the stored flips have been read,
-    /// whether that is at launch or later in the run (the file made or fixed meanwhile). Tried
-    /// once per engine; a failure is logged and tried again at the next launch. The rules it
-    /// wrote apply at once.
-    fn migrate_classes(&mut self) {
-        if !self.classes_migrate
-            || self.shared_handle.error().is_some()
-            || self.shared_handle.rules().is_none()
-            || self.errors.contains_key(&(ENGINE, "config"))
-            || self.flips_handle.pending()
-        {
-            return;
-        }
-        self.classes_migrate = false;
-        let Some(file) = self.shared_handle.file() else {
-            return;
-        };
-        self.take_flips();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-        match crate::classify::migrate_to_shared(&file, &self.config.work_repos, &self.flips, now) {
-            Ok(Some(m)) => {
-                self.say(&format!(
-                    "[classes] moved the class flips and work_repos into {}: {} added, {} \
-                     personal flips the file makes work (left as it says), {} work_repos \
-                     entries a personal flip overrode (not moved), {} keys skipped",
-                    file.display(),
-                    m.added,
-                    m.left,
-                    m.overridden,
-                    m.skipped
-                ));
-                if m.added > 0 {
-                    // The engine's next poll reads the file too; the api sees it now.
-                    if let Ok(Some(rules)) = crate::model::read_project_classes(&file) {
-                        self.shared_handle.set_rules(Some(rules));
-                    }
-                }
-            }
-            Ok(None) => {}
-            Err(e) => self.say(&format!(
-                "[classes] the class flips and work_repos were not moved into {}: {e}; tried \
-                 again at the next launch",
-                file.display()
-            )),
-        }
     }
 
     /// Take the shared file's newest rules from the handle, if they changed.
@@ -3335,65 +3276,6 @@ mod tests {
     fn in_lighthouse(mut l: LiveSession) -> LiveSession {
         l.session.project = Some("lighthouse".into());
         l
-    }
-
-    #[test]
-    fn the_flips_move_into_a_shared_file_made_during_the_run_once_per_machine() {
-        let dir = std::env::temp_dir().join(format!("switchyard-engine-mv-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("project-classes.json");
-        let flips = Flips::default();
-        flips.set(ClassFlips::from([
-            ("lighthouse".to_owned(), Class::Work),
-            ("garden".to_owned(), Class::Personal),
-        ]));
-        let start = |flips: &Flips| {
-            let mut r = Rig::new();
-            r.engine.set_flips(flips.clone());
-            let classes = SharedClasses::open(file.clone(), None);
-            r.engine.set_shared_classes(classes.clone());
-            (r, classes)
-        };
-        let (mut r, classes) = start(&flips);
-        r.tick(0);
-        r.tick(500);
-        assert!(!file.exists(), "no file: nothing is made");
-        // Made while the app runs, with a problem first: nothing moves until it checks out.
-        std::fs::write(&file, r#"{"work": "x"}"#).unwrap();
-        r.tick(2500);
-        r.tick(4500);
-        assert!(classes.error().is_some());
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"work": "x"}"#);
-        std::thread::sleep(Duration::from_millis(15));
-        std::fs::write(&file, r#"{"work": []}"#).unwrap();
-        r.tick(6500);
-        assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            r#"{"work": ["lighthouse"]}"#
-        );
-        assert!(
-            classes.rules().unwrap().is_work("lighthouse"),
-            "applied at once"
-        );
-        assert!(
-            r.logged()
-                .iter()
-                .any(|l| l.contains("1 added") && !l.contains("lighthouse")),
-            "{:?}",
-            r.logged()
-        );
-        // The owner takes it out by hand; another engine (a dev build with its own flips, or a
-        // rebuilt store) never puts it back.
-        std::fs::write(&file, r#"{"work": []}"#).unwrap();
-        let other = Flips::default();
-        other.set(ClassFlips::from([("lighthouse".to_owned(), Class::Work)]));
-        let (mut dev, _) = start(&other);
-        dev.tick(0);
-        dev.tick(500);
-        dev.tick(2500);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"work": []}"#);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

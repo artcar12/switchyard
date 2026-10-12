@@ -515,7 +515,7 @@ fn shared_override(classes: &SharedClasses, key: &str, class: Option<Class>) -> 
     };
     match set_project_class(&file, key, class) {
         Ok(rules) => {
-            classes.set_rules(Some(rules));
+            classes.wrote(rules);
             ok(&OkResponse { ok: true })
         }
         Err(e @ ClassesWriteError::Cannot(_)) => coded(409, "classes_file_cannot", e.to_string()),
@@ -1568,6 +1568,19 @@ mod tests {
                 .starts_with("`work` must be a list"),
             "{live}"
         );
+        // Fixed on disk before the engine's poll: a flip reads the file itself, and its write
+        // clears the stale problem.
+        std::fs::write(&file, r#"{"work": []}"#).unwrap();
+        let r = api(
+            &ctx,
+            "POST",
+            "/api/override",
+            Some(&json!({ "key": "garden", "class": "work" })),
+        );
+        assert_eq!(r.status, 200, "{:?}", r.body);
+        assert_eq!(broken_host.0.error(), None);
+        assert!(broken_host.0.rules().unwrap().is_work("garden"));
+        std::fs::write(&file, text).unwrap();
         // No file (or a handle naming none): the store, as before; also right after the file
         // is removed, before the engine's poll drops the rules it had (the first handle).
         std::fs::remove_file(&file).unwrap();

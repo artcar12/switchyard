@@ -13,15 +13,15 @@
 //! `Rules::class_of`, from its current config (reloaded when the config file changes), the
 //! shared file's rules (reloaded when it changes) and the flips stored per machine.
 //!
-//! `migrate_to_shared` moves the flips and `work_repos` into the shared file once per machine
-//! (the engine runs it as soon as the file is there and checks out, at launch or later).
+//! The flips and `work_repos` are not used while the file exists. The owner moves them into it
+//! with `switchyard classes migrate` (`migration_plan`, `apply_migration`); `doctor` says when
+//! there is something to move.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::model::{
-    Class, Config, Migrated, Pr, ProjectClasses, Session, migrate_into, migration_marker,
-    read_project_classes,
+    Class, ClassesWriteError, Config, Pr, ProjectClasses, Session, key_problem, migrate_into,
 };
 
 /// The per-project flips, by project key (the project name, as `api::project_key`).
@@ -130,104 +130,93 @@ pub fn pr_finished<'a>(
     }
 }
 
-/// Move the per-project flips and `work_repos` into the shared file at `file`, once per machine
-/// (spec §2), keeping each project's class as it was: a project that was work (a work flip, or in
-/// `work_repos` with no personal flip) and that the file doesn't already make work is added to
-/// its `work` list; nothing in the file is removed (a personal flip the file makes work is left
-/// as the file says, counted). `flips` are the stored ones (the caller's, read before).
-///
-/// Once per machine: a marker beside the shared file (`migration_marker`, shared by every build
-/// and every store) records the keys moved, and while it exists this does nothing, so a dev build,
-/// a rebuilt DB or a later launch never adds a key again (one the owner has since taken out stays
-/// out). The marker is written first, then the file; when the file's write fails, the marker is
-/// removed again (the write is atomic: nothing was added), so a later run tries again. A crash
-/// between the two leaves the marker and nothing moved (the flips stay in the store).
-///
-/// `Ok(None)` when there was nothing to do: a marker, or no file (then it runs once there is
-/// one). An error (the file has problems, a write failed) leaves no marker.
-pub fn migrate_to_shared(
+/// What moving the stored flips and `work_repos` into the shared file would do (spec §2,
+/// `switchyard classes migrate`). It keeps each project's class as it was without the file: a
+/// project was work by a work flip, or by `work_repos` unless a personal flip overrode it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MigrationPlan {
+    /// The keys to add to `work`, in order (`work_repos` first, then work flips): projects that
+    /// were work and that the file doesn't make work (by an entry or its default).
+    pub add: Vec<String>,
+    /// Of `add`, how many come from a work flip, and how many from `work_repos` alone.
+    pub from_flips: usize,
+    pub from_repos: usize,
+    /// Personal flips the file makes work: left as the file says (it has no personal list).
+    pub left: usize,
+    /// `work_repos` entries a personal flip overrode: personal before, so not added.
+    pub overridden: usize,
+    /// Keys that can't be an exact entry (`model::key_problem`), skipped.
+    pub skipped: usize,
+}
+
+/// The plan for `rules` (the shared file's), `work_repos` and the stored `flips`.
+pub fn migration_plan(
+    rules: &ProjectClasses,
+    work_repos: &[String],
+    flips: &ClassFlips,
+) -> MigrationPlan {
+    let mut plan = MigrationPlan::default();
+    let mut seen = std::collections::BTreeSet::new();
+    let work_flips = flips
+        .iter()
+        .filter(|(_, c)| **c == Class::Work)
+        .map(|(k, _)| k);
+    for key in work_repos.iter().chain(work_flips) {
+        if !seen.insert(key.as_str()) {
+            continue;
+        }
+        match flips.get(key) {
+            Some(Class::Personal) => plan.overridden += 1,
+            _ if key_problem(key).is_some() => plan.skipped += 1,
+            _ if rules.class_of(key) == Class::Work => {}
+            flip => {
+                plan.add.push(key.clone());
+                if flip == Some(&Class::Work) {
+                    plan.from_flips += 1;
+                } else {
+                    plan.from_repos += 1;
+                }
+            }
+        }
+    }
+    plan.left = flips
+        .iter()
+        .filter(|(k, c)| **c == Class::Personal && rules.class_of(k) == Class::Work)
+        .count();
+    plan
+}
+
+/// Add the plan's keys to the shared file at `file` (`migrate_into`: the atomic list rewrite,
+/// which checks again what the file makes work). Nothing else changes, nothing is ever removed,
+/// and a second run adds nothing. The plan made from the file as it was written, and how many
+/// keys were added.
+pub fn apply_migration(
     file: &Path,
     work_repos: &[String],
     flips: &ClassFlips,
-    now: i64,
-) -> Result<Option<Migrated>, String> {
-    let marker = migration_marker(file);
-    if std::fs::symlink_metadata(&marker).is_ok() {
-        return Ok(None);
-    }
-    let Some(rules) = read_project_classes(file).map_err(|p| p.join("; "))? else {
-        return Ok(None);
-    };
-    let flipped = |class: Class| {
-        flips
-            .iter()
-            .filter(move |(_, c)| **c == class)
-            .map(|(k, _)| k.clone())
-    };
-    let personal: Vec<String> = flipped(Class::Personal).collect();
-    let overridden = work_repos
-        .iter()
-        .filter(|k| flips.get(*k) == Some(&Class::Personal))
-        .count();
-    // The projects that were work: work flips, and `work_repos` no personal flip overrode.
-    let mut work: Vec<String> = Vec::new();
-    for key in work_repos
-        .iter()
-        .filter(|k| !flips.contains_key(*k))
-        .cloned()
-        .chain(flipped(Class::Work))
-    {
-        if !work.contains(&key) {
-            work.push(key);
+) -> Result<(MigrationPlan, usize), ClassesWriteError> {
+    let rules = match crate::model::read_project_classes(file) {
+        Ok(Some(rules)) => rules,
+        Ok(None) => {
+            return Err(ClassesWriteError::Io(format!(
+                "{} is missing; nothing was written",
+                file.display()
+            )));
         }
+        Err(p) => return Err(ClassesWriteError::Invalid(p.join("; "))),
+    };
+    let plan = migration_plan(&rules, work_repos, flips);
+    if plan.add.is_empty() {
+        return Ok((plan, 0));
     }
-    let moved: Vec<&String> = work
-        .iter()
-        .filter(|k| crate::model::key_problem(k).is_none() && rules.class_of(k) != Class::Work)
-        .collect();
-    write_marker(&marker, &moved, now)?;
-    match migrate_into(file, &work, &personal) {
-        Ok((done, _)) => Ok(Some(Migrated { overridden, ..done })),
-        Err(e) => {
-            let kept = match std::fs::remove_file(&marker) {
-                Ok(()) => String::new(),
-                Err(m) => format!(
-                    "; the marker {} could not be removed ({m}), so the move won't be tried again \
-                     until it is",
-                    marker.display()
-                ),
-            };
-            Err(format!("{e}{kept}"))
-        }
-    }
-}
-
-/// Write the migration marker (atomically, its dir made when missing): when, and the keys moved.
-fn write_marker(marker: &Path, moved: &[&String], now: i64) -> Result<(), String> {
-    let body = serde_json::json!({
-        "_doc": "Switchyard moved its per-project class flips and work_repos into \
-                 project-classes.json once; while this file exists it never does again. \
-                 Remove it to move them again.",
-        "at": now,
-        "work": moved,
-    });
-    let fail = |e: &dyn std::fmt::Display| format!("marker {}: {e}", marker.display());
-    let dir = marker.parent().ok_or_else(|| fail(&"no parent dir"))?;
-    std::fs::create_dir_all(dir).map_err(|e| fail(&e))?;
-    let text = serde_json::to_string_pretty(&body).map_err(|e| fail(&e))? + "\n";
-    let tmp = marker.with_extension(format!("json.tmp-{}", std::process::id()));
-    std::fs::write(&tmp, text)
-        .and_then(|()| std::fs::rename(&tmp, marker))
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            fail(&e)
-        })
+    let (done, _) = migrate_into(file, &plan.add, &[])?;
+    Ok((plan, done.added))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Paths, migration_marker};
+    use crate::model::Paths;
 
     fn cfg() -> Config {
         Config::defaults(&Paths {
@@ -391,114 +380,60 @@ mod tests {
         assert_eq!((s.class, s.tooling), (Class::Personal, false));
     }
 
-    /// A temp dir standing in for `~/.config`, removed on drop.
-    struct Dir(std::path::PathBuf);
-
-    impl Dir {
-        fn new(tag: &str) -> Dir {
-            let dir = std::env::temp_dir()
-                .join(format!("switchyard-migrate-{}-{tag}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            Dir(dir)
-        }
-    }
-
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     fn flips(list: &[(&str, Class)]) -> ClassFlips {
         list.iter().map(|(k, c)| ((*k).to_owned(), *c)).collect()
     }
 
     #[test]
-    fn the_move_keeps_each_projects_class_and_happens_once_per_machine() {
-        let dir = Dir::new("once");
-        let file = dir.0.join("project-classes.json");
-        let marker = migration_marker(&file);
-        assert_eq!(
-            marker,
-            dir.0.join("switchyard/project-classes.migrated.json")
-        );
-        let repos = ["garden".to_owned(), "toys".into(), "pond".into()];
-        // garden: in work_repos but flipped personal, so it was personal; kite: flipped work.
+    fn the_plan_keeps_each_projects_class_and_adds_only_what_the_file_lacks() {
+        let rules = ProjectClasses {
+            default: Class::Personal,
+            work: vec!["pond".into(), "harbour-*".into()],
+            tooling: vec![],
+        };
+        // garden: in work_repos but flipped personal, so it was personal and stays so; kite and
+        // toys: flipped work; pond: flipped personal, but the file lists it (left as it says);
+        // harbour-crane: the file's prefix already makes it work; a/b: not a project key.
+        let repos = [
+            "garden".to_owned(),
+            "toys".into(),
+            "pond".into(),
+            "harbour-crane".into(),
+            "a/b".into(),
+            "toys".into(),
+        ];
         let stored = flips(&[
             ("garden", Class::Personal),
             ("kite", Class::Work),
-            ("meadow", Class::Personal),
+            ("pond", Class::Personal),
+            ("toys", Class::Work),
         ]);
-        // No file: nothing, and no marker (a later run with a file does it).
-        assert_eq!(migrate_to_shared(&file, &repos, &stored, 10), Ok(None));
-        assert!(!marker.exists());
-        // A file with problems: an error, no marker, the file untouched.
-        std::fs::write(&file, "{\"work\": 1}").unwrap();
-        assert!(migrate_to_shared(&file, &repos, &stored, 11).is_err());
-        assert!(!marker.exists());
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"work\": 1}");
-        let text =
-            "{\n  \"_doc\": \"x\",\n  \"work\": [\"pond\", \"meadow\"],\n  \"tooling\": []\n}\n";
-        std::fs::write(&file, text).unwrap();
-        let done = migrate_to_shared(&file, &repos, &stored, 12).unwrap();
+        let plan = migration_plan(&rules, &repos, &stored);
         assert_eq!(
-            done,
-            Some(Migrated {
-                added: 2,
+            plan,
+            MigrationPlan {
+                add: vec!["toys".into(), "kite".into()],
+                from_flips: 2,
+                from_repos: 0,
                 left: 1,
-                overridden: 1,
-                skipped: 0
-            }),
-            "toys and kite added; meadow left as the file says; garden's flip overrode work_repos"
+                overridden: 2,
+                skipped: 1,
+            }
         );
-        let moved = text.replace(
-            "[\"pond\", \"meadow\"]",
-            "[\"pond\", \"meadow\", \"toys\", \"kite\"]",
+        // A work default: nothing to add, every personal flip left as the file says.
+        let all_work = ProjectClasses {
+            default: Class::Work,
+            ..ProjectClasses::default()
+        };
+        let plan = migration_plan(&all_work, &repos, &stored);
+        assert!(plan.add.is_empty());
+        assert_eq!(plan.left, 2);
+        // work_repos alone.
+        let plan = migration_plan(
+            &ProjectClasses::default(),
+            &["toys".into()],
+            &ClassFlips::new(),
         );
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), moved);
-        let rules = ProjectClasses::parse(&moved).unwrap();
-        assert_eq!(rules.class_of("garden"), Class::Personal, "its old class");
-        let mark: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&marker).unwrap()).unwrap();
-        assert_eq!(
-            (mark["at"].clone(), mark["work"].clone()),
-            (12.into(), serde_json::json!(["toys", "kite"]))
-        );
-        // The owner takes kite out by hand. A dev build (its own store), a rebuilt DB (no flips
-        // at all) or a later launch: none adds anything again.
-        let edited = text.replace("[\"pond\", \"meadow\"]", "[\"pond\", \"meadow\", \"toys\"]");
-        std::fs::write(&file, &edited).unwrap();
-        let dev = flips(&[("kite", Class::Work), ("swing", Class::Work)]);
-        for (n, f) in [(13, &dev), (14, &ClassFlips::new()), (15, &stored)] {
-            assert_eq!(migrate_to_shared(&file, &repos, f, n), Ok(None));
-        }
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
-    }
-
-    #[test]
-    fn a_failed_write_takes_the_marker_back_so_the_move_is_tried_again() {
-        use std::os::unix::fs::PermissionsExt as _;
-        let dir = Dir::new("failed");
-        let file = dir.0.join("project-classes.json");
-        let marker = migration_marker(&file);
-        std::fs::write(&file, r#"{"work": []}"#).unwrap();
-        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-        // The file's dir is read-only: no temp file beside it, so the rewrite fails.
-        let mode = |m| std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(m));
-        mode(0o555).unwrap();
-        let stored = flips(&[("kite", Class::Work)]);
-        let r = migrate_to_shared(&file, &[], &stored, 20);
-        mode(0o755).unwrap();
-        assert!(r.is_err(), "{r:?}");
-        assert!(!marker.exists(), "no marker: nothing was moved");
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"work": []}"#);
-        let r = migrate_to_shared(&file, &[], &stored, 21).unwrap();
-        assert_eq!(r.map(|m| m.added), Some(1));
-        assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            r#"{"work": ["kite"]}"#
-        );
-        assert!(marker.exists());
+        assert_eq!((plan.add, plan.from_repos), (vec!["toys".to_owned()], 1));
     }
 }

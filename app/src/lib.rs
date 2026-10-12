@@ -21,9 +21,9 @@
 //! claude-open sidecar beside the app's executable (macOS) and `config.json` in the app data dir.
 //! It also carries the engine's `Flips` (filled from the store in `setup`; a stored override sets
 //! it), `ConfigStatus` (the config file's problems, for `/api/live`) and `SharedClasses` (the
-//! shared project-classes file, spec §2: read in `setup`; the engine moves the stored flips and
-//! `work_repos` into it once per machine, `classify::migrate_to_shared`; an override writes to it
-//! while it exists).
+//! shared project-classes file, spec §2: read in `setup`; an override writes to it while it
+//! exists; the owner moves the stored flips and `work_repos` into it with
+//! `switchyard classes migrate`).
 //!
 //! macOS activation: a Regular app (Dock icon, app menu, Cmd-Tab), because the dashboard is an
 //! ordinary window. With the Overlay setting on, the panel is a non-activating NSPanel (`overlay`),
@@ -360,8 +360,7 @@ pub fn flips_from(app: &AppHandle) -> Flips {
 }
 
 /// The shared project-classes file (spec §2) for this app: the handle, read now, with the last
-/// good copy in `data_dir`. Logs counts, never the entries. The one-off move of the stored flips
-/// and `work_repos` into the file is the engine's (`Engine::set_shared_classes`).
+/// good copy in `data_dir`. Logs counts, never the entries.
 pub fn shared_classes(paths: &Paths, data_dir: Option<&Path>) -> SharedClasses {
     let file = project_classes_file(paths);
     let classes = SharedClasses::open(

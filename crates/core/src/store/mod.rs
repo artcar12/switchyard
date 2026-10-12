@@ -19,7 +19,7 @@
 //! - **Class flips**: one row per project key that has a per-project flip (spec §2
 //!   Classification); clearing the flip deletes the row. The engine applies them over the base
 //!   rule (`classify::Rules`) while there is no shared project-classes file; with the file, they
-//!   are moved into it once per machine (`classify::migrate_to_shared`) and kept here unused.
+//!   are unused (the owner moves them into it with `switchyard classes migrate`) and kept.
 //!
 //! - **Journal**: WAL with `synchronous = NORMAL` (see `from_conn`).
 //!
@@ -604,18 +604,34 @@ impl Store {
 
     /// Every class flip, by project key.
     pub fn class_overrides(&self) -> Result<ClassFlips, StoreError> {
-        let rows: Vec<(String, String)> = {
-            let conn = self.conn();
-            let mut st = conn.prepare("SELECT project, class FROM class_override")?;
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<_, _>>()?
-        };
-        // The CHECK constraint keeps `class` to the two names.
-        Ok(rows
-            .into_iter()
-            .filter_map(|(k, c)| Some((k, parse_class(&c)?)))
-            .collect())
+        flips_in(&self.conn())
     }
+}
+
+/// The class flips in the DB at `path`, read without creating, migrating or writing it (the
+/// CLI's `classes migrate` and `doctor`, which may run beside the app). An error when there is no
+/// DB there or it can't be read.
+pub fn read_class_overrides(path: &Path) -> Result<ClassFlips, StoreError> {
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    flips_in(&conn)
+}
+
+/// Every class flip in `conn`'s DB.
+fn flips_in(conn: &Connection) -> Result<ClassFlips, StoreError> {
+    let rows: Vec<(String, String)> = {
+        let mut st = conn.prepare("SELECT project, class FROM class_override")?;
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    // The CHECK constraint keeps `class` to the two names.
+    Ok(rows
+        .into_iter()
+        .filter_map(|(k, c)| Some((k, parse_class(&c)?)))
+        .collect())
 }
 
 fn class_name(class: Class) -> &'static str {
@@ -718,6 +734,20 @@ mod tests {
         let sink = Arc::clone(&lines);
         store.set_log(move |l| sink.lock().unwrap().push(l.to_owned()));
         lines
+    }
+
+    #[test]
+    fn the_flips_are_read_from_a_db_without_making_one() {
+        let dir = Dir::new("read-flips");
+        let db = dir.0.join(DB_FILE);
+        assert!(read_class_overrides(&db).is_err(), "no DB: an error");
+        assert!(!db.exists() && !dir.0.exists(), "nothing made");
+        let store = Store::open(&db).unwrap();
+        store
+            .set_class_override("garden", Some(Class::Work), 1)
+            .unwrap();
+        let flips = read_class_overrides(&db).unwrap();
+        assert_eq!(flips.get("garden"), Some(&Class::Work));
     }
 
     #[test]

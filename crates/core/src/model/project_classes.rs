@@ -28,8 +28,8 @@
 //!   `work`, or takes its exact entry out of `work` and `tooling`. A key that can't be an exact
 //!   entry (empty, a slash, a trailing `*`) is refused (`BadKey`); so is a flip the file can't
 //!   express (a prefix entry or a work default keeps the key work); nothing is written then.
-//! - `migrate_into` adds the old per-project flips and `work_repos` (spec §2: migrated once per
-//!   machine; `classify::migrate_to_shared` and its marker, `migration_marker`).
+//! - `migrate_into` adds the old per-project flips and `work_repos` (spec §2: the owner runs
+//!   `switchyard classes migrate --apply`, `classify::migration_plan`).
 //!
 //! Writes go through `config::rewrite` (atomic, mode kept, through a symlink, again on the new
 //! text when the file changed meanwhile) and change only the list they must: the rest of the
@@ -59,20 +59,6 @@ pub const PROJECT_CLASSES_FILE: &str = "project-classes.json";
 
 /// The copy of the last shared-file text that checked out, in the app data dir.
 pub const CLASSES_LAST_GOOD_FILE: &str = "project-classes.last-good.json";
-
-/// The marker that the old flips and `work_repos` were moved into the shared file, once per
-/// machine (`classify::migrate_to_shared`), named in the `switchyard` dir beside the shared file.
-pub const MIGRATED_MARKER_FILE: &str = "project-classes.migrated.json";
-
-/// The migration marker for the shared file at `file`: `<its dir>/switchyard/` +
-/// `MIGRATED_MARKER_FILE`, beside the shared file so every build and every store on the machine
-/// (a dev build, a rebuilt DB) finds the same one.
-pub fn migration_marker(file: &Path) -> PathBuf {
-    file.parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("switchyard")
-        .join(MIGRATED_MARKER_FILE)
-}
 
 /// Why `key` can't be an exact entry in the shared file (empty, a slash, or a trailing `*`, which
 /// would make it a prefix rule); `None` when it can.
@@ -401,8 +387,6 @@ pub struct Migrated {
     /// Personal flips the file makes work (by an entry or its work default): left as the file
     /// says (it never loses an entry, and has no personal list).
     pub left: usize,
-    /// `work_repos` entries a personal flip overrode (personal before, so not moved as work).
-    pub overridden: usize,
     /// Keys that can't be an exact entry (`key_problem`), skipped.
     pub skipped: usize,
 }
@@ -434,7 +418,6 @@ pub fn migrate_into(
                 .iter()
                 .filter(|k| new.class_of(k) == Class::Work)
                 .count(),
-            overridden: 0,
             skipped,
         };
         Ok((new.work != rules.work).then_some(new))

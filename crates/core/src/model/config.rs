@@ -94,8 +94,8 @@ pub struct Config {
     pub summary_dir: PathBuf,
     /// Deprecated (spec §2 Classification): repo names that classify as work, any other repo
     /// being personal, used only while the shared project-classes file
-    /// (`~/.config/project-classes.json`, `model::project_classes`) doesn't exist. The app moves
-    /// these into that file once when it finds it (`classify::migrate_to_shared`).
+    /// (`~/.config/project-classes.json`, `model::project_classes`) doesn't exist. The owner moves
+    /// these into that file with `switchyard classes migrate`.
     pub work_repos: Vec<String>,
     /// Account label by desktop instance (data dir name). Unlisted instances keep their name.
     pub instance_accounts: BTreeMap<String, String>,
