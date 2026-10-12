@@ -28,9 +28,11 @@ yn()   { choose "$1" "$2" "y/n"; }
 pause() { read -r -p "$1 " _ || exit 1; }
 has()  { grep "\"step\":\"$1\"" "$LOG" | grep -q "\"op\":\"$2\""; }   # app row for this step + op exists
 # row STEP OP python-expr [arg]: evaluates expr on this step's last row for op (r = result, j = claude-open
-# json, p = processes, sys.argv[5] = arg). Unparsable lines are skipped.
+# json, p = processes, sys.argv[5] = arg, dd(x) = a data dir as a full path). Unparsable lines are skipped.
 row()  { python3 - "$LOG" "$@" <<'PY'
-import json,sys
+import json,os,sys
+# The probe labels a Claude started without --user-data-dir "(default) Claude"; that is the default dir.
+def dd(x): return os.path.expanduser("~/Library/Application Support/Claude") if x=="(default) Claude" else x.rstrip("/")
 rows=[]
 for l in open(sys.argv[1]):
     try: x=json.loads(l)
@@ -42,8 +44,21 @@ print(eval(sys.argv[4]))
 PY
 }
 # Pre-open consent status for the Claude main process of data dir $2 ("none" if the probe didn't see one).
-probe_status() { row "$1" probe '([t["status"] for t in r["targets"] if t["dataDir"]==sys.argv[5]] or ["none"])[0]' "$2" 2>/dev/null; }
-probe_pid()    { row "$1" probe '([t["claudePid"] for t in r["targets"] if t["dataDir"]==sys.argv[5]] or ["none"])[0]' "$2" 2>/dev/null; }
+probe_status() { row "$1" probe '([t["status"] for t in r["targets"] if dd(t["dataDir"])==dd(sys.argv[5])] or ["none"])[0]' "$2" 2>/dev/null; }
+probe_pid()    { row "$1" probe '([t["claudePid"] for t in r["targets"] if dd(t["dataDir"])==dd(sys.argv[5])] or ["none"])[0]' "$2" 2>/dev/null; }
+# Running Claude main processes for data dir $1, matched the way the probe matches them (no --user-data-dir =
+# the default dir, which is Work's).
+instances() { ps -axo args= | python3 -c '
+import os,sys
+want=sys.argv[1].rstrip("/"); exe="/Claude.app/Contents/MacOS/Claude"; n=0
+for l in sys.stdin:
+    i=l.find(exe)
+    if i<0: continue
+    rest=l[i+len(exe):].rstrip("\n")
+    if rest and not rest.startswith(" "): continue
+    d=rest.split("--user-data-dir=",1)[1].split(" --")[0].strip() if "--user-data-dir=" in rest else os.path.expanduser("~/Library/Application Support/Claude")
+    n+=d.rstrip("/")==want
+print(n)' "$1"; }
 title() { python3 -c 'import json,glob,sys; f=glob.glob(sys.argv[1]+"/claude-code-sessions/*/*/"+sys.argv[2]+".json"); print(json.load(open(f[0])).get("title","?") if f else "(no record)")' "$1" "$2"; }
 
 kill_bg() {   # $1 step, $2 launcher pid: stop what this step started
@@ -140,8 +155,7 @@ done
 
 step "1/6 Both Claude instances"
 while true; do
-    w=$(ps -axo args= | grep -cE -e "MacOS/Claude --user-data-dir=$WORK_DIR( |\$)")
-    p=$(ps -axo args= | grep -cE -e "MacOS/Claude --user-data-dir=$PERS_DIR( |\$)")
+    w=$(instances "$WORK_DIR"); p=$(instances "$PERS_DIR")
     [ "$w" -ge 1 ] && [ "$p" -ge 1 ] && break
     say "Not both running (Work: $w, Personal: $p). Open ${b}~/Applications/Claude Work${n} and ${b}~/Applications/Claude Personal${n}, then press Enter."
     pause ""
