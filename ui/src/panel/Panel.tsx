@@ -5,9 +5,11 @@
 // Each skin's header is the window's drag strip (data-tauri-drag-region="deep": anywhere in it but
 // its buttons): with Overlay on (macOS) the panel has no native title bar, so the page moves it.
 //
-// Cost: nothing here polls (data.ts asks after a terminal resume only while one waits). The panel redraws when data arrives (`changed`), when a control moves,
-// and when a clock's minute flips or a session crosses the standby cutoff (one timer, set to that
-// moment; none at all when no tile shows a clock). With animations off every CSS animation stops.
+// Cost: nothing here polls (data.ts asks after a terminal resume only while one waits; the tag
+// legend's heartbeat rewrites one localStorage key every 2 minutes, legend.ts). The panel redraws
+// when data arrives (`changed`), when a control moves, and when a clock's minute flips or a session
+// crosses the standby cutoff (one timer, set to that moment; none at all when no tile shows a
+// clock). With animations off every CSS animation stops.
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks';
 import { useStore } from '../state';
@@ -16,8 +18,8 @@ import {
   startPanelData, togglePin,
 } from './data';
 import { lookOf, shellProps } from './appearance';
-import { publishLegend } from './legend';
-import { buildPanel, nextChangeAt, tagLegend, withTagLine, type Tile } from './model';
+import { LEGEND_HEARTBEAT_MS, legendReport, publishLegend, touchLegend } from './legend';
+import { buildPanel, nextChangeAt, withTagLine, type Tile } from './model';
 import { DjHeader, DjPad, djStyle, SsHeader, SsStation, ssStyle, tagPalette, tooltip } from './skins';
 import { Strip } from './Strip';
 
@@ -124,10 +126,15 @@ export function Panel() {
   const look = lookOf(d.settings);
   const skin = look.skin;
   const starship = skin === 'starship';
-  const legend = tagLegend(result.tiles);
+  const legend = result.legend;
   const palette = tagPalette(skin);
-  // The dashboard's tag guide shows what the panel shows (legend.ts), once there is something to show.
-  useEffect(() => { if (d.live) publishLegend({ palette, tags: legend.map((e) => e.tag) }); });
+  // The dashboard's tag guide shows what the panel reports (legend.ts), once there is something to
+  // report, with a heartbeat so the dashboard can tell a current report from one left behind.
+  useEffect(() => { if (d.live) publishLegend(legendReport(legend, palette, Date.now())); });
+  useEffect(() => {
+    const id = window.setInterval(() => touchLegend(Date.now()), LEGEND_HEARTBEAT_MS);
+    return () => window.clearInterval(id);
+  }, []);
 
   useLayoutEffect(() => { if (animations) alignAnimations(); });
 

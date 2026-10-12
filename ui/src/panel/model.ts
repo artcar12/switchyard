@@ -185,7 +185,7 @@ export function sourceTags(rows: TagSource[]): Map<string, SourceTag[]> {
   const accounts = distinct(rows.map((r) => r.account_id));
   const providers = distinct(rows.map((r) => r.provider));
   const byInstance = instances.length > 1, byAccount = accounts.length > 1, byProvider = providers.length > 1;
-  // Where each account was seen, so its tag can say which instance it is signed in to.
+  // Where each account was seen, so its tag can say which instances' sessions use it.
   const seenIn = new Map<string, string[]>();
   if (byAccount) for (const a of accounts) seenIn.set(a, distinct(rows.filter((r) => r.account_id === a).map((r) => r.instance)));
   const out = new Map<string, SourceTag[]>();
@@ -238,16 +238,24 @@ export function withTagLine(tip: string, tags: SourceTag[]): string {
   return lines.length > 1 ? [...lines.slice(0, -1), line, lines[lines.length - 1]].join('\n') : `${tip}\n${line}`;
 }
 
-/** One row of the tag legend: the tag as tiles show it, what it stands for, and a plain-words
- *  explanation. */
+/** One row of the tag legend: the tag as tiles show it, what it stands for, a plain-words
+ *  explanation, and whether a tile shows it right now. */
 export interface LegendEntry {
   tag: SourceTag;
   name: string;
   detail: string;
+  /** A tile on the panel carries it now; else only sessions the panel hides (filtered out,
+   *  dormant with DORMANT off) have it. */
+  onTile: boolean;
 }
 
+const quoted = (xs: string[]) => {
+  const q = xs.map((x) => `“${x}”`);
+  return q.length > 1 ? `${q.slice(0, -1).join(', ')} and ${q[q.length - 1]}` : q[0];
+};
+
 /** What a tag means, in words a person can check against their own setup. */
-export function describeTag(g: SourceTag): Omit<LegendEntry, 'tag'> {
+export function describeTag(g: SourceTag): Pick<LegendEntry, 'name' | 'detail'> {
   switch (g.kind) {
     case 'instance':
       return {
@@ -260,37 +268,47 @@ export function describeTag(g: SourceTag): Omit<LegendEntry, 'tag'> {
       return {
         name: `Claude account ${shortId(g.source)}`,
         detail: 'The tag is the first two characters of the account id: Claude’s data doesn’t name its accounts.'
-          + (g.seenIn.length ? ` Signed in to ${g.seenIn.join(', ')}.` : ''),
+          + (g.seenIn.length ? ` Sessions found in the ${quoted(g.seenIn)} instance${g.seenIn.length > 1 ? 's' : ''}.` : ''),
       };
     case 'provider':
       return { name: providerName(g.source), detail: `Sessions run by ${providerName(g.source)}. Claude Code sessions have no agent tag.` };
   }
 }
 
-/** The legend for the tags on the given tiles: each distinct tag once, in colour-slot order
- *  (instances, then accounts, then agents), so it lists exactly what the tiles show. */
-export function tagLegend(tiles: { tags: SourceTag[] }[]): LegendEntry[] {
+const tagKey = (g: SourceTag) => `${g.kind}:${g.source}`;
+
+/** The legend: every tag the panel gives out (`all`: each counted session's tags, sourceTags'
+ *  values), each once, in colour-slot order (instances, then accounts, then agents), marked by
+ *  whether one of the `shown` tiles carries it. Listing the hidden ones too explains a tag whose
+ *  counterpart is only on hidden sessions (every tile shows D because the P sessions are filtered
+ *  out). */
+export function tagLegend(all: Iterable<SourceTag[]>, shown: { tags: SourceTag[] }[]): LegendEntry[] {
   const seen = new Map<string, SourceTag>();
-  for (const t of tiles) {
-    for (const g of t.tags) if (!seen.has(`${g.kind}:${g.source}`)) seen.set(`${g.kind}:${g.source}`, g);
-  }
-  return [...seen.values()].sort((a, b) => a.slot - b.slot).map((tag) => ({ tag, ...describeTag(tag) }));
+  for (const tags of all) for (const g of tags) if (!seen.has(tagKey(g))) seen.set(tagKey(g), g);
+  const onTile = new Set(shown.flatMap((t) => t.tags.map(tagKey)));
+  return [...seen.values()].sort((a, b) => a.slot - b.slot)
+    .map((tag) => ({ tag, ...describeTag(tag), onTile: onTile.has(tagKey(tag)) }));
 }
+
+/** Which sessions the panel counts when it decides whether a kind of tag shows. */
+export const TAG_COUNTED = 'The panel counts every session it has, not only the tiles on screen: every running session, '
+  + 'hidden by a filter or not, plus dormant desktop sessions within the STANDBY window (all of them under SHOW ALL '
+  + 'or ∞), whether DORMANT is on or off, and pinned sessions that ended.';
 
 /** The kinds of tag and when each shows: the fixed text of the panel's legend and the dashboard's
  *  help (the README says the same). */
 export const TAG_KINDS: { kind: TagKind; title: string; text: string }[] = [
   {
     kind: 'instance', title: 'Desktop instance: one letter',
-    text: 'Shown when sessions come from more than one Claude desktop data folder: the letter after “Claude” in the folder’s name (“Claude-personal” is P), and D for the plain “Claude” folder.',
+    text: 'Shown when the sessions the panel counts come from more than one Claude desktop data folder: the letter after “Claude” in the folder’s name (“Claude-personal” is P), and D for the plain “Claude” folder.',
   },
   {
     kind: 'account', title: 'Account: two letters',
-    text: 'Shown when sessions come from more than one Claude desktop account: the first two characters of the account id, as Claude’s data doesn’t name the account. The legend says which instance it is signed in to.',
+    text: 'Shown when the sessions the panel counts come from more than one Claude desktop account: the first two characters of the account id, as Claude’s data doesn’t name the account. The legend says which instances’ sessions use it.',
   },
   {
     kind: 'provider', title: 'Agent: OC, AGY',
-    text: 'Shown when more than one agent has sessions: OC for opencode, AGY for agy. Claude Code sessions get none.',
+    text: 'Shown when the sessions the panel counts come from more than one agent: OC for opencode, AGY for agy. Claude Code sessions get none.',
   },
 ];
 
@@ -358,6 +376,8 @@ export interface PanelResult {
   hidden: number;
   /** Dormant sessions the DORMANT switch would show (or is showing). */
   dormant: number;
+  /** Every source tag the counted sessions get, marked by whether a tile shows it (tagLegend). */
+  legend: LegendEntry[];
 }
 
 const isArchived = (r: { id: string; archived: boolean }, local: Map<string, boolean>) => local.get(r.id) ?? r.archived;
@@ -485,7 +505,7 @@ export function buildPanel(inp: PanelInput): PanelResult {
     }
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
-  return { tiles, hidden: live.length - shown.length, dormant: eligible.length };
+  return { tiles, hidden: live.length - shown.length, dormant: eligible.length, legend: tagLegend(tags.values(), tiles) };
 }
 
 /** The pin cache brought up to date: pinned sessions seen live are stamped now, and so are pinned

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { LiveResponse, LiveRow, LiveStatus, SessionRow } from '../api';
 import {
   applyOverrides, buildPanel, clickKnob, clock, DEFAULT_FILTER, describeTag, endedFrom, instanceTag, nextChangeAt, parseFilter,
-  serverPins, settleOverrides, sourceTags, standbyCutoffMs, standbyLabel, STANDBY_STOPS, summary, tagLegend, TAG_KINDS, titleOf,
+  serverPins, settleOverrides, sourceTags, standbyCutoffMs, standbyLabel, STANDBY_STOPS, summary, TAG_COUNTED, tagLegend, TAG_KINDS, titleOf,
   turnKnob, updatePinCache, withTagLine, type Filter, type PanelInput,
 } from './model';
 
@@ -246,15 +246,17 @@ describe('tag legend', () => {
     live('p', 'idle', 2, { kind: 'code', instance: 'Claude-personal', account_id: ACCT_B }),
     live('o', 'busy', 3, { provider: 'opencode' }),
   ];
-  const tiles = panel({ live: rows }).tiles;
-  const legend = tagLegend(tiles);
+  const result = panel({ live: rows });
+  const tiles = result.tiles;
+  const legend = result.legend;
 
   it('lists each tag on the tiles once, in colour-slot order, with its colour slot', () => {
     expect(legend.map((e) => [e.tag.text, e.tag.kind, e.tag.slot])).toEqual([
       ['D', 'instance', 0], ['P', 'instance', 1], ['AB', 'account', 2], ['CD', 'account', 3], ['OC', 'provider', 5],
     ]);
+    expect(legend.every((e) => e.onTile)).toBe(true);
     // The same tag on two tiles is listed once.
-    expect(tagLegend([...tiles, ...tiles])).toEqual(legend);
+    expect(tagLegend([...tiles, ...tiles].map((t) => t.tags), tiles)).toEqual(legend);
   });
 
   it('names the instance folder behind an instance tag', () => {
@@ -265,16 +267,18 @@ describe('tag legend', () => {
     expect(p.detail).toContain('“Claude-personal”');
   });
 
-  it('says plainly that an account tag is an account id prefix, and where the account is signed in', () => {
+  it('says plainly that an account tag is an account id prefix, and which instances its sessions were found in', () => {
     const ab = legend.find((e) => e.tag.text === 'AB')!;
     expect(ab.name).toBe('Claude account ab12ef00…');
     expect(ab.detail).toContain('first two characters of the account id');
-    expect(ab.detail).toContain('Signed in to Claude.');
-    expect(legend.find((e) => e.tag.text === 'CD')!.detail).toContain('Signed in to Claude-personal.');
+    expect(ab.detail).toContain('Sessions found in the “Claude” instance.');
+    expect(legend.find((e) => e.tag.text === 'CD')!.detail).toContain('Sessions found in the “Claude-personal” instance.');
+    const both = describeTag({ text: 'AB', slot: 0, kind: 'account', source: ACCT_A, seenIn: ['Claude', 'Claude-personal'] });
+    expect(both.detail).toContain('Sessions found in the “Claude” and “Claude-personal” instances.');
     // A short id is shown whole, and an account seen nowhere says nothing about where.
     const short = describeTag({ text: 'XY', slot: 0, kind: 'account', source: 'xy9', seenIn: [] });
     expect(short.name).toBe('Claude account xy9');
-    expect(short.detail).not.toContain('Signed in');
+    expect(short.detail).not.toContain('Sessions found');
   });
 
   it('names the agent behind a provider tag', () => {
@@ -285,11 +289,35 @@ describe('tag legend', () => {
   });
 
   it('is empty when no tile has a tag', () => {
-    expect(tagLegend(panel({ live: [live('a', 'busy', 1), live('b', 'idle', 1)] }).tiles)).toEqual([]);
+    expect(panel({ live: [live('a', 'busy', 1), live('b', 'idle', 1)] }).legend).toEqual([]);
   });
 
-  it('documents every kind of tag', () => {
+  it('lists tags only hidden sessions have, marked as on no tile', () => {
+    // The Claude-personal session is idle, so the BUSY knob hides it: every tile shows D, and the
+    // legend still says what P is and why D shows.
+    const r = panel({ live: rows, filter: { status: 'busy' } });
+    expect(r.tiles.map((t) => t.id).sort()).toEqual(['o', 'w']);
+    expect(r.legend.map((e) => [e.tag.text, e.onTile])).toEqual([
+      ['D', true], ['P', false], ['AB', true], ['CD', false], ['OC', true],
+    ]);
+  });
+
+  it('counts dormant sessions with DORMANT off, and pinned sessions that ended', () => {
+    const lone = [live('w', 'busy', 1, { kind: 'code', instance: 'Claude', account_id: ACCT_A })];
+    const asleep = dormant('d', 5, { instance: 'Claude-personal', account_id: ACCT_A });
+    const r = panel({ live: lone, ended: [asleep] });
+    expect(r.tiles.map((t) => t.id)).toEqual(['w']);
+    expect(r.legend.map((e) => [e.tag.text, e.onTile])).toEqual([['D', true], ['P', false]]);
+    // An ended pinned CLI session from another agent.
+    const pinnedOc = session('x', { provider: 'opencode', last: NOW - 5 * MIN });
+    const p = panel({ live: lone, ended: [pinnedOc], pins: new Set(['x']), filter: { showPinned: false } });
+    expect(p.legend.map((e) => [e.tag.text, e.onTile])).toEqual([['OC', false]]);
+  });
+
+  it('documents every kind of tag, and that hidden and dormant sessions count', () => {
     expect(TAG_KINDS.map((k) => k.kind)).toEqual(['instance', 'account', 'provider']);
+    for (const k of TAG_KINDS) expect(k.text).toContain('the sessions the panel counts');
+    expect(TAG_COUNTED).toMatch(/hidden by a filter or not.*dormant/);
   });
 
   it('adds a tag line to a tile tooltip, before what a click does', () => {

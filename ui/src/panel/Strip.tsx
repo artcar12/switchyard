@@ -11,7 +11,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Settings } from '../api';
 import { FONTS, TEXT_SIZES, TILE_SIZES, type Look } from './appearance';
 import {
-  clampStop, clickKnob, KNOB, KNOB_LABEL, STANDBY_STOPS, standbyLabel, standbyLive, TAG_COLOURS_NOTE, TAG_KINDS, turnKnob,
+  clampStop, clickKnob, KNOB, KNOB_LABEL, STANDBY_STOPS, standbyLabel, standbyLive, TAG_COLOURS_NOTE, TAG_COUNTED, TAG_KINDS, turnKnob,
   type Filter, type LegendEntry,
 } from './model';
 import { SKINS } from './skins';
@@ -26,7 +26,8 @@ interface Props {
   setLook: (patch: Partial<Settings>) => void;
   animations: boolean;
   setAnimations: (on: boolean) => void;
-  /** The tags on the tiles shown (model.ts tagLegend), and the skin's colours they index. */
+  /** Every tag the panel gives out, marked by whether a tile shows it (model.ts tagLegend), and
+   *  the skin's colours they index. */
   legend: LegendEntry[];
   palette: string[];
 }
@@ -361,9 +362,9 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
 
 const TAG = 'M3 3h8.6l9.4 9.4-8.6 8.6L3 11.6zM7.5 6a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z';
 
-/** The tag button and its legend (SY-23): every source tag on the tiles shown, drawn as the tiles
- *  draw it, with what it stands for, and under them what each kind of tag means and when it shows.
- *  The strip has the button only while tiles carry tags. */
+/** The tag button and its legend (SY-23): every source tag the panel gives out, drawn as the tiles
+ *  draw it, with what it stands for, those on no tile right now marked so; under them what each
+ *  kind of tag means and when it shows. The strip has the button only while there are tags. */
 function TagsButton({ legend, palette }: Pick<Props, 'legend' | 'palette'>) {
   const { open, btn, menu, toggle, style, onFocusOut } = useDropUp();
   useEffect(() => { if (open) menu.current?.focus(); }, [open]);
@@ -375,15 +376,18 @@ function TagsButton({ legend, palette }: Pick<Props, 'legend' | 'palette'>) {
         <svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d={TAG} /></svg>
       </button>
       {open && (
-        <div ref={menu} class="skin-menu tag-legend" role="dialog" aria-label="Tags on the tiles" tabIndex={-1} style={style}
+        <div ref={menu} class="skin-menu tag-legend" role="dialog" aria-label="Source tags" tabIndex={-1} style={style}
           onFocusOut={onFocusOut}>
           <div class="mg">
-            <span class="mh">Tags on the tiles</span>
+            <span class="mh">Source tags</span>
             <ul class="lg">
               {legend.map((e) => (
-                <li key={`${e.tag.kind}:${e.tag.source}`}>
+                <li key={`${e.tag.kind}:${e.tag.source}`} class={e.onTile ? undefined : 'off'}>
                   <span class="tag" style={{ '--tc': palette[e.tag.slot % palette.length] }}>{e.tag.text}</span>
-                  <span class="lt"><b>{e.name}</b><span>{e.detail}</span></span>
+                  <span class="lt">
+                    <b>{e.name}</b><span>{e.detail}</span>
+                    {!e.onTile && <i>Not on a tile right now: only hidden or dormant sessions have it.</i>}
+                  </span>
                 </li>
               ))}
             </ul>
@@ -395,7 +399,7 @@ function TagsButton({ legend, palette }: Pick<Props, 'legend' | 'palette'>) {
                 <div key={k.kind} class={kinds.has(k.kind) ? '' : 'off'}><dt>{k.title}</dt><dd>{k.text}</dd></div>
               ))}
             </dl>
-            <p class="note">{TAG_COLOURS_NOTE}</p>
+            <p class="note">{TAG_COUNTED} {TAG_COLOURS_NOTE}</p>
           </div>
         </div>
       )}

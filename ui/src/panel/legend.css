@@ -11,6 +11,9 @@
                   font-size: calc(10px * var(--text-scale)); }
 .tag-legend .lt b { font-weight: 700; font-size: calc(11px * var(--text-scale)); }
 .tag-legend .lt span { opacity: .7; }
+/* A tag only hidden or dormant sessions have. */
+.tag-legend .lg li.off .tag { opacity: .55; }
+.tag-legend .lt i { font-style: normal; opacity: .55; }
 .tag-legend .kinds { margin: 0; padding: 2px 8px; display: flex; flex-direction: column; gap: 5px; line-height: 1.3; }
 .tag-legend .kinds dt { font-weight: 700; font-size: calc(10px * var(--text-scale)); }
 .tag-legend .kinds dd { margin: 1px 0 0; font-size: calc(9.5px * var(--text-scale)); opacity: .7; }
