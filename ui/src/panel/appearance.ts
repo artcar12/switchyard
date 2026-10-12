@@ -4,9 +4,9 @@
 import type { Settings, TileSize } from '../api';
 
 /** The settings that shape the panel's look. */
-export type Look = Pick<Settings, 'skin' | 'tile_size'>;
+export type Look = Pick<Settings, 'skin' | 'tile_size' | 'text_size'>;
 
-export const DEFAULT_LOOK: Look = { skin: 'dj_deck', tile_size: 'medium' };
+export const DEFAULT_LOOK: Look = { skin: 'dj_deck', tile_size: 'medium', text_size: 100 };
 
 /** Tile sizes: medium is each skin's own grid; small and large scale it (session-tiles'
  *  GridMetrics: tile width, minimum height, gap and padding). Text keeps its size. */
@@ -18,11 +18,20 @@ export const TILE_SIZES: { id: TileSize; short: string; name: string; scale: num
 
 export const tileScale = (t: TileSize | undefined): number => TILE_SIZES.find((s) => s.id === t)?.scale ?? 1;
 
+/** Text sizes in percent of each skin's own (SY-28), tiles and control strip; the backend accepts
+ *  100 to 150 (TEXT_SIZE in the core). */
+export const TEXT_SIZES = [100, 115, 130, 150] as const;
+const TEXT_MIN = 100, TEXT_MAX = 150;
+
+const textSizeOf = (v: unknown): number =>
+  typeof v === 'number' && Number.isFinite(v) && v >= TEXT_MIN && v <= TEXT_MAX ? v : DEFAULT_LOOK.text_size;
+
 /** The look as shown: the stored settings, or the defaults until the backend answers. */
 export function lookOf(s: Settings | null): Look {
   return {
     skin: s?.skin ?? DEFAULT_LOOK.skin,
     tile_size: TILE_SIZES.some((t) => t.id === s?.tile_size) ? s!.tile_size : DEFAULT_LOOK.tile_size,
+    text_size: textSizeOf(s?.text_size),
   };
 }
 
@@ -30,6 +39,9 @@ export function lookOf(s: Settings | null): Look {
 export function shellProps(look: Look): { 'data-tile-size': TileSize; style: Record<string, string> } {
   return {
     'data-tile-size': look.tile_size,
-    style: { '--tile-scale': String(tileScale(look.tile_size)) },
+    style: {
+      '--tile-scale': String(tileScale(look.tile_size)),
+      '--text-scale': String(textSizeOf(look.text_size) / 100),
+    },
   };
 }

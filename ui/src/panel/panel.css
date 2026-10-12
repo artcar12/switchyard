@@ -17,6 +17,10 @@
      skin writes its own grid metrics, session-tiles' GridMetrics, as Npx * var(--tile-scale): the
      column min width, the tile's min height, the grid gap, the tile padding and its inner gaps.
      Text sizes never use it. A skin may tune one size further with [data-tile-size=...] rules.
+   - --text-scale (1 = 100%, up to 1.5): every font size is Npx * var(--text-scale), from the skin's
+     own sizes (tiles, the control strip and its menu, banners), and so are lengths that line up with
+     text (an LED centred on a title's first line). The header (rules under .hdr) keeps its sizes: its
+     height is fixed.
    - Text in a tile must wrap or truncate inside it (line clamp, ellipsis, a row that wraps), never
      overflow, at the small size too. */
 
@@ -28,19 +32,19 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 :focus { outline: none; }
 :focus-visible { outline: 1px solid rgb(var(--hi) / .9); outline-offset: 2px; }
 
-.shell { --tile-scale: 1; height: 100%; display: flex; flex-direction: column; color: #fff; }
+.shell { --tile-scale: 1; --text-scale: 1; height: 100%; display: flex; flex-direction: column; color: #fff; }
 .panel { position: relative; flex: 1 1 0; min-height: 0; padding: 12px 10px 10px; display: flex; flex-direction: column; overflow: hidden; }
 .hdr { flex: none; height: 24px; }
 .grid { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; align-content: start;
         padding: 6px; margin: -6px; /* room for glows, as session-tiles' padding(6).padding(-6) */ }
 .sp { flex: 1 1 auto; min-width: 2px; }
-.empty { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--muted); }
+.empty { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; font-size: calc(12px * var(--text-scale)); color: var(--muted); }
 
 .close { flex: none; width: 18px; height: 18px; margin-left: 4px; display: grid; place-items: center; border-radius: 4px; opacity: .55; }
 .close:hover { opacity: 1; background: rgb(255 255 255 / .08); }
 .close svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 
-.banner { flex: none; font-size: 11px; font-weight: 600; line-height: 1.3; padding: 6px 8px; border-radius: 6px; overflow-wrap: anywhere;
+.banner { flex: none; font-size: calc(11px * var(--text-scale)); font-weight: 600; line-height: 1.3; padding: 6px 8px; border-radius: 6px; overflow-wrap: anywhere;
           -webkit-user-select: text; user-select: text; }
 .banner.err { color: #ff6b6b; background: rgb(255 59 48 / .14); cursor: pointer; }
 .banner.warn { color: #ffb347; background: rgb(255 149 0 / .14); }
@@ -86,7 +90,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 /* A CLI resume waiting for its terminal (SY-15.3): dashed outline and a tag until the script ran. */
 .pad.opening, .st.opening { outline: 1.5px dashed rgb(255 255 255 / .6); outline-offset: -2px; }
 .opening .hit { cursor: progress; }
-.opening-tag { position: absolute; right: 4px; bottom: 4px; z-index: 2; pointer-events: none; font-size: 9px; font-weight: 700;
+.opening-tag { position: absolute; right: 4px; bottom: 4px; z-index: 2; pointer-events: none; font-size: calc(9px * var(--text-scale)); font-weight: 700;
                letter-spacing: .04em; text-transform: uppercase; color: #fff; background: rgb(0 0 0 / .6); padding: 1px 4px;
                border-radius: 3px; }
 /* The open button covers the tile (above its layers and text, below the badges). */
@@ -112,8 +116,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 }
 .dj .panel { gap: 8px; }
 .dj .hdr { display: flex; align-items: center; gap: 10px; }
-.dj .title { font-weight: 900; font-size: 11px; letter-spacing: 2.5px; color: rgb(255 255 255 / .85); white-space: nowrap; }
-.dj .ctr { display: flex; align-items: center; gap: 4px; font: 700 9.5px ui-monospace, monospace; color: rgb(255 255 255 / .6); white-space: nowrap; }
+.dj .hdr .title { font-weight: 900; font-size: 11px; letter-spacing: 2.5px; color: rgb(255 255 255 / .85); white-space: nowrap; }
+.dj .hdr .ctr { display: flex; align-items: center; gap: 4px; font: 700 9.5px ui-monospace, monospace; color: rgb(255 255 255 / .6); white-space: nowrap; }
 .dj .ctr .led { width: 6px; height: 6px; border-radius: 3px; background: rgb(var(--c) / .2); }
 .dj .ctr.on .led { background: rgb(var(--c)); box-shadow: 0 0 6px rgb(var(--c)); } /* glow 3 */
 .dj .grid { grid-template-columns: repeat(auto-fill, minmax(calc(112px * var(--tile-scale)), 1fr)); gap: calc(8px * var(--tile-scale)); }
@@ -135,10 +139,10 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
               -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
               -webkit-mask-composite: xor; mask-composite: exclude; }
 .pad > .t { position: relative; }
-.pad .name { font-weight: 700; font-size: 11.5px; line-height: 1.2; text-shadow: 0 1px 2px rgb(0 0 0 / .45); padding-right: 14px;
+.pad .name { font-weight: 700; font-size: calc(11.5px * var(--text-scale)); line-height: 1.2; text-shadow: 0 1px 2px rgb(0 0 0 / .45); padding-right: 14px;
              display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .pad .fill { flex: 1 1 auto; min-height: 2px; }
-.pad .why { align-self: flex-start; max-width: 100%; font-weight: 800; font-size: 8.5px; letter-spacing: .5px; padding: 1px 4px;
+.pad .why { align-self: flex-start; max-width: 100%; font-weight: 800; font-size: calc(8.5px * var(--text-scale)); letter-spacing: .5px; padding: 1px 4px;
             border-radius: 99px; background: rgb(0 0 0 / .35); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pad .why.plain { background: none; padding: 0; letter-spacing: 0; }
 /* The foot wraps rather than overflow when the tags, meter and clock don't fit on one line (small tiles,
@@ -146,12 +150,12 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
    never forces a wrap) and the spacer's auto margin keeps the meter and clock on the right: on one line
    this lays out as before. */
 .pad .foot { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 4px; }
-.pad .proj { font-weight: 600; font-size: 8.5px; letter-spacing: .4px; opacity: .85; white-space: nowrap;
+.pad .proj { font-weight: 600; font-size: calc(8.5px * var(--text-scale)); letter-spacing: .4px; opacity: .85; white-space: nowrap;
              overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 0; max-width: max-content; }
 .pad .foot .sp { flex: 0 0 2px; margin-left: auto; }
-.pad .tag { font-weight: 800; font-size: 8px; color: rgb(var(--tc)); padding: 1px 3.5px; border-radius: 99px;
+.pad .tag { font-weight: 800; font-size: calc(8px * var(--text-scale)); color: rgb(var(--tc)); padding: 1px 3.5px; border-radius: 99px;
             background: rgb(0 0 0 / .55); text-shadow: 0 0 4px rgb(var(--tc) / .6); }
-.pad .clock { font: 700 9.5px ui-monospace, monospace; }
+.pad .clock { font: 700 calc(9.5px * var(--text-scale)) ui-monospace, monospace; }
 
 /* ---------- Starship ---------- */
 .ss { --cy: 57 197 255; --hi: var(--cy); --muted: #5e8aa0; color: #bfefff;
@@ -175,7 +179,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .ss .panel::before { left: 4px; border-left: 1.5px solid rgb(var(--cy) / .45); }
 .ss .panel::after { right: 4px; border-right: 1.5px solid rgb(var(--cy) / .45); }
 .ss .hdr { display: flex; flex-direction: column; gap: 3px; }
-.ss .hrow { display: flex; gap: 6px; font-weight: 700; font-size: 9.5px; white-space: nowrap; overflow: hidden; height: 16px; align-items: center; }
+.ss .hdr .hrow { display: flex; gap: 6px; font-weight: 700; font-size: 9.5px; white-space: nowrap; overflow: hidden; height: 16px; align-items: center; }
 .ss .hrow .a { color: rgb(var(--cy)); }
 .ss .hrow .b { color: rgb(var(--cy) / .5); }
 .ss .hrow .alert { color: #ff3b30; }
@@ -208,29 +212,30 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .st:hover > .inner { background: linear-gradient(rgb(255 255 255 / .06), transparent 50%), linear-gradient(rgb(var(--c) / .22), rgb(var(--c) / .22)), #0a121a; }
 .st > .t { position: relative; display: flex; gap: 4px; align-items: center; min-width: 0; }
 .st .r1 { gap: 6px; align-items: flex-start; padding-right: 14px; }
-.st .led { flex: none; width: 7px; height: 7px; margin-top: 3px; border-radius: 3.5px; background: rgb(var(--c));
+/* margin-top: 3 px, plus half the growth of the name's first line (10.5 px x 1.25) with the text size. */
+.st .led { flex: none; width: 7px; height: 7px; margin-top: calc(3px + (var(--text-scale) - 1) * 6.5625px); border-radius: 3.5px; background: rgb(var(--c));
            box-shadow: 0 0 8px rgb(var(--c)); } /* glow 4 */
-.st .name { font-weight: 700; font-size: 10.5px; line-height: 1.25; color: #e6f8ff; text-transform: uppercase; overflow-wrap: anywhere;
+.st .name { font-weight: 700; font-size: calc(10.5px * var(--text-scale)); line-height: 1.25; color: #e6f8ff; text-transform: uppercase; overflow-wrap: anywhere;
             display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.st .r2 { font-weight: 500; font-size: 9px; }
+.st .r2 { font-weight: 500; font-size: calc(9px * var(--text-scale)); }
 .st .sector { color: rgb(var(--cy) / .7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .st .tplus { color: rgb(var(--c)); white-space: nowrap; }
-.st .status { font-weight: 800; font-size: 9px; color: rgb(var(--c)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.st .status { font-weight: 800; font-size: calc(9px * var(--text-scale)); color: rgb(var(--c)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .st .status.dim { opacity: .85; }
 /* Busy: the word truncates before the tags are pushed out; the chase lights keep their size. */
 .st .eng { display: inline-flex; gap: 6px; align-items: center; min-width: 0; }
 .st .eng .chase { flex: none; }
-.st .tag { font-weight: 700; font-size: 8.5px; color: rgb(var(--tc)); padding: .5px 3px;
+.st .tag { font-weight: 700; font-size: calc(8.5px * var(--text-scale)); color: rgb(var(--tc)); padding: .5px 3px;
            background: rgb(var(--tc) / .12); box-shadow: inset 0 0 0 1px rgb(var(--tc) / .7); }
 
 /* ---------- control strip (session-tiles ControlDeck; S3 strip.css) ---------- */
 .strip { flex: none; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; padding: 6px 8px 8px; }
 .strip .c { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: none; }
-.strip .c.wide { flex: 1 1 44px; min-width: 44px; align-items: stretch; text-align: center; }
+.strip .c.wide { flex: 1 1 calc(44px * var(--text-scale)); min-width: calc(44px * var(--text-scale)); align-items: stretch; text-align: center; }
 .strip .c.dim { opacity: .35; pointer-events: none; } /* and the control inside is disabled (Strip.tsx) */
 .strip .w { height: 34px; display: flex; align-items: center; justify-content: center; }
-.strip .lab { font-size: 8px; font-weight: 800; letter-spacing: .8px; color: rgb(255 255 255 / .5); white-space: nowrap; }
-.strip .val { font-size: 9px; font-weight: 700; letter-spacing: .3px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.strip .lab { font-size: calc(8px * var(--text-scale)); font-weight: 800; letter-spacing: .8px; color: rgb(255 255 255 / .5); white-space: nowrap; }
+.strip .val { font-size: calc(9px * var(--text-scale)); font-weight: 700; letter-spacing: .3px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* switch: dark track, square cap; on = lit track, cap right */
 .strip .sw { width: 34px; height: 20px; border-radius: 6px; position: relative; }
@@ -260,12 +265,12 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .strip .skin:active { transform: scale(.94); }
 
 .skin-menu { position: fixed; z-index: 10; min-width: 140px; padding: 4px; display: flex; flex-direction: column; gap: 1px;
-             overflow-y: auto; font-size: 12px; font-weight: 600; }
+             overflow-y: auto; font-size: calc(12px * var(--text-scale)); font-weight: 600; }
 .skin-menu button { display: flex; align-items: center; gap: 6px; padding: 5px 8px; text-align: left; white-space: nowrap; }
 .skin-menu .ck { width: 12px; flex: none; }
 .skin-menu .mg { display: flex; flex-direction: column; gap: 1px; }
 .skin-menu .mg + .mg { margin-top: 3px; padding-top: 4px; border-top: 1px solid rgb(255 255 255 / .1); }
-.skin-menu .mh { padding: 2px 8px 3px; font-size: 8px; font-weight: 800; letter-spacing: .8px; text-transform: uppercase; opacity: .55; }
+.skin-menu .mh { padding: 2px 8px 3px; font-size: calc(8px * var(--text-scale)); font-weight: 800; letter-spacing: .8px; text-transform: uppercase; opacity: .55; }
 /* A row of short choices (S M L): the current one is lit instead of ticked. */
 .skin-menu .row { display: flex; gap: 2px; }
 .skin-menu .row button { flex: 1 1 0; justify-content: center; }
@@ -315,5 +320,5 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .ss .strip .sl .tk i.on { background: rgb(var(--hi) / .8); }
 .ss .strip .skin { border-radius: 2px; background: #0d1c28; box-shadow: inset 0 0 0 1px rgb(var(--hi) / .7), 0 0 8px rgb(var(--hi) / .3); }
 .ss .strip .skin svg { fill: rgb(var(--hi)); }
-.ss .skin-menu { color: #bfefff; background: #0a121a; box-shadow: inset 0 0 0 1px rgb(var(--hi) / .7), 0 0 12px rgb(var(--hi) / .3); font-size: 11px; }
+.ss .skin-menu { color: #bfefff; background: #0a121a; box-shadow: inset 0 0 0 1px rgb(var(--hi) / .7), 0 0 12px rgb(var(--hi) / .3); font-size: calc(11px * var(--text-scale)); }
 .ss .skin-menu button:hover, .ss .skin-menu button:focus-visible { background: rgb(var(--hi) / .2); color: #e6f8ff; outline: none; }

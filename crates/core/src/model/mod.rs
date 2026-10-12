@@ -108,12 +108,23 @@ pub(crate) mod tests {
             ..Settings::default()
         };
         assert!(s.validate().unwrap_err().contains("hide_idle_after_s"));
+        for (text_size, ok) in [(99, false), (100, true), (150, true), (151, false)] {
+            let s = Settings {
+                text_size,
+                ..Settings::default()
+            };
+            assert_eq!(s.validate().is_ok(), ok, "{text_size}");
+            if !ok {
+                assert!(s.validate().unwrap_err().contains("text_size"));
+            }
+        }
     }
 
     #[test]
     fn settings_panel_look_defaults_to_the_skins_own() {
         let d = Settings::default();
         assert_eq!(d.tile_size, TileSize::Medium);
+        assert_eq!(d.text_size, 100);
         let v = serde_json::to_value(&d).unwrap();
         assert_eq!(v["tile_size"], "medium");
         for (word, size) in [

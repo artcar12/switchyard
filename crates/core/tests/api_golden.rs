@@ -224,6 +224,7 @@ fn store() -> Store {
         overlay: false,
         animations: true,
         tile_size: TileSize::Large,
+        text_size: 115,
         autostart: false,
         stale_after_s: 120,
         hide_idle_after_s: 3600,

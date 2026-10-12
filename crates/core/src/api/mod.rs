@@ -1271,9 +1271,14 @@ mod tests {
         let r = call("PUT", "/api/settings", Some(&low));
         assert_eq!(r.status, 400);
         assert!(r.body["error"].as_str().unwrap().contains("stale_after_s"));
-        let mut high = full;
+        let mut high = full.clone();
         high["hide_idle_after_s"] = 604_801.into();
         assert_eq!(call("PUT", "/api/settings", Some(&high)).status, 400);
+        let mut big = full;
+        big["text_size"] = 200.into();
+        let r = call("PUT", "/api/settings", Some(&big));
+        assert_eq!(r.status, 400);
+        assert!(r.body["error"].as_str().unwrap().contains("text_size"));
     }
 
     #[test]

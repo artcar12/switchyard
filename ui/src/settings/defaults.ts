@@ -6,6 +6,7 @@ export const DEFAULT_SETTINGS: Settings = {
   overlay: false,
   animations: true,
   tile_size: 'medium',
+  text_size: 100,
   autostart: false,
   stale_after_s: 90,
   hide_idle_after_s: 1800,

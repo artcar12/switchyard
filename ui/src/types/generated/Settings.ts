@@ -16,6 +16,10 @@ animations: boolean,
  */
 tile_size: TileSize, 
 /**
+ * Panel text size in percent of each skin's own sizes, tiles and control strip (`TEXT_SIZE`).
+ */
+text_size: number, 
+/**
  * Start Switchyard at login (spec §7).
  */
 autostart: boolean, 

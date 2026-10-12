@@ -778,6 +778,7 @@ mod tests {
             overlay: true,
             animations: false,
             tile_size: TileSize::Small,
+            text_size: 130,
             stale_after_s: 120,
             ..Settings::default()
         };
@@ -878,6 +879,7 @@ mod tests {
                 ("stale_after_s", "1"),
                 ("animations", "\"yes\""),
                 ("tile_size", "\"huge\""),
+                ("text_size", "300"),
                 ("refresh_s", "5"),
             ] {
                 conn.execute(
@@ -901,6 +903,7 @@ mod tests {
             "stale_after_s",
             "animations",
             "tile_size",
+            "text_size",
             "refresh_s",
         ] {
             assert!(text.contains(word), "{word} not logged: {text}");

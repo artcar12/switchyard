@@ -1,6 +1,6 @@
 // The bottom control strip (session-tiles Controls.swift ControlDeck; drawn per skin as in the S3
 // spike's strip.css): SHOW ALL, PINNED and DORMANT switches, the STATUS knob, the STANDBY slider,
-// Switchyard's ANIM switch and the SKIN button with its menu (skin and tile size).
+// Switchyard's ANIM switch and the SKIN button with its menu (skin, tile size and text size).
 //
 // The skin menu is HTML, not a native popup. S3 found that a native GTK popup opened from inside a
 // WebKit signal handler never returns (nested main loop) and lands about 26 x 60 px off on GNOME's
@@ -9,7 +9,7 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Settings } from '../api';
-import { TILE_SIZES, type Look } from './appearance';
+import { TEXT_SIZES, TILE_SIZES, type Look } from './appearance';
 import {
   clampStop, clickKnob, KNOB, KNOB_LABEL, STANDBY_STOPS, standbyLabel, standbyLive, turnKnob, type Filter,
 } from './model';
@@ -21,7 +21,7 @@ interface Props {
   hidden: number;
   dormant: number;
   look: Look;
-  /** Saves a change to the look (skin, tile size); it shows at once. */
+  /** Saves a change to the look (skin, tile size, text size); it shows at once. */
   setLook: (patch: Partial<Settings>) => void;
   animations: boolean;
   setAnimations: (on: boolean) => void;
@@ -159,7 +159,8 @@ function Choice({ on, label, name, onPick }: { on: boolean; label: string; name?
   );
 }
 
-/** The palette button and its drop-up menu: the skin, then the tile size (SY-27). A pick applies at
+/** The palette button and its drop-up menu: the skin, the tile size (SY-27) and the text size
+ *  (SY-28). A pick applies at
  *  once and the menu stays open, so the next choice can be tried against the tiles; Escape, a click
  *  elsewhere or Tab closes it. */
 function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
@@ -211,8 +212,8 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
 
   return (
     <>
-      <button ref={btn} class="skin" aria-label="Skin and tile size" aria-haspopup="menu" aria-expanded={open}
-        title="Change the panel's skin and tile size" onClick={toggle}>
+      <button ref={btn} class="skin" aria-label="Panel look" aria-haspopup="menu" aria-expanded={open}
+        title="Change the panel's skin, tile size and text size" onClick={toggle}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d={PALETTE} /></svg>
       </button>
       {open && (
@@ -242,6 +243,14 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
             <div class="row">
               {TILE_SIZES.map((t) => (
                 <Choice key={t.id} on={t.id === look.tile_size} label={t.short} name={`${t.name} tiles`} onPick={() => pick({ tile_size: t.id })} />
+              ))}
+            </div>
+          </div>
+          <div role="group" aria-label="Text size" class="mg">
+            <span class="mh" aria-hidden="true">Text size</span>
+            <div class="row">
+              {TEXT_SIZES.map((n) => (
+                <Choice key={n} on={n === look.text_size} label={`${n}%`} name={`Text ${n}%`} onPick={() => pick({ text_size: n })} />
               ))}
             </div>
           </div>
