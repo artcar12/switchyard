@@ -53,4 +53,16 @@ describe('Retro Arcade', () => {
     // The chase's segments keep the shared .chase opacity (0.12, and 0.3 at rest when still).
     expect(plain).not.toMatch(/\.chase i\s*\{[^}]*opacity/);
   });
+  it('keeps its pixels crisp, its title glow unclipped and its status word whole', () => {
+    // Stars: crisp 1 and 2 px squares in SVG tiles, not soft radial dots.
+    const stars = [...plain.matchAll(/%3Crect x='(\d+)' y='(\d+)' width='(\d)' height='\3'/g)];
+    expect(stars).toHaveLength(14);
+    for (const m of stars) expect(['1', '2']).toContain(m[3]);
+    expect((plain.match(/shape-rendering='crispEdges'/g) ?? []).length).toBe(14);
+    // The glow (6 px) fits in the title's padding, which a matching negative margin takes back.
+    expect(plain).toMatch(/\.arcade \.hdr \.title \{[^}]*padding: 6px; margin: -6px;/);
+    // The word keeps its width when there are tags (they wrap first); tags are 3 px apart (TagRow).
+    expect(plain).toMatch(/\.cab \.lbl \{[^}]*flex: 0 1 auto;/);
+    expect(plain).toMatch(/\.cab \.r3 \{ flex-wrap: wrap; gap: 2px 3px; \}/);
+  });
 });

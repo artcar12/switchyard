@@ -81,13 +81,15 @@ function RaCabinet({ t, now, badges }: { t: Tile; now: number; badges: Component
         {t.since !== null && <span class="time">TIME {clock(t.since, now)}</span>}
       </div>
       <div class="t r3">
-        <span class={`stl n${n}`}>
-          <span class="lbl">{label.text}</span>
-          {label.why && <span class="why">{label.why}</span>}
-          {t.status === 'busy' && (
-            <span class="chase">{Array.from({ length: n }, (_, k) => <i key={k} style={{ animationDelay: `${(k * .12).toFixed(2)}s` }} />)}</span>
-          )}
-        </span>
+        <span class="lbl">{label.text}</span>
+        {(label.why || t.status === 'busy') && (
+          <span class={`stx n${n}`}>
+            {label.why && <span class="why">{label.why}</span>}
+            {t.status === 'busy' && (
+              <span class="chase">{Array.from({ length: n }, (_, k) => <i key={k} style={{ animationDelay: `${(k * .12).toFixed(2)}s` }} />)}</span>
+            )}
+          </span>
+        )}
         <span class="sp" />
         <Tags tags={t.tags} palette={RA_TAGS} />
       </div>

@@ -11,8 +11,9 @@
 /* ---------- panel: CRT tube ---------- */
 /* Background(): #07071A, a fixed pseudo-random pixel starfield (one star per 1800 px², 15% of them
    2 px, white at 15-50%), 1 px scanlines every 3 px in black 28%, and a tube vignette (clear at 120 px
-   from the centre to black 55% at 420 px). The stars are 14 repeating layers of coprime-ish sizes
-   seeded like session-tiles' generator (0xA2CADE), so the pattern doesn't visibly repeat. Static. */
+   from the centre to black 55% at 420 px). The stars are 14 repeating tiles of coprime-ish sizes, each
+   a crisp 1 or 2 px square (an SVG with crispEdges), placed by session-tiles' generator and seed
+   (0xA2CADE, even coordinates), so the pattern doesn't visibly repeat. Static. */
 .arcade {
   --yel: 255 225 77; --hi: 255 45 111; --muted: #7a7aa0;
   --skin-font: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace;
@@ -20,20 +21,20 @@
   background:
     radial-gradient(circle at center, transparent 120px, rgb(0 0 0 / .55) 420px),
     repeating-linear-gradient(to bottom, rgb(0 0 0 / .28) 0 1px, transparent 1px 3px),
-    radial-gradient(circle at 72px 94px, rgb(255 255 255 / .2) .5px, transparent 1px) 0 0 / 191px 178px,
-    radial-gradient(circle at 54px 120px, rgb(255 255 255 / .27) 1px, transparent 1.5px) 0 0 / 141px 176px,
-    radial-gradient(circle at 118px 18px, rgb(255 255 255 / .22) .5px, transparent 1px) 0 0 / 141px 141px,
-    radial-gradient(circle at 16px 146px, rgb(255 255 255 / .27) .5px, transparent 1px) 0 0 / 143px 168px,
-    radial-gradient(circle at 142px 108px, rgb(255 255 255 / .37) 1px, transparent 1.5px) 0 0 / 165px 169px,
-    radial-gradient(circle at 120px 162px, rgb(255 255 255 / .45) .5px, transparent 1px) 0 0 / 144px 165px,
-    radial-gradient(circle at 118px 78px, rgb(255 255 255 / .45) .5px, transparent 1px) 0 0 / 156px 176px,
-    radial-gradient(circle at 60px 136px, rgb(255 255 255 / .16) .5px, transparent 1px) 0 0 / 166px 170px,
-    radial-gradient(circle at 134px 158px, rgb(255 255 255 / .22) .5px, transparent 1px) 0 0 / 186px 188px,
-    radial-gradient(circle at 40px 144px, rgb(255 255 255 / .29) .5px, transparent 1px) 0 0 / 153px 162px,
-    radial-gradient(circle at 64px 142px, rgb(255 255 255 / .3) .5px, transparent 1px) 0 0 / 181px 183px,
-    radial-gradient(circle at 8px 2px, rgb(255 255 255 / .37) .5px, transparent 1px) 0 0 / 188px 177px,
-    radial-gradient(circle at 44px 120px, rgb(255 255 255 / .34) .5px, transparent 1px) 0 0 / 155px 141px,
-    radial-gradient(circle at 98px 166px, rgb(255 255 255 / .22) .5px, transparent 1px) 0 0 / 145px 192px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='191' height='178' shape-rendering='crispEdges'%3E%3Crect x='72' y='94' width='1' height='1' fill='white' fill-opacity='0.2'/%3E%3C/svg%3E") 0 0 / 191px 178px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='141' height='176' shape-rendering='crispEdges'%3E%3Crect x='54' y='120' width='2' height='2' fill='white' fill-opacity='0.27'/%3E%3C/svg%3E") 0 0 / 141px 176px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='141' height='141' shape-rendering='crispEdges'%3E%3Crect x='118' y='18' width='2' height='2' fill='white' fill-opacity='0.22'/%3E%3C/svg%3E") 0 0 / 141px 141px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='143' height='168' shape-rendering='crispEdges'%3E%3Crect x='16' y='146' width='2' height='2' fill='white' fill-opacity='0.27'/%3E%3C/svg%3E") 0 0 / 143px 168px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='165' height='169' shape-rendering='crispEdges'%3E%3Crect x='142' y='108' width='2' height='2' fill='white' fill-opacity='0.37'/%3E%3C/svg%3E") 0 0 / 165px 169px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='144' height='165' shape-rendering='crispEdges'%3E%3Crect x='120' y='162' width='1' height='1' fill='white' fill-opacity='0.45'/%3E%3C/svg%3E") 0 0 / 144px 165px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='156' height='176' shape-rendering='crispEdges'%3E%3Crect x='118' y='78' width='2' height='2' fill='white' fill-opacity='0.45'/%3E%3C/svg%3E") 0 0 / 156px 176px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='166' height='170' shape-rendering='crispEdges'%3E%3Crect x='60' y='136' width='1' height='1' fill='white' fill-opacity='0.16'/%3E%3C/svg%3E") 0 0 / 166px 170px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='186' height='188' shape-rendering='crispEdges'%3E%3Crect x='134' y='158' width='1' height='1' fill='white' fill-opacity='0.22'/%3E%3C/svg%3E") 0 0 / 186px 188px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='153' height='162' shape-rendering='crispEdges'%3E%3Crect x='40' y='144' width='1' height='1' fill='white' fill-opacity='0.29'/%3E%3C/svg%3E") 0 0 / 153px 162px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='181' height='183' shape-rendering='crispEdges'%3E%3Crect x='64' y='142' width='1' height='1' fill='white' fill-opacity='0.3'/%3E%3C/svg%3E") 0 0 / 181px 183px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='188' height='177' shape-rendering='crispEdges'%3E%3Crect x='8' y='2' width='1' height='1' fill='white' fill-opacity='0.37'/%3E%3C/svg%3E") 0 0 / 188px 177px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='155' height='141' shape-rendering='crispEdges'%3E%3Crect x='44' y='120' width='1' height='1' fill='white' fill-opacity='0.34'/%3E%3C/svg%3E") 0 0 / 155px 141px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='145' height='192' shape-rendering='crispEdges'%3E%3Crect x='98' y='166' width='1' height='1' fill='white' fill-opacity='0.22'/%3E%3C/svg%3E") 0 0 / 145px 192px,
     #07071a;
 }
 /* GridMetrics padding 10 (+2 at the top: the shared .panel padding), spacing 8. */
@@ -44,7 +45,8 @@
                font-variant-numeric: tabular-nums; }
 /* 1UP: hard on/off every half second, like attract-mode text (Flicker.attract: [1, 0] over 1 s, discrete). */
 .arcade .hdr .up1 { flex: none; color: rgb(var(--hi)); animation: arcade-attract 1s linear infinite; }
-.arcade .hdr .title { color: rgb(var(--yel)); text-shadow: 0 0 6px rgb(var(--yel) / .6); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.arcade .hdr .title { color: rgb(var(--yel)); text-shadow: 0 0 6px rgb(var(--yel) / .6); overflow: hidden; text-overflow: ellipsis; min-width: 0;
+                      padding: 6px; margin: -6px; } /* room for the glow (shadow radius 3) inside the ellipsis clip */
 .arcade .hdr .coin { color: rgb(85 85 106); }
 .arcade .hdr .coin.on { color: rgb(var(--hi)); }
 .arcade .hdr .p1 { color: rgb(61 224 255); }
@@ -98,14 +100,18 @@
 .cab .r2 .sp, .cab .r3 .sp { flex: 0 0 0; min-width: 0; margin-left: auto; }
 .cab .time { color: rgb(var(--yel)); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
-/* Status line (9.5 black in the status colour) and source tags. The status takes the room the tags
-   leave: its detail truncates, and the busy chase, when it doesn't fit beside the words, wraps to a
-   second line that the 100 px row gap puts below the clipped height (one line of the status), so it
-   vanishes whole. Tags that don't fit beside an empty status wrap below it. */
-.cab .r3 { flex-wrap: wrap; gap: 2px 4px; }
-.cab .stl { display: flex; flex-wrap: wrap; align-items: center; gap: 100px 6px; min-width: 0; flex: 1 1 0; max-width: max-content;
-           line-height: 1.2; max-height: calc(9.5px * 1.2 * var(--text-scale)); overflow: hidden; }
-.cab .lbl { font-size: calc(9.5px * var(--text-scale)); font-weight: 900; color: rgb(var(--c)); white-space: nowrap; overflow: hidden;
+/* Status line (9.5 black in the status colour) and source tags 3 apart (TagRow). The status word keeps
+   its width, as session-tiles' fixedSize INSERT COIN: tags that don't fit beside it wrap below (still
+   on the right) before it would truncate, which it does only alone on a line too narrow for it. The
+   detail after it (.stx: the waiting or error reason, or the busy chase) takes the room that's left
+   (basis 0, so it never forces a wrap), 6 px after the word: the reason truncates, and the chase, when
+   it doesn't fit, wraps to a second line that the 100 px row gap puts below the clipped height (one
+   line of the status), so it vanishes whole. */
+.cab .r3 { flex-wrap: wrap; gap: 2px 3px; }
+.cab .r3 > .sp + .tag { margin-left: auto; }
+.cab .stx { display: flex; flex-wrap: wrap; align-items: center; gap: 100px 6px; margin-left: 3px; min-width: 0; flex: 1 1 0; max-width: max-content;
+            line-height: 1.2; max-height: calc(9.5px * 1.2 * var(--text-scale)); overflow: hidden; }
+.cab .lbl { font-size: calc(9.5px * var(--text-scale)); font-weight: 900; line-height: 1.2; color: rgb(var(--c)); white-space: nowrap; overflow: hidden;
             text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
 /* INSERT COIN blinks hard on and off (Flicker.attract), like 1UP. */
 .cab.s-waiting .lbl { animation: arcade-attract 1s linear infinite; }
