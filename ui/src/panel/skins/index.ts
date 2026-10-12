@@ -8,6 +8,7 @@
 // top of panel.css.
 import type { Skin } from '../../api';
 import { classic } from './classic';
+import { cyberpunk } from './cyberpunk';
 import { djDeck } from './dj_deck';
 import { medievalHall } from './medieval_hall';
 import { retroArcade } from './retro_arcade';
@@ -22,6 +23,7 @@ export const SKIN_BY_ID = {
   classic,
   medieval_hall: medievalHall,
   retro_arcade: retroArcade,
+  cyberpunk,
 } satisfies Record<Skin, SkinDef>;
 
 export const SKINS: SkinDef[] = Object.values(SKIN_BY_ID);

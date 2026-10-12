@@ -1,0 +1,141 @@
+/* Cyberpunk: session-tiles Skins/CyberpunkSkin.swift, its loops from LayerEffects.swift (the neon
+   Flicker and the LED chase). Follows the skin contract at the top of panel.css; the shared LED chase
+   is there, and this file retimes it. Markup: cyberpunk.tsx.
+   Colours: session-tiles' own (status colours in cyberpunk.tsx). Error is Switchyard's: neon orange.
+   Glows: CSS blur = 2 x the Swift shadow radius; SwiftUI .blur(radius: r) is filter: blur(r).
+   Controls: its ControlStyle (accent pink, track #2A1840, cap #1A0F2A with a 22% white top sheen and
+   a cyan 60% edge, label #8C7AA8, value #F0E6FF, monospaced, radius 2, glow on lit parts).
+   Fonts: condensed system caps (font-stretch: condensed) for the titles, monospaced for the rest. */
+
+/* ---------- panel and header ---------- */
+/* Background: violet-black gradient, a faint pink city glow from below, and rain: fixed pseudo-random
+   cyan streaks (session-tiles' generator and seed, one per 700 px², as a seamless 200 px tile), static. */
+.cy { --pink: 255 46 136; --cyan: 0 240 255; --hi: var(--pink); --muted: #8c7aa8; color: #f0e6ff;
+      --skin-font: system-ui, -apple-system, 'Helvetica Neue', sans-serif;
+      --skin-font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200' stroke='%2300f0ff' stroke-width='.6'%3E%3Cpath d='M35.1 133.2l-3.1 17.2' stroke-opacity='.09'/%3E%3Cpath d='M43.3 78.8l-3.9 21.4' stroke-opacity='.04'/%3E%3Cpath d='M96.8 81.7l-3.8 21.2' stroke-opacity='.06'/%3E%3Cpath d='M59.8 125.6l-2.9 15.9' stroke-opacity='.06'/%3E%3Cpath d='M117.2 165.6l-3.8 21.3' stroke-opacity='.11'/%3E%3Cpath d='M52 111.2l-2.5 13.7' stroke-opacity='.1'/%3E%3Cpath d='M98.4 192.4l-2.7 15.1M98.4 -7.6l-2.7 15.1' stroke-opacity='.1'/%3E%3Cpath d='M81.5 133.2l-3.4 18.9' stroke-opacity='.05'/%3E%3Cpath d='M68 34.1l-3.5 19.4' stroke-opacity='.09'/%3E%3Cpath d='M132.3 44.9l-2.1 11.7' stroke-opacity='.06'/%3E%3Cpath d='M129.9 4.9l-3.4 18.7' stroke-opacity='.08'/%3E%3Cpath d='M163.9 111.8l-2.6 14.4' stroke-opacity='.06'/%3E%3Cpath d='M105.6 141.7l-2.2 12.4' stroke-opacity='.08'/%3E%3Cpath d='M86.3 174.7l-3.4 18.9' stroke-opacity='.1'/%3E%3Cpath d='M123.2 114.6l-3.6 20.2' stroke-opacity='.11'/%3E%3Cpath d='M21.6 22.4l-2.7 14.8' stroke-opacity='.07'/%3E%3Cpath d='M99.5 174.2l-1.4 8' stroke-opacity='.09'/%3E%3Cpath d='M91 142l-1.3 7.1' stroke-opacity='.11'/%3E%3Cpath d='M109.3 175.7l-2.4 13.5' stroke-opacity='.08'/%3E%3Cpath d='M56.9 9.9l-3.8 20.9' stroke-opacity='.09'/%3E%3Cpath d='M144.3 121.7l-3.3 18.5' stroke-opacity='.11'/%3E%3Cpath d='M47.2 141.9l-3.8 21' stroke-opacity='.06'/%3E%3Cpath d='M102.5 4.5l-1.8 10.3' stroke-opacity='.1'/%3E%3Cpath d='M198.3 171.2l-2.1 11.8' stroke-opacity='.09'/%3E%3Cpath d='M130.1 149l-1.3 7.2' stroke-opacity='.06'/%3E%3Cpath d='M136.2 73.2l-4 22' stroke-opacity='.05'/%3E%3Cpath d='M123.4 1.3l-1.2 6.6' stroke-opacity='.06'/%3E%3Cpath d='M136.4 169.2l-1.9 10.5' stroke-opacity='.07'/%3E%3Cpath d='M75.1 133.5l-3.2 17.8' stroke-opacity='.04'/%3E%3Cpath d='M61.9 95.1l-1.6 9.1' stroke-opacity='.09'/%3E%3Cpath d='M131.6 190l-2.8 15.6M131.6 -10l-2.8 15.6' stroke-opacity='.09'/%3E%3Cpath d='M159.9 22l-2.5 14' stroke-opacity='.09'/%3E%3Cpath d='M137.1 67.3l-2.6 14.2' stroke-opacity='.1'/%3E%3Cpath d='M103.3 136.9l-1.3 7.1' stroke-opacity='.05'/%3E%3Cpath d='M8.4 144.1l-2.5 14.1' stroke-opacity='.06'/%3E%3Cpath d='M52.1 185.2l-3.8 20.9M52.1 -14.8l-3.8 20.9' stroke-opacity='.08'/%3E%3Cpath d='M134.3 10.1l-3 16.7' stroke-opacity='.1'/%3E%3Cpath d='M62.5 23.5l-2.4 13.2' stroke-opacity='.05'/%3E%3Cpath d='M26.8 20.8l-2.5 13.7' stroke-opacity='.04'/%3E%3Cpath d='M177 150l-1.5 8.4' stroke-opacity='.07'/%3E%3Cpath d='M60 53.4l-3.1 17.4' stroke-opacity='.05'/%3E%3Cpath d='M99.2 62.1l-2.1 11.6' stroke-opacity='.1'/%3E%3Cpath d='M161.1 119.7l-2.7 15' stroke-opacity='.08'/%3E%3Cpath d='M93.6 142.4l-3.9 21.5' stroke-opacity='.08'/%3E%3Cpath d='M67.5 1.6l-2.1 11.5' stroke-opacity='.06'/%3E%3Cpath d='M143.9 4.9l-3.3 18.5' stroke-opacity='.09'/%3E%3Cpath d='M3.2 114.3l-2.3 12.7' stroke-opacity='.1'/%3E%3Cpath d='M132.5 46.8l-3.1 17.2' stroke-opacity='.04'/%3E%3Cpath d='M122.4 158.4l-2.5 14.1' stroke-opacity='.09'/%3E%3Cpath d='M107.6 96.4l-3.2 17.5' stroke-opacity='.05'/%3E%3Cpath d='M74.3 40.6l-3.7 20.7' stroke-opacity='.05'/%3E%3Cpath d='M91 129.8l-3.9 21.8' stroke-opacity='.09'/%3E%3Cpath d='M153.9 117.3l-1.4 8' stroke-opacity='.05'/%3E%3Cpath d='M108.7 52.6l-2 10.9' stroke-opacity='.04'/%3E%3Cpath d='M20.1 150l-2.1 11.8' stroke-opacity='.04'/%3E%3Cpath d='M92.5 25.9l-2 11.3' stroke-opacity='.09'/%3E%3Cpath d='M81.7 159.9l-3.8 21.1' stroke-opacity='.04'/%3E%3C/svg%3E") 0 0 / 200px 200px,
+        radial-gradient(circle 320px at 50% 100%, rgb(255 46 136 / .12), transparent),
+        linear-gradient(#140a26, #05020a); }
+/* GridMetrics padding 10 (+2 at the top, panel.css), spacing 8. */
+.cy .panel { gap: 8px; }
+.cy .hdr { display: flex; align-items: center; gap: 8px; font: 700 10px var(--font-mono); white-space: nowrap; overflow: hidden; }
+/* At the 280 px minimum width the header doesn't fit: the close button and the counters keep their
+   width, the kana gives way first (its shrink factor dwarfs the title's), then the title truncates.
+   The title's padding, taken back by its margin, leaves room for its glow inside its clipped box. */
+.cy .hdr .title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 5px 6px 5px 0; margin: -5px -6px -5px 0;
+                  font: 900 12px var(--font); font-stretch: condensed; letter-spacing: 1.5px; color: rgb(var(--pink));
+                  text-shadow: 0 0 8px rgb(var(--pink) / .8); } /* shadow radius 4 */
+.cy .hdr .kana { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: clip; font: 700 9px var(--font); color: rgb(var(--cyan) / .6); }
+.cy .hdr .ctr { flex: none; font-variant-numeric: tabular-nums; }
+.cy .hdr .alert { color: rgb(var(--pink)); }
+.cy .hdr .live { color: rgb(var(--cyan)); }
+.cy .hdr .close { color: #f0e6ff; }
+.cy .grid { grid-template-columns: repeat(auto-fill, minmax(calc(150px * var(--tile-scale)), 1fr)); gap: calc(8px * var(--tile-scale)); }
+
+/* ---------- tiles ---------- */
+/* ClippedRect(cut 10): the top-right and bottom-left corners cut off. Frame 64 high, padding 7 x 9,
+   rows 4 apart. 97% when pressed (.12 s); hover brightens the tint and the tube (.15 s). */
+.cyt { position: relative; min-height: calc(64px * var(--tile-scale)); padding: calc(7px * var(--tile-scale)) calc(9px * var(--tile-scale));
+       display: flex; flex-direction: column; gap: calc(4px * var(--tile-scale)); color: #f0e6ff;
+       --cut: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+       transition: transform .12s ease-out; }
+.cyt:active { transform: scale(.97); }
+.cyt .l { position: absolute; inset: 0; pointer-events: none; }
+.cyt > .base { clip-path: var(--cut); background: #0e0818; }
+/* The status colour from the top-left corner to clear at the bottom-right: 12%, 22% when hovering. The
+   colour is at full strength and the layer's opacity sets it, so the change can fade. */
+.cyt > .tint { clip-path: var(--cut); background: linear-gradient(to bottom right, rgb(var(--c)), transparent); opacity: .12;
+               transition: opacity .15s ease-out; }
+.cyt:hover > .tint { opacity: .22; }
+/* The neon tube at 90%, 100% when hovering, 50% asleep (dormant, offline). */
+.cyt > .tube { opacity: .9; transition: opacity .15s ease-out; }
+.cyt:hover > .tube { opacity: 1; }
+.cyt.s-dormant > .tube, .cyt.s-offline > .tube { opacity: .5; }
+/* Halo: stroke(lineWidth 4) at 50%, blurred 4, so a 4 px ring centred on the edge (the layer is 2 px
+   larger than the tile; cut 10 + 2(2 - sqrt 2) outside, 4 px in). The blur sits on the halo's own
+   static layer, never on the buzzing one above it. Evenodd polygons trace the outside, then the hole. */
+.cyt .halo { inset: -2px; filter: blur(4px); }
+.cyt .halo i { position: absolute; inset: 0; background: rgb(var(--c) / .5);
+               clip-path: polygon(evenodd, 0 0, calc(100% - 11.17px) 0, 100% 11.17px, 100% 100%, 11.17px 100%, 0 calc(100% - 11.17px), 0 0,
+                                  4px 4px, calc(100% - 12.83px) 4px, calc(100% - 4px) 12.83px, calc(100% - 4px) calc(100% - 4px),
+                                  12.83px calc(100% - 4px), 4px calc(100% - 12.83px), 4px 4px); }
+/* Core: strokeBorder(lineWidth 1.5) in the status colour (cut 10 - 1.5(2 - sqrt 2) inside). */
+.cyt .core { background: rgb(var(--c));
+             clip-path: polygon(evenodd, 0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px), 0 0,
+                                1.5px 1.5px, calc(100% - 10.62px) 1.5px, calc(100% - 1.5px) 10.62px, calc(100% - 1.5px) calc(100% - 1.5px),
+                                10.62px calc(100% - 1.5px), 1.5px calc(100% - 10.62px), 1.5px 1.5px); }
+
+/* Flicker.neon: 18 values over 2.6 s, discrete; a buzzing tube that drops out three times. Each value
+   is held for its 1/18 with near-instant linear steps between (looks discrete, stays on the
+   compositor, as the shared chase). Waiting tiles buzz their tube and their status line. */
+@keyframes cy-neon {
+  0%, 22.2% { opacity: 1 } 22.23%, 27.76% { opacity: .15 } 27.78%, 33.31% { opacity: 1 } 33.33%, 38.87% { opacity: .35 }
+  38.89%, 72.2% { opacity: 1 } 72.23%, 77.76% { opacity: .1 } 77.78%, 83.31% { opacity: .8 } 83.33%, 100% { opacity: 1 }
+}
+.cyt.s-waiting .neon, .cyt.s-waiting .r3 .status { animation: cy-neon 2.6s linear infinite; }
+
+.cyt > .t { position: relative; display: flex; min-width: 0; }
+/* Kanji tag and title, top-aligned 6 apart; the tag sits 1 px down, centred on the title's first line. */
+.cyt .r1 { gap: 6px; align-items: flex-start; padding-right: 14px; }
+.cyt .kj { flex: none; margin-top: calc(1px * var(--text-scale)); padding: 1px 3px; font: 800 calc(8.5px * var(--text-scale)) var(--font); line-height: 1.25;
+           color: #000; background: rgb(var(--c)); white-space: nowrap; }
+/* Uppercase condensed heavy, white (#8C7AA8 asleep); waiting titles split into pink and cyan 1.2 px
+   either side, drawn under the white as in session-tiles. */
+.cyt .name { min-width: 0; padding: 0 1.5px; margin: 0 -1.5px; font-weight: 800; font-size: calc(12px * var(--text-scale)); font-stretch: condensed; line-height: 1.2; color: #fff;
+             text-transform: uppercase; overflow-wrap: anywhere;
+             display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.cyt.s-dormant .name, .cyt.s-offline .name { color: #8c7aa8; }
+.cyt.s-waiting .name { text-shadow: 1.2px 0 rgb(var(--cyan) / .7), -1.2px 0 rgb(var(--pink) / .8); } /* the first paints on top */
+/* project // · tags · clock, monospaced 9.5. Wraps rather than overflow when they don't fit (small
+   tiles, large text); the project takes the room that's left up to its own width. */
+.cyt .r2 { flex-wrap: wrap; align-items: center; gap: 2px 4px; font: 500 calc(9.5px * var(--text-scale)) var(--font-mono); }
+.cyt .proj { color: rgb(var(--cyan) / .7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 0; max-width: max-content; }
+.cyt .sep { flex: none; color: rgb(var(--c) / .6); }
+.cyt .r2 .sp { flex: 0 0 0; min-width: 0; margin-left: auto; }
+.cyt .tag { padding: 1px 3px; font: 800 calc(8.5px * var(--text-scale)) var(--font-mono); line-height: 1.2; color: #000; background: rgb(var(--tc));
+            white-space: nowrap; }
+.cyt.s-dormant .tag, .cyt.s-offline .tag { opacity: .6; }
+.cyt .clock { color: rgb(var(--c)); white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* Status line: monospaced heavy 9 in the status colour (idle at 80%). */
+.cyt .r3 { align-items: center; }
+.cyt .status { min-width: 0; font: 800 calc(9px * var(--text-scale)) var(--font-mono); line-height: 1.2; color: rgb(var(--c));
+               white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cyt.s-idle .status { opacity: .8; }
+/* Busy: "JACKED IN" and the chase. The chase lights wrap out of sight (below a one-line cap, the
+   100 px row gap) when both don't fit, as in Starship. */
+.cyt .eng { display: inline-flex; flex-wrap: wrap; gap: 100px 6px; align-items: center; min-width: 0;
+            line-height: 1.2; max-height: calc(9px * 1.2 * var(--text-scale)); overflow: hidden; }
+.cyt .eng .chase { flex: none; }
+/* LEDChase(count 8, segment 6 x 3, spacing 2, step 0.08): one lit segment, a 0.55 / 0.3 tail, the
+   rest at 0.12, over 0.64 s; each value held for one step (12.5%). Still: every segment at 0.3 (panel.css). */
+.cyt .chase { gap: 2px; height: 3px; }
+.cyt .chase i { width: 6px; height: 3px; animation-name: cy-chase; animation-duration: .64s; }
+@keyframes cy-chase { 0%, 12.4% { opacity: 1 } 12.5%, 24.9% { opacity: .55 } 25%, 37.4% { opacity: .3 } 37.5%, 99.9% { opacity: .12 } 100% { opacity: 1 } }
+
+/* ---------- control strip and skin menu: violet hardware, pink light ---------- */
+/* A 1 px track-coloured rule over the strip, inset by the panel padding, on the panel background. */
+.cy .strip { margin: 0 10px; padding-left: 0; padding-right: 0; border-top: 1px solid #2a1840;
+             --cy-cap: linear-gradient(rgb(255 255 255 / .22), transparent), #1a0f2a;
+             --cy-cap-shadow: inset 0 0 0 1px rgb(var(--cyan) / .6), 0 1px 3px rgb(0 0 0 / .35); }
+.cy .strip .lab, .cy .strip .val { font-family: var(--font-mono); }
+.cy .strip .lab { font-weight: 700; color: #8c7aa8; }
+.cy .strip .val { font-weight: 600; color: #f0e6ff; }
+.cy .strip .sw { border-radius: 2px; background: #2a1840; }
+.cy .strip .sw::after { border-radius: 1px; background: var(--cy-cap); box-shadow: var(--cy-cap-shadow); }
+.cy .strip .sw.on { background: rgb(var(--hi)); box-shadow: 0 0 8px rgb(var(--hi) / .7); }
+.cy .strip .knob .cap { background: var(--cy-cap); box-shadow: var(--cy-cap-shadow); }
+.cy .strip .knob .ptr::before { background: rgb(var(--hi)); }
+.cy .strip .knob i::before { background: #2a1840; }
+.cy .strip .knob i.on::before { background: rgb(var(--hi)); box-shadow: 0 0 4px rgb(var(--hi)); }
+.cy .strip .sl .tr { background: #2a1840; }
+.cy .strip .sl .fi { background: rgb(var(--hi)); box-shadow: 0 0 6px rgb(var(--hi) / .8); }
+.cy .strip .sl .th { border-radius: 2px; background: var(--cy-cap); box-shadow: var(--cy-cap-shadow); }
+.cy .strip .sl .th::after { top: 7.75px; height: 1.5px; background: rgb(var(--hi)); }
+.cy .strip .sl .tk i { background: #2a1840; }
+.cy .strip .sl .tk i.on { background: rgb(var(--hi) / .8); }
+.cy .strip .skin { border-radius: 2px; background: var(--cy-cap); box-shadow: var(--cy-cap-shadow); }
+.cy .strip .skin svg { fill: rgb(var(--hi)); }
+.cy .skin-menu { color: #f0e6ff; background: #0e0818; box-shadow: inset 0 0 0 1px rgb(var(--cyan) / .6), 0 0 12px rgb(var(--pink) / .3); }
+.cy .skin-menu .mg + .mg { border-top-color: #2a1840; }
+.cy .skin-menu button:hover, .cy .skin-menu button:focus-visible { background: rgb(var(--hi) / .25); color: #fff; outline: none; }
