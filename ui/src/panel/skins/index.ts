@@ -9,6 +9,7 @@
 import type { Skin } from '../../api';
 import { classic } from './classic';
 import { djDeck } from './dj_deck';
+import { retroArcade } from './retro_arcade';
 import type { SkinDef } from './shared';
 import { starship } from './starship';
 
@@ -18,6 +19,7 @@ export const SKIN_BY_ID = {
   dj_deck: djDeck,
   starship,
   classic,
+  retro_arcade: retroArcade,
 } satisfies Record<Skin, SkinDef>;
 
 export const SKINS: SkinDef[] = Object.values(SKIN_BY_ID);

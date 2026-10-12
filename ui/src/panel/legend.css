@@ -29,3 +29,5 @@
                        background: rgb(var(--tc) / .12); box-shadow: inset 0 0 0 1px rgb(var(--tc) / .7); }
 .classic .tag-legend .tag { font-weight: 600; font-size: calc(9.5px * var(--text-scale)); line-height: 1.25; padding: .5px 4px; border-radius: 99px;
                             color: #fff; background: rgb(var(--tc)); box-shadow: inset 0 0 0 .5px rgb(255 255 255 / .35); }
+.arcade .tag-legend .tag { font-weight: 900; font-size: calc(9px * var(--text-scale)); color: rgb(var(--tc)); padding: 1px 3px;
+                           background: #1c1c40; box-shadow: inset 0 0 0 1px rgb(var(--tc)); }

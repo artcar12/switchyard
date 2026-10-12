@@ -1,0 +1,161 @@
+/* Retro Arcade: session-tiles Skins/ArcadeSkin.swift (and its LayerEffects.swift loops). Follows the
+   skin contract at the top of panel.css; the LED chase's geometry and still/reduce-motion rest come
+   from the shared .chase there. Markup: retro_arcade.tsx.
+   Font: session-tiles used the system monospaced design (SF Mono) everywhere, not a pixel font; the
+   stack below is the closest a webview has on every OS (no font is bundled for it).
+   Colours: ArcadeSkin's own hex values. Error is Switchyard's: arcade orange (retro_arcade.tsx).
+   Controls: its ControlStyle (accent #FF2D6F, track #24243C, cap #12121F, cap edge yellow at 70%,
+   label #7A7AA0, value yellow, square corners, glow on lit parts). Glow mapping as panel.css: blur =
+   2 x the Swift shadow radius. */
+
+/* ---------- panel: CRT tube ---------- */
+/* Background(): #07071A, a fixed pseudo-random pixel starfield (one star per 1800 px², 15% of them
+   2 px, white at 15-50%), 1 px scanlines every 3 px in black 28%, and a tube vignette (clear at 120 px
+   from the centre to black 55% at 420 px). The stars are 14 repeating tiles of coprime-ish sizes, each
+   a crisp 1 or 2 px square (an SVG with crispEdges), placed by session-tiles' generator and seed
+   (0xA2CADE, even coordinates), so the pattern doesn't visibly repeat. Static. */
+.arcade {
+  --yel: 255 225 77; --hi: 255 45 111; --muted: #7a7aa0;
+  --skin-font: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace;
+  color: #fff;
+  background:
+    radial-gradient(circle at center, transparent 120px, rgb(0 0 0 / .55) 420px),
+    repeating-linear-gradient(to bottom, rgb(0 0 0 / .28) 0 1px, transparent 1px 3px),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='191' height='178' shape-rendering='crispEdges'%3E%3Crect x='72' y='94' width='1' height='1' fill='white' fill-opacity='0.2'/%3E%3C/svg%3E") 0 0 / 191px 178px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='141' height='176' shape-rendering='crispEdges'%3E%3Crect x='54' y='120' width='2' height='2' fill='white' fill-opacity='0.27'/%3E%3C/svg%3E") 0 0 / 141px 176px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='141' height='141' shape-rendering='crispEdges'%3E%3Crect x='118' y='18' width='2' height='2' fill='white' fill-opacity='0.22'/%3E%3C/svg%3E") 0 0 / 141px 141px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='143' height='168' shape-rendering='crispEdges'%3E%3Crect x='16' y='146' width='2' height='2' fill='white' fill-opacity='0.27'/%3E%3C/svg%3E") 0 0 / 143px 168px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='165' height='169' shape-rendering='crispEdges'%3E%3Crect x='142' y='108' width='2' height='2' fill='white' fill-opacity='0.37'/%3E%3C/svg%3E") 0 0 / 165px 169px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='144' height='165' shape-rendering='crispEdges'%3E%3Crect x='120' y='162' width='1' height='1' fill='white' fill-opacity='0.45'/%3E%3C/svg%3E") 0 0 / 144px 165px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='156' height='176' shape-rendering='crispEdges'%3E%3Crect x='118' y='78' width='2' height='2' fill='white' fill-opacity='0.45'/%3E%3C/svg%3E") 0 0 / 156px 176px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='166' height='170' shape-rendering='crispEdges'%3E%3Crect x='60' y='136' width='1' height='1' fill='white' fill-opacity='0.16'/%3E%3C/svg%3E") 0 0 / 166px 170px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='186' height='188' shape-rendering='crispEdges'%3E%3Crect x='134' y='158' width='1' height='1' fill='white' fill-opacity='0.22'/%3E%3C/svg%3E") 0 0 / 186px 188px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='153' height='162' shape-rendering='crispEdges'%3E%3Crect x='40' y='144' width='1' height='1' fill='white' fill-opacity='0.29'/%3E%3C/svg%3E") 0 0 / 153px 162px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='181' height='183' shape-rendering='crispEdges'%3E%3Crect x='64' y='142' width='1' height='1' fill='white' fill-opacity='0.3'/%3E%3C/svg%3E") 0 0 / 181px 183px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='188' height='177' shape-rendering='crispEdges'%3E%3Crect x='8' y='2' width='1' height='1' fill='white' fill-opacity='0.37'/%3E%3C/svg%3E") 0 0 / 188px 177px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='155' height='141' shape-rendering='crispEdges'%3E%3Crect x='44' y='120' width='1' height='1' fill='white' fill-opacity='0.34'/%3E%3C/svg%3E") 0 0 / 155px 141px,
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='145' height='192' shape-rendering='crispEdges'%3E%3Crect x='98' y='166' width='1' height='1' fill='white' fill-opacity='0.22'/%3E%3C/svg%3E") 0 0 / 145px 192px,
+    #07071a;
+}
+/* GridMetrics padding 10 (+2 at the top: the shared .panel padding), spacing 8. */
+.arcade .panel { gap: 8px; }
+
+/* ---------- header (ArcadeHeader): 10.5 black monospaced, 24 high, spacing 10 ---------- */
+.arcade .hdr { display: flex; align-items: center; gap: 10px; font-size: 10.5px; font-weight: 900; white-space: nowrap; overflow: hidden;
+               font-variant-numeric: tabular-nums; }
+/* 1UP: hard on/off every half second, like attract-mode text (Flicker.attract: [1, 0] over 1 s, discrete). */
+.arcade .hdr .up1 { flex: none; color: rgb(var(--hi)); animation: arcade-attract 1s linear infinite; }
+.arcade .hdr .title { color: rgb(var(--yel)); text-shadow: 0 0 6px rgb(var(--yel) / .6); overflow: hidden; text-overflow: ellipsis; min-width: 0;
+                      padding: 6px; margin: -6px; } /* room for the glow (shadow radius 3) inside the ellipsis clip */
+.arcade .hdr .coin { color: rgb(85 85 106); }
+.arcade .hdr .coin.on { color: rgb(var(--hi)); }
+.arcade .hdr .p1 { color: rgb(61 224 255); }
+.arcade .hdr .close { color: #7a7aa0; }
+.arcade .grid { grid-template-columns: repeat(auto-fill, minmax(calc(150px * var(--tile-scale)), 1fr)); gap: calc(8px * var(--tile-scale)); }
+
+/* Each value held for its share of the cycle with 1 ms linear ramps between (as the shared chase), so
+   it looks discrete and stays on the compositor. */
+@keyframes arcade-attract { 0%, 49.9% { opacity: 1 } 50%, 99.9% { opacity: 0 } 100% { opacity: 1 } }
+
+/* ---------- tiles (ArcadeTile) ---------- */
+/* PixelRect: corners cut in two 3 px steps. --ra-o is the shape, --ra-i the shape 2 px in (inside the
+   2 px border), --ra-ln the 1 px inner line at 4 px (PixelRect inset 4, stroke 1: 3.5 to 4.5) as an
+   even-odd ring. */
+.cab {
+  --ra-o: polygon(6px 0, calc(100% - 6px) 0, calc(100% - 6px) 3px, calc(100% - 3px) 3px, calc(100% - 3px) 6px, 100% 6px, 100% calc(100% - 6px), calc(100% - 3px) calc(100% - 6px), calc(100% - 3px) calc(100% - 3px), calc(100% - 6px) calc(100% - 3px), calc(100% - 6px) 100%, 6px 100%, 6px calc(100% - 3px), 3px calc(100% - 3px), 3px calc(100% - 6px), 0 calc(100% - 6px), 0 6px, 3px 6px, 3px 3px, 6px 3px);
+  --ra-i: polygon(8px 2px, calc(100% - 8px) 2px, calc(100% - 8px) 5px, calc(100% - 5px) 5px, calc(100% - 5px) 8px, calc(100% - 2px) 8px, calc(100% - 2px) calc(100% - 8px), calc(100% - 5px) calc(100% - 8px), calc(100% - 5px) calc(100% - 5px), calc(100% - 8px) calc(100% - 5px), calc(100% - 8px) calc(100% - 2px), 8px calc(100% - 2px), 8px calc(100% - 5px), 5px calc(100% - 5px), 5px calc(100% - 8px), 2px calc(100% - 8px), 2px 8px, 5px 8px, 5px 5px, 8px 5px);
+  --ra-ln: polygon(evenodd, 9.5px 3.5px, calc(100% - 9.5px) 3.5px, calc(100% - 9.5px) 6.5px, calc(100% - 6.5px) 6.5px, calc(100% - 6.5px) 9.5px, calc(100% - 3.5px) 9.5px, calc(100% - 3.5px) calc(100% - 9.5px), calc(100% - 6.5px) calc(100% - 9.5px), calc(100% - 6.5px) calc(100% - 6.5px), calc(100% - 9.5px) calc(100% - 6.5px), calc(100% - 9.5px) calc(100% - 3.5px), 9.5px calc(100% - 3.5px), 9.5px calc(100% - 6.5px), 6.5px calc(100% - 6.5px), 6.5px calc(100% - 9.5px), 3.5px calc(100% - 9.5px), 3.5px 9.5px, 6.5px 9.5px, 6.5px 6.5px, 9.5px 6.5px, 9.5px 3.5px, 10.5px 4.5px, calc(100% - 10.5px) 4.5px, calc(100% - 10.5px) 7.5px, calc(100% - 7.5px) 7.5px, calc(100% - 7.5px) 10.5px, calc(100% - 4.5px) 10.5px, calc(100% - 4.5px) calc(100% - 10.5px), calc(100% - 7.5px) calc(100% - 10.5px), calc(100% - 7.5px) calc(100% - 7.5px), calc(100% - 10.5px) calc(100% - 7.5px), calc(100% - 10.5px) calc(100% - 4.5px), 10.5px calc(100% - 4.5px), 10.5px calc(100% - 7.5px), 7.5px calc(100% - 7.5px), 7.5px calc(100% - 10.5px), 4.5px calc(100% - 10.5px), 4.5px 10.5px, 7.5px 10.5px, 7.5px 7.5px, 10.5px 7.5px, 10.5px 4.5px);
+  position: relative; min-height: calc(66px * var(--tile-scale)); padding: calc(8px * var(--tile-scale)) calc(9px * var(--tile-scale));
+  display: flex; flex-direction: column; gap: calc(4px * var(--tile-scale)); color: #fff;
+  transition: transform .1s ease-out;
+}
+.cab:active { transform: scale(.96); }
+.cab > .l { position: absolute; inset: 0; pointer-events: none; }
+/* The 2 px border in the status colour (60% when asleep) with its glow: shadow radius 3, 6 hovering,
+   none asleep. The glow sits on a static wrapper; nothing inside it loops. */
+.cab > .glow { filter: drop-shadow(0 0 6px rgb(var(--c) / .6)); transition: filter .15s ease-out; }
+.cab:hover > .glow { filter: drop-shadow(0 0 12px rgb(var(--c) / .6)); }
+.cab > .glow > .edge { position: absolute; inset: 0; clip-path: var(--ra-o); background: rgb(var(--c)); }
+.cab.s-dormant > .glow, .cab.s-offline > .glow { filter: none; }
+.cab.s-dormant > .glow > .edge, .cab.s-offline > .glow > .edge { background: linear-gradient(rgb(var(--c) / .6), rgb(var(--c) / .6)), #0b0b20; }
+/* Inside the border: #0B0B20 with the status colour at 7%, 16% hovering. */
+.cab > .fill { clip-path: var(--ra-i); background: #0b0b20; }
+.cab > .tint { clip-path: var(--ra-i); background: rgb(var(--c)); opacity: .07; transition: opacity .15s ease-out; }
+.cab:hover > .tint { opacity: .16; }
+.cab > .line { clip-path: var(--ra-ln); background: rgb(var(--c) / .25); }
+.cab > .t { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; }
+
+/* Sprite and title: 8x8 sprite at 2 px a pixel (1 px down), spacing 7, glow radius 2. */
+.cab .r1 { align-items: flex-start; gap: 7px; padding-right: 14px; }
+.cab .spr { flex: none; width: 16px; height: 16px; margin-top: 1px; fill: rgb(var(--c)); filter: drop-shadow(0 0 4px rgb(var(--c) / .6)); }
+.cab .name { font-size: calc(10.5px * var(--text-scale)); font-weight: 800; line-height: 1.2; text-transform: uppercase; min-width: 0;
+             display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.cab.s-dormant .name, .cab.s-offline .name { color: rgb(85 85 106); }
+
+/* STAGE <project> (truncates) and TIME hh:mm in yellow: 9 bold. Wraps rather than overflow when they
+   don't both fit; the stage takes the room that's left up to its own width (basis 0). */
+.cab .r2 { flex-wrap: wrap; gap: 2px 4px; font-size: calc(9px * var(--text-scale)); font-weight: 700; }
+.cab .stage { color: #9a9ac8; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+              min-width: 0; flex: 1 1 0; max-width: max-content; }
+.cab .r2 .sp, .cab .r3 .sp { flex: 0 0 0; min-width: 0; margin-left: auto; }
+.cab .time { color: rgb(var(--yel)); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* Status line (9.5 black in the status colour) and source tags 3 apart (TagRow). The status word keeps
+   its width, as session-tiles' fixedSize INSERT COIN: tags that don't fit beside it wrap below (still
+   on the right) before it would truncate, which it does only alone on a line too narrow for it. The
+   detail after it (.stx: the waiting or error reason, or the busy chase) takes the room that's left
+   (basis 0, so it never forces a wrap), 6 px after the word: the reason truncates, and the chase, when
+   it doesn't fit, wraps to a second line that the 100 px row gap puts below the clipped height (one
+   line of the status), so it vanishes whole. */
+.cab .r3 { flex-wrap: wrap; gap: 2px 3px; }
+.cab .r3 > .sp + .tag { margin-left: auto; }
+.cab .stx { display: flex; flex-wrap: wrap; align-items: center; gap: 100px 6px; margin-left: 3px; min-width: 0; flex: 1 1 0; max-width: max-content;
+            line-height: 1.2; max-height: calc(9.5px * 1.2 * var(--text-scale)); overflow: hidden; }
+.cab .lbl { font-size: calc(9.5px * var(--text-scale)); font-weight: 900; line-height: 1.2; color: rgb(var(--c)); white-space: nowrap; overflow: hidden;
+            text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+/* INSERT COIN blinks hard on and off (Flicker.attract), like 1UP. */
+.cab.s-waiting .lbl { animation: arcade-attract 1s linear infinite; }
+.cab.s-offline .lbl { color: rgb(255 45 111 / .7); } /* GAME OVER in waiting's colour at 70% */
+.cab .why { font-size: calc(8.5px * var(--text-scale)); font-weight: 700; color: rgb(var(--c) / .75); white-space: nowrap; overflow: hidden;
+            text-overflow: ellipsis; min-width: 0; flex: 1 1 0; max-width: max-content; }
+/* LEDChase(count 6, or 3 with tags; 4x4 segments, spacing 2, step 0.12 s): the shared .chase with
+   square segments and this skin's step; at rest (animations off) every segment is at 0.3 (panel.css). */
+.cab .chase { flex: none; }
+.cab .chase i { width: 4px; animation-name: arcade-chase6; animation-duration: .72s; }
+.cab .n3 .chase i { animation-name: arcade-chase3; animation-duration: .36s; }
+.cab .tag { font-size: calc(8.5px * var(--text-scale)); font-weight: 900; color: rgb(var(--tc)); padding: 1px 3px; white-space: nowrap;
+            background: #1c1c40; box-shadow: inset 0 0 0 1px rgb(var(--tc)); }
+
+/* Lit segment, then 0.55, 0.3, and 0.12 for the rest (LEDChaseView.level), one step each. */
+@keyframes arcade-chase6 { 0%, 16.6% { opacity: 1 } 16.7%, 33.3% { opacity: .55 } 33.4%, 49.9% { opacity: .3 } 50%, 99.9% { opacity: .12 } 100% { opacity: 1 } }
+@keyframes arcade-chase3 { 0%, 33.2% { opacity: 1 } 33.3%, 66.6% { opacity: .55 } 66.7%, 99.9% { opacity: .3 } 100% { opacity: 1 } }
+
+/* ---------- control strip and skin menu: ControlStyle ---------- */
+/* A 1 px rule in the track colour over the strip, inset by the panel padding as in session-tiles. */
+.arcade .strip { margin: 0 10px; padding: 6px 0 10px; border-top: 1px solid #24243c; }
+.arcade .strip .lab { color: #7a7aa0; }
+.arcade .strip .val { color: rgb(var(--yel)); }
+/* Cap: #12121F with a white 22% top sheen, a 1 px yellow 70% edge and a black 35% drop (radius 1.5). */
+.arcade .strip .sw { border-radius: 0; background: #24243c; }
+.arcade .strip .sw::after { border-radius: 1px; background: linear-gradient(rgb(255 255 255 / .22), transparent), #12121f;
+                            box-shadow: inset 0 0 0 1px rgb(var(--yel) / .7), 0 1px 3px rgb(0 0 0 / .35); }
+.arcade .strip .sw.on { background: rgb(var(--hi)); box-shadow: 0 0 8px rgb(var(--hi) / .7); }
+.arcade .strip .knob .cap { background: linear-gradient(rgb(255 255 255 / .22), transparent), #12121f;
+                            box-shadow: inset 0 0 0 1px rgb(var(--yel) / .7), 0 1px 3px rgb(0 0 0 / .35); }
+.arcade .strip .knob .ptr::before { background: rgb(var(--hi)); }
+.arcade .strip .knob i::before { background: #24243c; }
+.arcade .strip .knob i.on::before { background: rgb(var(--hi)); box-shadow: 0 0 4px rgb(var(--hi)); }
+.arcade .strip .sl .tr { background: #24243c; }
+.arcade .strip .sl .fi { background: rgb(var(--hi)); box-shadow: 0 0 6px rgb(var(--hi) / .8); }
+.arcade .strip .sl .th { border-radius: 0; background: linear-gradient(rgb(255 255 255 / .22), transparent), #12121f;
+                         box-shadow: inset 0 0 0 1px rgb(var(--yel) / .7), 0 1px 3px rgb(0 0 0 / .35); }
+.arcade .strip .sl .th::after { background: rgb(var(--hi)); }
+.arcade .strip .sl .tk i { background: #24243c; }
+.arcade .strip .sl .tk i.on { background: rgb(var(--hi) / .8); }
+.arcade .strip .skin { border-radius: 0; background: linear-gradient(rgb(255 255 255 / .22), transparent), #12121f;
+                       box-shadow: inset 0 0 0 1px rgb(var(--yel) / .7), 0 1px 3px rgb(0 0 0 / .35); }
+.arcade .strip .skin svg { fill: rgb(var(--hi)); }
+/* session-tiles' skin menu was the system's; here it is a cabinet-coloured panel with a yellow edge. */
+.arcade .skin-menu { color: #fff; background: #12121f; box-shadow: inset 0 0 0 1px rgb(var(--yel) / .7), 0 8px 24px rgb(0 0 0 / .6); }
+.arcade .skin-menu .mg + .mg { border-top-color: #24243c; }
+.arcade .skin-menu button:hover, .arcade .skin-menu button:focus-visible { background: rgb(var(--hi)); color: #fff; outline: none; }
