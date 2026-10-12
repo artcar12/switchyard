@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-12 18:18'
+updated_date: '2026-10-12 18:27'
 labels: []
 dependencies: []
 priority: low
@@ -110,4 +110,6 @@ SY-22 check (Mac, build from main after 81b7687): in a Claude Code session, ask 
 SY-27..29 check (Mac, build from main after 4f15ddc; Latitude later): show the panel, click the palette button at the right end of the bottom strip (under SKIN). The menu has Skin, Tile size (S M L), Text size (100 115 130 150%) and Font. (1) DJ Deck, click S: three columns at the default width, shorter tiles; title, status, project, tags and clock readable and inside each tile. (2) Starship, S then L: the same; a busy tile's ENGAGED and lights stay inside the tile. (3) 150% in both skins at S/M/L: long titles stop at 3 lines with an ellipsis, the strip may wrap to two rows, the header doesn't change. (4) Font: Geist, Geist Mono, System, Serif, Monospace in both skins, then Skin default restores today's look. (5) Make the panel window as small as it goes, 150%, open the menu: it stays inside the window and every choice can be clicked. (6) Settings > Appearance: change all three, Save, the open panel updates. (7) Quit and relaunch: choices kept. Record: per step ok / what's wrong. Note: a busy Starship tile with two source tags at the default size now hides its chase lights rather than pushing its tags past the tile edge (accepted change).
 
 SY-30 Classic (by eye): pick CLASSIC in the skin menu; tiles, header and strip look like session-tiles' Classic in both light and dark (System appearance and the app's Theme setting); every status is told apart; the skin menu's group separators show in light mode; animations off changes nothing visible (Classic has none); S/M/L and the largest text size don't overflow. Also check Starship at 150% text for overflow (possible pre-existing).
+
+SY-23 tag legend (by eye): with sessions from two Claude instances or accounts, open TAGS in the strip: each tag listed once with what it stands for, in the tile's colour (try Classic too, light and dark); hover a tagged tile: the Tags: line names each tag and the second line no longer repeats the letters; dashboard Settings > Panel tags shows the same list with the report time; hide the panel for over 10 minutes and the dashboard says the report is old (closed, hidden or not running), and is current again straight after showing it.
 <!-- SECTION:NOTES:END -->
