@@ -165,6 +165,16 @@ export function menuPlacement(viewH: number, btnTop: number, { gap = 4, margin =
   return { bottom, maxHeight };
 }
 
+/** The look menu's `right` (from the window's right edge): right edges aligned with the button, then
+ *  moved so the whole menu, `menuW` wide, is at least `margin` inside both edges (SKIN can wrap to
+ *  the strip's left in a narrow panel). `maxWidth` keeps a menu wider than the window inside it. */
+export function menuHorizontal(viewW: number, btnRight: number, menuW: number, margin = 4) {
+  const maxWidth = Math.max(0, viewW - 2 * margin);
+  const w = Math.min(menuW, maxWidth);
+  const right = Math.min(Math.max(margin, viewW - btnRight), viewW - margin - w);
+  return { right: Math.max(margin, right), maxWidth };
+}
+
 /** One radio item in the look menu: a row in a list, or a cell in a row of short choices. */
 function Choice({ on, label, name, font, onPick }: { on: boolean; label: string; name?: string; font?: string; onPick: () => void }) {
   return (
@@ -183,7 +193,7 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ right: number; bottom: number; maxHeight: number }>({ right: 8, bottom: 60, maxHeight: 400 });
+  const [pos, setPos] = useState({ right: 8, maxWidth: 400, bottom: 60, maxHeight: 400 });
 
   useEffect(() => {
     if (!open) return;
@@ -210,12 +220,14 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
   // larger strip text that wraps it).
   const measure = () => {
     const r = btn.current!.getBoundingClientRect();
-    return { right: Math.max(4, window.innerWidth - r.right), ...menuPlacement(window.innerHeight, r.top) };
+    // The menu's own width once it's shown (0 before): it is measured, then placed, before paint.
+    const w = Math.ceil(menu.current?.offsetWidth ?? 0);
+    return { ...menuHorizontal(window.innerWidth, r.right, w), ...menuPlacement(window.innerHeight, r.top) };
   };
   useLayoutEffect(() => {
     if (!open || !btn.current) return;
     const p = measure();
-    if (p.right !== pos.right || p.bottom !== pos.bottom || p.maxHeight !== pos.maxHeight) setPos(p);
+    if (p.right !== pos.right || p.maxWidth !== pos.maxWidth || p.bottom !== pos.bottom || p.maxHeight !== pos.maxHeight) setPos(p);
   });
   const toggle = () => {
     setPos(measure());
@@ -234,7 +246,7 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
       </button>
       {open && (
         <div ref={menu} class="skin-menu" role="menu" aria-label="Panel look"
-          style={{ right: `${pos.right}px`, bottom: `${pos.bottom}px`, maxHeight: `${pos.maxHeight}px` }}
+          style={{ right: `${pos.right}px`, bottom: `${pos.bottom}px`, maxWidth: `${pos.maxWidth}px`, maxHeight: `${pos.maxHeight}px` }}
           onKeyDown={(e) => {
             // Tab leaves the menu (menu button pattern): it closes and focus moves on as usual.
             if (e.key === 'Tab') { setOpen(false); return; }

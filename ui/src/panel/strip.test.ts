@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { menuPlacement } from './Strip';
+import { menuHorizontal, menuPlacement } from './Strip';
 
 /** The menu's top edge (from the window's top) when it is as tall as allowed. */
 const top = (viewH: number, p: { bottom: number; maxHeight: number }) => viewH - p.bottom - p.maxHeight;
@@ -25,5 +25,45 @@ describe('the look menu placement', () => {
     const p = menuPlacement(100, 50);
     expect(p).toEqual({ bottom: 4, maxHeight: 92 });
     expect(top(100, p)).toBe(4);
+  });
+});
+
+/** The menu's left and right edges (from the window's left) for a placement. */
+const edges = (viewW: number, menuW: number, p: { right: number; maxWidth: number }) => {
+  const w = Math.min(menuW, p.maxWidth);
+  return { left: viewW - p.right - w, right: viewW - p.right };
+};
+
+describe('the look menu, across', () => {
+  it('lines its right edge up with the button when there is room', () => {
+    // 360 px panel, SKIN at the strip's right end.
+    expect(menuHorizontal(360, 352, 200)).toEqual({ right: 8, maxWidth: 352 });
+  });
+
+  it('stays inside the window when SKIN wrapped to the strip’s left in a narrow panel', () => {
+    // 280–325 px panel, DJ Deck at 100%: SKIN on row 2 at the left, its right edge near x = 50.
+    for (const viewW of [280, 300, 325]) {
+      for (const btnRight of [50, 10, 0]) {
+        const p = menuHorizontal(viewW, btnRight, 200);
+        const e = edges(viewW, 200, p);
+        expect(e.left, `${viewW} / ${btnRight}`).toBeGreaterThanOrEqual(4);
+        expect(e.right).toBeLessThanOrEqual(viewW - 4);
+      }
+    }
+    expect(edges(280, 200, menuHorizontal(280, 50, 200)).left).toBe(4);
+  });
+
+  it('keeps the right margin when the button sits past the right edge', () => {
+    expect(menuHorizontal(360, 400, 200).right).toBe(4);
+  });
+
+  it('caps a menu wider than the window at the window less both margins', () => {
+    const p = menuHorizontal(150, 50, 200);
+    expect(p).toEqual({ right: 4, maxWidth: 142 });
+    expect(edges(150, 200, p)).toEqual({ left: 4, right: 146 });
+  });
+
+  it('places by the button alone before the menu has been measured', () => {
+    expect(menuHorizontal(300, 50, 0).right).toBe(250);
   });
 });

@@ -270,12 +270,14 @@ describe('what doesn’t fit in a tile', () => {
     expect(decl('.st .eng .chase', 'flex')).toBe('none');
     const [rowGap, columnGap] = split(eng('gap'), /\s/);
     expect(columnGap).toBe('6px');
+    expect(eng('line-height')).toBe('1.2');
+    expect(decl('.st .status', 'font-size')).toBe('calc(9px * var(--text-scale))');
     for (const n of TEXT_SIZES) {
       const vars = { '--text-scale': n / 100 };
       const cap = px(eng('max-height'), vars);
-      // The status line (9 px text, any font's line height up to 2) fits under the cap; a wrapped
-      // line of lights starts below it.
-      expect(cap, `${n}%`).toBeGreaterThanOrEqual(2 * 9 * (n / 100));
+      // Exactly one line of the status (9 px at line-height 1.2), so the row doesn't grow when the
+      // lights wrap; the wrapped line of lights starts below it.
+      expect(cap, `${n}%`).toBeCloseTo(9 * 1.2 * (n / 100), 6);
       expect(px(rowGap, vars), `${n}%`).toBeGreaterThan(cap);
     }
   });
