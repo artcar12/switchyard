@@ -1,14 +1,15 @@
 // The bottom control strip (session-tiles Controls.swift ControlDeck; drawn per skin as in the S3
 // spike's strip.css): SHOW ALL, PINNED and DORMANT switches, the STATUS knob, the STANDBY slider,
-// Switchyard's ANIM switch and the SKIN button with its menu.
+// Switchyard's ANIM switch and the SKIN button with its menu (skin, tile size, text size and font).
 //
 // The skin menu is HTML, not a native popup. S3 found that a native GTK popup opened from inside a
 // WebKit signal handler never returns (nested main loop) and lands about 26 x 60 px off on GNOME's
 // decorated windows; an HTML menu has neither problem, needs no IPC or menu permission, opens in the
 // same place on macOS and Linux, and works in the non-activating Mac panel without it becoming key.
 import type { ComponentChildren } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
-import type { Skin } from '../api';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import type { Settings } from '../api';
+import { FONTS, TEXT_SIZES, TILE_SIZES, type Look } from './appearance';
 import {
   clampStop, clickKnob, KNOB, KNOB_LABEL, STANDBY_STOPS, standbyLabel, standbyLive, turnKnob, type Filter,
 } from './model';
@@ -19,8 +20,9 @@ interface Props {
   setFilter: (p: Partial<Filter>) => void;
   hidden: number;
   dormant: number;
-  skin: Skin;
-  setSkin: (s: Skin) => void;
+  look: Look;
+  /** Saves a change to the look (skin, tile size, text size, font); it shows at once. */
+  setLook: (patch: Partial<Settings>) => void;
   animations: boolean;
   setAnimations: (on: boolean) => void;
 }
@@ -148,12 +150,82 @@ function Fader({ filter, setFilter, disabled }: Pick<Props, 'filter' | 'setFilte
 
 const PALETTE = 'M12 3a9 9 0 0 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.8-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.7 1.8-1.7H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3zM6 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0zM8.5 7.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0zM13 7.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0zM15.5 11a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0z';
 
-/** The palette button and its drop-up menu of skins, the current one checked. */
-function SkinButton({ skin, setSkin }: Pick<Props, 'skin' | 'setSkin'>) {
+/** Where the look menu goes: up from the button's top edge (`gap` above it), scrolling inside a
+ *  `maxHeight` that keeps its top `margin` inside the window. When there's less than `min` above the
+ *  button (a short window, a strip wrapped to several rows by large text), it moves down over the
+ *  button to get that much, still never past the top. Lengths in px; `bottom` from the window's bottom. */
+export function menuPlacement(viewH: number, btnTop: number, { gap = 4, margin = 4, min = 120 } = {}) {
+  let bottom = viewH - btnTop + gap;
+  let maxHeight = viewH - bottom - margin;
+  if (maxHeight < min) {
+    maxHeight = Math.max(0, Math.min(min, viewH - 2 * margin));
+    bottom = Math.max(margin, viewH - margin - maxHeight);
+    maxHeight = Math.min(maxHeight, viewH - bottom - margin);
+  }
+  return { bottom, maxHeight };
+}
+
+/** The look menu's `right` (from the window's right edge): right edges aligned with the button, then
+ *  moved so the whole menu, `menuW` wide, is at least `margin` inside both edges (SKIN can wrap to
+ *  the strip's left in a narrow panel). `maxWidth` keeps a menu wider than the window inside it. */
+export function menuHorizontal(viewW: number, btnRight: number, menuW: number, margin = 4) {
+  const maxWidth = Math.max(0, viewW - 2 * margin);
+  const w = Math.min(menuW, maxWidth);
+  const right = Math.min(Math.max(margin, viewW - btnRight), viewW - margin - w);
+  return { right: Math.max(margin, right), maxWidth };
+}
+
+/** The width a vertical scrollbar takes from the menu's content (classic scrollbars, as on Linux; 0
+ *  for overlay ones): offsetWidth less clientWidth, the menu having no border. WebKit snaps
+ *  offsetWidth to the fractional position and rounds clientWidth, so 2 px or less is no scrollbar. */
+export function scrollbarGutter(offsetWidth: number, clientWidth: number): number {
+  const d = Math.round(offsetWidth - clientWidth);
+  return d <= 2 ? 0 : d;
+}
+
+/** How much the menu widens for its scrollbar, so the scrollbar doesn't narrow (and with overflow-x
+ *  hidden, clip) the content: the scrollbar's width, but only as far as `maxWidth` allows. `natural`
+ *  is the menu's own width with neither the widening nor the cap applied, so the answer depends on
+ *  neither. The menu gets it as a min-width of natural + gutter. */
+export const menuGutter = (natural: number, scrollbar: number, maxWidth: number) =>
+  Math.max(0, Math.min(scrollbar, Math.floor(maxWidth - natural)));
+
+/** The menu's width as it would be laid out with no inline min-width or max-width (max-content,
+ *  panel.css' min-width), whatever was applied last; read with those two cleared for the moment. */
+function naturalWidth(m: HTMLElement): number {
+  const { minWidth, maxWidth } = m.style;
+  m.style.minWidth = '';
+  m.style.maxWidth = 'none';
+  const w = m.getBoundingClientRect().width;
+  m.style.minWidth = minWidth;
+  m.style.maxWidth = maxWidth;
+  return w;
+}
+
+/** `minWidth` 0: none set inline (panel.css' 140 px applies). */
+type MenuPos = { right: number; maxWidth: number; bottom: number; maxHeight: number; minWidth: number };
+const samePos = (a: MenuPos, b: MenuPos) =>
+  a.right === b.right && a.maxWidth === b.maxWidth && a.bottom === b.bottom && a.maxHeight === b.maxHeight && a.minWidth === b.minWidth;
+
+/** One radio item in the look menu: a row in a list, or a cell in a row of short choices. */
+function Choice({ on, label, name, font, onPick }: { on: boolean; label: string; name?: string; font?: string; onPick: () => void }) {
+  return (
+    <button role="menuitemradio" aria-checked={on} aria-label={name} title={name} onClick={onPick}
+      style={font ? { fontFamily: `${font}, var(--font)` } : undefined}>
+      <span class="ck" aria-hidden="true">{on ? '✓' : ''}</span>{label}
+    </button>
+  );
+}
+
+/** The palette button and its drop-up menu: the skin, the tile size (SY-27), the text size (SY-28)
+ *  and the font (SY-29), each font's name drawn in it. A pick applies at once and the menu stays
+ *  open, so the next choice can be tried against the tiles; Escape, a click elsewhere or Tab closes
+ *  it. */
+function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ right: number; bottom: number }>({ right: 8, bottom: 60 });
+  const [pos, setPos] = useState<MenuPos>({ right: 8, maxWidth: 400, bottom: 60, maxHeight: 400, minWidth: 0 });
 
   useEffect(() => {
     if (!open) return;
@@ -175,26 +247,63 @@ function SkinButton({ skin, setSkin }: Pick<Props, 'skin' | 'setSkin'>) {
     };
   }, [open]);
 
-  const toggle = () => {
+  // Opens upward from the button (the strip is at the bottom of the panel), right edges aligned.
+  // Placed again after every render while open, since a pick can move the button (another skin's
+  // strip, larger strip text that wraps it), and whenever the menu itself changes size (a font
+  // finishing loading, a scrollbar appearing).
+  const measure = (): MenuPos => {
     const r = btn.current!.getBoundingClientRect();
-    // Opens upward from the button (the strip is at the bottom of the panel), right edges aligned.
-    setPos({ right: Math.max(4, window.innerWidth - r.right), bottom: window.innerHeight - r.top + 4 });
+    // The menu's own width once it's shown (0 before): it is measured, then placed, before paint.
+    const m = menu.current;
+    // Its width is max-content (panel.css), so it doesn't depend on where it was placed.
+    const natural = m ? naturalWidth(m) : 0;
+    const gutter = m ? menuGutter(natural, scrollbarGutter(m.offsetWidth, m.clientWidth), Math.max(0, window.innerWidth - 8)) : 0;
+    return {
+      ...menuHorizontal(window.innerWidth, r.right, natural + gutter), ...menuPlacement(window.innerHeight, r.top),
+      minWidth: gutter ? Math.ceil(natural + gutter) : 0,
+    };
+  };
+  const place = () => {
+    if (!btn.current) return;
+    const p = measure();
+    setPos((old) => (samePos(old, p) ? old : p));
+  };
+  useLayoutEffect(() => { if (open) place(); });
+  useEffect(() => {
+    if (!open || !menu.current || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => place());
+    ro.observe(menu.current);
+    return () => ro.disconnect();
+  }, [open]);
+  const toggle = () => {
+    setPos(measure());
     setOpen((o) => !o);
+  };
+  const pick = (patch: Partial<Settings>) => {
+    const k = Object.keys(patch) as (keyof Settings)[];
+    if (k.some((key) => patch[key] !== (look as Partial<Settings>)[key])) setLook(patch);
   };
 
   return (
     <>
-      <button ref={btn} class="skin" aria-label="Skin" aria-haspopup="menu" aria-expanded={open} title="Change the panel's skin" onClick={toggle}>
+      <button ref={btn} class="skin" aria-label="Panel look" aria-haspopup="menu" aria-expanded={open}
+        title="Change the panel's skin, tile size, text size and font" onClick={toggle}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d={PALETTE} /></svg>
       </button>
       {open && (
-        <div ref={menu} class="skin-menu" role="menu" aria-label="Skins" style={{ right: `${pos.right}px`, bottom: `${pos.bottom}px` }}
+        <div ref={menu} class="skin-menu" role="menu" aria-label="Panel look"
+          style={{
+            right: `${pos.right}px`, bottom: `${pos.bottom}px`, maxWidth: `${pos.maxWidth}px`, maxHeight: `${pos.maxHeight}px`,
+            minWidth: pos.minWidth ? `${pos.minWidth}px` : undefined,
+          }}
+          // overflow-x is hidden, but focus() on a clipped item can still scroll it sideways.
+          onScroll={(e) => { const m = e.currentTarget as HTMLElement; if (m.scrollLeft) m.scrollLeft = 0; }}
           onKeyDown={(e) => {
             // Tab leaves the menu (menu button pattern): it closes and focus moves on as usual.
             if (e.key === 'Tab') { setOpen(false); return; }
             const items = [...(menu.current?.querySelectorAll<HTMLElement>('[role=menuitemradio]') ?? [])];
             const k = items.indexOf(document.activeElement as HTMLElement);
-            const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+            const d = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 0;
             if (d && items.length) { e.preventDefault(); items[(k + d + items.length) % items.length].focus(); }
           }}
           onFocusOut={(e) => {
@@ -204,12 +313,32 @@ function SkinButton({ skin, setSkin }: Pick<Props, 'skin' | 'setSkin'>) {
             if (to && !menu.current?.contains(to) && !btn.current?.contains(to)) setOpen(false);
           }}
         >
-          {SKINS.map((s) => (
-            <button key={s.id} role="menuitemradio" aria-checked={s.id === skin}
-              onClick={() => { setOpen(false); if (s.id !== skin) setSkin(s.id); }}>
-              <span class="ck" aria-hidden="true">{s.id === skin ? '✓' : ''}</span>{s.name}
-            </button>
-          ))}
+          <div role="group" aria-label="Skin" class="mg">
+            <span class="mh" aria-hidden="true">Skin</span>
+            {SKINS.map((s) => <Choice key={s.id} on={s.id === look.skin} label={s.name} onPick={() => pick({ skin: s.id })} />)}
+          </div>
+          <div role="group" aria-label="Tile size" class="mg">
+            <span class="mh" aria-hidden="true">Tile size</span>
+            <div class="row">
+              {TILE_SIZES.map((t) => (
+                <Choice key={t.id} on={t.id === look.tile_size} label={t.short} name={`${t.name} tiles`} onPick={() => pick({ tile_size: t.id })} />
+              ))}
+            </div>
+          </div>
+          <div role="group" aria-label="Text size" class="mg">
+            <span class="mh" aria-hidden="true">Text size</span>
+            <div class="row">
+              {TEXT_SIZES.map((n) => (
+                <Choice key={n} on={n === look.text_size} label={`${n}%`} name={`Text ${n}%`} onPick={() => pick({ text_size: n })} />
+              ))}
+            </div>
+          </div>
+          <div role="group" aria-label="Font" class="mg">
+            <span class="mh" aria-hidden="true">Font</span>
+            {FONTS.map((f) => (
+              <Choice key={f.id} on={f.id === look.font} label={f.name} font={f.family ?? 'var(--skin-font)'} onPick={() => pick({ font: f.id })} />
+            ))}
+          </div>
         </div>
       )}
     </>
@@ -218,7 +347,7 @@ function SkinButton({ skin, setSkin }: Pick<Props, 'skin' | 'setSkin'>) {
 
 export function Strip(p: Props) {
   const f = p.filter;
-  const skinName = SKINS.find((s) => s.id === p.skin)?.short ?? p.skin.toUpperCase();
+  const skinName = SKINS.find((s) => s.id === p.look.skin)?.short ?? p.look.skin.toUpperCase();
   return (
     <footer class="strip" aria-label="Panel controls">
       <Control caption="SHOW ALL" value={f.showAll ? 'ON' : p.hidden > 0 ? `${p.hidden} HIDDEN` : 'OFF'}>
@@ -240,7 +369,7 @@ export function Strip(p: Props) {
         <Sw on={p.animations} label="Skin animations" onToggle={() => p.setAnimations(!p.animations)} />
       </Control>
       <Control caption="SKIN" value={skinName}>
-        <SkinButton skin={p.skin} setSkin={p.setSkin} />
+        <LookButton look={p.look} setLook={p.setLook} />
       </Control>
     </footer>
   );

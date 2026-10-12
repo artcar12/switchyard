@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from 'vite';
 import preact from '@preact/preset-vite';
 
@@ -21,6 +22,8 @@ export default defineConfig({
       },
     },
   },
+  // The panel's skin contract test reads panel.css as text (?raw); Vitest blanks CSS it isn't told to keep.
+  test: { css: { include: [/panel\.css/] } },
   server: {
     host: '127.0.0.1',
     port: 5173,

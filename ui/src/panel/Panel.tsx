@@ -15,6 +15,7 @@ import {
   dismissNotice, effectivePins, filterStore, hidePanel, openTile, panelStore, saveSettings, setArchived, setFilter,
   startPanelData, togglePin,
 } from './data';
+import { lookOf, shellProps } from './appearance';
 import { buildPanel, nextChangeAt, type Tile } from './model';
 import { DjHeader, DjPad, djStyle, SsHeader, SsStation, ssStyle, tooltip } from './skins';
 import { Strip } from './Strip';
@@ -118,7 +119,8 @@ export function Panel() {
   // Animations wait for the stored setting: on Linux the default is off (SY-9), so nothing runs
   // until the backend says otherwise.
   const animations = d.settings?.animations ?? false;
-  const skin = d.settings?.skin ?? 'dj_deck';
+  const look = lookOf(d.settings);
+  const skin = look.skin;
   const starship = skin === 'starship';
 
   useLayoutEffect(() => { if (animations) alignAnimations(); });
@@ -132,7 +134,8 @@ export function Panel() {
   const empty = result.tiles.length === 0;
 
   return (
-    <div class={`shell ${starship ? 'ss' : 'dj'}${animations ? '' : ' still'}`} data-skin={skin} data-anim={animations ? 'on' : 'off'}>
+    <div class={`shell ${starship ? 'ss' : 'dj'}${animations ? '' : ' still'}`} data-skin={skin} data-anim={animations ? 'on' : 'off'}
+      {...shellProps(look)}>
       <section class="panel" data-tauri-drag-region>
         {starship ? <SsHeader tiles={result.tiles} close={close} /> : <DjHeader tiles={result.tiles} close={close} />}
         {d.error && <Banner kind="err" text={`Can't read live sessions: ${d.error}`} />}
@@ -150,7 +153,7 @@ export function Panel() {
       </section>
       <Strip
         filter={filter} setFilter={setFilter} hidden={result.hidden} dormant={result.dormant}
-        skin={skin} setSkin={(s) => saveSettings({ skin: s })}
+        look={look} setLook={saveSettings}
         animations={animations} setAnimations={(on) => saveSettings({ animations: on })}
       />
     </div>

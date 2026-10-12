@@ -17,10 +17,40 @@ pub enum Skin {
     Starship,
 }
 
+/// The panel's tile size (SY-27). Medium is each skin's own grid (session-tiles' `GridMetrics`);
+/// small and large scale the skin's tile width, minimum height and gap. The text keeps its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TileSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+/// The panel's font (SY-29). `Skin` keeps each skin's own; the others replace it in the tiles, the
+/// control strip and the header, with the skin's font behind them in case one is missing. Geist and
+/// Geist Mono are bundled with the UI; the rest are the platform's own families, so every choice
+/// exists on macOS and Linux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelFont {
+    #[default]
+    Skin,
+    Geist,
+    GeistMono,
+    System,
+    Serif,
+    Mono,
+}
+
 /// Allowed `stale_after_s`: 15 s to 1 day.
 pub const STALE_AFTER_S: RangeInclusive<u32> = 15..=86_400;
 /// Allowed `hide_idle_after_s`: 1 min to 7 days.
 pub const HIDE_IDLE_AFTER_S: RangeInclusive<u32> = 60..=604_800;
+/// Allowed `text_size`, in percent of the skin's own sizes (SY-28). The UI offers 100, 115, 130
+/// and 150.
+pub const TEXT_SIZE: RangeInclusive<u32> = 100..=150;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
@@ -31,6 +61,12 @@ pub struct Settings {
     pub overlay: bool,
     /// Skin animations. Default on for macOS, off for Linux (spec §2 Panel, SY-9).
     pub animations: bool,
+    /// Panel tile size; medium is the skin's own.
+    pub tile_size: TileSize,
+    /// Panel text size in percent of each skin's own sizes, tiles and control strip (`TEXT_SIZE`).
+    pub text_size: u32,
+    /// Panel font; `skin` is the skin's own.
+    pub font: PanelFont,
     /// Start Switchyard at login (spec §7).
     pub autostart: bool,
     // Live status
@@ -46,6 +82,9 @@ impl Default for Settings {
             skin: Skin::DjDeck,
             overlay: false,
             animations: !cfg!(target_os = "linux"),
+            tile_size: TileSize::Medium,
+            text_size: 100,
+            font: PanelFont::Skin,
             autostart: false,
             stale_after_s: 90,
             hide_idle_after_s: 1800,
@@ -57,6 +96,7 @@ impl Settings {
     /// Check the numeric bounds. The error names the field and its allowed range.
     pub fn validate(&self) -> Result<(), String> {
         check("stale_after_s", self.stale_after_s, &STALE_AFTER_S)?;
+        check("text_size", self.text_size, &TEXT_SIZE)?;
         check(
             "hide_idle_after_s",
             self.hide_idle_after_s,

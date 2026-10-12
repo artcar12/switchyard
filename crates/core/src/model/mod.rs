@@ -18,7 +18,7 @@ pub use meta::{MetaKind, UserMeta};
 pub use session::{
     Class, LiveSession, LiveStatus, Outcome, Pr, ProjectSource, Provider, Session, SessionKind,
 };
-pub use settings::{Settings, Skin};
+pub use settings::{PanelFont, Settings, Skin, TileSize};
 pub use topic::{ItemSession, OpenItemKind, Topic, TopicItem};
 
 #[cfg(test)]
@@ -108,6 +108,48 @@ pub(crate) mod tests {
             ..Settings::default()
         };
         assert!(s.validate().unwrap_err().contains("hide_idle_after_s"));
+        for (text_size, ok) in [(99, false), (100, true), (150, true), (151, false)] {
+            let s = Settings {
+                text_size,
+                ..Settings::default()
+            };
+            assert_eq!(s.validate().is_ok(), ok, "{text_size}");
+            if !ok {
+                assert!(s.validate().unwrap_err().contains("text_size"));
+            }
+        }
+    }
+
+    #[test]
+    fn settings_panel_look_defaults_to_the_skins_own() {
+        let d = Settings::default();
+        assert_eq!(d.tile_size, TileSize::Medium);
+        assert_eq!(d.text_size, 100);
+        assert_eq!(d.font, PanelFont::Skin);
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(v["tile_size"], "medium");
+        for (word, size) in [
+            ("small", TileSize::Small),
+            ("medium", TileSize::Medium),
+            ("large", TileSize::Large),
+        ] {
+            let got: TileSize = serde_json::from_value(word.into()).unwrap();
+            assert_eq!(got, size);
+        }
+        assert!(serde_json::from_value::<TileSize>("huge".into()).is_err());
+        assert_eq!(v["font"], "skin");
+        for (word, font) in [
+            ("skin", PanelFont::Skin),
+            ("geist", PanelFont::Geist),
+            ("geist_mono", PanelFont::GeistMono),
+            ("system", PanelFont::System),
+            ("serif", PanelFont::Serif),
+            ("mono", PanelFont::Mono),
+        ] {
+            let got: PanelFont = serde_json::from_value(word.into()).unwrap();
+            assert_eq!(got, font);
+        }
+        assert!(serde_json::from_value::<PanelFont>("comic_sans".into()).is_err());
     }
 
     #[test]
