@@ -3,7 +3,7 @@ import type { Settings } from '../api';
 import { DEFAULT_SETTINGS } from '../settings/defaults';
 import { DEFAULT_LOOK, FONTS, lookOf, shellProps, TEXT_SIZES, TILE_SIZES, tileScale } from './appearance';
 import css from './panel.css?raw';
-import { SKINS, skinDef } from './skins';
+import { SKIN_BY_ID, SKINS, skinDef } from './skins';
 
 // The skin contract (top of panel.css) is checked for every skin in the registry, against the shared
 // CSS and every skin's own file (skins/<id>.css).
@@ -345,6 +345,7 @@ function keyframes(text: string): { name: string; props: string[] }[] {
 
 describe('the skins', () => {
   it('each have their own CSS file, named after the id, and a menu name that fits under SKIN', () => {
+    for (const [id, d] of Object.entries(SKIN_BY_ID)) expect(d.id, id).toBe(id);
     expect(new Set(SKINS.map((d) => d.id)).size).toBe(SKINS.length);
     expect(new Set(SKINS.map((d) => d.shell)).size).toBe(SKINS.length);
     expect(new Set(SKINS.map((d) => d.tile)).size).toBe(SKINS.length);

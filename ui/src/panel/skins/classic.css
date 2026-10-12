@@ -97,6 +97,7 @@
 .classic .strip .sl .tk i.on { background: rgb(var(--hi) / .8); }
 .classic .strip .skin { border-radius: 5px; background: var(--cl-cap); box-shadow: var(--cl-cap-shadow); }
 .classic .strip .skin svg { fill: rgb(var(--hi)); }
+.classic .skin-menu .mg + .mg { border-top-color: rgb(var(--cl-fg) / .1); }
 .classic .skin-menu { color: var(--cl-primary); background: var(--cl-menu); border-radius: 7px;
                       box-shadow: 0 0 0 1px rgb(var(--cl-fg) / .12), 0 8px 24px rgb(0 0 0 / .35); }
 .classic .skin-menu button { border-radius: 4px; }

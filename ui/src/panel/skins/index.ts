@@ -12,11 +12,15 @@ import { djDeck } from './dj_deck';
 import type { SkinDef } from './shared';
 import { starship } from './starship';
 
-export const SKINS: SkinDef[] = [
-  djDeck,
+// Keyed by id so a Rust `Skin` variant without an entry here (or an entry for an id the bindings
+// don't have) fails to compile; the list is in key order.
+export const SKIN_BY_ID = {
+  dj_deck: djDeck,
   starship,
   classic,
-];
+} satisfies Record<Skin, SkinDef>;
+
+export const SKINS: SkinDef[] = Object.values(SKIN_BY_ID);
 
 /** The skin to draw for a stored id: the first one (DJ Deck) for an id this build doesn't know. */
 export const skinDef = (id: Skin): SkinDef => SKINS.find((s) => s.id === id) ?? SKINS[0];
