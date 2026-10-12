@@ -150,6 +150,21 @@ function Fader({ filter, setFilter, disabled }: Pick<Props, 'filter' | 'setFilte
 
 const PALETTE = 'M12 3a9 9 0 0 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.8-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.7 1.8-1.7H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3zM6 12a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0zM8.5 7.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0zM13 7.5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0zM15.5 11a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0z';
 
+/** Where the look menu goes: up from the button's top edge (`gap` above it), scrolling inside a
+ *  `maxHeight` that keeps its top `margin` inside the window. When there's less than `min` above the
+ *  button (a short window, a strip wrapped to several rows by large text), it moves down over the
+ *  button to get that much, still never past the top. Lengths in px; `bottom` from the window's bottom. */
+export function menuPlacement(viewH: number, btnTop: number, { gap = 4, margin = 4, min = 120 } = {}) {
+  let bottom = viewH - btnTop + gap;
+  let maxHeight = viewH - bottom - margin;
+  if (maxHeight < min) {
+    maxHeight = Math.max(0, Math.min(min, viewH - 2 * margin));
+    bottom = Math.max(margin, viewH - margin - maxHeight);
+    maxHeight = Math.min(maxHeight, viewH - bottom - margin);
+  }
+  return { bottom, maxHeight };
+}
+
 /** One radio item in the look menu: a row in a list, or a cell in a row of short choices. */
 function Choice({ on, label, name, font, onPick }: { on: boolean; label: string; name?: string; font?: string; onPick: () => void }) {
   return (
@@ -168,7 +183,7 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<{ right: number; bottom: number }>({ right: 8, bottom: 60 });
+  const [pos, setPos] = useState<{ right: number; bottom: number; maxHeight: number }>({ right: 8, bottom: 60, maxHeight: 400 });
 
   useEffect(() => {
     if (!open) return;
@@ -195,12 +210,12 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
   // larger strip text that wraps it).
   const measure = () => {
     const r = btn.current!.getBoundingClientRect();
-    return { right: Math.max(4, window.innerWidth - r.right), bottom: window.innerHeight - r.top + 4 };
+    return { right: Math.max(4, window.innerWidth - r.right), ...menuPlacement(window.innerHeight, r.top) };
   };
   useLayoutEffect(() => {
     if (!open || !btn.current) return;
     const p = measure();
-    if (p.right !== pos.right || p.bottom !== pos.bottom) setPos(p);
+    if (p.right !== pos.right || p.bottom !== pos.bottom || p.maxHeight !== pos.maxHeight) setPos(p);
   });
   const toggle = () => {
     setPos(measure());
@@ -219,7 +234,7 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
       </button>
       {open && (
         <div ref={menu} class="skin-menu" role="menu" aria-label="Panel look"
-          style={{ right: `${pos.right}px`, bottom: `${pos.bottom}px`, maxHeight: `${Math.max(120, window.innerHeight - pos.bottom - 8)}px` }}
+          style={{ right: `${pos.right}px`, bottom: `${pos.bottom}px`, maxHeight: `${pos.maxHeight}px` }}
           onKeyDown={(e) => {
             // Tab leaves the menu (menu button pattern): it closes and focus moves on as usual.
             if (e.key === 'Tab') { setOpen(false); return; }

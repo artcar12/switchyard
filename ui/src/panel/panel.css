@@ -25,8 +25,10 @@
      one) on its class, and uses var(--font) and var(--font-mono) for every font-family, never a
      family of its own. .shell sets them: the skin's fonts, or, with data-font, the user's font
      (--panel-font) followed by the skin's, so a font missing on this machine falls back to the skin's.
+   - Number readouts (clocks, counters) set font-variant-numeric: tabular-nums, so their digits keep a
+     fixed width when the user's font isn't monospaced.
    - Text in a tile must wrap or truncate inside it (line clamp, ellipsis, a row that wraps), never
-     overflow, at the small size too.
+     overflow, at the small size too; decorations that don't fit wrap out of sight rather than overlap.
    appearance.test.ts reads this file and checks the scaling and font rules for every skin. */
 
 * { box-sizing: border-box; }
@@ -125,7 +127,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .dj .panel { gap: 8px; }
 .dj .hdr { display: flex; align-items: center; gap: 10px; }
 .dj .hdr .title { font-weight: 900; font-size: 11px; letter-spacing: 2.5px; color: rgb(255 255 255 / .85); white-space: nowrap; }
-.dj .hdr .ctr { display: flex; align-items: center; gap: 4px; font: 700 9.5px var(--font-mono); color: rgb(255 255 255 / .6); white-space: nowrap; }
+.dj .hdr .ctr { display: flex; align-items: center; gap: 4px; font: 700 9.5px var(--font-mono); color: rgb(255 255 255 / .6); white-space: nowrap;
+                  font-variant-numeric: tabular-nums; }
 .dj .ctr .led { width: 6px; height: 6px; border-radius: 3px; background: rgb(var(--c) / .2); }
 .dj .ctr.on .led { background: rgb(var(--c)); box-shadow: 0 0 6px rgb(var(--c)); } /* glow 3 */
 .dj .grid { grid-template-columns: repeat(auto-fill, minmax(calc(112px * var(--tile-scale)), 1fr)); gap: calc(8px * var(--tile-scale)); }
@@ -187,7 +190,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .ss .panel::before { left: 4px; border-left: 1.5px solid rgb(var(--cy) / .45); }
 .ss .panel::after { right: 4px; border-right: 1.5px solid rgb(var(--cy) / .45); }
 .ss .hdr { display: flex; flex-direction: column; gap: 3px; }
-.ss .hdr .hrow { display: flex; gap: 6px; font-weight: 700; font-size: 9.5px; white-space: nowrap; overflow: hidden; height: 16px; align-items: center; }
+.ss .hdr .hrow { display: flex; gap: 6px; font-weight: 700; font-size: 9.5px; white-space: nowrap; overflow: hidden; height: 16px; align-items: center;
+                 font-variant-numeric: tabular-nums; }
 .ss .hrow .a { color: rgb(var(--cy)); }
 .ss .hrow .b { color: rgb(var(--cy) / .5); }
 .ss .hrow .alert { color: #ff3b30; }
@@ -227,11 +231,15 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
             display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .st .r2 { font-weight: 500; font-size: calc(9px * var(--text-scale)); }
 .st .sector { color: rgb(var(--cy) / .7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.st .tplus { color: rgb(var(--c)); white-space: nowrap; }
+.st .tplus { color: rgb(var(--c)); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .st .status { font-weight: 800; font-size: calc(9px * var(--text-scale)); color: rgb(var(--c)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .st .status.dim { opacity: .85; }
-/* Busy: the word truncates before the tags are pushed out; the chase lights keep their size. */
-.st .eng { display: inline-flex; gap: 6px; align-items: center; min-width: 0; }
+/* Busy: the word truncates before the tags are pushed out; the chase lights keep their size. When the
+   word and the lights don't both fit (small tiles, large text, tags), the lights wrap to a second line
+   that the 100 px row gap puts below the clipped height, so they vanish whole instead of running under
+   the tags. On one line neither the gap nor the cap changes anything. */
+.st .eng { display: inline-flex; flex-wrap: wrap; gap: 100px 6px; align-items: center; min-width: 0;
+           max-height: calc(18px * var(--text-scale)); overflow: hidden; }
 .st .eng .chase { flex: none; }
 .st .tag { font-weight: 700; font-size: calc(8.5px * var(--text-scale)); color: rgb(var(--tc)); padding: .5px 3px;
            background: rgb(var(--tc) / .12); box-shadow: inset 0 0 0 1px rgb(var(--tc) / .7); }

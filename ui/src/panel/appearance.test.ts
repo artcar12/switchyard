@@ -260,3 +260,29 @@ describe('font (SY-29)', () => {
     expect(decl('.shell', 'font-family')).toBe('var(--font)');
   });
 });
+
+describe('what doesn’t fit in a tile', () => {
+  it('Starship’s chase lights wrap out of sight instead of running under the tags', () => {
+    const eng = (p: string) => decl('.st .eng', p);
+    expect(eng('min-width')).toBe('0');
+    expect(eng('flex-wrap')).toBe('wrap');
+    expect(eng('overflow')).toBe('hidden');
+    expect(decl('.st .eng .chase', 'flex')).toBe('none');
+    const [rowGap, columnGap] = split(eng('gap'), /\s/);
+    expect(columnGap).toBe('6px');
+    for (const n of TEXT_SIZES) {
+      const vars = { '--text-scale': n / 100 };
+      const cap = px(eng('max-height'), vars);
+      // The status line (9 px text, any font's line height up to 2) fits under the cap; a wrapped
+      // line of lights starts below it.
+      expect(cap, `${n}%`).toBeGreaterThanOrEqual(2 * 9 * (n / 100));
+      expect(px(rowGap, vars), `${n}%`).toBeGreaterThan(cap);
+    }
+  });
+
+  it('number readouts keep fixed-width digits in any font', () => {
+    for (const sel of ['.dj .hdr .ctr', '.pad .clock', '.ss .hdr .hrow', '.st .tplus', '.strip .val']) {
+      expect(decl(sel, 'font-variant-numeric'), sel).toBe('tabular-nums');
+    }
+  });
+});
