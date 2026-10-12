@@ -1,0 +1,103 @@
+/* Starship: spike S1's CSS port of session-tiles Skins/StarshipSkin.swift (and LayerEffects.swift),
+   spikes/s1-mac-overlay/ui/skins.css. Follows the skin contract at the top of panel.css; the shared
+   looping effects it uses (blink, LED chase) are there too. Markup: starship.tsx. Changes from S1:
+   the outline is a clip-path ring instead of an SVG path sized by script. */
+
+/* ---------- panel, header and tiles ---------- */
+.ss { --cy: 57 197 255; --hi: var(--cy); --muted: #5e8aa0; color: #bfefff;
+      --skin-font: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background:
+        repeating-linear-gradient(to bottom, rgb(0 0 0 / .18) 0 1px, transparent 1px 3px),
+        repeating-linear-gradient(to right, rgb(var(--cy) / .025) 0 1px, transparent 1px 24px),
+        repeating-linear-gradient(to bottom, rgb(var(--cy) / .025) 0 1px, transparent 1px 24px),
+        linear-gradient(to bottom right, #0f1a24, #060b10); }
+@media (min-resolution: 2dppx) {
+  .ss { background:
+          repeating-linear-gradient(to bottom, rgb(0 0 0 / .18) 0 1px, transparent 1px 3px),
+          repeating-linear-gradient(to right, rgb(var(--cy) / .05) 0 .5px, transparent .5px 24px),
+          repeating-linear-gradient(to bottom, rgb(var(--cy) / .05) 0 .5px, transparent .5px 24px),
+          linear-gradient(to bottom right, #0f1a24, #060b10); }
+}
+.ss .panel { gap: 7px; }
+/* Corner brackets at the bottom of the tile area. */
+.ss .panel::before, .ss .panel::after { content: ""; position: absolute; bottom: 4px; width: 14px; height: 14px;
+                                        border-bottom: 1.5px solid rgb(var(--cy) / .45); pointer-events: none; }
+.ss .panel::before { left: 4px; border-left: 1.5px solid rgb(var(--cy) / .45); }
+.ss .panel::after { right: 4px; border-right: 1.5px solid rgb(var(--cy) / .45); }
+.ss .hdr { display: flex; flex-direction: column; gap: 3px; }
+.ss .hdr .hrow { display: flex; gap: 6px; font-weight: 700; font-size: 9.5px; white-space: nowrap; overflow: hidden; height: 16px; align-items: center;
+                 font-variant-numeric: tabular-nums; }
+.ss .hrow .a { color: rgb(var(--cy)); }
+.ss .hrow .b { color: rgb(var(--cy) / .5); }
+.ss .hrow .alert { color: #ff3b30; }
+.ss .hrow .ok { color: #34e07a; }
+.ss .hrow .close { color: rgb(var(--cy)); }
+.ss .ruler { height: 5px;
+  background:
+    linear-gradient(rgb(var(--cy) / .4), rgb(var(--cy) / .4)) left bottom / 100% 1px no-repeat,
+    repeating-linear-gradient(to right, rgb(var(--cy) / .4) 0 1px, transparent 1px 30px) left bottom 1px / 100% 4px no-repeat,
+    repeating-linear-gradient(to right, rgb(var(--cy) / .4) 0 1px, transparent 1px 6px) left bottom 1px / 100% 2px no-repeat; }
+.ss .grid { grid-template-columns: repeat(auto-fill, minmax(calc(165px * var(--tile-scale)), 1fr)); gap: calc(7px * var(--tile-scale)); }
+
+.st { position: relative; min-height: calc(62px * var(--tile-scale)); padding: calc(7px * var(--tile-scale)) calc(9px * var(--tile-scale));
+      display: flex; flex-direction: column; gap: calc(4px * var(--tile-scale));
+      --cut: polygon(9px 0, 100% 0, 100% calc(100% - 9px), calc(100% - 9px) 100%, 0 100%, 0 9px);
+      transition: transform .12s ease-out; }
+.st:active { transform: scale(.97); }
+.st > .l { position: absolute; inset: 0; pointer-events: none; }
+/* Glow on the static base only, never on a blinking layer (a filter over an animating child repaints every frame).
+   shadow radius 4, 8 when hovering */
+.st > .glow { filter: drop-shadow(0 0 8px rgb(var(--c) / .3)); }
+.st:hover > .glow { filter: drop-shadow(0 0 16px rgb(var(--c) / .6)); }
+.st > .glow > .base { position: absolute; inset: 0; background: #0a121a; clip-path: var(--cut); }
+/* ChamferedRect(cut 9).strokeBorder(1): the ring is the chamfered shape in the status colour with the
+   fill drawn 1 px inside it (cut 9 - 2 + sqrt 2 keeps the diagonal 1 px wide). Only the ring blinks. */
+.st > .ring { clip-path: var(--cut); background: rgb(var(--c) / .75); }
+.st:hover > .ring { background: rgb(var(--c)); }
+.st > .inner { inset: 1px; clip-path: polygon(8.41px 0, 100% 0, 100% calc(100% - 8.41px), calc(100% - 8.41px) 100%, 0 100%, 0 8.41px);
+               background: linear-gradient(rgb(255 255 255 / .06), transparent 50%), linear-gradient(rgb(var(--c) / .12), rgb(var(--c) / .12)), #0a121a; }
+.st:hover > .inner { background: linear-gradient(rgb(255 255 255 / .06), transparent 50%), linear-gradient(rgb(var(--c) / .22), rgb(var(--c) / .22)), #0a121a; }
+.st > .t { position: relative; display: flex; gap: 4px; align-items: center; min-width: 0; }
+.st .r1 { gap: 6px; align-items: flex-start; padding-right: 14px; }
+/* margin-top: 3 px, plus half the growth of the name's first line (10.5 px x 1.25) with the text size. */
+.st .led { flex: none; width: 7px; height: 7px; margin-top: calc(3px + (var(--text-scale) - 1) * 6.5625px); border-radius: 3.5px; background: rgb(var(--c));
+           box-shadow: 0 0 8px rgb(var(--c)); } /* glow 4 */
+.st .name { font-weight: 700; font-size: calc(10.5px * var(--text-scale)); line-height: 1.25; color: #e6f8ff; text-transform: uppercase; overflow-wrap: anywhere;
+            display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.st .r2 { font-weight: 500; font-size: calc(9px * var(--text-scale)); }
+.st .sector { color: rgb(var(--cy) / .7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.st .tplus { color: rgb(var(--c)); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.st .status { font-weight: 800; font-size: calc(9px * var(--text-scale)); color: rgb(var(--c)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.st .status.dim { opacity: .85; }
+/* Busy: the word truncates before the tags are pushed out; the chase lights keep their size. When the
+   word and the lights don't both fit (small tiles, large text, tags), the lights wrap to a second line
+   that the 100 px row gap puts below the clipped height, so they vanish whole instead of running under
+   the tags. The cap is exactly one line of the 9 px status, so the row keeps its height either way. */
+.st .eng { display: inline-flex; flex-wrap: wrap; gap: 100px 6px; align-items: center; min-width: 0;
+           line-height: 1.2; max-height: calc(9px * 1.2 * var(--text-scale)); overflow: hidden; }
+.st .eng .chase { flex: none; }
+.st .tag { font-weight: 700; font-size: calc(8.5px * var(--text-scale)); color: rgb(var(--tc)); padding: .5px 3px;
+           background: rgb(var(--tc) / .12); box-shadow: inset 0 0 0 1px rgb(var(--tc) / .7); }
+
+/* ---------- control strip and skin menu: cyan console ---------- */
+.ss .strip { background: linear-gradient(#0b141c, #060b10); border-top: 1px solid rgb(var(--hi) / .3); }
+.ss .strip .lab { color: #5e8aa0; }
+.ss .strip .val { color: #e6f8ff; }
+.ss .strip .sw { border-radius: 3px; background: #0d1c28; box-shadow: inset 0 0 0 1px rgb(var(--hi) / .35); }
+.ss .strip .sw::after { border-radius: 2px; background: #1e3446; box-shadow: inset 0 0 0 1px rgb(var(--hi) / .4); }
+.ss .strip .sw.on { background: rgb(var(--hi)); box-shadow: 0 0 10px rgb(var(--hi) / .7); }
+.ss .strip .sw.on::after { background: #0a121a; }
+.ss .strip .knob .cap { background: radial-gradient(circle at 40% 35%, #1d3242, #0a121a 70%); box-shadow: 0 0 0 1px rgb(var(--hi) / .6), 0 0 8px rgb(var(--hi) / .35); }
+.ss .strip .knob .ptr::before { background: rgb(var(--hi)); box-shadow: 0 0 4px rgb(var(--hi)); }
+.ss .strip .knob i::before { background: rgb(var(--hi) / .18); }
+.ss .strip .knob i.on::before { background: rgb(var(--hi)); box-shadow: 0 0 4px rgb(var(--hi)); }
+.ss .strip .sl .tr { background: #12222e; }
+.ss .strip .sl .fi { background: rgb(var(--hi)); box-shadow: 0 0 6px rgb(var(--hi) / .7); }
+.ss .strip .sl .th { border-radius: 1px; background: #1e3446; box-shadow: inset 0 0 0 1px rgb(var(--hi) / .7); }
+.ss .strip .sl .th::after { background: rgb(var(--hi)); }
+.ss .strip .sl .tk i { background: rgb(var(--hi) / .18); }
+.ss .strip .sl .tk i.on { background: rgb(var(--hi) / .8); }
+.ss .strip .skin { border-radius: 2px; background: #0d1c28; box-shadow: inset 0 0 0 1px rgb(var(--hi) / .7), 0 0 8px rgb(var(--hi) / .3); }
+.ss .strip .skin svg { fill: rgb(var(--hi)); }
+.ss .skin-menu { color: #bfefff; background: #0a121a; box-shadow: inset 0 0 0 1px rgb(var(--hi) / .7), 0 0 12px rgb(var(--hi) / .3); font-size: calc(11px * var(--text-scale)); }
+.ss .skin-menu button:hover, .ss .skin-menu button:focus-visible { background: rgb(var(--hi) / .2); color: #e6f8ff; outline: none; }

@@ -22,8 +22,9 @@ export default defineConfig({
       },
     },
   },
-  // The panel's skin contract test reads panel.css as text (?raw); Vitest blanks CSS it isn't told to keep.
-  test: { css: { include: [/panel\.css/] } },
+  // The panel's skin contract test reads panel.css and the skins' CSS as text (?raw); Vitest blanks
+  // CSS it isn't told to keep.
+  test: { css: { include: [/\/panel\/(panel\.css|skins\/[\w-]+\.css)/] } },
   server: {
     host: '127.0.0.1',
     port: 5173,

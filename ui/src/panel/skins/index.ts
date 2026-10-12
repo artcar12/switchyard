@@ -1,0 +1,22 @@
+// The panel's skins, ported from session-tiles (Sources/SessionTiles/Skins). One entry per skin, in
+// menu order; the skin menu, the dashboard's Appearance settings, the panel and the contract test
+// (appearance.test.ts) all read this list.
+//
+// Adding a skin: <id>.tsx exporting its SkinDef (shared.tsx), <id>.css (loaded by panel/main.tsx
+// from this folder), one entry below, and its id in the Rust `Skin` enum
+// (crates/core/src/model/settings.rs; then regenerate the TS bindings). The skin contract is at the
+// top of panel.css.
+import type { Skin } from '../../api';
+import { djDeck } from './dj_deck';
+import type { SkinDef } from './shared';
+import { starship } from './starship';
+
+export const SKINS: SkinDef[] = [
+  djDeck,
+  starship,
+];
+
+/** The skin to draw for a stored id: the first one (DJ Deck) for an id this build doesn't know. */
+export const skinDef = (id: Skin): SkinDef => SKINS.find((s) => s.id === id) ?? SKINS[0];
+
+export { tooltip, type SkinDef } from './shared';

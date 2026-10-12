@@ -3,8 +3,16 @@ import type { Settings } from '../api';
 import { DEFAULT_SETTINGS } from '../settings/defaults';
 import { DEFAULT_LOOK, FONTS, lookOf, shellProps, TEXT_SIZES, TILE_SIZES, tileScale } from './appearance';
 import css from './panel.css?raw';
+import { SKINS, skinDef } from './skins';
 
-// ---- a small reader for panel.css: its rules by selector, and calc() evaluated for given variables
+// The skin contract (top of panel.css) is checked for every skin in the registry, against the shared
+// CSS and every skin's own file (skins/<id>.css).
+const SKIN_CSS: Record<string, string> = Object.fromEntries(
+  Object.entries(import.meta.glob<string>('./skins/*.css', { query: '?raw', import: 'default', eager: true }))
+    .map(([path, text]) => [path.replace(/^\.\/skins\/|\.css$/g, ''), text]),
+);
+
+// ---- a small reader for the panel's CSS: its rules by selector, and calc() evaluated for given variables
 
 function rules(text: string): Map<string, Record<string, string>> {
   const out = new Map<string, Record<string, string>>();
@@ -20,11 +28,12 @@ function rules(text: string): Map<string, Record<string, string>> {
   }
   return out;
 }
-const CSS = rules(css);
+// In load order: panel.css, then the skins' files (main.tsx).
+const CSS = rules([css, ...Object.values(SKIN_CSS)].join('\n'));
 
 function decl(sel: string, prop: string): string {
   const v = CSS.get(sel)?.[prop];
-  if (v === undefined) throw new Error(`panel.css has no ${prop} in ${sel}`);
+  if (v === undefined) throw new Error(`the panel's CSS has no ${prop} in ${sel}`);
   return v;
 }
 
@@ -91,12 +100,13 @@ describe('tile size (SY-27)', () => {
   });
 
   it('scales each skin’s own grid metrics, medium being today’s', () => {
-    // session-tiles GridMetrics and tile frames: DJ Deck 112 wide, 84 high, gap 8, padding 7;
-    // Starship 165 wide, 62 high, gap 7, padding 7 x 9.
-    const skins = [
-      { grid: '.dj .grid', tile: '.pad', w: 112, h: 84, gap: 8, pad: [7] },
-      { grid: '.ss .grid', tile: '.st', w: 165, h: 62, gap: 7, pad: [7, 9] },
-    ];
+    // session-tiles GridMetrics and tile frames, as each skin states them (SkinDef.metrics); DJ Deck's
+    // and Starship's are pinned here too, so a slip in their definitions shows.
+    expect(skinDef('dj_deck').metrics).toEqual({ minWidth: 112, minHeight: 84, gap: 8, padding: [7] });
+    expect(skinDef('starship').metrics).toEqual({ minWidth: 165, minHeight: 62, gap: 7, padding: [7, 9] });
+    const skins = SKINS.map((d) => ({
+      grid: `.${d.shell} .grid`, tile: `.${d.tile}`, w: d.metrics.minWidth, h: d.metrics.minHeight, gap: d.metrics.gap, pad: d.metrics.padding,
+    }));
     for (const k of skins) {
       for (const [size, scale] of Object.entries(SCALE)) {
         const vars = { '--tile-scale': scale };
@@ -173,9 +183,12 @@ describe('text size (SY-28)', () => {
     expect(px(decl('.strip .c.wide', 'min-width'), { '--text-scale': 1 })).toBe(44);
   });
 
-  it('keeps long titles inside the tile: clamped to three lines and broken anywhere', () => {
-    for (const sel of ['.pad .name', '.st .name']) {
-      expect(decl(sel, '-webkit-line-clamp')).toBe('3');
+  it('keeps long titles inside the tile: clamped to three lines at most and broken anywhere', () => {
+    expect(decl('.pad .name', '-webkit-line-clamp')).toBe('3');
+    expect(decl('.st .name', '-webkit-line-clamp')).toBe('3');
+    for (const sel of SKINS.map((d) => `.${d.tile} .name`)) {
+      expect(Number(decl(sel, '-webkit-line-clamp')), sel).toBeLessThanOrEqual(3);
+      expect(decl(sel, 'display'), sel).toBe('-webkit-box');
       expect(decl(sel, 'overflow')).toBe('hidden');
       expect(decl(sel, 'overflow-wrap')).toBe('anywhere');
     }
@@ -209,7 +222,7 @@ function resolve(value: string, vars: Record<string, string>): string | null {
 }
 
 /** The font stacks a skin's tiles get for a look: --font and --font-mono on the shell. */
-function fontStacks(skin: '.dj' | '.ss', font: (typeof FONTS)[number]['id']) {
+function fontStacks(skin: string, font: (typeof FONTS)[number]['id']) {
   const p = shellProps({ ...DEFAULT_LOOK, font });
   const shell = { ...CSS.get('.shell'), ...(p['data-font'] ? CSS.get('.shell[data-font]') : {}) };
   const vars: Record<string, string> = {};
@@ -252,6 +265,17 @@ describe('font (SY-29)', () => {
     }
   });
 
+  it('works the same in every skin: the skin’s own fonts by default, the chosen one in front of them', () => {
+    for (const d of SKINS) {
+      const k = `.${d.shell}`;
+      const own = CSS.get(k)?.['--skin-font'];
+      expect(own, `${k} --skin-font`).toBeTruthy();
+      const mono = CSS.get(k)?.['--skin-font-mono'] ?? own;
+      expect(fontStacks(k, 'skin'), k).toEqual({ font: own, mono });
+      for (const f of FONTS.slice(1)) expect(fontStacks(k, f.id), `${k} ${f.id}`).toEqual({ font: `${f.family}, ${own}`, mono: `${f.family}, ${mono}` });
+    }
+  });
+
   it('leaves font families to the contract: only --skin-font names one', () => {
     for (const [sel, d] of CSS) {
       if (d['font-family'] !== undefined && sel !== '.shell') expect(d['font-family'], sel).toMatch(/^var\(--font(-mono)?\)$/);
@@ -283,7 +307,9 @@ describe('what doesn’t fit in a tile', () => {
   });
 
   it('number readouts keep fixed-width digits in any font', () => {
-    for (const sel of ['.dj .hdr .ctr', '.pad .clock', '.ss .hdr .hrow', '.st .tplus', '.strip .val']) {
+    expect(skinDef('dj_deck').numerals).toEqual(['.dj .hdr .ctr', '.pad .clock']);
+    expect(skinDef('starship').numerals).toEqual(['.ss .hdr .hrow', '.st .tplus']);
+    for (const sel of [...SKINS.flatMap((d) => d.numerals), '.strip .val']) {
       expect(decl(sel, 'font-variant-numeric'), sel).toBe('tabular-nums');
     }
   });
@@ -300,5 +326,63 @@ describe('the look menu', () => {
     expect(decl('.skin-menu', 'overflow-y')).toBe('auto');
     // Its width can't depend on where it is placed (a shrink-to-fit width beside `right` would).
     expect(decl('.skin-menu', 'width')).toBe('max-content');
+  });
+});
+
+/** The @keyframes blocks in a stylesheet: name and the properties they animate. */
+function keyframes(text: string): { name: string; props: string[] }[] {
+  const plain = text.replace(/\/\*[\s\S]*?\*\//g, '');
+  const out: { name: string; props: string[] }[] = [];
+  for (const m of plain.matchAll(/@keyframes\s+([\w-]+)\s*\{/g)) {
+    let depth = 1, i = m.index! + m[0].length;
+    for (; i < plain.length && depth > 0; i++) depth += plain[i] === '{' ? 1 : plain[i] === '}' ? -1 : 0;
+    const body = plain.slice(m.index! + m[0].length, i - 1);
+    const props = [...body.matchAll(/([\w-]+)\s*:/g)].map((p) => p[1]);
+    out.push({ name: m[1], props });
+  }
+  return out;
+}
+
+describe('the skins', () => {
+  it('each have their own CSS file, named after the id, and a menu name that fits under SKIN', () => {
+    expect(new Set(SKINS.map((d) => d.id)).size).toBe(SKINS.length);
+    expect(new Set(SKINS.map((d) => d.shell)).size).toBe(SKINS.length);
+    expect(new Set(SKINS.map((d) => d.tile)).size).toBe(SKINS.length);
+    expect(Object.keys(SKIN_CSS).sort()).toEqual(SKINS.map((d) => d.id).sort());
+    for (const d of SKINS) expect(d.short.length, d.id).toBeLessThanOrEqual(9);
+  });
+
+  it('keep their rules to their own classes, so no skin touches another or the shared rules', () => {
+    for (const d of SKINS) {
+      const own = new RegExp(`\\.(${d.shell}|${d.tile})(?![\\w-])`);
+      for (const sel of rules(SKIN_CSS[d.id]).keys()) {
+        if (/^(from|to|[\d.%,\s]+)$/.test(sel)) continue; // a keyframe step
+        for (const part of split(sel, /,/)) expect(part, `${d.id}.css`).toMatch(own);
+      }
+    }
+  });
+
+  it('set their accent and muted colours and draw their own background', () => {
+    for (const d of SKINS) {
+      const k = CSS.get(`.${d.shell}`) ?? {};
+      expect(k['--hi'], d.id).toBeTruthy();
+      expect(k['--muted'], d.id).toBeTruthy();
+      expect(k.background ?? k['background-color'], d.id).toBeTruthy();
+    }
+  });
+
+  it('animate only opacity or transform in a loop, and every animation stops when animations are off', () => {
+    for (const [file, text] of [['panel.css', css], ...Object.entries(SKIN_CSS)]) {
+      for (const k of keyframes(text)) {
+        for (const p of k.props) expect(['opacity', 'transform'], `${file} @keyframes ${k.name}`).toContain(p);
+      }
+    }
+    expect(decl('.still *, .still *::before, .still *::after', 'animation')).toBe('none !important');
+    expect(decl('.still *, .still *::before, .still *::after', 'transition')).toBe('none !important');
+  });
+
+  it('fall back to the first skin for an id this build doesn’t know', () => {
+    expect(skinDef('starship').id).toBe('starship');
+    expect(skinDef('no_such_skin' as Settings['skin'])).toBe(SKINS[0]);
   });
 });
