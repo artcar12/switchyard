@@ -3,7 +3,7 @@
 // whether a tile shows it now, and what each kind of tag means and when it shows. The panel reports
 // what it shows, with a timestamp (panel/legend.ts).
 import { useEffect, useState } from 'preact/hooks';
-import { guideLegend, LEGEND_KEY, readLegend } from '../panel/legend';
+import { chipInk, guideLegend, LEGEND_KEY, readLegend } from '../panel/legend';
 import { TAG_COLOURS_NOTE, TAG_COUNTED, TAG_KINDS } from '../panel/model';
 import { skinDef } from '../panel/skins';
 import { liveStore, useStore } from '../state';
@@ -15,6 +15,12 @@ function when(at: number, now: number): string {
   const d = new Date(at);
   const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   return d.toDateString() === new Date(now).toDateString() ? time : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${time}`;
+}
+
+/** A tag filled with its skin colour, in black or white text, whichever reads on it: the palettes
+ *  are made for each skin's tiles, not for the dashboard's background. */
+function TagChip({ text, tc }: { text: string; tc: string }) {
+  return <span class="srctag" style={{ '--tc': tc, '--ti': chipInk(tc) }}>{text}</span>;
 }
 
 export function TagGuide() {
@@ -49,7 +55,7 @@ export function TagGuide() {
             <ul class="tag-guide">
               {g.entries.map((e) => (
                 <li key={`${e.tag.kind}:${e.tag.source}`} class={e.onTile ? undefined : 'off'}>
-                  <span class="srctag" style={{ '--tc': g.palette[e.tag.slot % g.palette.length] }}>{e.tag.text}</span>
+                  <TagChip text={e.tag.text} tc={g.palette[e.tag.slot % g.palette.length]} />
                   <span>
                     <b>{e.name}</b>
                     <span class="faint xsmall">{e.detail}</span>

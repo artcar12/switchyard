@@ -71,14 +71,21 @@
 .rxm .name { font-weight: 700; font-size: calc(10px * var(--text-scale)); line-height: 1.25; color: #e8e4d4; text-transform: uppercase;
              display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .rxm .body { display: flex; flex-direction: column; gap: calc(4px * var(--tile-scale)); padding: calc(6px * var(--tile-scale)) calc(7px * var(--tile-scale)); }
-/* Lamp and stamp, clock, tags and dial on one 28 px line (the dial's height). What doesn't fit wraps
-   to a second line that the 100 px row gap puts out of sight, the dial first, then the tags, then
-   the clock; the lamp and stamp always stay, the stamp truncating last. The 8 px padding (taken back
-   by the margin) keeps the lamp's glow from being clipped. */
-.rxm .row { display: flex; flex-wrap: wrap; align-items: center; gap: 100px calc(6px * var(--tile-scale));
-            height: 44px; padding: 8px; margin: -8px; overflow: hidden; }
+/* Lamp and stamp, clock, tags and dial on one 28 px line (the dial's height). The lamp and stamp
+   (.id) always stay, the stamp truncating only once everything else is gone. The instruments (.inst)
+   take the rest of the line, laid out right to left (dial, tags, clock in the markup) so that what
+   doesn't fit wraps, whole, to a second line the 100 px row gap puts out of sight: the clock first,
+   then the tags, then the dial. Its ::before is a first item of no net width, so even the dial wraps
+   rather than show in part. The row's padding (taken back by its margin) lets the lamp's glow reach
+   the body's edges, which are the tile's, and no further. */
+.rxm .row { display: flex; align-items: center; gap: calc(6px * var(--tile-scale)); height: 44px;
+            padding: 8px calc(7px * var(--tile-scale)); margin: -8px calc(-7px * var(--tile-scale)); overflow: hidden; }
 .rxm .row .id { flex: 0 1 auto; min-width: 0; height: 28px; display: flex; align-items: center; gap: calc(6px * var(--tile-scale)); }
-.rxm .row .sp { flex: 1 1 0; min-width: 0; }
+.rxm .row .inst { flex: 1 1 0; min-width: 0; height: 28px; display: flex; flex-direction: row-reverse; flex-wrap: wrap; align-items: center;
+                  align-content: flex-start; gap: 100px calc(6px * var(--tile-scale)); overflow: hidden; }
+.rxm .row .inst::before { content: ""; margin-left: calc(-6px * var(--tile-scale)); }
+/* Leftmost of the instruments: the free space goes between it and the tags, so it sits by the stamp. */
+.rxm .row .clk { margin-right: auto; }
 .rxm .stamp { min-width: 0; padding: 1px 3px; font-weight: 800; font-size: calc(8.5px * var(--text-scale)); line-height: 1.2; color: var(--sc);
               box-shadow: inset 0 0 0 1px var(--sc); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rxm .clk { flex: none; padding: 1px 3px; font-weight: 700; font-size: calc(9.5px * var(--text-scale)); line-height: 1.2; color: #ffb23a;
@@ -116,6 +123,13 @@
    own rule, which loads after the skins. */
 .rx .tag-legend .lg .tag { padding: 1px 4px; font-weight: 700; font-size: calc(9px * var(--text-scale)); line-height: 1.2; color: #e8e4d4;
                            background: rgb(var(--tc)); }
+
+/* ---------- banners ---------- */
+/* Dark inks on a cream placard with a rim in the ink, so they read on the enamel (panel.css' pale
+   inks on a 14% tint don't). */
+.rx .banner { border-radius: 3px; box-shadow: inset 0 0 0 1px currentColor; }
+.rx .banner.err { color: #a3241c; background: #ede1cd; }
+.rx .banner.warn { color: #7a4f00; background: #ede4c6; }
 
 /* ---------- control strip and skin menu: dark caps on the enamel, red lit parts ---------- */
 /* A 1 px rule in the track colour over the strip, inset by the panel padding as in session-tiles. */

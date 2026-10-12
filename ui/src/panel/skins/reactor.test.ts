@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Tile, TileStatus } from '../model';
+import { contrast } from '../legend';
 import css from './reactor.css?raw';
+import reactorSrc from './reactor.tsx?raw';
 import { channel, reactor, RX_NEEDLE, RX_SWING, rxLine, rxStamp } from './reactor';
 
 const STATUSES: TileStatus[] = ['waiting', 'busy', 'idle', 'error', 'unknown', 'dormant', 'offline'];
@@ -9,6 +11,17 @@ const tile = (over: Partial<Tile>): Tile => ({
   pinned: false, archived: false, archivable: false, stale: false, provider: 'claude_code', kind: 'cli', tags: [], ...over,
 });
 const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
+
+/** The declarations of the rule whose selector is exactly `sel`. */
+function rule(sel: string): Record<string, string> {
+  for (const m of plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (m[1].trim() !== sel) continue;
+    return Object.fromEntries(m[2].split(';').filter((d) => d.includes(':'))
+      .map((d) => [d.slice(0, d.indexOf(':')).trim(), d.slice(d.indexOf(':') + 1).trim().replace(/\s+/g, ' ')]));
+  }
+  throw new Error(`reactor.css has no ${sel}`);
+}
+const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(' ');
 
 /** The body of a @keyframes block. */
 function keyframes(name: string): string {
@@ -89,5 +102,43 @@ describe('Reactor', () => {
 
   it('clamps the title to two lines', () => {
     expect(plain).toMatch(/\.rxm \.name \{[^}]*-webkit-line-clamp: 2;/);
+  });
+
+  it('letters its banners in dark inks that read on their placards (4.5:1 at least)', () => {
+    for (const kind of ['err', 'warn']) {
+      const r = rule(`.rx .banner.${kind}`);
+      expect(r.color, kind).toMatch(/^#[\da-f]{6}$/);
+      expect(r.background, kind).toMatch(/^#[\da-f]{6}$/);
+      expect(contrast(rgb(r.color), rgb(r.background)), kind).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it('drops the clock, then the tags, then the dial when the row is short, and never the lamp or stamp', () => {
+    const inst = rule('.rxm .row .inst');
+    expect(inst['flex-direction']).toBe('row-reverse');
+    expect(inst['flex-wrap']).toBe('wrap');
+    expect(inst.overflow).toBe('hidden');
+    expect(inst['min-width']).toBe('0');
+    const sp = inst.gap.indexOf(' ');
+    const rowGap = inst.gap.slice(0, sp), colGap = inst.gap.slice(sp + 1);
+    expect(parseFloat(rowGap)).toBeGreaterThan(28);
+    // The ::before's margin cancels the gap after it, so the dial needs exactly its own width.
+    expect(rule('.rxm .row .inst::before')['margin-left']).toBe(colGap.replace('calc(', 'calc(-'));
+    const id = rule('.rxm .row .id');
+    expect(id.flex).toBe('0 1 auto');
+    expect(rule('.rxm .row').overflow).toBe('hidden');
+    expect(rule('.rxm .row')['flex-wrap']).toBeUndefined();
+    // Markup order, right to left: dial, tags, clock.
+    const src = reactorSrc.slice(reactorSrc.indexOf('<span class="inst">'));
+    const at = (s: string) => src.indexOf(s);
+    expect(at('<Dial')).toBeLessThan(at('class="tags"'));
+    expect(at('class="tags"')).toBeLessThan(at('class="clk"'));
+  });
+
+  it('keeps the lamp glow inside the tile: the row reaches out exactly as far as the body padding', () => {
+    const pad = rule('.rxm .body').padding.split(/ (?=calc)/);
+    const row = rule('.rxm .row');
+    expect(row.padding).toBe(`8px ${pad[1]}`);
+    expect(row.margin).toBe(`-8px ${pad[1].replace('calc(', 'calc(-')}`);
   });
 });

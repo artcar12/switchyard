@@ -134,10 +134,12 @@ function RxModule({ t, now, badges }: { t: Tile; now: number; badges: ComponentC
             <Lamp lit={!asleep(t.status)} flashing={t.status === 'waiting'} />
             <span class="stamp">{stamp.text}</span>
           </span>
-          {t.since !== null && <span class="clk">{clock(t.since, now)}</span>}
-          <span class="sp" />
-          {t.tags.length > 0 && <span class="tags"><Tags tags={t.tags} palette={RX_TAGS} /></span>}
-          <Dial status={t.status} />
+          {/* Right to left (reactor.css): what doesn't fit drops from the clock end. */}
+          <span class="inst">
+            <Dial status={t.status} />
+            {t.tags.length > 0 && <span class="tags"><Tags tags={t.tags} palette={RX_TAGS} /></span>}
+            {t.since !== null && <span class="clk">{clock(t.since, now)}</span>}
+          </span>
         </div>
         <div class={`line${line.alarm ? ' alarm' : ''}`}>{line.text}</div>
       </div>
