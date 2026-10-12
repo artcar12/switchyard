@@ -109,6 +109,7 @@ The generator's runs confirm each one still differs from ccsession.
 
 | Fixture | Divergence |
 |---|---|
+| `background-shell-transcript` | A live session the live file calls idle is busy while a background shell it launched runs: a Bash result's `toolUseResult.backgroundTaskId` starts one (from the call's timestamp), a final `<task-notification>` for that id or a TaskStop on it ends it; idle from the last end. Shells launched before the process started don't count (the `started - 1000` guard), nor do Monitor tasks (a Monitor that times out writes no final `<status>`, only an `<event>` notification like its other events). Desktop sessions write `idle`, not `shell`, while a background shell runs; ccsession v0.5.1 tracks background agents only. |
 | `needs-action` | needs_user comes from `postTurnSummary.needs_action`: true for non-blank text (after strip) or `true`, false for blank text or `false`; missing, null or another type falls back to `needs_user`. The stripped text is the extra key `needs_action_text`. Current desktop records write `needs_action` as the action wording, `""` when nothing is needed (spec §12); ccsession reads only `needs_user`. |
 | `stale-row-removed` | A transcript read again that no longer makes a row (no turns, no record) has its old row removed (`expect.removed` in the step). ccsessiond keeps the stale row while the file exists. |
 

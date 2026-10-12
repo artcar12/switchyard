@@ -491,8 +491,9 @@ pub(crate) fn join_live(
 }
 
 /// ccsession `_lay_over`: the live status on a row. A newest-entry API error is status error from
-/// that entry; idle with a subagent this process launched still running is busy from the
-/// earliest such launch; after the last one finishes, idle from then.
+/// that entry; idle with a subagent or background shell this process launched still running is
+/// busy from the earliest such launch; after the last one finishes, idle from then. A task
+/// launched more than a second before the process started is left over from an earlier run.
 fn lay_over(row: &mut Row, lv: &Row) {
     row.status = lv.status;
     row.status_since = lv.status_since;

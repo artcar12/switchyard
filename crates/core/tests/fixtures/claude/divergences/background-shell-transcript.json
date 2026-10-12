@@ -1,0 +1,636 @@
+{
+  "rule": "A live session the live file calls idle is busy while a background shell it launched is running: from a Bash result with toolUseResult.backgroundTaskId (run_in_background, or sent to the background while running), from the Bash call's timestamp, until a <task-notification> for that <task-id> with a final <status> (any but running) or a TaskStop on that id. Busy from the earliest running launch; once the last one ends, idle from then if that is later than the live file's statusUpdatedAt. A shell launched more than a second before the process started (startedAt) is from an earlier run and does not count. Monitor tasks (toolUseResult.taskId) do not count: one that reaches its timeout writes no final <status>, only an <event> notification like the events it streams, so the transcript has no reliable end. An <event> notification has no status and stops nothing.",
+  "divergence": "Hand-written, not produced by ccsession. ccsession v0.5.1 tracks background agents only, so it reports the live file as it is: s-running idle from 1790856070000 and s-finished idle from 1790856126000. The live file says idle here because desktop sessions write idle, not shell, while a background shell runs. s-stopped, s-restarted and s-monitor read the same in both.",
+  "dirs": [
+    "Projects/garden"
+  ],
+  "files": {
+    ".claude/projects/-garden/s-running.jsonl": [
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "water the beds until the tank is empty"
+        }
+      },
+      {
+        "type": "assistant",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:01:05.000Z",
+        "message": {
+          "role": "assistant",
+          "stop_reason": "tool_use",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "t1",
+              "name": "Bash",
+              "input": {
+                "command": "until [ -f tank.empty ]; do sleep 20; done",
+                "description": "Wait for the tank",
+                "run_in_background": true
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:01:06.000Z",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t1",
+              "content": "Command running in background with ID: bsh0001. Output is being written to: /tmp/claude/tasks/bsh0001.output"
+            }
+          ]
+        },
+        "toolUseResult": {
+          "stdout": "",
+          "stderr": "",
+          "interrupted": false,
+          "isImage": false,
+          "noOutputExpected": false,
+          "backgroundTaskId": "bsh0001"
+        }
+      },
+      {
+        "type": "assistant",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:01:10.000Z",
+        "message": {
+          "role": "assistant",
+          "stop_reason": "end_turn",
+          "content": [
+            {
+              "type": "text",
+              "text": "Watering; I will report when the tank is empty."
+            }
+          ]
+        }
+      }
+    ],
+    ".claude/projects/-garden/s-finished.jsonl": [
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "water the beds and fill the tank"
+        }
+      },
+      {
+        "type": "assistant",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:01:05.000Z",
+        "message": {
+          "role": "assistant",
+          "stop_reason": "tool_use",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "t1",
+              "name": "Bash",
+              "input": {
+                "command": "sleep 50 && echo watered",
+                "description": "Water the beds",
+                "run_in_background": true
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:01:06.000Z",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t1",
+              "content": "Command running in background with ID: bsh0002. Output is being written to: /tmp/claude/tasks/bsh0002.output"
+            }
+          ]
+        },
+        "toolUseResult": {
+          "stdout": "",
+          "stderr": "",
+          "interrupted": false,
+          "isImage": false,
+          "noOutputExpected": false,
+          "backgroundTaskId": "bsh0002"
+        }
+      },
+      {
+        "type": "assistant",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:01:07.000Z",
+        "message": {
+          "role": "assistant",
+          "stop_reason": "tool_use",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "t2",
+              "name": "Bash",
+              "input": {
+                "command": "sleep 110 && echo filled",
+                "description": "Fill the tank"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:01:40.000Z",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t2",
+              "content": "Command running in background with ID: bsh0003. Output is being written to: /tmp/claude/tasks/bsh0003.output"
+            }
+          ]
+        },
+        "toolUseResult": {
+          "stdout": "",
+          "stderr": "",
+          "interrupted": false,
+          "isImage": false,
+          "noOutputExpected": false,
+          "backgroundTaskId": "bsh0003"
+        }
+      },
+      {
+        "type": "assistant",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:01:45.000Z",
+        "message": {
+          "role": "assistant",
+          "stop_reason": "end_turn",
+          "content": [
+            {
+              "type": "text",
+              "text": "Both are running."
+            }
+          ]
+        }
+      },
+      {
+        "type": "queue-operation",
+        "operation": "enqueue",
+        "timestamp": "2026-10-01T12:02:00.000Z",
+        "content": "<task-notification>\n<task-id>bsh0002</task-id>\n<tool-use-id>t1</tool-use-id>\n<output-file>/tmp/claude/tasks/bsh0002.output</output-file>\n<status>completed</status>\n<summary>Background command \"Water the beds\" completed (exit code 0)</summary>\n</task-notification>"
+      },
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main",
+        "timestamp": "2026-10-01T12:02:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "<task-notification>\n<task-id>bsh0002</task-id>\n<tool-use-id>t1</tool-use-id>\n<output-file>/tmp/claude/tasks/bsh0002.output</output-file>\n<status>completed</status>\n<summary>Background command \"Water the beds\" completed (exit code 0)</summary>\n</task-notification>"
+        },
+        "origin": {
+          "kind": "task-notification"
+        }
+      },
+      {
+        "type": "assistant",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:02:05.000Z",
+        "message": {
+          "role": "assistant",
+          "stop_reason": "end_turn",
+          "content": [
+            {
+              "type": "text",
+              "text": "The beds are watered; the tank is still filling."
+            }
+          ]
+        }
+      },
+      {
+        "type": "queue-operation",
+        "operation": "enqueue",
+        "timestamp": "2026-10-01T12:03:00.000Z",
+        "content": "<task-notification>\n<task-id>bsh0003</task-id>\n<tool-use-id>t2</tool-use-id>\n<output-file>/tmp/claude/tasks/bsh0003.output</output-file>\n<status>failed</status>\n<summary>Background command \"Fill the tank\" failed with exit code 1</summary>\n</task-notification>"
+      }
+    ],
+    ".claude/projects/-garden/s-stopped.jsonl": [
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "start the sprinkler timer"
+        }
+      },
+      {
+        "type": "assistant",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:01:05.000Z",
+        "message": {
+          "role": "assistant",
+          "stop_reason": "tool_use",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "t1",
+              "name": "Bash",
+              "input": {
+                "command": "sleep 600 && echo sprinklers off",
+                "description": "Run the sprinkler timer",
+                "run_in_background": true
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:01:06.000Z",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t1",
+              "content": "Command running in background with ID: bsh0004. Output is being written to: /tmp/claude/tasks/bsh0004.output"
+            }
+          ]
+        },
+        "toolUseResult": {
+          "stdout": "",
+          "stderr": "",
+          "interrupted": false,
+          "isImage": false,
+          "noOutputExpected": false,
+          "backgroundTaskId": "bsh0004"
+        }
+      },
+      {
+        "type": "assistant",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:01:10.000Z",
+        "message": {
+          "role": "assistant",
+          "stop_reason": "end_turn",
+          "content": [
+            {
+              "type": "text",
+              "text": "Timer started."
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main",
+        "timestamp": "2026-10-01T12:02:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "stop the timer"
+        }
+      },
+      {
+        "type": "assistant",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:02:05.000Z",
+        "message": {
+          "role": "assistant",
+          "stop_reason": "tool_use",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "t2",
+              "name": "TaskStop",
+              "input": {
+                "task_id": "bsh0004"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:02:06.000Z",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t2",
+              "content": "Successfully stopped task: bsh0004"
+            }
+          ]
+        },
+        "toolUseResult": {
+          "message": "Successfully stopped task: bsh0004",
+          "task_id": "bsh0004",
+          "task_type": "local_bash",
+          "command": "sleep 600 && echo sprinklers off"
+        }
+      },
+      {
+        "type": "assistant",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:02:10.000Z",
+        "message": {
+          "role": "assistant",
+          "stop_reason": "end_turn",
+          "content": [
+            {
+              "type": "text",
+              "text": "Timer stopped."
+            }
+          ]
+        }
+      }
+    ],
+    ".claude/projects/-garden/s-restarted.jsonl": [
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main",
+        "timestamp": "2026-10-01T11:50:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "keep an eye on the soil sensor"
+        }
+      },
+      {
+        "type": "assistant",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T11:50:05.000Z",
+        "message": {
+          "role": "assistant",
+          "stop_reason": "tool_use",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "t1",
+              "name": "Bash",
+              "input": {
+                "command": "tail -f sensor.log",
+                "description": "Follow the sensor log",
+                "run_in_background": true
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T11:50:06.000Z",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t1",
+              "content": "Command running in background with ID: bsh0005. Output is being written to: /tmp/claude/tasks/bsh0005.output"
+            }
+          ]
+        },
+        "toolUseResult": {
+          "stdout": "",
+          "stderr": "",
+          "interrupted": false,
+          "isImage": false,
+          "noOutputExpected": false,
+          "backgroundTaskId": "bsh0005"
+        }
+      },
+      {
+        "type": "assistant",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T11:50:10.000Z",
+        "message": {
+          "role": "assistant",
+          "stop_reason": "end_turn",
+          "content": [
+            {
+              "type": "text",
+              "text": "Following the sensor log."
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "anything new from the sensor?"
+        }
+      },
+      {
+        "type": "assistant",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:01:05.000Z",
+        "message": {
+          "role": "assistant",
+          "stop_reason": "end_turn",
+          "content": [
+            {
+              "type": "text",
+              "text": "Nothing new."
+            }
+          ]
+        }
+      }
+    ],
+    ".claude/projects/-garden/s-monitor.jsonl": [
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "gitBranch": "main",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "tell me when the gate opens"
+        }
+      },
+      {
+        "type": "assistant",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:01:05.000Z",
+        "message": {
+          "role": "assistant",
+          "stop_reason": "tool_use",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "t1",
+              "name": "Monitor",
+              "input": {
+                "command": "tail -f gate.log",
+                "description": "Watch the gate",
+                "timeout_ms": 600000
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:01:06.000Z",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "t1",
+              "content": "Monitor started (task mon0001, timeout 600000ms)."
+            }
+          ]
+        },
+        "toolUseResult": {
+          "taskId": "mon0001",
+          "timeoutMs": 600000,
+          "persistent": false
+        }
+      },
+      {
+        "type": "assistant",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:01:10.000Z",
+        "message": {
+          "role": "assistant",
+          "stop_reason": "end_turn",
+          "content": [
+            {
+              "type": "text",
+              "text": "Watching the gate."
+            }
+          ]
+        }
+      },
+      {
+        "type": "queue-operation",
+        "operation": "enqueue",
+        "timestamp": "2026-10-01T12:01:30.000Z",
+        "content": "<task-notification>\n<task-id>mon0001</task-id>\n<summary>Monitor \"Watch the gate\" event</summary>\n<event>gate opened</event>\n</task-notification>"
+      }
+    ],
+    ".claude/sessions/1.json": {
+      "pid": "{{PID}}",
+      "sessionId": "s-running",
+      "cwd": "{{HOME}}/Projects/garden",
+      "status": "idle",
+      "entrypoint": "claude-desktop",
+      "kind": "interactive",
+      "startedAt": 1790856000000,
+      "statusUpdatedAt": 1790856070000
+    },
+    ".claude/sessions/2.json": {
+      "pid": "{{PID}}",
+      "sessionId": "s-finished",
+      "cwd": "{{HOME}}/Projects/garden",
+      "status": "idle",
+      "entrypoint": "claude-desktop",
+      "kind": "interactive",
+      "startedAt": 1790856000000,
+      "statusUpdatedAt": 1790856126000
+    },
+    ".claude/sessions/3.json": {
+      "pid": "{{PID}}",
+      "sessionId": "s-stopped",
+      "cwd": "{{HOME}}/Projects/garden",
+      "status": "idle",
+      "entrypoint": "claude-desktop",
+      "kind": "interactive",
+      "startedAt": 1790856000000,
+      "statusUpdatedAt": 1790856130000
+    },
+    ".claude/sessions/4.json": {
+      "pid": "{{PID}}",
+      "sessionId": "s-restarted",
+      "cwd": "{{HOME}}/Projects/garden",
+      "status": "idle",
+      "entrypoint": "claude-desktop",
+      "kind": "interactive",
+      "startedAt": 1790856000000,
+      "statusUpdatedAt": 1790856065000
+    },
+    ".claude/sessions/5.json": {
+      "pid": "{{PID}}",
+      "sessionId": "s-monitor",
+      "cwd": "{{HOME}}/Projects/garden",
+      "status": "idle",
+      "entrypoint": "claude-desktop",
+      "kind": "interactive",
+      "startedAt": 1790856000000,
+      "statusUpdatedAt": 1790856070000
+    }
+  },
+  "expect": {
+    "live": {
+      "s-running": {
+        "status": "busy",
+        "status_since": 1790856065000
+      },
+      "s-finished": {
+        "status": "idle",
+        "status_since": 1790856180000
+      },
+      "s-stopped": {
+        "status": "idle",
+        "status_since": 1790856130000
+      },
+      "s-restarted": {
+        "status": "idle",
+        "status_since": 1790856065000
+      },
+      "s-monitor": {
+        "status": "idle",
+        "status_since": 1790856070000
+      }
+    },
+    "sessions": {
+      "s-running": {
+        "status": "busy",
+        "status_since": 1790856065000
+      },
+      "s-finished": {
+        "status": "idle",
+        "status_since": 1790856180000
+      },
+      "s-stopped": {
+        "status": "idle",
+        "status_since": 1790856130000
+      },
+      "s-restarted": {
+        "status": "idle",
+        "status_since": 1790856065000
+      },
+      "s-monitor": {
+        "status": "idle",
+        "status_since": 1790856070000
+      }
+    }
+  }
+}
