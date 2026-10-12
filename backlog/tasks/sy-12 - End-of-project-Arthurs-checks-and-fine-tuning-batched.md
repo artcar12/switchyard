@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-12 12:59'
+updated_date: '2026-10-12 16:20'
 labels: []
 dependencies: []
 priority: low
@@ -104,4 +104,6 @@ Optional Arthur check for step 2 (read-only, a dry run changes nothing): ssh -t 
 Phase 8 checklist (spec §5) as of 2026-10-12: step 1 (Mac: ccsessiond, ccdash-uplink) done 2026-10-08; step 2 (Linode: ccdash-server, cloudflared) done 2026-10-09; step 3 (archive ccsession and session-tiles on GitHub with a README pointer) not started, needs Arthur's go; step 4 (claude-dash stays private and frozen) nothing to do. Phase 8 gate still open: Switchyard autostarts on both machines (M14 deferred; Latitude not checked) and switchyard doctor passes.
 
 S2 note 2026-10-12: the agent worktree agent-ab5c302efcacf1d3b (signed builds, identity, results/run-20261008-*) no longer exists; a re-run would rebuild from scratch with build-all.sh. run-arthur.sh's default-data-dir mismatch (probe label '(default) Claude' vs the full Work path) is fixed on branch fix/s2-default-data-dir. It didn't change the recorded S2 results: REPORT.md already read the preprobe and pids from the raw rows.
+
+SY-22 check (Mac, build from main after 81b7687): in a Claude Code session, ask Claude to run a 2-minute background command (e.g. 'run sleep 120 in the background and tell me when it finishes'). After its reply, the tile shows BUSY (not IDLE) until the command finishes, then IDLE. Record: busy while running yes/no, idle after yes/no.
 <!-- SECTION:NOTES:END -->
