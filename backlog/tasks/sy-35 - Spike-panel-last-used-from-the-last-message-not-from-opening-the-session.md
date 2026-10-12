@@ -1,9 +1,11 @@
 ---
 id: SY-35
 title: 'Spike: panel "last used" from the last message, not from opening the session'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-12 15:09'
+updated_date: '2026-10-12 15:18'
 labels:
   - panel
 dependencies: []
@@ -24,3 +26,12 @@ Clicking into an old session in the Claude app makes it look recently used: its 
 - [ ] #3 Name a field or rule that changes only when a message is sent, and check that it is available cheaply for both live and closed sessions
 - [ ] #4 Write up a recommendation: what the STANDBY window, the tile clock and the ordering should use, any effect on the dashboard's "last activity", and what to do for opencode and agy sessions. The findings go in `spikes/REPORT.md`
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. spikes/sy35-last-used/watch.py logs, per desktop session, the record's lastActivityAt/lastFocusedAt/latestUserFrameAt/completedTurns, the live file's pid/status/statusUpdatedAt/startedAt/updatedAt, and the transcript's last entry, last real user message and last assistant timestamps (ids and times only).
+2. Arthur (2 min): open an old session without typing; then send one prompt in a throwaway session. The watcher runs in the background meanwhile.
+3. From the log: which fields move on open vs on a prompt (AC1, AC2); pick the field/rule that moves only on a message and check its cost for live and closed sessions (AC3).
+4. Recommendation for STANDBY, tile clock, ordering, dashboard last activity, opencode/agy in spikes/REPORT.md (AC4).
+<!-- SECTION:PLAN:END -->
