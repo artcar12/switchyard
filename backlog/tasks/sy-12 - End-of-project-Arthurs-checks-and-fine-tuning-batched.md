@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-12 19:34'
+updated_date: '2026-10-12 19:37'
 labels: []
 dependencies: []
 priority: low
@@ -114,4 +114,6 @@ SY-30 Classic (by eye): pick CLASSIC in the skin menu; tiles, header and strip l
 SY-23 tag legend (by eye): with sessions from two Claude instances or accounts, open TAGS in the strip: each tag listed once with what it stands for, in the tile's colour (try Classic too, light and dark); hover a tagged tile: the Tags: line names each tag and the second line no longer repeats the letters; dashboard Settings > Panel tags shows the same list with the report time; hide the panel for over 10 minutes and the dashboard says the report is old (closed, hidden or not running), and is current again straight after showing it.
 
 SY-24 classes move (Arthur, on the Mac, after installing a build from main 57ff491 or later): run `switchyard classes migrate` (dry run: counts only), then `switchyard classes migrate --apply`; check the 2 stored flips' projects keep their class in the dashboard and that ~/.config/project-classes.json gained only the expected work keys, its other entries unchanged and in order. Then `switchyard doctor` notes the move ran. Then tick SY-24 AC3 and close SY-24. SY-25 (by eye): a tooling project shows the tooling mark; Projects Work tab has All/Tooling/No tooling; PR chips say finished / awaiting merge as the rule says.
+
+Wave 3 skins (by eye, each from the skin menu; compare with session-tiles if it's still to hand): Cyberpunk (SY-31): neon halos at gap 8, rain repeat, SF condensed title, orange error vs pink waiting, header at 280 px keeps close and counters with waiting tiles (Starship's header got the same fix). Medieval Hall (SY-32): wall seams on a large panel, crisp gold trim on the diagonals, torch glow on a waiting banner, the drawn icons at 11 px, the fleur-de-lis as a gold glyph, dim banners readable, murrey error vs gules waiting. Reactor (SY-33): dial and needle with the red arc 40-60, lamp glow not clipped, screws and seams, header at 280 px, which instruments drop at S/M/L with tags and 150% text, error/warning banners readable on the green, dashboard tag chips readable for every skin in light and dark. Retro Arcade (SY-34): stepped corners and inner ring at 1x/2x, crisp starfield, title glow, 1UP and INSERT COIN blinks in step, the status row at S with tags and 150% text. All: animations off stops everything; S/M/L and 150% text don't overflow at 280 px; the legend chips look right.
 <!-- SECTION:NOTES:END -->
