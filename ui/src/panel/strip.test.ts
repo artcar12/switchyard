@@ -83,15 +83,19 @@ describe('the look menu’s scrollbar gutter', () => {
   it('widens the menu by the scrollbar only as far as the window allows', () => {
     expect(menuGutter(200, 15, 352)).toBe(15);
     expect(menuGutter(200, 0, 352)).toBe(0);
-    // At the cap, padding would only take width from the content.
+    // At the cap there is no room to widen into.
     expect(menuGutter(272, 15, 272)).toBe(0);
     expect(menuGutter(265, 15, 272)).toBe(7);
-    // Measured from the width without the padding last applied, so the next measure agrees, also
-    // when the padding takes the menu to the cap.
-    for (const [base, sb, max] of [[200, 15, 352], [265, 15, 272], [272, 15, 272]]) {
-      const g = menuGutter(base, sb, max);
-      const shownWidth = Math.min(base + g, max);
-      expect(menuGutter(shownWidth - g, sb, max), `${base}/${max}`).toBe(g);
-    }
+  });
+
+  it('follows the menu’s natural width as it grows into the cap while open', () => {
+    // 280 x 240 window (cap 272), classic 15 px scrollbar: opened at 100%, then 150% picked.
+    // The natural width is read with the widening and the cap cleared, so the gutter held from the
+    // first placement doesn't carry over.
+    const cap = 272, sb = 15;
+    const at100 = menuGutter(200, sb, cap);
+    expect(at100).toBe(15);
+    expect(menuGutter(300, sb, cap)).toBe(0);
+    expect(menuGutter(262, sb, cap)).toBe(10);
   });
 });

@@ -183,16 +183,29 @@ export function scrollbarGutter(offsetWidth: number, clientWidth: number): numbe
   return d <= 2 ? 0 : d;
 }
 
-/** How much the menu widens for its scrollbar (added to its right padding), so the scrollbar doesn't
- *  narrow, and with overflow-x hidden clip, the content: the scrollbar's width, but only as far as
- *  `maxWidth` allows; at the cap, padding would only take width from the content. `contentWidth` is
- *  the menu's width without that padding, so the answer doesn't depend on the padding last applied. */
-export const menuGutter = (contentWidth: number, scrollbar: number, maxWidth: number) =>
-  Math.max(0, Math.min(scrollbar, Math.floor(maxWidth - contentWidth)));
+/** How much the menu widens for its scrollbar, so the scrollbar doesn't narrow (and with overflow-x
+ *  hidden, clip) the content: the scrollbar's width, but only as far as `maxWidth` allows. `natural`
+ *  is the menu's own width with neither the widening nor the cap applied, so the answer depends on
+ *  neither. The menu gets it as a min-width of natural + gutter. */
+export const menuGutter = (natural: number, scrollbar: number, maxWidth: number) =>
+  Math.max(0, Math.min(scrollbar, Math.floor(maxWidth - natural)));
 
-type MenuPos = { right: number; maxWidth: number; bottom: number; maxHeight: number; gutter: number };
+/** The menu's width as it would be laid out with no inline min-width or max-width (max-content,
+ *  panel.css' min-width), whatever was applied last; read with those two cleared for the moment. */
+function naturalWidth(m: HTMLElement): number {
+  const { minWidth, maxWidth } = m.style;
+  m.style.minWidth = '';
+  m.style.maxWidth = 'none';
+  const w = m.getBoundingClientRect().width;
+  m.style.minWidth = minWidth;
+  m.style.maxWidth = maxWidth;
+  return w;
+}
+
+/** `minWidth` 0: none set inline (panel.css' 140 px applies). */
+type MenuPos = { right: number; maxWidth: number; bottom: number; maxHeight: number; minWidth: number };
 const samePos = (a: MenuPos, b: MenuPos) =>
-  a.right === b.right && a.maxWidth === b.maxWidth && a.bottom === b.bottom && a.maxHeight === b.maxHeight && a.gutter === b.gutter;
+  a.right === b.right && a.maxWidth === b.maxWidth && a.bottom === b.bottom && a.maxHeight === b.maxHeight && a.minWidth === b.minWidth;
 
 /** One radio item in the look menu: a row in a list, or a cell in a row of short choices. */
 function Choice({ on, label, name, font, onPick }: { on: boolean; label: string; name?: string; font?: string; onPick: () => void }) {
@@ -212,10 +225,7 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState<MenuPos>({ right: 8, maxWidth: 400, bottom: 60, maxHeight: 400, gutter: 0 });
-  // The placement as last rendered, for measuring from the ResizeObserver's callback too.
-  const shown = useRef(pos);
-  shown.current = pos;
+  const [pos, setPos] = useState<MenuPos>({ right: 8, maxWidth: 400, bottom: 60, maxHeight: 400, minWidth: 0 });
 
   useEffect(() => {
     if (!open) return;
@@ -246,9 +256,12 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
     // The menu's own width once it's shown (0 before): it is measured, then placed, before paint.
     const m = menu.current;
     // Its width is max-content (panel.css), so it doesn't depend on where it was placed.
-    const base = m ? m.getBoundingClientRect().width - shown.current.gutter : 0;
-    const gutter = m ? menuGutter(base, scrollbarGutter(m.offsetWidth, m.clientWidth), Math.max(0, window.innerWidth - 8)) : 0;
-    return { ...menuHorizontal(window.innerWidth, r.right, base + gutter), ...menuPlacement(window.innerHeight, r.top), gutter };
+    const natural = m ? naturalWidth(m) : 0;
+    const gutter = m ? menuGutter(natural, scrollbarGutter(m.offsetWidth, m.clientWidth), Math.max(0, window.innerWidth - 8)) : 0;
+    return {
+      ...menuHorizontal(window.innerWidth, r.right, natural + gutter), ...menuPlacement(window.innerHeight, r.top),
+      minWidth: gutter ? Math.ceil(natural + gutter) : 0,
+    };
   };
   const place = () => {
     if (!btn.current) return;
@@ -281,7 +294,7 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
         <div ref={menu} class="skin-menu" role="menu" aria-label="Panel look"
           style={{
             right: `${pos.right}px`, bottom: `${pos.bottom}px`, maxWidth: `${pos.maxWidth}px`, maxHeight: `${pos.maxHeight}px`,
-            paddingRight: `${4 + pos.gutter}px`,
+            minWidth: pos.minWidth ? `${pos.minWidth}px` : undefined,
           }}
           // overflow-x is hidden, but focus() on a clipped item can still scroll it sideways.
           onScroll={(e) => { const m = e.currentTarget as HTMLElement; if (m.scrollLeft) m.scrollLeft = 0; }}

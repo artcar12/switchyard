@@ -292,9 +292,9 @@ describe('what doesn’t fit in a tile', () => {
 describe('the look menu', () => {
   it('wraps its rows of short choices rather than clip them, and never scrolls sideways', () => {
     expect(decl('.skin-menu .row', 'flex-wrap')).toBe('wrap');
-    // Equal widths on a line (0 basis); line breaks still go by each choice's min-content, as
-    // min-width stays auto.
+    // Line breaks go by each choice's min-content, as min-width stays auto.
     expect(decl('.skin-menu .row button', 'flex')).toBe('1 1 0');
+    expect(decl('.skin-menu .row button', 'font-variant-numeric')).toBe('tabular-nums');
     expect(CSS.get('.skin-menu .row button')?.['min-width']).toBeUndefined();
     expect(decl('.skin-menu', 'overflow-x')).toBe('hidden');
     expect(decl('.skin-menu', 'overflow-y')).toBe('auto');
