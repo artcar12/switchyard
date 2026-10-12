@@ -23,6 +23,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 
 use crate::providers::ProviderError;
+use crate::store::sqlite_uri_path as uri_path;
 
 /// How long a read waits on a lock (WAL readers rarely wait; recovery after a crash may).
 const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
@@ -109,21 +110,6 @@ pub(crate) fn open(path: &Path, immutable: bool) -> Result<Connection, ProviderE
     let conn = Connection::open_with_flags(uri, flags).map_err(sql_error)?;
     conn.busy_timeout(BUSY_TIMEOUT).map_err(sql_error)?;
     Ok(conn)
-}
-
-/// A path as a `file:` URI path: bytes outside the unreserved set and `/` are %-escaped, so `?`,
-/// `#` and `%` in a directory name can't end the path or start a parameter.
-fn uri_path(path: &Path) -> String {
-    use std::os::unix::ffi::OsStrExt as _;
-    let mut out = String::new();
-    for &b in path.as_os_str().as_bytes() {
-        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 /// An integer column, leniently: a JSON number stored as a real reads truncated; anything else

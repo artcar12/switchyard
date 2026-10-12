@@ -20,6 +20,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
 use crate::model::{
     Class, ClassesWriteError, Config, Pr, ProjectClasses, Session, key_problem, migrate_into,
 };
@@ -166,8 +168,8 @@ pub fn migration_plan(
             continue;
         }
         match flips.get(key) {
-            Some(Class::Personal) => plan.overridden += 1,
             _ if key_problem(key).is_some() => plan.skipped += 1,
+            Some(Class::Personal) => plan.overridden += 1,
             _ if rules.class_of(key) == Class::Work => {}
             flip => {
                 plan.add.push(key.clone());
@@ -189,12 +191,12 @@ pub fn migration_plan(
 /// Add the plan's keys to the shared file at `file` (`migrate_into`: the atomic list rewrite,
 /// which checks again what the file makes work). Nothing else changes, nothing is ever removed,
 /// and a second run adds nothing. The plan made from the file as it was written, and how many
-/// keys were added.
+/// keys added.
 pub fn apply_migration(
     file: &Path,
     work_repos: &[String],
     flips: &ClassFlips,
-) -> Result<(MigrationPlan, usize), ClassesWriteError> {
+) -> Result<(MigrationPlan, Vec<String>), ClassesWriteError> {
     let rules = match crate::model::read_project_classes(file) {
         Ok(Some(rules)) => rules,
         Ok(None) => {
@@ -207,10 +209,84 @@ pub fn apply_migration(
     };
     let plan = migration_plan(&rules, work_repos, flips);
     if plan.add.is_empty() {
-        return Ok((plan, 0));
+        return Ok((plan, Vec::new()));
     }
-    let (done, _) = migrate_into(file, &plan.add, &[])?;
-    Ok((plan, done.added))
+    let (added, _) = migrate_into(file, &plan.add)?;
+    Ok((plan, added))
+}
+
+/// The record of the `switchyard classes migrate --apply` runs, in the app data dir of the build
+/// whose store and `config.json` were moved (never beside the shared file: it names keys). A
+/// later `--apply` refuses while it is there (unless `--again`), and `doctor` notes the run
+/// instead of warning about what the file lacks.
+pub const CLASSES_MIGRATED_FILE: &str = "project-classes.migrated.json";
+
+/// One `--apply` run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationRun {
+    /// When it ran, ms since the epoch.
+    pub at: i64,
+    /// The plan's counts: keys to add, from stored work flips, from `work_repos` alone.
+    pub planned: usize,
+    pub from_flips: usize,
+    pub from_repos: usize,
+    /// The keys it added to `work`, in order.
+    pub added: Vec<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct MigrationRecord {
+    runs: Vec<MigrationRun>,
+}
+
+/// The runs recorded in `dir` (`CLASSES_MIGRATED_FILE`), oldest first: `Ok(None)` when it never
+/// ran there, `Err` (one line) when the record is there but can't be read.
+pub fn migration_runs(dir: &Path) -> Result<Option<Vec<MigrationRun>>, String> {
+    let file = dir.join(CLASSES_MIGRATED_FILE);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    let record: MigrationRecord =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(Some(record.runs))
+}
+
+/// Add `run` to the record in `dir` (written whole, through a temp file and a rename). A record
+/// that can't be read is started afresh.
+pub fn record_migration_run(dir: &Path, run: MigrationRun) -> std::io::Result<()> {
+    let mut runs = migration_runs(dir).ok().flatten().unwrap_or_default();
+    runs.push(run);
+    let text =
+        serde_json::to_string_pretty(&MigrationRecord { runs }).map_err(std::io::Error::other)?;
+    let file = dir.join(CLASSES_MIGRATED_FILE);
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, text + "\n")?;
+    std::fs::rename(&tmp, &file).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// `ms` (since the epoch) as a UTC date and time, `2026-10-12 14:03 UTC`.
+pub fn utc_time(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let (days, rest) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        rest / 3600,
+        rest % 3600 / 60
+    )
 }
 
 #[cfg(test)]
@@ -380,6 +456,46 @@ mod tests {
         assert_eq!((s.class, s.tooling), (Class::Personal, false));
     }
 
+    #[test]
+    fn times_are_utc_dates() {
+        assert_eq!(utc_time(0), "1970-01-01 00:00 UTC");
+        assert_eq!(utc_time(1_791_814_980_000), "2026-10-12 14:23 UTC");
+        assert_eq!(utc_time(951_782_400_000), "2000-02-29 00:00 UTC");
+    }
+
+    #[test]
+    fn migration_runs_are_recorded_one_after_another() {
+        let dir =
+            std::env::temp_dir().join(format!("switchyard-classify-record-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(migration_runs(&dir), Ok(None));
+        let run = |at, added: &[&str]| MigrationRun {
+            at,
+            planned: added.len(),
+            from_flips: 0,
+            from_repos: added.len(),
+            added: added.iter().map(|k| (*k).to_owned()).collect(),
+        };
+        record_migration_run(&dir, run(1, &["toys"])).unwrap();
+        record_migration_run(&dir, run(2, &[])).unwrap();
+        assert_eq!(
+            migration_runs(&dir).unwrap().unwrap(),
+            [run(1, &["toys"]), run(2, &[])]
+        );
+        // A record that can't be read is an error, and the next run starts it afresh.
+        std::fs::write(dir.join(CLASSES_MIGRATED_FILE), "{").unwrap();
+        assert!(migration_runs(&dir).is_err());
+        record_migration_run(&dir, run(3, &[])).unwrap();
+        assert_eq!(migration_runs(&dir).unwrap().unwrap(), [run(3, &[])]);
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "no temp file left"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn flips(list: &[(&str, Class)]) -> ClassFlips {
         list.iter().map(|(k, c)| ((*k).to_owned(), *c)).collect()
     }
@@ -435,5 +551,12 @@ mod tests {
             &ClassFlips::new(),
         );
         assert_eq!((plan.add, plan.from_repos), (vec!["toys".to_owned()], 1));
+        // A key that can't be an entry is skipped, also when a personal flip overrode it.
+        let plan = migration_plan(
+            &ProjectClasses::default(),
+            &["a/b".into()],
+            &flips(&[("a/b", Class::Personal)]),
+        );
+        assert_eq!((plan.skipped, plan.overridden), (1, 0));
     }
 }

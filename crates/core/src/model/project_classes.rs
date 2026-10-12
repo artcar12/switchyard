@@ -379,50 +379,27 @@ fn entry_position(rules: &ProjectClasses, key: &str) -> Option<String> {
         .or_else(|| find(&rules.tooling).map(|i| format!("tooling entry {}", i + 1)))
 }
 
-/// What `migrate_into` did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Migrated {
-    /// Keys added to `work`.
-    pub added: usize,
-    /// Personal flips the file makes work (by an entry or its work default): left as the file
-    /// says (it never loses an entry, and has no personal list).
-    pub left: usize,
-    /// Keys that can't be an exact entry (`key_problem`), skipped.
-    pub skipped: usize,
-}
-
 /// Add to the shared file's `work` list each key of `work` (the projects that were work) that
 /// the file doesn't already make work (by an entry or its default), in the order given, after its
-/// own entries. `personal` (the projects that were personal by a flip) never removes an entry:
-/// one the file makes work is counted in `left`. Keys that can't be an exact entry are skipped
-/// and counted. Running it again changes nothing. The rules in force afterwards.
+/// own entries; a key that can't be an exact entry (`key_problem`) is skipped. Nothing is ever
+/// removed, and running it again changes nothing. The keys added, and the rules in force
+/// afterwards.
 pub fn migrate_into(
     file: &Path,
     work: &[String],
-    personal: &[String],
-) -> Result<(Migrated, ProjectClasses), ClassesWriteError> {
-    let mut done = Migrated::default();
+) -> Result<(Vec<String>, ProjectClasses), ClassesWriteError> {
+    let mut added = Vec::new();
     let rules = write(file, |rules| {
         let mut new = rules.clone();
-        let mut skipped = 0;
         for key in work {
-            if key_problem(key).is_some() {
-                skipped += 1;
-            } else if new.class_of(key) != Class::Work {
+            if key_problem(key).is_none() && new.class_of(key) != Class::Work {
                 new.work.push(key.clone());
             }
         }
-        done = Migrated {
-            added: new.work.len() - rules.work.len(),
-            left: personal
-                .iter()
-                .filter(|k| new.class_of(k) == Class::Work)
-                .count(),
-            skipped,
-        };
-        Ok((new.work != rules.work).then_some(new))
+        added = new.work[rules.work.len()..].to_vec();
+        Ok((!added.is_empty()).then_some(new))
     })?;
-    Ok((done, rules))
+    Ok((added, rules))
 }
 
 /// `text` (a JSON object without problems) with its top-level `name` list replaced by `items`;
@@ -876,14 +853,8 @@ mod tests {
             "pond".into(),
             "garden".into(),
         ];
-        let personal = ["toolbox".to_owned(), "meadow".into()];
-        let (done, rules) = migrate_into(&file, &work, &personal).unwrap();
-        let want = Migrated {
-            added: 2,
-            left: 1,
-            ..Migrated::default()
-        };
-        assert_eq!(done, want);
+        let (added, rules) = migrate_into(&file, &work).unwrap();
+        assert_eq!(added, ["garden", "pond"]);
         assert!(rules.is_work("garden") && rules.is_work("pond"));
         let text = std::fs::read_to_string(&file).unwrap();
         let r = ProjectClasses::parse(&text).unwrap();
@@ -891,29 +862,20 @@ mod tests {
             r.work,
             ["lighthouse", "harbour-*", "toolbox", "garden", "pond"]
         );
-        assert_eq!(
-            r.tooling,
-            ["toolbox"],
-            "a personal flip never drops an entry"
-        );
+        assert_eq!(r.tooling, ["toolbox"]);
         assert!(
             text.contains("\"_doc\": \"read by several tools\"")
                 && text.contains("\"x_other\": {\"kept\": true}")
         );
         // Again: nothing to add, nothing written.
-        assert_eq!(
-            migrate_into(&file, &work, &personal).unwrap().0,
-            Migrated { added: 0, ..want }
-        );
+        assert!(migrate_into(&file, &work).unwrap().0.is_empty());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
-        // Keys that can't be entries are skipped; a work default adds nothing and leaves every
-        // personal flip as it says.
+        // Keys that can't be entries are skipped; a work default adds nothing.
         let bad = ["a/b".to_owned(), "*".into(), String::new()];
-        assert_eq!(migrate_into(&file, &bad, &[]).unwrap().0.skipped, 3);
+        assert!(migrate_into(&file, &bad).unwrap().0.is_empty());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         std::fs::write(&file, r#"{"default": "work"}"#).unwrap();
-        let (done, _) = migrate_into(&file, &work, &personal).unwrap();
-        assert_eq!((done.added, done.left), (0, 2));
+        assert!(migrate_into(&file, &work).unwrap().0.is_empty());
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             r#"{"default": "work"}"#

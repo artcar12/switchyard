@@ -12,8 +12,10 @@
 //! - `POST /api/override` sets a project's class. While the shared project-classes file exists
 //!   (`Host::project_classes`, spec §2; looked at on each request, not as of the engine's last
 //!   poll) it is written there (`model::set_project_class`; `null`
-//!   has nothing to clear and is accepted as is), and the rules written are handed to the
-//!   engine through the same handle; a key that can't be an exact entry (empty, a slash, a
+//!   has nothing to clear in the file and is accepted), and the rules written are handed to the
+//!   engine through the same handle; a flip that succeeds (and `null`) also deletes the key's
+//!   stored flip, if any, so `switchyard classes migrate` can't undo it (a store that fails is
+//!   logged once, and the answer is still 200); a key that can't be an exact entry (empty, a slash, a
 //!   trailing `*`) is 400 `bad_request`; a flip the file can't express is refused (409
 //!   `classes_file_cannot`, nothing written), as is any flip while the file has problems (409
 //!   `classes_file_invalid`), and a write that fails is 500 `classes_file_write`. Without the
@@ -332,24 +334,13 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
                 return error(400, "key must not be empty");
             }
             if let Some(classes) = ctx.host.project_classes().filter(SharedClasses::in_use) {
-                return shared_override(&classes, &req.key, req.class);
+                return shared_override(ctx, &classes, &req.key, req.class);
             }
-            // No store: accepted, not kept (as settings and meta). The write, the read back and
-            // the hand-over are one step, so two overrides at once can't hand over an old set.
-            static OVERRIDES: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            if let Some(store) = ctx.store {
-                let _one_at_a_time = OVERRIDES.lock().unwrap_or_else(|p| p.into_inner());
-                if let Err(e) = store.set_class_override(&req.key, req.class, now_ms()) {
-                    return store_failed(store, "override", &e);
-                }
-                match store.class_overrides() {
-                    Ok(flips) => ctx.host.class_flips_changed(flips),
-                    // Stored: the engine gets this change on the set it has.
-                    Err(e) => {
-                        store.log(&format!("[store] overrides: read failed: {e}"));
-                        ctx.host.class_flip_stored(&req.key, req.class);
-                    }
-                }
+            // No store: accepted, not kept (as settings and meta).
+            if let Some(store) = ctx.store
+                && let Err(e) = store_flip(ctx, store, &req.key, req.class)
+            {
+                return store_failed(store, "override", &e);
             }
             ok(&OkResponse { ok: true })
         }),
@@ -503,19 +494,58 @@ fn open(ctx: &Ctx, id: &str) -> ApiResponse {
     }
 }
 
+/// Store project `key`'s flip (`None`: clear it) and hand the whole set to the host. The write,
+/// the read back and the hand-over are one step, so two overrides at once can't hand over an old
+/// set.
+fn store_flip(
+    ctx: &Ctx,
+    store: &Store,
+    key: &str,
+    class: Option<Class>,
+) -> Result<(), crate::store::StoreError> {
+    static OVERRIDES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one_at_a_time = OVERRIDES.lock().unwrap_or_else(|p| p.into_inner());
+    store.set_class_override(key, class, now_ms())?;
+    match store.class_overrides() {
+        Ok(flips) => ctx.host.class_flips_changed(flips),
+        // Stored: the engine gets this change on the set it has.
+        Err(e) => {
+            store.log(&format!("[store] overrides: read failed: {e}"));
+            ctx.host.class_flip_stored(key, class);
+        }
+    }
+    Ok(())
+}
+
 /// `POST /api/override` while the shared project-classes file exists (see the module docs).
-fn shared_override(classes: &SharedClasses, key: &str, class: Option<Class>) -> ApiResponse {
+fn shared_override(
+    ctx: &Ctx,
+    classes: &SharedClasses,
+    key: &str,
+    class: Option<Class>,
+) -> ApiResponse {
     if let Some(problem) = key_problem(key) {
         return coded(400, "bad_request", problem);
     }
+    // The flip is the file's now: the key's stored flip goes, so `classes migrate` can't bring
+    // it back over this one. A store that fails is logged; the answer is the file's.
+    let drop_stored = || {
+        if let Some(store) = ctx.store
+            && let Err(e) = store_flip(ctx, store, key, None)
+        {
+            store.log_once(&format!("[store] override: stored flip not cleared: {e}"));
+        }
+    };
     // The file's problems come from its own read below (`Invalid`), not the engine's last poll.
     let (Some(file), Some(class)) = (classes.file(), class) else {
-        // Nothing to clear: the file decides.
+        // Nothing to clear in the file: the file decides.
+        drop_stored();
         return ok(&OkResponse { ok: true });
     };
     match set_project_class(&file, key, class) {
         Ok(rules) => {
             classes.wrote(rules);
+            drop_stored();
             ok(&OkResponse { ok: true })
         }
         Err(e @ ClassesWriteError::Cannot(_)) => coded(409, "classes_file_cannot", e.to_string()),
@@ -1478,9 +1508,16 @@ mod tests {
     fn with_the_shared_file_an_override_is_written_to_it_not_the_store() {
         let dir = Dir::new("shared");
         let file = dir.0.join("project-classes.json");
-        let store = Store::open(&dir.0.join(crate::store::DB_FILE)).unwrap();
+        let db = dir.0.join(crate::store::DB_FILE);
+        let mut store = Store::open(&db).unwrap();
+        let logged = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&logged);
+        store.set_log(move |l| sink.lock().unwrap().push(l.to_owned()));
         store
             .set_class_override("garden", Some(Class::Personal), 1)
+            .unwrap();
+        store
+            .set_class_override("kite", Some(Class::Work), 1)
             .unwrap();
         let text = "{\n  \"_doc\": \"kept\",\n  \"work\": [\"harbour-*\"],\n  \"tooling\": []\n}\n";
         std::fs::write(&file, text).unwrap();
@@ -1514,18 +1551,48 @@ mod tests {
         );
         assert_eq!(
             store.class_override("garden").unwrap(),
-            Some(Class::Personal),
-            "store untouched"
+            None,
+            "the stored flip goes, so a migration can't undo this one"
         );
+        assert_eq!(store.class_override("kite").unwrap(), Some(Class::Work));
         // The new rules are in the handle at once, so the answers show them before the tick.
         assert!(classes.rules().unwrap().is_work("garden"));
         let one = api(&ctx, "GET", "/api/projects/garden", None).body;
         assert_eq!(one["project"]["class"], "work");
-        // Back: the exact entry goes. Clearing has nothing to clear.
+        // Back: the exact entry goes. Clearing has nothing to clear in the file, but clears the
+        // key's stored flip.
         assert_eq!(post("garden", json!("personal")).status, 200);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
-        assert_eq!(post("garden", Value::Null).status, 200);
+        assert_eq!(post("kite", Value::Null).status, 200);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        assert_eq!(store.class_override("kite").unwrap(), None);
+        // A refused flip leaves the stored one.
+        store
+            .set_class_override("harbour-crane", Some(Class::Work), 2)
+            .unwrap();
+        assert_eq!(post("harbour-crane", json!("personal")).status, 409);
+        assert_eq!(
+            store.class_override("harbour-crane").unwrap(),
+            Some(Class::Work)
+        );
+        store.set_class_override("harbour-crane", None, 3).unwrap();
+        // A store that can't be written: logged once, and the file's answer stands.
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch("ALTER TABLE class_override RENAME TO class_override_gone")
+            .unwrap();
+        for _ in 0..2 {
+            assert_eq!(post("garden", json!("work")).status, 200);
+            assert_eq!(post("garden", json!("personal")).status, 200);
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        let lines = logged.lock().unwrap().clone();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("stored flip not cleared"), "{lines:?}");
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch("ALTER TABLE class_override_gone RENAME TO class_override")
+            .unwrap();
         // A key that can't be an exact entry: 400, nothing written (the file would no longer
         // check out, or the key would become a prefix rule).
         for key in ["a/b", "*", "harbour-*"] {

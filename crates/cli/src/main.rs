@@ -11,15 +11,19 @@
 //!   checks the shared project-classes file (spec §2 Classification,
 //!   `~/.config/project-classes.json`): found or not, counts only (its entries are the owner's),
 //!   each problem on its own line, and a warning (not a problem) when stored work flips or
-//!   `work_repos` entries would make projects work that the file doesn't. It exits 1 when either
-//!   file has problems; a provider failure is reported and doesn't change the exit code. Each
-//!   provider's CLI Test comes later.
-//! - `switchyard classes migrate [--apply] [--data-dir DIR]`: moves the per-project flips stored
-//!   by the app (the release build's data dir unless `--data-dir`) and `config.json`'s
-//!   `work_repos` into the shared project-classes file (spec §2): without `--apply` it prints
-//!   counts only; with it, it adds the missing work keys (`classify::apply_migration`). It
-//!   refuses (exit 1) when the store can't be read, `config.json` or the shared file has
-//!   problems, or there is no shared file. A second run adds nothing.
+//!   `work_repos` entries would make projects work that the file doesn't, read from the store of
+//!   the build whose `config.json` it used (the dev build's when that is the one). Once
+//!   `classes migrate --apply` has run for that build, a note says when instead. It exits 1 when
+//!   either file has problems; a provider failure is reported and doesn't change the exit code.
+//!   Each provider's CLI Test comes later.
+//! - `switchyard classes migrate [--apply [--again]] [--data-dir DIR]`: moves the per-project
+//!   flips stored by the app (the release build's data dir unless `--data-dir`; the store is read
+//!   only) and `config.json`'s `work_repos` into the shared project-classes file (spec §2):
+//!   without `--apply` it prints counts only; with it, it adds the missing work keys
+//!   (`classify::apply_migration`) and records the run in that data dir
+//!   (`classify::CLASSES_MIGRATED_FILE`). It refuses (exit 1, nothing written) when the store
+//!   can't be read, `config.json` or the shared file has problems, there is no shared file, or
+//!   the run is recorded already (unless `--again`; the dry run says it ran).
 //!
 //! `--once` reads with the default config (spec §3 Config file; `~/.claude`, `~/Projects`, the
 //! Claude desktop data dirs): it is the oracle diff harness, which compares with ccsessiond.
@@ -30,7 +34,10 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
-use switchyard_core::classify::{ClassFlips, MigrationPlan, apply_migration, migration_plan};
+use switchyard_core::classify::{
+    CLASSES_MIGRATED_FILE, ClassFlips, MigrationPlan, MigrationRun, apply_migration,
+    migration_plan, migration_runs, record_migration_run, utc_time,
+};
 use switchyard_core::engine::{Engine, Snapshot};
 use switchyard_core::model::{
     CONFIG_FILE, Config, Paths, app_data_dir, dev_app_data_dir, project_classes_file, read_config,
@@ -89,9 +96,13 @@ enum ClassesCommand {
     /// Move the app's stored per-project flips and config.json's work_repos into the shared file:
     /// counts only, unless --apply.
     Migrate {
-        /// Add the missing work keys to the file (atomically; nothing is removed).
+        /// Add the missing work keys to the file (atomically; nothing is removed), and record the
+        /// run in the data dir.
         #[arg(long)]
         apply: bool,
+        /// Apply although an earlier --apply is recorded.
+        #[arg(long, requires = "apply")]
+        again: bool,
         /// The app data dir whose store and config.json to read (default: the release app's).
         #[arg(long, value_name = "DIR")]
         data_dir: Option<PathBuf>,
@@ -143,10 +154,15 @@ fn run(cli: &Cli, paths: &Paths, out: &mut impl Write) -> io::Result<bool> {
             doctor(&files, paths, out)
         }
         Some(Command::Classes {
-            command: ClassesCommand::Migrate { apply, data_dir },
+            command:
+                ClassesCommand::Migrate {
+                    apply,
+                    again,
+                    data_dir,
+                },
         }) => {
             let dir = data_dir.clone().unwrap_or_else(|| app_data_dir(paths));
-            migrate(&dir, *apply, paths, out)
+            migrate(&dir, *apply, *again, paths, out)
         }
         None if cli.once => {
             let cfg = &Config::defaults(paths);
@@ -198,7 +214,9 @@ fn once(snapshot: &Snapshot, json: bool, out: &mut impl Write) -> io::Result<()>
 
 /// Each config file's problems, then counts only: what each provider found and what it skipped,
 /// read with the first file that exists (the release app's, else the dev build's; the defaults
-/// when it has problems or none does), named. False when a config file has problems.
+/// when it has problems or none does), named. The stored class flips are read from the same
+/// build's data dir (the release app's unless that file is the dev build's). False when a config
+/// file has problems.
 fn doctor(files: &[PathBuf], paths: &Paths, out: &mut impl Write) -> io::Result<bool> {
     writeln!(out, "switchyard {}", switchyard_core::VERSION)?;
     let mut all_ok = true;
@@ -211,6 +229,12 @@ fn doctor(files: &[PathBuf], paths: &Paths, out: &mut impl Write) -> io::Result<
             used = Some((file, cfg, ok));
         }
     }
+    let dev = dev_app_data_dir(paths);
+    let data = match &used {
+        Some((file, ..)) if file.parent() == Some(dev.as_path()) => dev,
+        _ => app_data_dir(paths),
+    };
+    let release = data == app_data_dir(paths);
     let cfg = match used {
         Some((file, cfg, true)) => {
             writeln!(out, "providers: read with {}", file.display())?;
@@ -229,15 +253,22 @@ fn doctor(files: &[PathBuf], paths: &Paths, out: &mut impl Write) -> io::Result<
             Config::defaults(paths)
         }
     };
-    let db = app_data_dir(paths).join(DB_FILE);
-    all_ok &= check_classes(&project_classes_file(paths), &cfg, &db, out)?;
+    all_ok &= check_classes(&project_classes_file(paths), &cfg, &data, release, out)?;
     providers(&cfg, out)?;
     Ok(all_ok)
 }
 
 /// Print the shared project-classes file's check: not found (`config.json`'s rules and the
-/// per-project flips classify), ok with counts, or each problem. False when it has problems.
-fn check_classes(file: &Path, cfg: &Config, db: &Path, out: &mut impl Write) -> io::Result<bool> {
+/// per-project flips classify), ok with counts, or each problem. The flips and the migration
+/// record are read from `data` (the release app's data dir when `release`). False when it has
+/// problems.
+fn check_classes(
+    file: &Path,
+    cfg: &Config,
+    data: &Path,
+    release: bool,
+    out: &mut impl Write,
+) -> io::Result<bool> {
     let shown = file.display();
     match read_project_classes(file) {
         Ok(None) => {
@@ -250,9 +281,20 @@ fn check_classes(file: &Path, cfg: &Config, db: &Path, out: &mut impl Write) -> 
         }
         Ok(Some(rules)) => {
             writeln!(out, "project classes: {shown}: ok ({})", rules.describe())?;
-            // A warning, not a problem: the file decides; the old rules are only unmoved.
+            // A warning, not a problem: the file decides; the old rules are only unmoved. Once
+            // the owner has moved them, a note instead (what is left was left on purpose).
+            if let Some(when) = last_run(data) {
+                writeln!(
+                    out,
+                    "  - note: `switchyard classes migrate --apply` ran on {when} (for {})",
+                    data.display()
+                )?;
+                deprecated_note(cfg, out)?;
+                return Ok(true);
+            }
+            let db = data.join(DB_FILE);
             let flips = if db.exists() {
-                match read_class_overrides(db) {
+                match read_class_overrides(&db) {
                     Ok(f) => f,
                     Err(e) => {
                         writeln!(
@@ -267,21 +309,22 @@ fn check_classes(file: &Path, cfg: &Config, db: &Path, out: &mut impl Write) -> 
             };
             let plan = migration_plan(&rules, &cfg.work_repos, &flips);
             if !plan.add.is_empty() {
+                let arg = if release {
+                    String::new()
+                } else {
+                    format!(" --data-dir {}", data.display())
+                };
                 writeln!(
                     out,
                     "  - warning: {} stored work flips and {} work_repos entries were work but \
-                     this file makes them personal; `switchyard classes migrate` shows the \
-                     move, `--apply` adds them",
-                    plan.from_flips, plan.from_repos
+                     this file makes them personal (flips read from {}); `switchyard classes \
+                     migrate{arg}` shows the move, `--apply` adds them",
+                    plan.from_flips,
+                    plan.from_repos,
+                    db.display()
                 )?;
             }
-            if !cfg.work_repos.is_empty() {
-                writeln!(
-                    out,
-                    "  - note: work_repos in config.json is deprecated and not used while this file \
-                     exists"
-                )?;
-            }
+            deprecated_note(cfg, out)?;
             Ok(true)
         }
         Err(problems) => {
@@ -300,14 +343,49 @@ fn check_classes(file: &Path, cfg: &Config, db: &Path, out: &mut impl Write) -> 
     }
 }
 
+/// Doctor's note that `work_repos` is set but not used while the shared file exists.
+fn deprecated_note(cfg: &Config, out: &mut impl Write) -> io::Result<()> {
+    if cfg.work_repos.is_empty() {
+        return Ok(());
+    }
+    writeln!(
+        out,
+        "  - note: work_repos in config.json is deprecated and not used while this file exists"
+    )
+}
+
+/// When `classes migrate --apply` last ran for the data dir `dir`, as a UTC time; `None` when it
+/// never did. A record that can't be read counts as a run at an unknown time.
+fn last_run(dir: &Path) -> Option<String> {
+    match migration_runs(dir) {
+        Ok(None) => None,
+        Ok(Some(runs)) => Some(
+            runs.last()
+                .map_or_else(|| "an unknown date".to_owned(), |run| utc_time(run.at)),
+        ),
+        Err(e) => Some(format!("an unknown date (its record can't be read: {e})")),
+    }
+}
+
 /// `switchyard classes migrate`: the plan for the store and `config.json` in `dir` and the shared
-/// file, as counts; with `apply`, the missing work keys added. False when it refused.
-fn migrate(dir: &Path, apply: bool, paths: &Paths, out: &mut impl Write) -> io::Result<bool> {
+/// file, as counts; with `apply`, the missing work keys added and the run recorded in `dir`
+/// (refused when a run is recorded there already, unless `again`). False when it refused.
+fn migrate(
+    dir: &Path,
+    apply: bool,
+    again: bool,
+    paths: &Paths,
+    out: &mut impl Write,
+) -> io::Result<bool> {
     let file = project_classes_file(paths);
-    let refuse = |out: &mut dyn Write, why: String| -> io::Result<bool> {
-        writeln!(out, "classes migrate: {why}; nothing was written")?;
-        Ok(false)
-    };
+    let ran = last_run(dir);
+    if let (Some(when), true, false) = (&ran, apply, again) {
+        let why = format!(
+            "it already ran on {when} (recorded in {}); run with --again to apply once more",
+            dir.join(CLASSES_MIGRATED_FILE).display()
+        );
+        return refuse(out, why);
+    }
     let rules = match read_project_classes(&file) {
         Ok(Some(rules)) => rules,
         Ok(None) => return refuse(out, format!("{} not found", file.display())),
@@ -316,13 +394,16 @@ fn migrate(dir: &Path, apply: bool, paths: &Paths, out: &mut impl Write) -> io::
             return refuse(out, why);
         }
     };
-    let cfg = match read_config(&dir.join(CONFIG_FILE), paths) {
+    let config = dir.join(CONFIG_FILE);
+    let cfg = match read_config(&config, paths) {
         Ok(cfg) => cfg,
         Err(p) => {
+            // Counts only: config problems can quote its entries.
+            let (n, s) = (p.len(), if p.len() == 1 { "" } else { "s" });
             let why = format!(
-                "{} has problems: {}",
-                dir.join(CONFIG_FILE).display(),
-                p.join("; ")
+                "{} has {n} problem{s} (`switchyard doctor --config {}` names them)",
+                config.display(),
+                config.display()
             );
             return refuse(out, why);
         }
@@ -342,18 +423,51 @@ fn migrate(dir: &Path, apply: bool, paths: &Paths, out: &mut impl Write) -> io::
     writeln!(out, "  from {}", dir.display())?;
     print_plan(&plan, out)?;
     if !apply {
-        if !plan.add.is_empty() {
+        if let Some(when) = ran {
+            writeln!(out, "the move already ran on {when}; --apply needs --again")?;
+        } else if !plan.add.is_empty() {
             writeln!(out, "run again with --apply to add them")?;
         }
         return Ok(true);
     }
-    match apply_migration(&file, &cfg.work_repos, &flips) {
-        Ok((_, added)) => {
-            writeln!(out, "added {added} work keys")?;
-            Ok(true)
-        }
-        Err(e) => refuse(out, e.to_string()),
+    let (plan, added) = match apply_migration(&file, &cfg.work_repos, &flips) {
+        Ok(done) => done,
+        Err(e) => return refuse(out, e.to_string()),
+    };
+    writeln!(out, "added {} work keys", added.len())?;
+    let run = MigrationRun {
+        at: now_ms(),
+        planned: plan.add.len(),
+        from_flips: plan.from_flips,
+        from_repos: plan.from_repos,
+        added,
+    };
+    if let Err(e) = record_migration_run(dir, run) {
+        writeln!(
+            out,
+            "classes migrate: the run couldn't be recorded in {}: {e}; a later --apply won't know \
+             it ran",
+            dir.join(CLASSES_MIGRATED_FILE).display()
+        )?;
+        return Ok(false);
     }
+    Ok(true)
+}
+
+/// Print why `classes migrate` refused, saying once that nothing was written. Always false.
+fn refuse(out: &mut impl Write, why: String) -> io::Result<bool> {
+    if why.ends_with("nothing was written") {
+        writeln!(out, "classes migrate: {why}")?;
+    } else {
+        writeln!(out, "classes migrate: {why}; nothing was written")?;
+    }
+    Ok(false)
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// The plan as counts (the keys are the owner's).
@@ -676,9 +790,10 @@ mod tests {
             text.contains(&format!(
                 "project classes: {}: ok (2 work entries, 1 tooling, default personal)\n  - \
                  warning: 0 stored work flips and 1 work_repos entries were work but this file \
-                 makes them personal; `switchyard classes migrate` shows the move, `--apply` adds \
-                 them\n  - note: work_repos in config.json is deprecated",
-                file.display()
+                 makes them personal (flips read from {}); `switchyard classes migrate` shows \
+                 the move, `--apply` adds them\n  - note: work_repos in config.json is deprecated",
+                file.display(),
+                app_data_dir(&paths).join(DB_FILE).display()
             )),
             "{text}"
         );
@@ -773,10 +888,109 @@ mod tests {
         assert!(ok && text.contains("added 2 work keys"), "{text}");
         let after = classes.replace("[\"pond\"]", "[\"pond\", \"toys\", \"kite\"]");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
-        // Again: nothing to add.
+        // The run is recorded in the data dir, never beside the shared file.
+        let runs = migration_runs(&data).unwrap().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].added, ["toys", "kite"]);
+        assert_eq!(
+            (runs[0].planned, runs[0].from_flips, runs[0].from_repos),
+            (2, 1, 1)
+        );
+        assert!(!file.with_file_name(CLASSES_MIGRATED_FILE).exists());
+        let when = utc_time(runs[0].at);
+        // The owner flips kite back to personal in the file; a second --apply would re-add it,
+        // so it is refused, and the dry run says it ran.
+        std::fs::write(&file, classes).unwrap();
         let (text, ok) = run_with(&apply, &paths);
-        assert!(ok && text.contains("added 0 work keys"), "{text}");
+        assert!(!ok, "{text}");
+        assert!(
+            text.contains(&format!("it already ran on {when}"))
+                && text.contains("--again")
+                && text.ends_with("; nothing was written\n"),
+            "{text}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), classes);
+        let (text, ok) = run_with(&["classes", "migrate", "--data-dir", dir], &paths);
+        assert!(ok, "{text}");
+        assert!(
+            text.contains(&format!(
+                "the move already ran on {when}; --apply needs --again"
+            )),
+            "{text}"
+        );
+        // --again applies (and is recorded too); --again needs --apply.
+        let again = [
+            "classes",
+            "migrate",
+            "--apply",
+            "--again",
+            "--data-dir",
+            dir,
+        ];
+        let (text, ok) = run_with(&again, &paths);
+        assert!(ok && text.contains("added 2 work keys"), "{text}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+        let (text, ok) = run_with(&again, &paths);
+        assert!(ok && text.contains("added 0 work keys"), "{text}");
+        assert_eq!(migration_runs(&data).unwrap().unwrap().len(), 3);
+        assert!(parse(&["classes", "migrate", "--again"]).is_err());
+    }
+
+    #[test]
+    fn a_refusal_says_once_that_nothing_was_written() {
+        let mut buf = Vec::new();
+        assert!(!refuse(&mut buf, "x is gone; nothing was written".into()).unwrap());
+        assert!(!refuse(&mut buf, "x is broken".into()).unwrap());
+        assert_eq!(
+            String::from_utf8(buf).unwrap(),
+            "classes migrate: x is gone; nothing was written\n\
+             classes migrate: x is broken; nothing was written\n"
+        );
+    }
+
+    #[test]
+    fn doctor_reads_the_store_of_the_build_whose_config_it_used() {
+        let classes = r#"{"work": []}"#;
+        let (home, paths, _) = home_for_migrate("doctor-dev", classes, "{}", &[]);
+        let dev = dev_app_data_dir(&paths);
+        std::fs::create_dir_all(&dev).unwrap();
+        std::fs::write(dev.join(CONFIG_FILE), r#"{"work_repos": ["pond"]}"#).unwrap();
+        Store::open(&dev.join(DB_FILE))
+            .unwrap()
+            .set_class_override("kite", Some(Class::Work), 1)
+            .unwrap();
+        let (text, ok) = run_with(&["doctor"], &paths);
+        assert!(ok, "{text}");
+        assert!(
+            text.contains(&format!(
+                "warning: 1 stored work flips and 1 work_repos entries were work but this file \
+                 makes them personal (flips read from {}); `switchyard classes migrate \
+                 --data-dir {}` shows the move",
+                dev.join(DB_FILE).display(),
+                dev.display()
+            )),
+            "{text}"
+        );
+        assert!(!text.contains("kite") && !text.contains("pond"), "{text}");
+        // Once the move ran for that build: a note, no warning.
+        let dir = dev.to_str().unwrap();
+        let (text, ok) = run_with(
+            &["classes", "migrate", "--apply", "--data-dir", dir],
+            &paths,
+        );
+        assert!(ok, "{text}");
+        std::fs::write(home.0.join(".config/project-classes.json"), classes).unwrap();
+        let when = utc_time(migration_runs(&dev).unwrap().unwrap()[0].at);
+        let (text, ok) = run_with(&["doctor"], &paths);
+        assert!(ok, "{text}");
+        assert!(!text.contains("warning"), "{text}");
+        assert!(
+            text.contains(&format!(
+                "  - note: `switchyard classes migrate --apply` ran on {when} (for {})\n",
+                dev.display()
+            )),
+            "{text}"
+        );
     }
 
     #[test]
@@ -802,9 +1016,20 @@ mod tests {
             data.join(DB_FILE)
         })
         .unwrap();
-        std::fs::write(data.join(CONFIG_FILE), r#"{"work_repos": 1}"#).unwrap();
+        std::fs::write(
+            data.join(CONFIG_FILE),
+            r#"{"work_repos": "pond", "default_class": "secret"}"#,
+        )
+        .unwrap();
         let (text, ok) = run_with(&apply, &paths);
-        assert!(!ok && text.contains("config.json has problems"), "{text}");
+        assert!(
+            !ok && text.contains("config.json has 2 problems (`switchyard doctor --config "),
+            "{text}"
+        );
+        assert!(
+            !text.contains("pond") && !text.contains("secret"),
+            "counts only: {text}"
+        );
         std::fs::write(data.join(CONFIG_FILE), "{}").unwrap();
         std::fs::write(&file, r#"{"work": "toys"}"#).unwrap();
         let (text, ok) = run_with(&apply, &paths);
