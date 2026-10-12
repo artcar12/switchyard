@@ -24,6 +24,9 @@ export interface SkinDef {
   Header: (p: { tiles: Tile[]; close: ComponentChildren }) => JSX.Element;
   /** The inside of one tile. `badges` (pin, archive) go last, so they sit above the text. */
   Tile: (p: { t: Tile; now: number; badges: ComponentChildren }) => JSX.Element;
+  /** Source tag colours ("r g b"), indexed by a tag's slot modulo their count: the tiles' Tags and
+   *  the tag legend (SY-23) both use them. */
+  tags: string[];
   /** Inline CSS variables for one tile (its status colour, usually as --c). */
   style: (t: Tile) => Record<string, string | number>;
   /** The skin's grid at the medium tile size, as its CSS writes it (session-tiles' GridMetrics and
@@ -45,7 +48,8 @@ export function tooltip(t: Tile): string {
   const status = t.status === 'waiting' && t.waitingFor ? `waiting (${t.waitingFor})`
     : t.status === 'error' ? `error${t.errorKind ? ` (${t.errorKind.replace(/_/g, ' ')})` : ''}${t.resetsAt ? `, resets ${hhmm(t.resetsAt)}` : ''}`
     : t.status;
-  const extra = [t.pinned && 'pinned', t.archived && 'archived', t.stale && 'stale', ...t.tags.map((g) => g.text)].filter(Boolean);
+  // Source tags aren't listed here: Panel.tsx adds a line naming each (model.ts withTagLine).
+  const extra = [t.pinned && 'pinned', t.archived && 'archived', t.stale && 'stale'].filter(Boolean);
   const action = t.kind === 'cli' ? 'Click to resume in a terminal' : 'Click to open in Claude';
   return `${t.title}\n${t.project ? `${t.project} · ` : ''}${status}${extra.map((x) => ` · ${x}`).join('')}\n${action}`;
 }

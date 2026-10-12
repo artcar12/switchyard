@@ -8,6 +8,7 @@ import '@fontsource-variable/geist-mono';
 import { render } from 'preact';
 import './panel.css';
 import './skins/styles';
+import './legend.css';
 import { Panel } from './Panel';
 import { applyTheme, followTheme, themeStore } from '../state';
 

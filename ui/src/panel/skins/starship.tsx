@@ -77,6 +77,7 @@ export const starship: SkinDef = {
   id: 'starship', name: 'Starship', short: 'STARSHIP', shell: 'ss', tile: 'st',
   Header: SsHeader,
   Tile: SsStation,
+  tags: SS_TAGS,
   style: (t) => ({ '--c': tileColor(t, SS, SS_PINNED_IDLE) }),
   // GridMetrics(minTileWidth: 165, spacing: 7); the station's frame is 62 high with padding 7 x 9.
   metrics: { minWidth: 165, minHeight: 62, gap: 7, padding: [7, 9] },

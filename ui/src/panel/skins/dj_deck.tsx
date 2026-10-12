@@ -69,6 +69,7 @@ export const djDeck: SkinDef = {
   id: 'dj_deck', name: 'DJ Deck', short: 'DJ DECK', shell: 'dj', tile: 'pad',
   Header: DjHeader,
   Tile: DjPad,
+  tags: DJ_TAGS,
   style: (t) => ({ '--c': tileColor(t, DJ, DJ_PINNED_IDLE), '--lv0': DJ_LEVEL[t.status] }),
   // GridMetrics(minTileWidth: 112, spacing: 8); the pad's frame is 84 high with padding 7.
   metrics: { minWidth: 112, minHeight: 84, gap: 8, padding: [7] },

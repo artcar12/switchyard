@@ -11,7 +11,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Settings } from '../api';
 import { FONTS, TEXT_SIZES, TILE_SIZES, type Look } from './appearance';
 import {
-  clampStop, clickKnob, KNOB, KNOB_LABEL, STANDBY_STOPS, standbyLabel, standbyLive, turnKnob, type Filter,
+  clampStop, clickKnob, KNOB, KNOB_LABEL, STANDBY_STOPS, standbyLabel, standbyLive, TAG_COLOURS_NOTE, TAG_COUNTED, TAG_KINDS, turnKnob,
+  type Filter, type LegendEntry,
 } from './model';
 import { SKINS } from './skins';
 
@@ -25,6 +26,10 @@ interface Props {
   setLook: (patch: Partial<Settings>) => void;
   animations: boolean;
   setAnimations: (on: boolean) => void;
+  /** Every tag the panel gives out, marked by whether a tile shows it (model.ts tagLegend), and
+   *  the skin's colours they index. */
+  legend: LegendEntry[];
+  palette: string[];
 }
 
 function Control({ caption, value, dim, wide, children }: {
@@ -217,11 +222,13 @@ function Choice({ on, label, name, font, onPick }: { on: boolean; label: string;
   );
 }
 
-/** The palette button and its drop-up menu: the skin, the tile size (SY-27), the text size (SY-28)
- *  and the font (SY-29), each font's name drawn in it. A pick applies at once and the menu stays
- *  open, so the next choice can be tried against the tiles; Escape, a click elsewhere or Tab closes
- *  it. */
-function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
+/** A strip button's drop-up (the look menu, the tag legend). It opens upward from the button (the
+ *  strip is at the bottom of the panel), right edges aligned, and is placed again after every
+ *  render while open, since a pick can move the button (another skin's strip, larger strip text
+ *  that wraps it), and whenever it changes size itself (a font finishing loading, a scrollbar
+ *  appearing). Escape (focus back to the button), a click elsewhere, the window losing focus or
+ *  resizing closes it. */
+function useDropUp() {
   const [open, setOpen] = useState(false);
   const btn = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -229,7 +236,6 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
 
   useEffect(() => {
     if (!open) return;
-    menu.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
     const away = (e: PointerEvent) => {
       if (!menu.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setOpen(false);
     };
@@ -247,10 +253,6 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
     };
   }, [open]);
 
-  // Opens upward from the button (the strip is at the bottom of the panel), right edges aligned.
-  // Placed again after every render while open, since a pick can move the button (another skin's
-  // strip, larger strip text that wraps it), and whenever the menu itself changes size (a font
-  // finishing loading, a scrollbar appearing).
   const measure = (): MenuPos => {
     const r = btn.current!.getBoundingClientRect();
     // The menu's own width once it's shown (0 before): it is measured, then placed, before paint.
@@ -279,6 +281,28 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
     setPos(measure());
     setOpen((o) => !o);
   };
+  const style = {
+    right: `${pos.right}px`, bottom: `${pos.bottom}px`, maxWidth: `${pos.maxWidth}px`, maxHeight: `${pos.maxHeight}px`,
+    minWidth: pos.minWidth ? `${pos.minWidth}px` : undefined,
+  };
+  /** Focus moved elsewhere in the page (a screen reader, another control): close. A null target
+   *  means the window or nothing took it: the blur and pointerdown handlers cover those. */
+  const onFocusOut = (e: FocusEvent) => {
+    const to = e.relatedTarget as Node | null;
+    if (to && !menu.current?.contains(to) && !btn.current?.contains(to)) setOpen(false);
+  };
+  return { open, setOpen, btn, menu, toggle, style, onFocusOut };
+}
+
+/** The palette button and its drop-up menu: the skin, the tile size (SY-27), the text size (SY-28)
+ *  and the font (SY-29), each font's name drawn in it. A pick applies at once and the menu stays
+ *  open, so the next choice can be tried against the tiles; Escape, a click elsewhere or Tab closes
+ *  it. */
+function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
+  const { open, setOpen, btn, menu, toggle, style, onFocusOut } = useDropUp();
+  useEffect(() => {
+    if (open) menu.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus();
+  }, [open]);
   const pick = (patch: Partial<Settings>) => {
     const k = Object.keys(patch) as (keyof Settings)[];
     if (k.some((key) => patch[key] !== (look as Partial<Settings>)[key])) setLook(patch);
@@ -291,11 +315,7 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
         <svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d={PALETTE} /></svg>
       </button>
       {open && (
-        <div ref={menu} class="skin-menu" role="menu" aria-label="Panel look"
-          style={{
-            right: `${pos.right}px`, bottom: `${pos.bottom}px`, maxWidth: `${pos.maxWidth}px`, maxHeight: `${pos.maxHeight}px`,
-            minWidth: pos.minWidth ? `${pos.minWidth}px` : undefined,
-          }}
+        <div ref={menu} class="skin-menu" role="menu" aria-label="Panel look" style={style}
           // overflow-x is hidden, but focus() on a clipped item can still scroll it sideways.
           onScroll={(e) => { const m = e.currentTarget as HTMLElement; if (m.scrollLeft) m.scrollLeft = 0; }}
           onKeyDown={(e) => {
@@ -306,12 +326,7 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
             const d = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 0;
             if (d && items.length) { e.preventDefault(); items[(k + d + items.length) % items.length].focus(); }
           }}
-          onFocusOut={(e) => {
-            // Focus moved elsewhere in the page (a screen reader, another control). A null target
-            // means the window or nothing took it: the blur and pointerdown handlers cover those.
-            const to = e.relatedTarget as Node | null;
-            if (to && !menu.current?.contains(to) && !btn.current?.contains(to)) setOpen(false);
-          }}
+          onFocusOut={onFocusOut}
         >
           <div role="group" aria-label="Skin" class="mg">
             <span class="mh" aria-hidden="true">Skin</span>
@@ -345,6 +360,53 @@ function LookButton({ look, setLook }: Pick<Props, 'look' | 'setLook'>) {
   );
 }
 
+const TAG = 'M3 3h8.6l9.4 9.4-8.6 8.6L3 11.6zM7.5 6a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3z';
+
+/** The tag button and its legend (SY-23): every source tag the panel gives out, drawn as the tiles
+ *  draw it, with what it stands for, those on no tile right now marked so; under them what each
+ *  kind of tag means and when it shows. The strip has the button only while there are tags. */
+function TagsButton({ legend, palette }: Pick<Props, 'legend' | 'palette'>) {
+  const { open, btn, menu, toggle, style, onFocusOut } = useDropUp();
+  useEffect(() => { if (open) menu.current?.focus(); }, [open]);
+  const kinds = new Set(legend.map((e) => e.tag.kind));
+  return (
+    <>
+      <button ref={btn} class="skin tags" aria-label="What the tags mean" aria-haspopup="dialog" aria-expanded={open}
+        title="What the tags on the tiles mean" onClick={toggle}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d={TAG} /></svg>
+      </button>
+      {open && (
+        <div ref={menu} class="skin-menu tag-legend" role="dialog" aria-label="Source tags" tabIndex={-1} style={style}
+          onFocusOut={onFocusOut}>
+          <div class="mg">
+            <span class="mh">Source tags</span>
+            <ul class="lg">
+              {legend.map((e) => (
+                <li key={`${e.tag.kind}:${e.tag.source}`} class={e.onTile ? undefined : 'off'}>
+                  <span class="tag" style={{ '--tc': palette[e.tag.slot % palette.length] }}>{e.tag.text}</span>
+                  <span class="lt">
+                    <b>{e.name}</b><span>{e.detail}</span>
+                    {!e.onTile && <i>Not on a tile right now: only hidden or dormant sessions have it.</i>}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div class="mg">
+            <span class="mh">Kinds of tag</span>
+            <dl class="kinds">
+              {TAG_KINDS.map((k) => (
+                <div key={k.kind} class={kinds.has(k.kind) ? '' : 'off'}><dt>{k.title}</dt><dd>{k.text}</dd></div>
+              ))}
+            </dl>
+            <p class="note">{TAG_COUNTED} {TAG_COLOURS_NOTE}</p>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 export function Strip(p: Props) {
   const f = p.filter;
   const skinName = SKINS.find((s) => s.id === p.look.skin)?.short ?? p.look.skin.toUpperCase();
@@ -368,6 +430,11 @@ export function Strip(p: Props) {
       <Control caption="ANIM" value={p.animations ? 'ON' : 'OFF'}>
         <Sw on={p.animations} label="Skin animations" onToggle={() => p.setAnimations(!p.animations)} />
       </Control>
+      {p.legend.length > 0 && (
+        <Control caption="TAGS" value={String(p.legend.length)}>
+          <TagsButton legend={p.legend} palette={p.palette} />
+        </Control>
+      )}
       <Control caption="SKIN" value={skinName}>
         <LookButton look={p.look} setLook={p.setLook} />
       </Control>

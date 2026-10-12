@@ -71,6 +71,7 @@ export const classic: SkinDef = {
   id: 'classic', name: 'Classic', short: 'CLASSIC', shell: 'classic', tile: 'ctile',
   Header: ClassicHeader,
   Tile: ClassicTile,
+  tags: CL_TAGS,
   style: (t) => ({ '--c': tileColor(t, CL, CL_PINNED_IDLE) }),
   // GridMetrics(minTileWidth: 160, spacing: 6); the tile's frame is 50 high with padding 6 x 8.
   metrics: { minWidth: 160, minHeight: 50, gap: 6, padding: [6, 8] },

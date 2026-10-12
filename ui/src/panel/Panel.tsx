@@ -5,9 +5,11 @@
 // Each skin's header is the window's drag strip (data-tauri-drag-region="deep": anywhere in it but
 // its buttons): with Overlay on (macOS) the panel has no native title bar, so the page moves it.
 //
-// Cost: nothing here polls (data.ts asks after a terminal resume only while one waits). The panel redraws when data arrives (`changed`), when a control moves,
-// and when a clock's minute flips or a session crosses the standby cutoff (one timer, set to that
-// moment; none at all when no tile shows a clock). With animations off every CSS animation stops.
+// Cost: nothing here polls (data.ts asks after a terminal resume only while one waits; the tag
+// legend's heartbeat rewrites one localStorage key every 2 minutes, legend.ts). The panel redraws
+// when data arrives (`changed`), when a control moves, and when a clock's minute flips or a session
+// crosses the standby cutoff (one timer, set to that moment; none at all when no tile shows a
+// clock). With animations off every CSS animation stops.
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks';
 import { useStore } from '../state';
@@ -16,7 +18,8 @@ import {
   startPanelData, togglePin,
 } from './data';
 import { lookOf, shellProps } from './appearance';
-import { buildPanel, nextChangeAt, type Tile } from './model';
+import { LEGEND_HEARTBEAT_MS, legendReport, publishLegend, touchLegend } from './legend';
+import { buildPanel, nextChangeAt, withTagLine, type Tile } from './model';
 import { skinDef, tooltip, type SkinDef } from './skins';
 import { Strip } from './Strip';
 
@@ -53,7 +56,8 @@ function Badges({ t }: { t: Tile }) {
  *  transparent button over the whole tile that opens the session, and the badges above it. */
 function TileView({ t, now, skin, opening }: { t: Tile; now: number; skin: SkinDef; opening: boolean }) {
   const cls = `${skin.tile} s-${t.status}${t.pinned ? ' pinned' : ''}${t.archived ? ' archived' : ''}${t.stale ? ' stale' : ''}${opening ? ' opening' : ''}`;
-  const tip = opening ? `Opening in a terminal…\n${tooltip(t)}` : tooltip(t);
+  const base = withTagLine(tooltip(t), t.tags);
+  const tip = opening ? `Opening in a terminal…\n${base}` : base;
   const badges = <Badges t={t} />;
   return (
     <div class={cls} style={skin.style(t)} role="listitem" title={tip} aria-busy={opening || undefined}>
@@ -122,6 +126,19 @@ export function Panel() {
   const look = lookOf(d.settings);
   const skin = look.skin;
   const def = skinDef(skin);
+  const legend = result.legend;
+  const palette = def.tags;
+  // The dashboard's tag guide shows what the panel reports (legend.ts), once there is something to
+  // report, with a heartbeat so the dashboard can tell a current report from one left behind.
+  useEffect(() => { if (d.live) publishLegend(legendReport(legend, palette, Date.now())); });
+  useEffect(() => {
+    // A hidden webview may hold its timers back, so the report is also renewed whenever the panel
+    // is shown or hidden; a change to the legend is written at once (publishLegend above).
+    const beat = () => touchLegend(Date.now());
+    const id = window.setInterval(beat, LEGEND_HEARTBEAT_MS);
+    document.addEventListener('visibilitychange', beat);
+    return () => { window.clearInterval(id); document.removeEventListener('visibilitychange', beat); };
+  }, []);
 
   useLayoutEffect(() => { if (animations) alignAnimations(); });
 
@@ -155,6 +172,7 @@ export function Panel() {
         filter={filter} setFilter={setFilter} hidden={result.hidden} dormant={result.dormant}
         look={look} setLook={saveSettings}
         animations={animations} setAnimations={(on) => saveSettings({ animations: on })}
+        legend={legend} palette={palette}
       />
     </div>
   );
