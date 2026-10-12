@@ -315,6 +315,26 @@ describe('what doesn’t fit in a tile', () => {
   });
 });
 
+describe('a header too wide for the window', () => {
+  it('keeps the close button and the counters, the secondary label giving way first, then the title', () => {
+    expect(decl('.close', 'flex')).toBe('none');
+    const headers = [
+      { keep: ['.cy .hdr .ctr'], first: '.cy .hdr .kana', then: '.cy .hdr .title' },
+      { keep: ['.ss .hrow .alert', '.ss .hrow .ok'], first: '.ss .hrow .b', then: '.ss .hrow .a' },
+    ];
+    const shrink = (sel: string) => Number(split(decl(sel, 'flex'), /\s/)[1]);
+    for (const h of headers) {
+      for (const sel of h.keep) expect(decl(sel, 'flex'), sel).toBe('none');
+      for (const sel of [h.first, h.then]) {
+        expect(decl(sel, 'min-width'), sel).toBe('0');
+        expect(decl(sel, 'overflow'), sel).toBe('hidden');
+      }
+      expect(decl(h.then, 'text-overflow')).toBe('ellipsis');
+      expect(shrink(h.first), h.first).toBeGreaterThanOrEqual(100 * shrink(h.then));
+    }
+  });
+});
+
 describe('the look menu', () => {
   it('wraps its rows of short choices rather than clip them, and never scrolls sideways', () => {
     expect(decl('.skin-menu .row', 'flex-wrap')).toBe('wrap');

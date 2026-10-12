@@ -20,10 +20,14 @@
 /* GridMetrics padding 10 (+2 at the top, panel.css), spacing 8. */
 .cy .panel { gap: 8px; }
 .cy .hdr { display: flex; align-items: center; gap: 8px; font: 700 10px var(--font-mono); white-space: nowrap; overflow: hidden; }
-.cy .hdr .title { font: 900 12px var(--font); font-stretch: condensed; letter-spacing: 1.5px; color: rgb(var(--pink));
+/* At the 280 px minimum width the header doesn't fit: the close button and the counters keep their
+   width, the kana gives way first (its shrink factor dwarfs the title's), then the title truncates.
+   The title's padding, taken back by its margin, leaves room for its glow inside its clipped box. */
+.cy .hdr .title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 5px 6px 5px 0; margin: -5px -6px -5px 0;
+                  font: 900 12px var(--font); font-stretch: condensed; letter-spacing: 1.5px; color: rgb(var(--pink));
                   text-shadow: 0 0 8px rgb(var(--pink) / .8); } /* shadow radius 4 */
-.cy .hdr .kana { font: 700 9px var(--font); color: rgb(var(--cyan) / .6); }
-.cy .hdr .ctr { font-variant-numeric: tabular-nums; }
+.cy .hdr .kana { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: clip; font: 700 9px var(--font); color: rgb(var(--cyan) / .6); }
+.cy .hdr .ctr { flex: none; font-variant-numeric: tabular-nums; }
 .cy .hdr .alert { color: rgb(var(--pink)); }
 .cy .hdr .live { color: rgb(var(--cyan)); }
 .cy .hdr .close { color: #f0e6ff; }
@@ -78,11 +82,11 @@
            color: #000; background: rgb(var(--c)); white-space: nowrap; }
 /* Uppercase condensed heavy, white (#8C7AA8 asleep); waiting titles split into pink and cyan 1.2 px
    either side, drawn under the white as in session-tiles. */
-.cyt .name { min-width: 0; font-weight: 800; font-size: calc(12px * var(--text-scale)); font-stretch: condensed; line-height: 1.2; color: #fff;
+.cyt .name { min-width: 0; padding: 0 1.5px; margin: 0 -1.5px; font-weight: 800; font-size: calc(12px * var(--text-scale)); font-stretch: condensed; line-height: 1.2; color: #fff;
              text-transform: uppercase; overflow-wrap: anywhere;
              display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .cyt.s-dormant .name, .cyt.s-offline .name { color: #8c7aa8; }
-.cyt.s-waiting .name { text-shadow: -1.2px 0 rgb(var(--pink) / .8), 1.2px 0 rgb(var(--cyan) / .7); }
+.cyt.s-waiting .name { text-shadow: 1.2px 0 rgb(var(--cyan) / .7), -1.2px 0 rgb(var(--pink) / .8); } /* the first paints on top */
 /* project // · tags · clock, monospaced 9.5. Wraps rather than overflow when they don't fit (small
    tiles, large text); the project takes the room that's left up to its own width. */
 .cyt .r2 { flex-wrap: wrap; align-items: center; gap: 2px 4px; font: 500 calc(9.5px * var(--text-scale)) var(--font-mono); }

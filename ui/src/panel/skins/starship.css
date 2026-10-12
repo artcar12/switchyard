@@ -27,10 +27,12 @@
 .ss .hdr { display: flex; flex-direction: column; gap: 3px; }
 .ss .hdr .hrow { display: flex; gap: 6px; font-weight: 700; font-size: 9.5px; white-space: nowrap; overflow: hidden; height: 16px; align-items: center;
                  font-variant-numeric: tabular-nums; }
-.ss .hrow .a { color: rgb(var(--cy)); }
-.ss .hrow .b { color: rgb(var(--cy) / .5); }
-.ss .hrow .alert { color: #ff3b30; }
-.ss .hrow .ok { color: #34e07a; }
+/* At the 280 px minimum width the row doesn't fit: the alert and the close button keep their width,
+   the ONLINE count gives way first (its shrink factor dwarfs the title's), then the title truncates. */
+.ss .hrow .a { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: rgb(var(--cy)); }
+.ss .hrow .b { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: clip; color: rgb(var(--cy) / .5); }
+.ss .hrow .alert { flex: none; color: #ff3b30; }
+.ss .hrow .ok { flex: none; color: #34e07a; }
 .ss .hrow .close { color: rgb(var(--cy)); }
 .ss .ruler { height: 5px;
   background:
