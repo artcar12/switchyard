@@ -1,0 +1,103 @@
+/* Classic: session-tiles' original look (Skins/ClassicSkin.swift), following light and dark mode as
+   it did: the OS appearance, or the app's own Theme setting when it isn't System (data-theme on the
+   root, panel main.tsx). Follows the skin contract at the top of panel.css. Markup: classic.tsx.
+   session-tiles drew it over the window's system blur (NSVisualEffectView, .hudWindow); the panel
+   window here is opaque, so the background is a flat colour in that material's tone. It has no
+   looping effects; hover and press are short transitions, which animations-off stops too.
+   Colours: session-tiles' own, as sRGB 0-255 (Color(red:green:blue:) x 255). Error is Switchyard's:
+   magenta, as in the other skins. Controls: its ControlStyle (accent = the system accent blue, track
+   = primary at 15%, cap = white 96% with a 22% top sheen and a 15% black edge, shadow radius 1.5 so
+   blur 3). */
+
+/* ---------- colours: dark (the default) and light ---------- */
+.classic {
+  color-scheme: dark;
+  --hi: 10 132 255; --muted: rgb(235 235 245 / .6);
+  --cl-fg: 255 255 255; --cl-primary: rgb(255 255 255 / .85); --cl-secondary: rgb(235 235 245 / .6);
+  --cl-red: #ff453a; --cl-track: rgb(255 255 255 / .15); --cl-menu: #2c2c2e;
+  --cl-waiting: rgb(199 51 51); --cl-idle: rgb(199 128 13); --cl-busy: rgb(41 102 204); --cl-error: rgb(184 41 143);
+  --cl-unknown: rgb(152 152 157); --cl-dormant: rgb(92 107 133 / .8); --cl-offline: rgb(82 82 82); --cl-pinned: rgb(128 77 199);
+  --cl-cap: linear-gradient(rgb(255 255 255 / .22), transparent), rgb(245 245 245);
+  --cl-cap-shadow: inset 0 0 0 1px rgb(0 0 0 / .15), 0 1px 3px rgb(0 0 0 / .35);
+  --skin-font: system-ui, -apple-system, sans-serif;
+  color: var(--cl-primary);
+  background: #262629;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .classic {
+    color-scheme: light;
+    --hi: 0 122 255; --muted: rgb(60 60 67 / .6);
+    --cl-fg: 0 0 0; --cl-primary: rgb(0 0 0 / .85); --cl-secondary: rgb(60 60 67 / .6);
+    --cl-red: #ff3b30; --cl-track: rgb(0 0 0 / .15); --cl-menu: #f6f6f6;
+    --cl-waiting: rgb(219 51 51); --cl-idle: rgb(224 143 13); --cl-busy: rgb(41 115 224); --cl-error: rgb(204 46 158);
+    --cl-unknown: rgb(142 142 147); --cl-dormant: rgb(92 107 133); --cl-offline: rgb(140 140 140); --cl-pinned: rgb(143 77 219);
+    background: #e9e9eb;
+  }
+}
+:root[data-theme="light"] .classic {
+  color-scheme: light;
+  --hi: 0 122 255; --muted: rgb(60 60 67 / .6);
+  --cl-fg: 0 0 0; --cl-primary: rgb(0 0 0 / .85); --cl-secondary: rgb(60 60 67 / .6);
+  --cl-red: #ff3b30; --cl-track: rgb(0 0 0 / .15); --cl-menu: #f6f6f6;
+  --cl-waiting: rgb(219 51 51); --cl-idle: rgb(224 143 13); --cl-busy: rgb(41 115 224); --cl-error: rgb(204 46 158);
+  --cl-unknown: rgb(142 142 147); --cl-dormant: rgb(92 107 133); --cl-offline: rgb(140 140 140); --cl-pinned: rgb(143 77 219);
+  background: #e9e9eb;
+}
+
+/* ---------- panel and header ---------- */
+/* GridMetrics padding 8 (+2 at the top), spacing 6 between header, banners and tiles. */
+.classic .panel { padding: 10px 8px 8px; gap: 6px; }
+.classic .hdr { display: flex; align-items: center; gap: 8px; height: 22px; font-size: 10.5px; color: var(--cl-secondary);
+                white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
+.classic .hdr .title { font-size: 11px; font-weight: 600; }
+.classic .hdr .wait { color: var(--cl-red); }
+.classic .hdr .close:hover { background: rgb(var(--cl-fg) / .08); }
+.classic .grid { grid-template-columns: repeat(auto-fill, minmax(calc(160px * var(--tile-scale)), 1fr)); gap: calc(6px * var(--tile-scale)); }
+
+/* ---------- tiles ---------- */
+/* Flat rounded rectangle in the status colour at 88%, 100% when hovering; 97% when pressed. */
+.ctile { position: relative; min-height: calc(50px * var(--tile-scale)); padding: calc(6px * var(--tile-scale)) calc(8px * var(--tile-scale));
+         display: flex; flex-direction: column; gap: calc(2px * var(--tile-scale)); border-radius: 7px; color: #fff;
+         transition: transform .12s ease-out; }
+.ctile:active { transform: scale(.97); }
+.ctile > .bg { position: absolute; inset: 0; border-radius: 7px; background: var(--c); opacity: .88; pointer-events: none;
+               transition: opacity .12s ease-out; }
+.ctile:hover > .bg { opacity: 1; }
+.ctile > .t { position: relative; min-width: 0; }
+.ctile .name { font-weight: 600; font-size: calc(12px * var(--text-scale)); line-height: 1.2; padding-right: 14px;
+               display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+/* Project, tags and time: wraps rather than overflow when they don't fit (small tiles, large text).
+   The project takes the room that's left up to its own width (basis 0, so it never forces a wrap). */
+.ctile .row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; font-size: calc(10.5px * var(--text-scale)); opacity: .85; }
+.ctile .proj { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 0; max-width: max-content; }
+.ctile .row .sp { flex: 0 0 0; min-width: 0; margin-left: auto; }
+.ctile .tag { font-weight: 600; font-size: calc(9px * var(--text-scale)); line-height: 1.25; padding: .5px 4px; border-radius: 99px; white-space: nowrap;
+              background: rgb(var(--tc)); box-shadow: inset 0 0 0 .5px rgb(255 255 255 / .35); }
+.ctile .dur { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ctile .why { font-weight: 500; font-size: calc(10.5px * var(--text-scale)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ctile .why.plain { font-weight: 400; }
+
+/* ---------- control strip and skin menu: system controls ---------- */
+/* A 1 px rule in the track colour over the strip, inset by the panel padding as in session-tiles. */
+.classic .strip { margin: 0 8px; padding-left: 0; padding-right: 0; border-top: 1px solid var(--cl-track); }
+.classic .strip .lab { font-weight: 700; color: var(--cl-secondary); }
+.classic .strip .val { font-weight: 600; color: var(--cl-primary); }
+.classic .strip .sw { border-radius: 10px; background: var(--cl-track); }
+.classic .strip .sw::after { border-radius: 50%; background: var(--cl-cap); box-shadow: var(--cl-cap-shadow); }
+.classic .strip .sw.on { background: rgb(var(--hi)); }
+.classic .strip .knob .cap { background: var(--cl-cap); box-shadow: var(--cl-cap-shadow); }
+.classic .strip .knob .ptr::before { background: rgb(var(--hi)); }
+.classic .strip .knob i::before { background: var(--cl-track); }
+.classic .strip .knob i.on::before { background: rgb(var(--hi)); }
+.classic .strip .sl .tr { background: var(--cl-track); }
+.classic .strip .sl .fi { background: rgb(var(--hi)); }
+.classic .strip .sl .th { border-radius: 2.5px; background: var(--cl-cap); box-shadow: var(--cl-cap-shadow); }
+.classic .strip .sl .th::after { background: rgb(var(--hi)); }
+.classic .strip .sl .tk i { background: var(--cl-track); }
+.classic .strip .sl .tk i.on { background: rgb(var(--hi) / .8); }
+.classic .strip .skin { border-radius: 5px; background: var(--cl-cap); box-shadow: var(--cl-cap-shadow); }
+.classic .strip .skin svg { fill: rgb(var(--hi)); }
+.classic .skin-menu { color: var(--cl-primary); background: var(--cl-menu); border-radius: 7px;
+                      box-shadow: 0 0 0 1px rgb(var(--cl-fg) / .12), 0 8px 24px rgb(0 0 0 / .35); }
+.classic .skin-menu button { border-radius: 4px; }
+.classic .skin-menu button:hover, .classic .skin-menu button:focus-visible { background: rgb(var(--hi)); color: #fff; outline: none; }

@@ -10,11 +10,16 @@ use std::ops::RangeInclusive;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// The panel's skin (ui/src/panel/skins/). Stored by name, so values written by older builds keep
+/// loading as variants are added; a name this build doesn't know keeps the default (the store logs
+/// it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum Skin {
     DjDeck,
     Starship,
+    /// session-tiles' original look: flat rounded tiles, light or dark (SY-30).
+    Classic,
 }
 
 /// The panel's tile size (SY-27). Medium is each skin's own grid (session-tiles' `GridMetrics`);
@@ -114,5 +119,24 @@ fn check(name: &str, value: u32, range: &RangeInclusive<u32>) -> Result<(), Stri
             range.start(),
             range.end()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skins_round_trip_by_name_and_older_names_still_load() {
+        for (name, skin) in [
+            ("dj_deck", Skin::DjDeck),
+            ("starship", Skin::Starship),
+            ("classic", Skin::Classic),
+        ] {
+            let json = format!("\"{name}\"");
+            assert_eq!(serde_json::from_str::<Skin>(&json).unwrap(), skin);
+            assert_eq!(serde_json::to_string(&skin).unwrap(), json);
+        }
+        assert!(serde_json::from_str::<Skin>("\"no_such_skin\"").is_err());
     }
 }

@@ -7,6 +7,7 @@
 // (crates/core/src/model/settings.rs; then regenerate the TS bindings). The skin contract is at the
 // top of panel.css.
 import type { Skin } from '../../api';
+import { classic } from './classic';
 import { djDeck } from './dj_deck';
 import type { SkinDef } from './shared';
 import { starship } from './starship';
@@ -14,6 +15,7 @@ import { starship } from './starship';
 export const SKINS: SkinDef[] = [
   djDeck,
   starship,
+  classic,
 ];
 
 /** The skin to draw for a stored id: the first one (DJ Deck) for an id this build doesn't know. */
