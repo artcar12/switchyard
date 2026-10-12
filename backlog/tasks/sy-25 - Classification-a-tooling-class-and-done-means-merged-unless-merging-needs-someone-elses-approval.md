@@ -3,9 +3,11 @@ id: SY-25
 title: >-
   Classification: a tooling class, and done means merged unless merging needs
   someone else's approval
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-08 15:50'
+updated_date: '2026-10-12 16:25'
 labels: []
 dependencies:
   - SY-24

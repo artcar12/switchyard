@@ -1,13 +1,15 @@
 // The live panel (spec §1, §2 Panel): tiles from the engine snapshot in the chosen skin, the
 // control strip, pins, dormant, archive and a close button. Data and actions are in data.ts, the
-// rules in model.ts, the skins in skins.tsx and the strip in Strip.tsx.
+// rules in model.ts, the skins in skins/ and the strip in Strip.tsx.
 //
 // Each skin's header is the window's drag strip (data-tauri-drag-region="deep": anywhere in it but
 // its buttons): with Overlay on (macOS) the panel has no native title bar, so the page moves it.
 //
-// Cost: nothing here polls (data.ts asks after a terminal resume only while one waits). The panel redraws when data arrives (`changed`), when a control moves,
-// and when a clock's minute flips or a session crosses the standby cutoff (one timer, set to that
-// moment; none at all when no tile shows a clock). With animations off every CSS animation stops.
+// Cost: nothing here polls (data.ts asks after a terminal resume only while one waits; the tag
+// legend's heartbeat rewrites one localStorage key every 2 minutes, legend.ts). The panel redraws
+// when data arrives (`changed`), when a control moves, and when a clock's minute flips or a session
+// crosses the standby cutoff (one timer, set to that moment; none at all when no tile shows a
+// clock). With animations off every CSS animation stops.
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks';
 import { useStore } from '../state';
@@ -15,8 +17,10 @@ import {
   dismissNotice, effectivePins, filterStore, hidePanel, openTile, panelStore, saveSettings, setArchived, setFilter,
   startPanelData, togglePin,
 } from './data';
-import { buildPanel, nextChangeAt, type Tile } from './model';
-import { DjHeader, DjPad, djStyle, SsHeader, SsStation, ssStyle, tooltip } from './skins';
+import { lookOf, shellProps } from './appearance';
+import { LEGEND_HEARTBEAT_MS, legendReport, publishLegend, touchLegend } from './legend';
+import { buildPanel, nextChangeAt, withTagLine, type Tile } from './model';
+import { skinDef, tooltip, type SkinDef } from './skins';
 import { Strip } from './Strip';
 
 const PIN = 'M16 3l5 5-3 1-4 4 1 5-2 2-4-4-5 5-1-1 5-5-4-4 2-2 5 1 4-4z';
@@ -50,14 +54,15 @@ function Badges({ t }: { t: Tile }) {
 
 /** A tile is a list item holding two kinds of control side by side, never one inside the other: a
  *  transparent button over the whole tile that opens the session, and the badges above it. */
-function TileView({ t, now, starship, opening }: { t: Tile; now: number; starship: boolean; opening: boolean }) {
-  const cls = `${starship ? 'st' : 'pad'} s-${t.status}${t.pinned ? ' pinned' : ''}${t.archived ? ' archived' : ''}${t.stale ? ' stale' : ''}${opening ? ' opening' : ''}`;
-  const tip = opening ? `Opening in a terminal…\n${tooltip(t)}` : tooltip(t);
+function TileView({ t, now, skin, opening }: { t: Tile; now: number; skin: SkinDef; opening: boolean }) {
+  const cls = `${skin.tile} s-${t.status}${t.pinned ? ' pinned' : ''}${t.archived ? ' archived' : ''}${t.stale ? ' stale' : ''}${opening ? ' opening' : ''}`;
+  const base = withTagLine(tooltip(t), t.tags);
+  const tip = opening ? `Opening in a terminal…\n${base}` : base;
   const badges = <Badges t={t} />;
   return (
-    <div class={cls} style={starship ? ssStyle(t) : djStyle(t)} role="listitem" title={tip} aria-busy={opening || undefined}>
+    <div class={cls} style={skin.style(t)} role="listitem" title={tip} aria-busy={opening || undefined}>
       <button class="hit" aria-label={tip.split('\n').join('. ')} onClick={() => openTile(t)} />
-      {starship ? <SsStation t={t} now={now} badges={badges} /> : <DjPad t={t} now={now} badges={badges} />}
+      <skin.Tile t={t} now={now} badges={badges} />
       {opening && <span class="opening-tag" aria-hidden="true">Opening…</span>}
     </div>
   );
@@ -118,8 +123,22 @@ export function Panel() {
   // Animations wait for the stored setting: on Linux the default is off (SY-9), so nothing runs
   // until the backend says otherwise.
   const animations = d.settings?.animations ?? false;
-  const skin = d.settings?.skin ?? 'dj_deck';
-  const starship = skin === 'starship';
+  const look = lookOf(d.settings);
+  const skin = look.skin;
+  const def = skinDef(skin);
+  const legend = result.legend;
+  const palette = def.tags;
+  // The dashboard's tag guide shows what the panel reports (legend.ts), once there is something to
+  // report, with a heartbeat so the dashboard can tell a current report from one left behind.
+  useEffect(() => { if (d.live) publishLegend(legendReport(legend, palette, Date.now())); });
+  useEffect(() => {
+    // A hidden webview may hold its timers back, so the report is also renewed whenever the panel
+    // is shown or hidden; a change to the legend is written at once (publishLegend above).
+    const beat = () => touchLegend(Date.now());
+    const id = window.setInterval(beat, LEGEND_HEARTBEAT_MS);
+    document.addEventListener('visibilitychange', beat);
+    return () => { window.clearInterval(id); document.removeEventListener('visibilitychange', beat); };
+  }, []);
 
   useLayoutEffect(() => { if (animations) alignAnimations(); });
 
@@ -132,9 +151,10 @@ export function Panel() {
   const empty = result.tiles.length === 0;
 
   return (
-    <div class={`shell ${starship ? 'ss' : 'dj'}${animations ? '' : ' still'}`} data-skin={skin} data-anim={animations ? 'on' : 'off'}>
+    <div class={`shell ${def.shell}${animations ? '' : ' still'}`} data-skin={skin} data-anim={animations ? 'on' : 'off'}
+      {...shellProps(look)}>
       <section class="panel" data-tauri-drag-region>
-        {starship ? <SsHeader tiles={result.tiles} close={close} /> : <DjHeader tiles={result.tiles} close={close} />}
+        <def.Header tiles={result.tiles} close={close} />
         {d.error && <Banner kind="err" text={`Can't read live sessions: ${d.error}`} />}
         {!d.error && stale && <Banner kind="warn" text="Live data is stale: the engine hasn't refreshed recently." />}
         {d.notice && <Banner kind="err" text={d.notice.text} onClick={() => dismissNotice()} />}
@@ -144,14 +164,15 @@ export function Panel() {
           </div>
         ) : (
           <div class="grid" role="list" aria-label="Live sessions">
-            {result.tiles.map((t) => <TileView key={t.id} t={t} now={now} starship={starship} opening={d.opening.has(t.id)} />)}
+            {result.tiles.map((t) => <TileView key={t.id} t={t} now={now} skin={def} opening={d.opening.has(t.id)} />)}
           </div>
         )}
       </section>
       <Strip
         filter={filter} setFilter={setFilter} hidden={result.hidden} dormant={result.dormant}
-        skin={skin} setSkin={(s) => saveSettings({ skin: s })}
+        look={look} setLook={saveSettings}
         animations={animations} setAnimations={(on) => saveSettings({ animations: on })}
+        legend={legend} palette={palette}
       />
     </div>
   );

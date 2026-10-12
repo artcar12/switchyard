@@ -697,6 +697,9 @@ mod tests {
         let mut settings = call("GET", "/api/settings", Value::Null)["body"].clone();
         settings["skin"] = "starship".into();
         settings["animations"] = (!settings["animations"].as_bool().unwrap()).into();
+        settings["tile_size"] = "small".into();
+        settings["text_size"] = 130.into();
+        settings["font"] = "geist_mono".into();
         let api = |method: &str, path: &str, body: Value| json!({ "method": method, "path": path, "body": body });
         // First run.
         let store = super::open_store(&dir.0).expect("store");

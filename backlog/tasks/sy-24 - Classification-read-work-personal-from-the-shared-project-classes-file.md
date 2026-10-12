@@ -1,10 +1,11 @@
 ---
 id: SY-24
 title: 'Classification: read work/personal from the shared project-classes file'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-08 15:45'
-updated_date: '2026-10-08 15:49'
+updated_date: '2026-10-12 16:26'
 labels: []
 dependencies: []
 type: feature
@@ -26,8 +27,19 @@ The owner's work/personal split is now needed outside Switchyard: a Claude skill
 - [ ] #5 Spec §2 Classification and the config docs name the shared file; tests use generic fixture project names only
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Read ~/.config/project-classes.json (XDG on Linux; path injected so tests never touch the real file) into classify::Rules; listed keys and prefix* entries are work, else the file's default; account rule only for sessions with no project.
+2. Engine polls it every 2 s like config.json; a malformed file keeps the last good rules (last-good copy in the app data dir for cold starts) and is reported in the UI banner and switchyard doctor.
+3. POST /api/override writes the file atomically, rewriting only the changed list and keeping _doc, tooling, unknown keys and layout; one-time migration (store flag) moves class_override work flips and work_repos into it; work_repos documented deprecated.
+4. Spec §2/§3 and §12 defaults; tests with temp dirs and generic names; two independent reviews (load-bearing: writes the owner's file).
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 The file also has an optional "tooling" list: work projects that are internal tooling, each also listed in "work". Switchyard must accept the key (and the "_doc" key) rather than fail on unknown keys; whether it shows tooling as a tag or a filter is open.
+
+Implemented on wave1/project-classes 11a2a5e (SY-25: 3950fbf). Defaults are in spec §12 entries marked default (change if wrong). First launch of the new build on the Mac: if config.json checks out, the one-time move appends stored work flips and work_repos entries the file doesn't already make work to its work list; nothing is removed; a store flag stops it running again. Not covered (out of scope): switchyard --once (CLI) ignores the shared file; the move runs only at launch.
 <!-- SECTION:NOTES:END -->

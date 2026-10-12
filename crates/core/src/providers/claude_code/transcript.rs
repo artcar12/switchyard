@@ -16,6 +16,23 @@ pub(crate) const INTERRUPTED: &str = "[Request interrupted by user";
 /// The tool names that run a subagent (`Task` is the older name).
 const AGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
 
+/// The tool whose result starts a background shell: `toolUseResult.backgroundTaskId` on a Bash
+/// result, whether it ran with `run_in_background` or was sent to the background while running
+/// (its content reads `Command running in background with ID: <id>`). The shell then runs until a
+/// final notification for that id or a TaskStop on it, like a background agent (switchyard only;
+/// ccsession v0.5.1 tracks agents alone).
+///
+/// A long-lived `run_in_background` process (a dev server, `tail -f`) is busy for as long as it
+/// runs, which can be the whole life of the Claude process.
+///
+/// Monitor tasks (`toolUseResult.taskId`) are not counted. A Monitor that reaches its timeout writes
+/// no final `<status>`: its expiry notice is an `<event>` notification like the events it streams.
+/// Every Monitor result seen has `persistent: false` and a `timeoutMs`, so launch + timeoutMs bounds
+/// it, but this reader has no notion of "now", and the transcript doesn't change when the timeout
+/// passes, so nothing would trigger the re-read that ends it; a timed-out Monitor would stay busy
+/// until the process restarts. A time-based end is possible later.
+const SHELL_TOOL: &str = "Bash";
+
 const ALL: Want = Want::All;
 /// A content block: what `text_of`, tool calls and tool results read (not a result's content).
 const BLOCK: Want = Want::Keys(&[
@@ -45,7 +62,12 @@ pub(crate) const ENTRY: Want = Want::Keys(&[
     ("message", Want::Keys(&[("content", Want::Each(&BLOCK))])),
     (
         "toolUseResult",
-        Want::Keys(&[("agentId", ALL), ("status", ALL), ("resumedAgentId", ALL)]),
+        Want::Keys(&[
+            ("agentId", ALL),
+            ("status", ALL),
+            ("resumedAgentId", ALL),
+            ("backgroundTaskId", ALL),
+        ]),
     ),
     ("isApiErrorMessage", ALL),
     ("quotaLimits", Want::Keys(&[("resetsAt", ALL)])),
@@ -218,7 +240,7 @@ enum Seen {
     Block(String),
 }
 
-/// A pending tool call: Agent/Task/TaskStop, until its result.
+/// A pending tool call: Agent/Task/TaskStop/Bash, until its result.
 #[derive(Debug, Clone)]
 struct Call {
     tool: String,
@@ -244,7 +266,7 @@ pub(crate) struct Facts {
     pub outcome: Outcome,
     pub error: Option<ApiError>,
     pub error_newest: bool,
-    /// Launch ms of each subagent still running.
+    /// Launch ms of each subagent or background shell still running.
     pub agents: Vec<Option<i64>>,
     pub agents_done_at: Option<i64>,
     pub path: Option<PathBuf>,
@@ -302,10 +324,10 @@ pub(crate) struct TranscriptScan {
     interrupt_at: Option<u64>,
     newest_at: Option<u64>,
     calls: HashMap<String, Call>,
-    /// Background agent id -> launch ms, until a final notification.
+    /// Background agent or shell id -> launch ms, until a final notification or a TaskStop.
     agents: HashMap<String, Option<i64>>,
     agents_done_at: Option<i64>,
-    /// Task id -> ms of a final notification for an agent not (yet) started.
+    /// Task id -> ms of a final notification for an agent or shell not (yet) started.
     ended: HashMap<String, Option<i64>>,
     seen: HashSet<Seen>,
     /// Lines that weren't a JSON object (partial lines left for the next read aren't counted).
@@ -454,18 +476,24 @@ impl TranscriptScan {
                     self.last_asst = Some(txt.to_owned());
                 }
                 if let Some(Json::Arr(blocks)) = content {
+                    // Whether this entry is a first copy, asked once per entry (on its first
+                    // tracked call): ccsession asks `_first_copy(e)` per block, so the second
+                    // tracked call in one entry ([Bash, Agent], [Agent, Agent]) was dropped.
+                    let mut first_copy: Option<bool> = None;
                     for b in blocks {
                         if !(b.is_obj() && get_str(Some(b), "type") == Some("tool_use")) {
                             continue;
                         }
                         let input = get(Some(b), "input").cloned().unwrap_or(Json::Obj(vec![]));
                         self.count_mentions(&pyjson::dumps(&input));
-                        let Some(name) = get_str(Some(b), "name")
-                            .filter(|n| AGENT_TOOLS.contains(n) || *n == "TaskStop")
-                        else {
+                        let Some(name) = get_str(Some(b), "name").filter(|n| {
+                            AGENT_TOOLS.contains(n) || *n == "TaskStop" || *n == SHELL_TOOL
+                        }) else {
                             continue;
                         };
-                        if !get_truthy(Some(b), "id") || !self.first_copy_uuid(&e) {
+                        if !get_truthy(Some(b), "id")
+                            || !*first_copy.get_or_insert_with(|| self.first_copy_uuid(&e))
+                        {
                             continue;
                         }
                         // ccsession keys calls by any truthy id; only a string id can match a
@@ -528,7 +556,9 @@ impl TranscriptScan {
         self.seen.insert(Seen::Uuid(key))
     }
 
-    /// ccsession `_agent_result`: subagent launches and stops from tool results.
+    /// ccsession `_agent_result`: subagent launches and stops from tool results. Here also a Bash
+    /// result with a `backgroundTaskId` starts a background shell (see `SHELL_TOOL`), from the
+    /// call's launch.
     fn agent_result(&mut self, e: &Json, content: Option<&Json>) {
         let Some(Json::Arr(blocks)) = content else {
             return;
@@ -549,6 +579,11 @@ impl TranscriptScan {
                     }
                     _ => self.agents_done_at = at.filter(|&a| a != 0).or(self.agents_done_at),
                 }
+            } else if call.tool == SHELL_TOOL {
+                if let Some(shell) = get_str(tur, "backgroundTaskId").filter(|s| !s.is_empty()) {
+                    let launched = call.launched.filter(|&ms| ms != 0).or(at);
+                    self.start(shell, launched);
+                }
             } else if call.tool == "TaskStop" && !get_truthy(Some(b), "is_error") {
                 // `self.agents.pop(task, None)` is tested for truth: a launch ms of None or 0
                 // stops the agent without moving agents_done_at.
@@ -565,7 +600,7 @@ impl TranscriptScan {
         }
     }
 
-    /// ccsession `_notified`: a background agent stops at its first final notification.
+    /// ccsession `_notified`: a background agent (or shell) stops at its first final notification.
     fn notified(&mut self, e: &Json) {
         for block in notifications(e) {
             let first = self.seen.insert(Seen::Block(block.clone()));
@@ -590,7 +625,7 @@ impl TranscriptScan {
         }
     }
 
-    /// ccsession `_start`: a background agent starts, unless its notification came first.
+    /// ccsession `_start`: a background agent (or shell) starts, unless its notification came first.
     fn start(&mut self, agent: &str, launched: Option<i64>) {
         if let Some(ended) = self.ended.remove(agent) {
             self.agents_done_at = [self.agents_done_at, ended]
@@ -604,7 +639,7 @@ impl TranscriptScan {
     }
 
     /// ccsession `running_agents`, values only: foreground Agent calls without a result and
-    /// background agents without a final notification.
+    /// background agents and shells without a final notification or TaskStop.
     fn running_agents(&self) -> Vec<Option<i64>> {
         let mut out: Vec<Option<i64>> = self
             .calls
@@ -690,6 +725,117 @@ mod tests {
             s.mentions,
             vec![("toys".into(), 2), ("garden".into(), 1), ("..".into(), 1)]
         );
+    }
+
+    fn scan(lines: &[String]) -> Facts {
+        let mut s = TranscriptScan::new(Path::new("/x/s.jsonl"), "/r/P");
+        for l in lines {
+            s.feed(l);
+        }
+        s.facts()
+    }
+
+    fn bash(at: &str, id: &str, background: bool) -> String {
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-10-01T{at}Z","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"Bash","input":{{"command":"sleep 9","run_in_background":{background}}}}}]}}}}"#
+        )
+    }
+
+    fn result(at: &str, id: &str, tur: &str) -> String {
+        format!(
+            r#"{{"type":"user","timestamp":"2026-10-01T{at}Z","message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":"ok"}}]}},"toolUseResult":{tur}}}"#
+        )
+    }
+
+    fn enqueue(at: &str, task: &str, status: &str) -> String {
+        format!(
+            r#"{{"type":"queue-operation","operation":"enqueue","timestamp":"2026-10-01T{at}Z","content":"<task-notification>\n<task-id>{task}</task-id>\n<status>{status}</status>\n</task-notification>"}}"#
+        )
+    }
+
+    const T0: i64 = 1_790_856_000_000; // 2026-10-01T12:00:00Z
+
+    #[test]
+    fn background_shells_run_until_a_final_notification() {
+        let mut lines = vec![
+            bash("12:00:05", "t1", true),
+            result("12:00:06", "t1", r#"{"backgroundTaskId":"b1"}"#),
+            // Sent to the background while running: no run_in_background, still a shell.
+            bash("12:00:07", "t2", false),
+            result("12:00:30", "t2", r#"{"backgroundTaskId":"b2"}"#),
+            // A foreground Bash call is not a task, with or without its result.
+            bash("12:00:31", "t3", false),
+            result("12:00:32", "t3", r#"{"stdout":"done"}"#),
+            bash("12:00:33", "t4", false),
+        ];
+        let f = scan(&lines);
+        let mut running = f.agents.clone();
+        running.sort();
+        assert_eq!(running, vec![Some(T0 + 5_000), Some(T0 + 7_000)]);
+        assert_eq!(f.agents_done_at, None);
+
+        lines.push(enqueue("12:01:00", "b1", "running"));
+        lines.push(enqueue("12:01:10", "b1", "completed"));
+        let f = scan(&lines);
+        assert_eq!(f.agents, vec![Some(T0 + 7_000)]);
+        assert_eq!(f.agents_done_at, Some(T0 + 70_000));
+
+        lines.push(enqueue("12:02:00", "b2", "killed"));
+        // A second copy of a final notification changes nothing.
+        lines.push(enqueue("12:02:30", "b2", "killed"));
+        let f = scan(&lines);
+        assert_eq!(f.agents, vec![]);
+        assert_eq!(f.agents_done_at, Some(T0 + 120_000));
+    }
+
+    #[test]
+    fn task_stop_ends_a_background_shell() {
+        let stop = r#"{"type":"assistant","timestamp":"2026-10-01T12:01:00Z","message":{"content":[{"type":"tool_use","id":"t2","name":"TaskStop","input":{"task_id":"b1"}}]}}"#;
+        let f = scan(&[
+            bash("12:00:05", "t1", true),
+            result("12:00:06", "t1", r#"{"backgroundTaskId":"b1"}"#),
+            stop.to_owned(),
+            result(
+                "12:01:01",
+                "t2",
+                r#"{"task_id":"b1","task_type":"local_bash"}"#,
+            ),
+        ]);
+        assert_eq!(f.agents, vec![]);
+        assert_eq!(f.agents_done_at, Some(T0 + 61_000));
+    }
+
+    #[test]
+    fn every_tracked_call_in_one_entry_counts() {
+        let entry = r#"{"type":"assistant","uuid":"u1","timestamp":"2026-10-01T12:00:05Z","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"sleep 9","run_in_background":true}},{"type":"tool_use","id":"t2","name":"Agent","input":{"prompt":"go","run_in_background":true}}]}}"#;
+        let lines = [
+            entry.to_owned(),
+            result("12:00:06", "t1", r#"{"backgroundTaskId":"b1"}"#),
+            result(
+                "12:00:07",
+                "t2",
+                r#"{"status":"async_launched","agentId":"a1"}"#,
+            ),
+            // A second copy of the entry (same uuid) launches nothing again.
+            entry.to_owned(),
+        ];
+        let f = scan(&lines);
+        assert_eq!(f.agents, vec![Some(T0 + 5_000), Some(T0 + 5_000)]);
+        let mut s = TranscriptScan::new(Path::new("/x/s.jsonl"), "/r/P");
+        for l in &lines {
+            s.feed(l);
+        }
+        assert!(s.calls.is_empty());
+    }
+
+    #[test]
+    fn monitor_tasks_are_not_counted() {
+        let monitor = r#"{"type":"assistant","timestamp":"2026-10-01T12:00:05Z","message":{"content":[{"type":"tool_use","id":"t1","name":"Monitor","input":{"command":"tail -f x","timeout_ms":600000}}]}}"#;
+        let f = scan(&[
+            monitor.to_owned(),
+            result("12:00:06", "t1", r#"{"taskId":"m1","timeoutMs":600000}"#),
+        ]);
+        assert_eq!(f.agents, vec![]);
     }
 
     #[test]

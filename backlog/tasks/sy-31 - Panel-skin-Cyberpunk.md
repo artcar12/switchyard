@@ -1,9 +1,11 @@
 ---
 id: SY-31
 title: 'Panel skin: Cyberpunk'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-12 15:07'
+updated_date: '2026-10-12 18:18'
 labels:
   - panel
   - skin
@@ -27,3 +29,12 @@ Arthur wants the rest of the session-tiles skins in Switchyard, one at a time. S
 - [ ] #3 Turning animations off stops every animation in this skin; on Linux they default to off (SY-9)
 - [ ] #4 Idle CPU with 5 live tiles on the Mac is measured over 60 s and recorded, next to DJ Deck's figure
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Worktree wave3/cyberpunk off main 9c9eea0 (after SY-30's per-skin split).
+2. Port session-tiles' CyberpunkSkin.swift (and its LayerEffects.swift loops) to ui/src/panel/skins/cyberpunk.tsx (SkinDef) + cyberpunk.css, scoped to the skin's own shell/tile classes; one SKIN_BY_ID line; Rust Skin::cyberpunk variant; regenerate Skin.ts.
+3. Loops as CSS animations like DJ Deck (SY-10 undecided; default, change if wrong), all stopped under .still; follow the skin contract at the top of panel.css (tile/text scale, fonts, tabular-nums, no overflow); appearance.test.ts covers it via SKINS.
+4. Gates, fresh-context review, merge; AC4 idle CPU measured after wave 3 with all five new skins back to back.
+<!-- SECTION:PLAN:END -->
