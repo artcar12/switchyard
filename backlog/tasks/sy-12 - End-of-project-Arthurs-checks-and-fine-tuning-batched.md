@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-09 18:05'
+updated_date: '2026-10-12 12:59'
 labels: []
 dependencies: []
 priority: low
@@ -96,4 +96,12 @@ S2 run done 2026-10-08: SY-3 AC1/3/4 met. Signed-prompt wording not captured (AC
 Phase 8 step 1 done 2026-10-08 (Mac): Arthur waived M14 for this step (M14 itself stays open). scripts/cutover/mac-remove-old.sh --apply stopped com.github.artcar12.ccsessiond and com.github.artcar12.ccdash-uplink and moved both plists to ~/Library/LaunchAgents.switchyard-cutover/; nothing deleted. Switchyard (release build in /Applications) was running throughout. The run exited 1: ccdash-uplink still showed loaded right after bootout; a recheck seconds later showed both loaded=no and no old processes. The script now waits up to 5 s for bootout before its final check. Undo: move both plists back to ~/Library/LaunchAgents/ and run launchctl bootstrap gui/$(id -u) <plist> for each.
 
 SY-26 check: in the app, switchyard project page > Re-run summary. Dashboard Needs-you should show one switchyard row (count, decisions, +N more); click an item's text and its session drawer opens; project page Open items show Session buttons. Record: rows grouped yes/no, items with session links n of total.
+
+Phase 8 step 2 done 2026-10-09 (Linode), verified 2026-10-12 without sudo. Arthur ran ssh -t git@45.56.115.225 'sudo bash linode-disable.sh --apply' on 2026-10-09 at 12:13:50 UTC (a 6 s login; /etc/systemd/system/multi-user.target.wants changed at 12:13:55), right after the dry run. State on 2026-10-12: ccdash-server and cloudflared both LoadState=loaded ActiveState=inactive UnitFileState=disabled; no ccdash or cloudflared processes. Fingerprints readable without root match the dry run: /etc/cloudflared files=2 bytes=675 newest=1791384918, /opt/ccdash files=2196 bytes=46736157 newest=1791389006. The apply output itself wasn't saved anywhere, so the exit code and the 'fingerprint changed' note can't be read back. dash.homelifeintelligence.com still answers 302 to the Cloudflare Access login (Access sits at the edge, ahead of the tunnel). Undo: ssh -t git@45.56.115.225 'sudo systemctl enable --now ccdash-server cloudflared'.
+
+Optional Arthur check for step 2 (read-only, a dry run changes nothing): ssh -t git@45.56.115.225 'sudo bash linode-disable.sh'. Look for: both units active=inactive enabled=disabled; /var/lib/ccdash files=8 bytes=5569301 newest=1791479213 and /etc/ccdash files=1 bytes=279 newest=1791384914 (the Oct 9 dry run's values; these two paths need root). Record: match yes/no.
+
+Phase 8 checklist (spec §5) as of 2026-10-12: step 1 (Mac: ccsessiond, ccdash-uplink) done 2026-10-08; step 2 (Linode: ccdash-server, cloudflared) done 2026-10-09; step 3 (archive ccsession and session-tiles on GitHub with a README pointer) not started, needs Arthur's go; step 4 (claude-dash stays private and frozen) nothing to do. Phase 8 gate still open: Switchyard autostarts on both machines (M14 deferred; Latitude not checked) and switchyard doctor passes.
+
+S2 note 2026-10-12: the agent worktree agent-ab5c302efcacf1d3b (signed builds, identity, results/run-20261008-*) no longer exists; a re-run would rebuild from scratch with build-all.sh. run-arthur.sh's default-data-dir mismatch (probe label '(default) Claude' vs the full Work path) is fixed on branch fix/s2-default-data-dir. It didn't change the recorded S2 results: REPORT.md already read the preprobe and pids from the raw rows.
 <!-- SECTION:NOTES:END -->
