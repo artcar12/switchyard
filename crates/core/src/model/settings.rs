@@ -20,6 +20,8 @@ pub enum Skin {
     Starship,
     /// session-tiles' original look: flat rounded tiles, light or dark (SY-30).
     Classic,
+    /// Heraldic banners on a stone wall, a torch flickering on a summons (SY-32).
+    MedievalHall,
     /// session-tiles' Retro Arcade: a CRT cabinet with pixel-art tiles and sprites (SY-34).
     RetroArcade,
 }
@@ -134,6 +136,7 @@ mod tests {
             ("dj_deck", Skin::DjDeck),
             ("starship", Skin::Starship),
             ("classic", Skin::Classic),
+            ("medieval_hall", Skin::MedievalHall),
             ("retro_arcade", Skin::RetroArcade),
         ] {
             let json = format!("\"{name}\"");

@@ -1,0 +1,138 @@
+/* Medieval Hall: session-tiles Skins/MedievalSkin.swift (and its LayerEffects torch flicker). Follows
+   the skin contract at the top of panel.css. Markup: medieval_hall.tsx.
+   Fonts: session-tiles used the system serif (SF's New York); ui-serif is that in WebKit, with the
+   usual serifs behind it for Linux.
+   Background: its Canvas of staggered stone courses is medieval_hall_wall.svg, drawn by the same
+   generator and seed (rows 18 high, blocks 30-52 wide, mortar 1.5, tone .16-.23) and made to tile:
+   each row's last block is fitted so the row repeats, 432 x 288. Over it, torchlight from above and
+   darkness below.
+   Banner: BannerShape (straight sides, a 12 px point) is a clip-path polygon, its gold trim (the
+   shape inset 3, stroked 1.2) an even-odd ring polygon between insets 2.4 and 3.6. The banner's
+   geometry (rod, cloth and glow insets, trim, point) scales with --tile-scale, as the content
+   padding does, so the trim never runs into the text at S. Shadows follow the panel's rule, CSS
+   blur = 2 x the Swift radius.
+   Looping effect: the torch Flicker (opacity 1, .72, .95, .6, .88, .78, 1, .66, .9, .82, 1 over 1.4 s,
+   linear) on a waiting banner's glow and its charge; animations off and reduce-motion stop it
+   (panel.css), leaving both lit, as session-tiles did with Reduce Motion. Hover and press are short
+   transitions, which animations off stops too.
+   Controls: its ControlStyle (accent gold, track #3A332D, cap #5A4632 with a 22% top sheen, edge
+   gold at 60%, label #A8957A, value parchment, serif, radius 3); the skin menu, a system menu in
+   session-tiles, is drawn here in the same wood and gold. */
+
+/* ---------- panel and header ---------- */
+.mhall { --gold: 212 175 55; --parch: 243 230 196; --torch: 255 138 30;
+      --hi: var(--gold); --muted: #a8957a; color: rgb(var(--parch));
+      --skin-font: ui-serif, 'New York', Georgia, 'Times New Roman', serif;
+      --mh-cap: linear-gradient(rgb(255 255 255 / .22), transparent), #5a4632;
+      --mh-cap-shadow: inset 0 0 0 1px rgb(212 175 55 / .6), 0 1px 3px rgb(0 0 0 / .35);
+      background:
+        linear-gradient(rgb(255 138 30 / .1), transparent 50%, rgb(0 0 0 / .45)),
+        url("./medieval_hall_wall.svg") 0 0 / 432px 288px repeat,
+        #15120f; }
+/* GridMetrics padding 10 (+2 at the top, as panel.css has it), spacing 10 between header, banners and tiles. */
+.mhall .panel { gap: 10px; }
+.mhall .hdr { display: flex; align-items: center; gap: 8px; white-space: nowrap; overflow: hidden; }
+.mhall .hdr .title { font-weight: 700; font-size: 12.5px; color: rgb(var(--gold)); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.mhall .hdr .cnt { display: flex; gap: 8px; font-weight: 500; font-style: italic; font-size: 10.5px; color: rgb(var(--parch) / .7);
+                font-variant-numeric: tabular-nums; }
+.mhall .hdr .sum { color: #e0605a; }
+.mhall .hdr .close { color: rgb(var(--parch) / .7); }
+.mhall .hdr .close:hover { background: rgb(var(--parch) / .08); }
+.mhall .grid { grid-template-columns: repeat(auto-fill, minmax(calc(120px * var(--tile-scale)), 1fr)); gap: calc(10px * var(--tile-scale)); }
+
+/* ---------- banners ---------- */
+/* The cloth hangs 5 px below the top (under the rod) and 4 px in from the sides; content is 9 px in
+   from the sides, 5 px under the rod and 15 px above the point (all at M). Pressed: 97% from the top. */
+.hb { --a: 1; --g: .85; --tail: calc(12px * var(--tile-scale)); --rod: calc(5px * var(--tile-scale)); --side: calc(4px * var(--tile-scale));
+      --i1: calc(2.4px * var(--tile-scale)); --i2: calc(3.6px * var(--tile-scale));
+      --shape: polygon(0 0, 100% 0, 100% calc(100% - var(--tail)), 50% 100%, 0 calc(100% - var(--tail)));
+      position: relative; min-height: calc(112px * var(--tile-scale));
+      padding: calc(10px * var(--tile-scale)) calc(9px * var(--tile-scale)) calc(15px * var(--tile-scale));
+      display: flex; flex-direction: column; align-items: center; gap: calc(3px * var(--tile-scale)); text-align: center;
+      text-shadow: 0 1px 2px rgb(0 0 0 / .5);
+      transform-origin: 50% 0; transition: transform .12s ease-out; }
+.hb:active { transform: scale(.97); }
+.hb > .l { position: absolute; pointer-events: none; }
+/* Iron rod: a capsule 5 high across the whole tile, shadow radius 1. */
+.hb > .rod { top: 0; left: 0; right: 0; height: var(--rod); border-radius: 99px; background: linear-gradient(#6b5a48, #2e241b);
+             box-shadow: 0 1px 2px rgb(0 0 0 / .6); }
+/* Torch glow behind a summoning banner: torch at 35%, corner 4, glow 12, inset 4 inside the cloth.
+   The glow is at 35% too: a CALayer shadow takes its alpha from the layer's (35%) content.
+   It shows round the banner's edges and point. */
+.hb > .glow { inset: calc(var(--rod) + var(--side)) calc(2 * var(--side)) var(--side); border-radius: 4px; background: rgb(var(--torch) / .35);
+             box-shadow: 0 0 24px rgb(var(--torch) / .35); }
+/* The cloth: status colour (55% when dim), folds across, darker towards the point; shadow radius 3, y 2. */
+.hb > .cloth { inset: var(--rod) var(--side) 0; filter: drop-shadow(0 2px 6px rgb(0 0 0 / .6)); }
+.hb > .cloth > .fab { position: absolute; inset: 0; clip-path: var(--shape);
+  background:
+    linear-gradient(transparent, rgb(0 0 0 / .25)),
+    linear-gradient(to right, rgb(255 255 255 / .08), rgb(0 0 0 / .18) 25%, rgb(255 255 255 / .06) 50%, rgb(0 0 0 / .18) 75%, rgb(255 255 255 / .08)),
+    rgb(var(--c) / var(--a)); }
+.hb > .trim { inset: var(--rod) var(--side) 0; background: rgb(var(--gold) / var(--g));
+  clip-path: polygon(evenodd,
+    var(--i1) var(--i1), calc(100% - var(--i1)) var(--i1), calc(100% - var(--i1)) calc(100% - var(--i1) - var(--tail)), 50% calc(100% - var(--i1)),
+    var(--i1) calc(100% - var(--i1) - var(--tail)), var(--i1) var(--i1),
+    var(--i2) var(--i2), var(--i2) calc(100% - var(--i2) - var(--tail)), 50% calc(100% - var(--i2)),
+    calc(100% - var(--i2)) calc(100% - var(--i2) - var(--tail)), calc(100% - var(--i2)) var(--i2), var(--i2) var(--i2)); }
+.hb > .hov { inset: var(--rod) var(--side) 0; clip-path: var(--shape); background: rgb(255 255 255 / .07); opacity: 0; transition: opacity .15s ease-out; }
+.hb:hover > .hov { opacity: 1; }
+
+.hb > .t { position: relative; min-width: 0; max-width: 100%; }
+/* The charge: 11 px semibold symbol, torch orange on a summons, gold otherwise. */
+.hb .charge { flex: none; display: flex; font-size: calc(11px * var(--text-scale)); color: rgb(var(--gold)); }
+.hb.s-waiting .charge { color: rgb(var(--torch)); }
+.hb .charge svg { width: 1.15em; height: 1.15em; filter: drop-shadow(0 1px 1px rgb(0 0 0 / .5)); }
+.hb .name { font-weight: 700; font-size: calc(11.5px * var(--text-scale)); line-height: 1.2; color: rgb(var(--parch));
+            display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.hb .house { font-style: italic; font-size: calc(9px * var(--text-scale)); color: rgb(var(--parch) / .75);
+             white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hb .fill { flex: 1 1 auto; min-height: 2px; }
+.hb .why { font-weight: 600; font-size: calc(9px * var(--text-scale)); font-variant-caps: small-caps;
+           white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hb .why.summons { color: #ffd9a0; }
+.hb .why.work { color: rgb(var(--parch) / .85); }
+.hb .why.rest { color: rgb(var(--parch) / .6); }
+/* Switchyard's error: a warm rose, apart from the summons' pale amber. */
+.hb .why.stricken { color: #ffb0c4; }
+.hb .why.unknown { color: rgb(var(--parch) / .7); }
+.hb .why.slumber { color: rgb(var(--parch) / .55); }
+.hb .why.gone { color: rgb(var(--parch) / .5); }
+/* Time and tags, centred; they wrap rather than overflow (small tiles, large text). */
+.hb .foot { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 2px 5px; }
+.hb .dur { font-weight: 600; font-size: calc(9.5px * var(--text-scale)); color: rgb(var(--gold) / .9); white-space: nowrap;
+           font-variant-numeric: tabular-nums; }
+.hb .tag { font-weight: 700; font-size: calc(8px * var(--text-scale)); line-height: 1.25; color: rgb(var(--tc)); padding: .5px 3px; border-radius: 2px;
+           white-space: nowrap; background: rgb(0 0 0 / .3); box-shadow: inset 0 0 0 .8px rgb(var(--tc) / .8); }
+
+/* Flicker.torch, phase-aligned to the wall clock by the panel (Panel.tsx alignAnimations). */
+.hb .torch { animation: mh-torch 1.4s linear infinite; }
+@keyframes mh-torch {
+  0% { opacity: 1 } 10% { opacity: .72 } 20% { opacity: .95 } 30% { opacity: .6 } 40% { opacity: .88 }
+  50% { opacity: .78 } 60% { opacity: 1 } 70% { opacity: .66 } 80% { opacity: .9 } 90% { opacity: .82 } 100% { opacity: 1 }
+}
+
+/* ---------- control strip and skin menu: wood, iron and gold ---------- */
+/* A 1 px rule in the track colour over the strip, inset by the panel padding; 6 under it, 10 at the foot. */
+.mhall .strip { margin: 0 10px; padding: 6px 0 10px; border-top: 1px solid #3a332d; }
+.mhall .strip .lab { font-weight: 700; color: #a8957a; }
+.mhall .strip .val { font-weight: 600; color: rgb(var(--parch)); }
+.mhall .strip .sw { border-radius: 3px; background: #3a332d; }
+.mhall .strip .sw::after { border-radius: 1px; background: var(--mh-cap); box-shadow: var(--mh-cap-shadow); }
+.mhall .strip .sw.on { background: rgb(var(--gold)); }
+.mhall .strip .knob .cap { background: var(--mh-cap); box-shadow: var(--mh-cap-shadow); }
+.mhall .strip .knob .ptr::before { background: rgb(var(--gold)); }
+.mhall .strip .knob i::before { background: #3a332d; }
+.mhall .strip .knob i.on::before { background: rgb(var(--gold)); }
+.mhall .strip .sl .tr { background: #3a332d; }
+.mhall .strip .sl .fi { background: rgb(var(--gold)); }
+.mhall .strip .sl .th { border-radius: 2.5px; background: var(--mh-cap); box-shadow: var(--mh-cap-shadow); }
+.mhall .strip .sl .th::after { background: rgb(var(--gold)); }
+.mhall .strip .sl .tk i { background: #3a332d; }
+.mhall .strip .sl .tk i.on { background: rgb(var(--gold) / .8); }
+.mhall .strip .skin { border-radius: 3px; background: var(--mh-cap); box-shadow: var(--mh-cap-shadow); }
+.mhall .strip .skin svg { fill: rgb(var(--gold)); }
+.mhall .skin-menu { color: rgb(var(--parch)); background: #1f1a15; border-radius: 3px;
+                 box-shadow: inset 0 0 0 1px rgb(212 175 55 / .6), 0 8px 24px rgb(0 0 0 / .6); }
+.mhall .skin-menu .mg + .mg { border-top-color: rgb(212 175 55 / .25); }
+.mhall .skin-menu button { border-radius: 2px; }
+.mhall .skin-menu button:hover, .mhall .skin-menu button:focus-visible { background: rgb(var(--gold)); color: #15120f; text-shadow: none; outline: none; }
