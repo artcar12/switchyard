@@ -1,9 +1,11 @@
 ---
 id: SY-22
 title: 'Claude Code: a session with a running background task is busy, not idle'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-08 13:58'
+updated_date: '2026-10-12 15:15'
 labels: []
 dependencies: []
 ordinal: 46000

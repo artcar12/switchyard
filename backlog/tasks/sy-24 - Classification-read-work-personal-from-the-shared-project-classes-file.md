@@ -1,10 +1,11 @@
 ---
 id: SY-24
 title: 'Classification: read work/personal from the shared project-classes file'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-08 15:45'
-updated_date: '2026-10-08 15:49'
+updated_date: '2026-10-12 15:15'
 labels: []
 dependencies: []
 type: feature

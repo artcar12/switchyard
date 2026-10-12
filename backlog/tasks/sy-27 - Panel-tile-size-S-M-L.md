@@ -1,9 +1,11 @@
 ---
 id: SY-27
 title: 'Panel: tile size S/M/L'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-12 15:06'
+updated_date: '2026-10-12 15:15'
 labels:
   - panel
   - appearance
