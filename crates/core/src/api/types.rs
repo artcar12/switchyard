@@ -82,6 +82,11 @@ pub struct LiveResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub config_error: Option<String>,
+    /// The shared project-classes file's problems, while it has any: the last rules that checked
+    /// out stay in use. Absent when it has none (or there is no file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub classes_error: Option<String>,
 }
 
 /// A session in a list (project page, session list, drawer).

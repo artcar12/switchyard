@@ -10,7 +10,7 @@
 //! A transcript not written yet (or gone) has no turns; a read that fails otherwise answers the
 //! row with no turns and `prose_error`.
 
-use super::projects::{class_now, class_overrides};
+use super::projects::Classes;
 use super::{Ctx, ProseTurn, SessionDetail, SessionRow, TurnRole};
 use super::{project_key, session_meta};
 use crate::engine::Row;
@@ -59,11 +59,11 @@ pub(super) fn session_detail(
             Some(format!("could not read the session's turns: {e}")),
         ),
     };
-    let flips = class_overrides(ctx);
-    let class_override = (key.as_deref().zip(flips.as_ref())).and_then(|(k, f)| f.get(k).copied());
+    let classes = Classes::of(ctx);
+    let class_override = key.as_deref().and_then(|k| classes.flip(k));
     let mut session = row.session.clone();
     // A flip just stored or cleared applies before the engine's next tick does.
-    session.class = class_now(ctx.host.class_config().as_ref(), flips.as_ref(), &session);
+    session.class = classes.class(&session);
     Some(SessionDetail {
         class_override,
         session: SessionRow {

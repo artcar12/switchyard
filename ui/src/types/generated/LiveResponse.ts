@@ -15,4 +15,9 @@ now: number, sessions: Array<LiveRow>, open_items: Array<OpenItem>, pinned: Arra
  * The config file's problems, while it has any: the last config that checked out stays in
  * use (the defaults when the app started with them). Absent when it has none.
  */
-config_error?: string, };
+config_error?: string, 
+/**
+ * The shared project-classes file's problems, while it has any: the last rules that checked
+ * out stay in use. Absent when it has none (or there is no file).
+ */
+classes_error?: string, };

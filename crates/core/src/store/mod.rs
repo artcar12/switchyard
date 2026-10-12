@@ -18,7 +18,9 @@
 //!   while unpinned), so other edits don't reorder the pins.
 //! - **Class flips**: one row per project key that has a per-project flip (spec §2
 //!   Classification); clearing the flip deletes the row. The engine applies them over the base
-//!   rule (`classify::class_of`).
+//!   rule (`classify::Rules`) while there is no shared project-classes file; with the file, they
+//!   are moved into it once (`classify::migrate_to_shared`) and kept here unused.
+//! - **Flags**: one-off markers by key (`flag`, `set_flag`; migration 5).
 //!
 //! - **Journal**: WAL with `synchronous = NORMAL` (see `from_conn`).
 //!
@@ -140,6 +142,12 @@ const MIGRATIONS: &[&str] = &[
          key     TEXT PRIMARY KEY,
          enabled INTEGER NOT NULL DEFAULT 0,
          topic   TEXT
+     ) WITHOUT ROWID;",
+    // 5: one-off markers (`flag`), such as the move of the class flips into the shared
+    // project-classes file (`classify::migrate_to_shared`).
+    "CREATE TABLE app_flag (
+         key   TEXT PRIMARY KEY,
+         value TEXT NOT NULL
      ) WITHOUT ROWID;",
 ];
 
@@ -614,6 +622,28 @@ impl Store {
             .into_iter()
             .filter_map(|(k, c)| Some((k, parse_class(&c)?)))
             .collect())
+    }
+}
+
+impl Store {
+    /// The flag `key`'s value, if it is set.
+    pub fn flag(&self, key: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn()
+            .query_row("SELECT value FROM app_flag WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Set the flag `key` to `value`.
+    pub fn set_flag(&self, key: &str, value: &str) -> Result<(), StoreError> {
+        self.conn().execute(
+            "INSERT INTO app_flag (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
     }
 }
 

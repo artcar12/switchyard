@@ -49,10 +49,15 @@
 //!
 //! ## Config and class
 //!
-//! Each row's `class` is set here (`classify::class_of`): the project's flip, if the user set one
-//! (`ClassFlips`, from the store through the `Flips` handle the api updates), else the base rule
-//! over the engine's current config. An engine built with `with_providers` classifies with the
-//! defaults' rule (nothing is work) until `set_config`.
+//! Each row's `class` is set here (`classify::Rules`): while the shared project-classes file
+//! exists, a project's class is the file's (`SharedClasses`, which `set_shared_classes` hands
+//! over: the engine polls the file every `INDEX_POLL` like the config file, an edit applies at
+//! once, an edit with problems keeps the rules in force and is the error `engine project
+//! classes`, which counts as a change for `tick`, and a write the api made through the handle
+//! applies at the next tick); otherwise the project's flip, if the user set one (`ClassFlips`,
+//! from the store through the `Flips` handle the api updates), else the base rule over the
+//! engine's current config. An engine built with `with_providers` classifies with the defaults'
+//! rule (nothing is work) until `set_config`.
 //!
 //! With `watch_config` the engine polls the config file every `INDEX_POLL` (`ConfigWatch`: mtime,
 //! size, inode). A changed file that checks out (`check_config`) becomes the config: every row is
@@ -83,9 +88,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::classify::{ClassFlips, class_of};
+use crate::classify::{ClassFlips, Rules};
 use crate::constants::{INDEX_POLL, LIVE_POLL, PROCS_POLL};
-use crate::model::{Class, Config, ConfigWatch, LiveSession, LiveStatus, Provider, Session};
+use crate::model::{
+    Class, ClassesRead, ClassesWatch, Config, ConfigWatch, LiveSession, LiveStatus, ProjectClasses,
+    Provider, Session,
+};
 use crate::platform::{Platform, ProcInfo, host_name};
 use crate::providers::{
     self, IndexJob, IndexResult, ProseSource, ProviderError, ResumeCmd, Scan, SessionProvider,
@@ -382,6 +390,102 @@ impl ConfigStatus {
     }
 }
 
+/// The shared project-classes file (spec §2 Classification, `model::project_classes`): where it
+/// is, its rules in force and its problems, shared between the engine (which reads the file at
+/// the config file's cadence and classifies with the rules), the api (which classifies its
+/// answers with them, writes a per-project flip to the file and sets the rules it wrote here,
+/// so they apply at the engine's next tick) and the app. Clones share one value; it outlives an
+/// engine restart. The default handle names no file: nothing is read, the legacy rule applies.
+#[derive(Clone, Default)]
+pub struct SharedClasses(Arc<Mutex<SharedState>>);
+
+#[derive(Default)]
+struct SharedState {
+    file: Option<PathBuf>,
+    last_good: Option<PathBuf>,
+    /// The rules in force: the file's, or the last good ones while it has problems. `None`: no
+    /// file (or one with problems and nothing good before it).
+    rules: Option<Arc<ProjectClasses>>,
+    error: Option<String>,
+    /// Bumped by every change of `rules`.
+    version: u64,
+}
+
+impl SharedClasses {
+    /// The shared file at `file`, with its last good copy at `last_good`, read now
+    /// (`ClassesWatch::load`), so the api has its rules before the engine's first tick.
+    pub fn open(file: PathBuf, last_good: Option<PathBuf>) -> SharedClasses {
+        let (rules, error) = ClassesWatch::new(file.clone(), last_good.clone()).load();
+        SharedClasses(Arc::new(Mutex::new(SharedState {
+            file: Some(file),
+            last_good,
+            rules: rules.map(Arc::new),
+            error,
+            version: 1,
+        })))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SharedState> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The shared file's path; `None` for a handle that names none.
+    pub fn file(&self) -> Option<PathBuf> {
+        self.lock().file.clone()
+    }
+
+    /// The rules in force (`None`: the legacy rule applies).
+    pub fn rules(&self) -> Option<Arc<ProjectClasses>> {
+        self.lock().rules.clone()
+    }
+
+    /// The file's problems, while it has any.
+    pub fn error(&self) -> Option<String> {
+        self.lock().error.clone()
+    }
+
+    /// The file is there (its rules, or its problems): a per-project flip goes to it, not to the
+    /// store.
+    pub fn in_use(&self) -> bool {
+        let st = self.lock();
+        st.rules.is_some() || st.error.is_some()
+    }
+
+    /// Use `rules` (just written to the file) from the engine's next tick on.
+    pub fn set_rules(&self, rules: Option<ProjectClasses>) {
+        let mut st = self.lock();
+        let rules = rules.map(Arc::new);
+        if st.rules != rules {
+            st.rules = rules;
+            st.version += 1;
+        }
+    }
+
+    /// A watch of the file for an engine (none without a file).
+    fn watch(&self) -> Option<ClassesWatch> {
+        let st = self.lock();
+        Some(ClassesWatch::new(st.file.clone()?, st.last_good.clone()))
+    }
+
+    /// A read of the file: its rules replace the ones in force (`Ok(None)`: no file), its
+    /// problems keep them.
+    fn read(&self, read: ClassesRead) {
+        match read {
+            Ok(rules) => {
+                self.set_rules(rules);
+                self.lock().error = None;
+            }
+            Err(e) => self.lock().error = Some(e),
+        }
+    }
+
+    /// The rules and their version.
+    fn get(&self) -> (u64, Option<Arc<ProjectClasses>>) {
+        let st = self.lock();
+        (st.version, st.rules.clone())
+    }
+}
+
 /// A provider and what the engine holds from it.
 struct Slot {
     provider: Box<dyn SessionProvider>,
@@ -473,6 +577,9 @@ type LogSink = Box<dyn Fn(&str) + Send>;
 
 const ENGINE: &str = "engine";
 
+/// The engine's error key for the shared project-classes file.
+const CLASSES: &str = "project classes";
+
 pub struct Engine {
     platform: Box<dyn Platform>,
     slots: Vec<Slot>,
@@ -508,6 +615,13 @@ pub struct Engine {
     flips: Arc<ClassFlips>,
     flips_seen: u64,
     flips_handle: Flips,
+    /// The shared file's rules applied, with their `SharedClasses` version, and the watch of the
+    /// file (none until `set_shared_classes`).
+    shared: Option<Arc<ProjectClasses>>,
+    shared_seen: u64,
+    shared_handle: SharedClasses,
+    classes_watch: Option<ClassesWatch>,
+    last_classes: Option<Instant>,
     /// Every row needs its class set again (the config or the flips changed).
     reclassify_due: bool,
     /// The providers must be built again from `config` (a key they read changed).
@@ -594,6 +708,11 @@ impl Engine {
             flips: Arc::default(),
             flips_seen: 0,
             flips_handle: Flips::default(),
+            shared: None,
+            shared_seen: 0,
+            shared_handle: SharedClasses::default(),
+            classes_watch: None,
+            last_classes: None,
             reclassify_due: false,
             providers_due: false,
             watch: None,
@@ -645,6 +764,19 @@ impl Engine {
     pub fn set_flips(&mut self, flips: Flips) {
         self.flips_handle = flips;
         self.flips_seen = 0;
+    }
+
+    /// Classify with the shared project-classes file `classes` names, and watch the file (see
+    /// the module docs). Its problems as of now are among `errors()` (not logged here).
+    pub fn set_shared_classes(&mut self, classes: SharedClasses) {
+        self.classes_watch = classes.watch();
+        self.last_classes = None;
+        self.shared_seen = 0;
+        match classes.error() {
+            Some(e) => self.fail_text((ENGINE, CLASSES), e, false, false),
+            None => self.clear((ENGINE, CLASSES)),
+        }
+        self.shared_handle = classes;
     }
 
     /// Watch the config file (see the module docs). `error` is the problem of the read the engine
@@ -753,8 +885,9 @@ impl Engine {
         if self.primed() {
             return self.snapshot();
         }
-        // The first rows get their flips already.
+        // The first rows get their flips and the shared file's rules already.
         self.take_flips();
+        self.take_shared();
         self.read_procs(now);
         // The process table was read just now: don't read it again for the new live id set.
         self.read_live(now, false);
@@ -784,6 +917,9 @@ impl Engine {
         let mut config_changed = false;
         if self.watch.is_some() && due(self.last_config, INDEX_POLL, now) {
             config_changed = self.poll_config(now);
+        }
+        if self.classes_watch.is_some() && due(self.last_classes, INDEX_POLL, now) {
+            config_changed |= self.poll_classes(now);
         }
         if let Some(d) = self.poll_index(now) {
             dirty |= d;
@@ -942,6 +1078,50 @@ impl Engine {
         changed
     }
 
+    /// Read the shared project-classes file if it changed: its rules apply at once (through the
+    /// handle, which the api reads too); with problems the rules in force stay. True when its
+    /// error changed.
+    fn poll_classes(&mut self, now: Instant) -> bool {
+        self.last_classes = Some(now);
+        let Some(read) = self.classes_watch.as_mut().and_then(ClassesWatch::poll) else {
+            return false;
+        };
+        let key = (ENGINE, CLASSES);
+        let before = self.errors.get(&key).cloned();
+        match &read {
+            Ok(rules) => {
+                self.clear(key);
+                if self.shared.as_deref() != rules.as_ref() {
+                    self.say("[engine] project classes reloaded");
+                }
+            }
+            Err(e) => self.fail_text(key, e.clone(), false, true),
+        }
+        self.shared_handle.read(read);
+        before != self.errors.get(&key).cloned()
+    }
+
+    /// Take the shared file's newest rules from the handle, if they changed.
+    fn take_shared(&mut self) {
+        let (version, rules) = self.shared_handle.get();
+        if version != self.shared_seen {
+            self.shared_seen = version;
+            if rules != self.shared {
+                self.shared = rules;
+                self.reclassify_due = true;
+            }
+        }
+    }
+
+    /// The rules rows are classified with.
+    fn rules(&self) -> Rules<'_> {
+        Rules {
+            config: &self.config,
+            shared: self.shared.as_deref(),
+            flips: &self.flips,
+        }
+    }
+
     /// Read the stored flips again if their first read failed (`Flips::load`).
     fn retry_flips(&mut self) {
         let key = (ENGINE, "class flips");
@@ -967,21 +1147,26 @@ impl Engine {
     /// Set every row's class again if the config or the flips changed. True when one changed.
     fn reclassify(&mut self) -> bool {
         self.take_flips();
+        self.take_shared();
         if !std::mem::take(&mut self.reclassify_due) {
             return false;
         }
-        let (cfg, flips) = (&self.config, &*self.flips);
+        let rules = Rules {
+            config: &self.config,
+            shared: self.shared.as_deref(),
+            flips: &self.flips,
+        };
         let mut changed = false;
         for slot in &mut self.slots {
             for row in slot.index.values_mut() {
-                let class = class_of(cfg, flips, &row.session);
+                let class = rules.class_of(&row.session);
                 if row.session.class != class {
                     Arc::make_mut(row).session.class = class;
                     changed = true;
                 }
             }
             for (live, _) in &mut slot.live {
-                let class = class_of(cfg, flips, &live.session);
+                let class = rules.class_of(&live.session);
                 if live.session.class != class {
                     live.session.class = class;
                     changed = true;
@@ -1423,9 +1608,10 @@ impl Engine {
     fn merge_index(&mut self, i: usize, delta: providers::IndexDelta) -> bool {
         let mut changed = false;
         let mut sessions = delta.sessions;
+        let rules = self.rules();
         for s in &mut sessions {
             s.machine.clone_from(&self.machine);
-            s.class = class_of(&self.config, &self.flips, s);
+            s.class = rules.class_of(s);
         }
         let resolved = self.owners_of(i, &sessions.iter().collect::<Vec<_>>());
         let slot = &mut self.slots[i];
@@ -1503,7 +1689,12 @@ impl Engine {
                     self.clear(key);
                     for l in &mut rows {
                         l.session.machine.clone_from(&self.machine);
-                        l.session.class = class_of(&self.config, &self.flips, &l.session);
+                        l.session.class = Rules {
+                            config: &self.config,
+                            shared: self.shared.as_deref(),
+                            flips: &self.flips,
+                        }
+                        .class_of(&l.session);
                     }
                     changed |= self.set_live(i, rows);
                 }
@@ -2971,6 +3162,86 @@ mod tests {
         flips.set(ClassFlips::new());
         assert!(r.tick(300));
         assert_eq!(classes(&r), [Class::Personal; 4]);
+    }
+
+    #[test]
+    fn the_shared_classes_file_wins_reloads_and_keeps_its_rules_through_a_bad_edit() {
+        let dir = std::env::temp_dir().join(format!("switchyard-engine-pc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("project-classes.json");
+        let edit = |text: &str| {
+            std::thread::sleep(Duration::from_millis(15));
+            std::fs::write(&file, text).unwrap();
+        };
+        edit(r#"{"_doc": "x", "work": ["switch*"]}"#);
+        let mut r = Rig::with(|st| st.live = vec![live("b", LiveStatus::Busy)]);
+        let flips = Flips::default();
+        // Every sample session's project is "switchyard"; its stored flip says personal.
+        flips.set(ClassFlips::from([(
+            "switchyard".to_owned(),
+            Class::Personal,
+        )]));
+        r.engine.set_flips(flips);
+        let classes = SharedClasses::open(file.clone(), None);
+        r.engine.set_shared_classes(classes.clone());
+        let all = |r: &Rig| -> BTreeSet<Class> {
+            let snap = r.engine.snapshot();
+            snap.live
+                .iter()
+                .chain(snap.sessions.iter().map(|r| &**r))
+                .map(|r| r.session.class)
+                .collect()
+        };
+        r.tick(0);
+        assert_eq!(
+            all(&r),
+            BTreeSet::from([Class::Work]),
+            "the file wins over the flip"
+        );
+        r.tick(500); // the first poll, and the full index
+        // An edit: applied at the next poll, no restart.
+        edit(r#"{"_doc": "x", "work": []}"#);
+        assert!(!r.tick(1000), "not polled before INDEX_POLL");
+        assert!(r.tick(2500));
+        assert_eq!(all(&r), BTreeSet::from([Class::Personal]));
+        assert_eq!(
+            r.logged()
+                .iter()
+                .filter(|l| l.contains("project classes reloaded"))
+                .count(),
+            1
+        );
+        // A bad edit: reported, the rules in force stay.
+        edit(r#"{"work": "switchyard"}"#);
+        r.tick(4500); // young: read once more first
+        assert!(r.tick(6500), "the error is a change");
+        let errors = r.engine.errors();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.starts_with("engine project classes: `work`: invalid type")),
+            "{errors:?}"
+        );
+        assert!(classes.error().is_some() && classes.in_use());
+        assert_eq!(all(&r), BTreeSet::from([Class::Personal]));
+        // Fixed, then a write through the handle (the api's): applied at the next tick.
+        edit(r#"{"work": []}"#);
+        assert!(r.tick(8500));
+        assert!(r.engine.errors().is_empty(), "{:?}", r.engine.errors());
+        classes.set_rules(Some(ProjectClasses {
+            default: Class::Work,
+            ..ProjectClasses::default()
+        }));
+        assert!(r.tick(8600));
+        assert_eq!(all(&r), BTreeSet::from([Class::Work]));
+        // Gone: the legacy rule (the flip) at the second poll.
+        std::fs::remove_file(&file).unwrap();
+        r.tick(10_500);
+        r.tick(12_500);
+        assert!(!classes.in_use());
+        assert_eq!(all(&r), BTreeSet::from([Class::Personal]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -109,7 +109,7 @@ pub fn read_config(file: &Path, paths: &Paths) -> Result<Config, Vec<String>> {
 }
 
 /// The file's text; `None` when it is missing (a symlink to nothing is a problem).
-fn read_text(file: &Path) -> Result<Option<String>, Vec<String>> {
+pub(super) fn read_text(file: &Path) -> Result<Option<String>, Vec<String>> {
     match std::fs::read_to_string(file) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -144,9 +144,9 @@ pub struct ConfigWatch {
 }
 
 /// What a change shows in: `None` when the file is missing (or can't be stat'ed).
-type Stamp = Option<(Option<SystemTime>, u64, u64, u64)>;
+pub(super) type Stamp = Option<(Option<SystemTime>, u64, u64, u64)>;
 
-fn stamp(file: &Path) -> Stamp {
+pub(super) fn stamp(file: &Path) -> Stamp {
     // Through a symlink: a config file kept elsewhere (a dotfiles repo) is watched where it is.
     let m = std::fs::metadata(file).ok()?;
     Some((m.modified().ok(), m.len(), m.ino(), m.dev()))
@@ -262,7 +262,7 @@ impl ConfigWatch {
 }
 
 /// Written less than `YOUNG` ago (by its mtime).
-fn young(stamp: (Option<SystemTime>, u64, u64, u64)) -> bool {
+pub(super) fn young(stamp: (Option<SystemTime>, u64, u64, u64)) -> bool {
     stamp
         .0
         .and_then(|m| SystemTime::now().duration_since(m).ok())
@@ -278,7 +278,7 @@ fn known_keys() -> Vec<String> {
 
 /// serde's message without its " at line L column C", which points into the one-key text
 /// `check_config` parsed, not into the file.
-fn no_position(e: &serde_json::Error) -> String {
+pub(super) fn no_position(e: &serde_json::Error) -> String {
     let text = e.to_string();
     match text.rfind(" at line ") {
         Some(i) => text[..i].to_owned(),

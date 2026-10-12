@@ -7,9 +7,11 @@
 //!   sessions, every desktop record and the live sessions' transcripts, as ccsessiond's `prime`).
 //! - `switchyard doctor`: checks the config file (spec §3 Config file: `config.json` in the app
 //!   data dir, or `--config <file>`) and names each problem, then what each provider reads and
-//!   skips, over the file's config (the defaults when it has problems or is missing). It exits
-//!   1 when the file has problems; a provider failure is reported and doesn't change the exit
-//!   code. Each provider's CLI Test comes later.
+//!   skips, over the file's config (the defaults when it has problems or is missing). It also
+//!   checks the shared project-classes file (spec §2 Classification,
+//!   `~/.config/project-classes.json`): found or not, counts only (its entries are the owner's),
+//!   each problem on its own line. It exits 1 when either file has problems; a provider failure
+//!   is reported and doesn't change the exit code. Each provider's CLI Test comes later.
 //!
 //! `--once` reads with the default config (spec §3 Config file; `~/.claude`, `~/Projects`, the
 //! Claude desktop data dirs): it is the oracle diff harness, which compares with ccsessiond.
@@ -22,7 +24,8 @@ use std::time::Instant;
 use clap::{Parser, Subcommand};
 use switchyard_core::engine::{Engine, Snapshot};
 use switchyard_core::model::{
-    CONFIG_FILE, Config, Paths, app_data_dir, dev_app_data_dir, read_config,
+    CONFIG_FILE, Config, Paths, app_data_dir, dev_app_data_dir, project_classes_file, read_config,
+    read_project_classes,
 };
 use switchyard_core::platform::{Platform, native};
 use switchyard_core::providers::agy::Agy;
@@ -191,8 +194,49 @@ fn doctor(files: &[PathBuf], paths: &Paths, out: &mut impl Write) -> io::Result<
             Config::defaults(paths)
         }
     };
+    all_ok &= check_classes(&project_classes_file(paths), &cfg, out)?;
     providers(&cfg, out)?;
     Ok(all_ok)
+}
+
+/// Print the shared project-classes file's check: not found (`config.json`'s rules and the
+/// per-project flips classify), ok with counts, or each problem. False when it has problems.
+fn check_classes(file: &Path, cfg: &Config, out: &mut impl Write) -> io::Result<bool> {
+    let shown = file.display();
+    match read_project_classes(file) {
+        Ok(None) => {
+            writeln!(
+                out,
+                "project classes: {shown}: not found; classifying with config.json (work_repos, \
+                 default_class) and the per-project flips"
+            )?;
+            Ok(true)
+        }
+        Ok(Some(rules)) => {
+            writeln!(out, "project classes: {shown}: ok ({})", rules.describe())?;
+            if !cfg.work_repos.is_empty() {
+                writeln!(
+                    out,
+                    "  - note: work_repos in config.json is deprecated and not used while this file \
+                     exists; the app moves it into the file once"
+                )?;
+            }
+            Ok(true)
+        }
+        Err(problems) => {
+            let n = problems.len();
+            let s = if n == 1 { "" } else { "s" };
+            writeln!(
+                out,
+                "project classes: {shown}: {n} problem{s}; the app keeps the last classification \
+                 that checked out"
+            )?;
+            for p in problems {
+                writeln!(out, "  - {p}")?;
+            }
+            Ok(false)
+        }
+    }
 }
 
 /// Print the config file's check: "ok", "not found" (the defaults) or each problem on its own
@@ -457,6 +501,53 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn doctor_checks_the_shared_project_classes_file() {
+        let home = home_with_a_transcript("classes");
+        let paths = paths_at(&home.0);
+        let file = home.0.join(".config/project-classes.json");
+        let (text, ok) = run_with(&["doctor"], &paths);
+        assert!(ok, "{text}");
+        assert!(
+            text.contains(&format!(
+                "project classes: {}: not found; classifying with config.json",
+                file.display()
+            )),
+            "{text}"
+        );
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"_doc": "x", "default": "personal", "work": ["garden", "harbour-*"], "tooling": ["garden"]}"#,
+        )
+        .unwrap();
+        let config = home.0.join("config.json");
+        std::fs::write(&config, r#"{"work_repos": ["pond"]}"#).unwrap();
+        let (text, ok) = run_with(&["doctor", "--config", config.to_str().unwrap()], &paths);
+        assert!(ok, "{text}");
+        assert!(
+            text.contains(&format!(
+                "project classes: {}: ok (2 work entries, 1 tooling, default personal)\n  - note: \
+                 work_repos in config.json is deprecated",
+                file.display()
+            )),
+            "{text}"
+        );
+        assert!(!text.contains("harbour"), "counts only: {text}");
+        std::fs::write(&file, r#"{"default": "wrk", "work": "garden"}"#).unwrap();
+        let (text, ok) = run_with(&["doctor"], &paths);
+        assert!(!ok);
+        assert!(
+            text.contains(&format!(
+                "project classes: {}: 2 problems; the app keeps the last classification that \
+                 checked out\n  - `default`: unknown variant `wrk`, expected `work` or \
+                 `personal`\n  - `work`: invalid type",
+                file.display()
+            )),
+            "{text}"
+        );
     }
 
     #[test]

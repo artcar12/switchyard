@@ -9,10 +9,16 @@
 //! - `/api/settings` and `/api/meta` read and write the store. Without one (the CLI, or a DB that
 //!   couldn't be opened) settings are the defaults, writes are validated and echoed but not kept,
 //!   and no session has meta.
-//! - `POST /api/override` stores a project's class flip (`null` clears it) and hands the whole
-//!   set to the host (`Host::class_flips_changed`), whose engine applies it at its next tick.
-//!   `/api/live` carries the config file's problems (`Host::config_error`) while an edit isn't
-//!   applied.
+//! - `POST /api/override` sets a project's class. While the shared project-classes file exists
+//!   (`Host::project_classes`, spec §2) it is written there (`model::set_project_class`; `null`
+//!   has nothing to clear and is accepted as is), and the rules written are handed to the
+//!   engine through the same handle; a flip the file can't express is refused (409
+//!   `classes_file_cannot`, nothing written), as is any flip while the file has problems (409
+//!   `classes_file_invalid`), and a write that fails is 500 `classes_file_write`. Without the
+//!   file it stores the flip (`null` clears it) and hands the whole set to the host
+//!   (`Host::class_flips_changed`), whose engine applies it at its next tick. `/api/live`
+//!   carries the config file's problems (`Host::config_error`) while an edit isn't applied, and
+//!   the shared file's (`classes_error`).
 //! - `POST /api/sessions/{id}/archive` writes the session's Claude desktop record
 //!   (`claude_code::set_archived`) and asks the host for an index re-read. Its errors carry
 //!   ccsession's codes (`ApiErrorBody::code`).
@@ -59,8 +65,10 @@ pub use session::{PROSE_MAX_CHARS, PROSE_MAX_TURNS, PROSE_TURN_CLIP};
 pub use types::*;
 
 use crate::classify::ClassFlips;
-use crate::engine::{Reindex, Row, Snapshot};
-use crate::model::{Class, Config, LiveStatus, MetaKind, Settings, UserMeta};
+use crate::engine::{Reindex, Row, SharedClasses, Snapshot};
+use crate::model::{
+    Class, ClassesWriteError, Config, LiveStatus, MetaKind, Settings, UserMeta, set_project_class,
+};
 use crate::open::{OpenError, Opener};
 use crate::providers::claude_code::{ArchiveError, set_archived};
 use crate::store::{MetaMap, Store};
@@ -133,6 +141,12 @@ pub trait Host {
     /// can apply a flip just stored or cleared before the engine's next tick. Without it they
     /// fall back on the rows' class (a cleared flip shows at that tick).
     fn class_config(&self) -> Option<Config> {
+        None
+    }
+
+    /// The shared project-classes file's handle (`engine::SharedClasses`); `None` without an app,
+    /// where the stored flips are the only override.
+    fn project_classes(&self) -> Option<SharedClasses> {
         None
     }
 
@@ -238,6 +252,7 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
             r.pinned = pinned(ctx);
             r.open_items = summary::open_items(ctx);
             r.config_error = ctx.host.config_error();
+            r.classes_error = ctx.host.project_classes().and_then(|h| h.error());
             ok(&r)
         }),
         "/api/projects" => only(&method, &["GET"], || {
@@ -308,6 +323,9 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
             };
             if req.key.is_empty() {
                 return error(400, "key must not be empty");
+            }
+            if let Some(classes) = ctx.host.project_classes().filter(SharedClasses::in_use) {
+                return shared_override(&classes, &req.key, req.class);
             }
             // No store: accepted, not kept (as settings and meta). The write, the read back and
             // the hand-over are one step, so two overrides at once can't hand over an old set.
@@ -478,6 +496,30 @@ fn open(ctx: &Ctx, id: &str) -> ApiResponse {
     }
 }
 
+/// `POST /api/override` while the shared project-classes file exists (see the module docs).
+fn shared_override(classes: &SharedClasses, key: &str, class: Option<Class>) -> ApiResponse {
+    if let Some(e) = classes.error() {
+        return coded(
+            409,
+            "classes_file_invalid",
+            format!("project-classes.json has problems; fix it first: {e}"),
+        );
+    }
+    let (Some(file), Some(class)) = (classes.file(), class) else {
+        // Nothing to clear: the file decides.
+        return ok(&OkResponse { ok: true });
+    };
+    match set_project_class(&file, key, class) {
+        Ok(rules) => {
+            classes.set_rules(Some(rules));
+            ok(&OkResponse { ok: true })
+        }
+        Err(e @ ClassesWriteError::Cannot(_)) => coded(409, "classes_file_cannot", e.to_string()),
+        Err(e @ ClassesWriteError::Invalid(_)) => coded(409, "classes_file_invalid", e.to_string()),
+        Err(e @ ClassesWriteError::Io(_)) => coded(500, "classes_file_write", e.to_string()),
+    }
+}
+
 fn refused(e: &OpenError) -> ApiResponse {
     coded(e.status, e.code, e.detail.clone())
 }
@@ -561,6 +603,7 @@ fn live(snapshot: &Snapshot, now: i64, settings: &Settings) -> LiveResponse {
         open_items: Vec::new(),
         pinned: Vec::new(),
         config_error: None,
+        classes_error: None,
     }
 }
 
@@ -1400,6 +1443,124 @@ mod tests {
             *host.1.lock().unwrap(),
             [("toys".to_owned(), Some(Class::Work))]
         );
+    }
+
+    /// A host with the shared project-classes file's handle.
+    struct ClassesHost(SharedClasses);
+
+    impl Host for ClassesHost {
+        fn project_classes(&self) -> Option<SharedClasses> {
+            Some(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn with_the_shared_file_an_override_is_written_to_it_not_the_store() {
+        let dir = Dir::new("shared");
+        let file = dir.0.join("project-classes.json");
+        let store = Store::open(&dir.0.join(crate::store::DB_FILE)).unwrap();
+        store
+            .set_class_override("garden", Some(Class::Personal), 1)
+            .unwrap();
+        let text = "{\n  \"_doc\": \"kept\",\n  \"work\": [\"harbour-*\"],\n  \"tooling\": []\n}\n";
+        std::fs::write(&file, text).unwrap();
+        let classes = SharedClasses::open(file.clone(), None);
+        let host = ClassesHost(classes.clone());
+        let garden = |s: &mut Session| {
+            s.project = Some("garden".into());
+            s.class = Class::Personal;
+        };
+        let snap = Snapshot {
+            at: now_ms(),
+            live: Vec::new(),
+            sessions: Arc::new(vec![Arc::new(row("g1", garden, None))]),
+        };
+        let ctx = with_store(&snap, &store).with_host(&host);
+        let post = |key: &str, class: Value| {
+            api(
+                &ctx,
+                "POST",
+                "/api/override",
+                Some(&json!({ "key": key, "class": class })),
+            )
+        };
+        // The file classifies: the stored flip shows nowhere.
+        let one = api(&ctx, "GET", "/api/projects/garden", None).body;
+        assert_eq!(one["project"]["override"], Value::Null);
+        assert_eq!(post("garden", json!("work")).status, 200);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            text.replace("[\"harbour-*\"]", "[\"harbour-*\", \"garden\"]")
+        );
+        assert_eq!(
+            store.class_override("garden").unwrap(),
+            Some(Class::Personal),
+            "store untouched"
+        );
+        // The new rules are in the handle at once, so the answers show them before the tick.
+        assert!(classes.rules().unwrap().is_work("garden"));
+        let one = api(&ctx, "GET", "/api/projects/garden", None).body;
+        assert_eq!(one["project"]["class"], "work");
+        // Back: the exact entry goes. Clearing has nothing to clear.
+        assert_eq!(post("garden", json!("personal")).status, 200);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        assert_eq!(post("garden", Value::Null).status, 200);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        // A prefix entry can't be undone here: refused, nothing written.
+        let r = post("harbour-crane", json!("personal"));
+        assert_eq!(
+            (r.status, r.body["code"].as_str()),
+            (409, Some("classes_file_cannot"))
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        // The file has problems: every flip is refused, and /api/live says so.
+        let broken = SharedClasses::default();
+        std::fs::write(&file, "{\"work\": 1}").unwrap();
+        let broken_host = ClassesHost(SharedClasses::open(file.clone(), None));
+        let ctx = with_store(&snap, &store).with_host(&broken_host);
+        let r = api(
+            &ctx,
+            "POST",
+            "/api/override",
+            Some(&json!({ "key": "garden", "class": "work" })),
+        );
+        assert_eq!(
+            (r.status, r.body["code"].as_str()),
+            (409, Some("classes_file_invalid"))
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"work\": 1}");
+        let live = api(&ctx, "GET", "/api/live", None).body;
+        assert!(
+            live["classes_error"]
+                .as_str()
+                .unwrap()
+                .starts_with("`work`: invalid type"),
+            "{live}"
+        );
+        // No file (or a handle naming none): the store, as before.
+        std::fs::remove_file(&file).unwrap();
+        for host in [
+            ClassesHost(SharedClasses::open(file.clone(), None)),
+            ClassesHost(broken),
+        ] {
+            let ctx = with_store(&snap, &store).with_host(&host);
+            let r = api(
+                &ctx,
+                "POST",
+                "/api/override",
+                Some(&json!({ "key": "pond", "class": "work" })),
+            );
+            assert_eq!(r.status, 200);
+            assert!(!file.exists());
+            assert_eq!(store.class_override("pond").unwrap(), Some(Class::Work));
+            store.set_class_override("pond", None, 3).unwrap();
+            assert!(
+                api(&ctx, "GET", "/api/live", None)
+                    .body
+                    .get("classes_error")
+                    .is_none()
+            );
+        }
     }
 
     /// A row in the flip table whose class is a blob, not text, through a second connection: the store's
