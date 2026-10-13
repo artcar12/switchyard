@@ -291,6 +291,10 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
             if req.reference.is_empty() {
                 return error(400, "ref must not be empty");
             }
+            if req.kind == MetaKind::Project && (req.held.is_some() || req.hold_note.is_some()) {
+                return error(400, "only a session can be held");
+            }
+            let now = now_ms();
             let change = |m: &mut UserMeta| {
                 if let Some(v) = req.pinned {
                     m.pinned = v;
@@ -304,19 +308,25 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
                 if let Some(v) = req.note.clone() {
                     m.note = v;
                 }
+                match req.held {
+                    Some(true) => m.hold(now, req.hold_note.clone()),
+                    Some(false) => m.unhold(),
+                    None if m.held_at.is_some() && req.hold_note.is_some() => {
+                        m.hold(now, req.hold_note.clone());
+                    }
+                    None => {}
+                }
             };
             let meta = match ctx.store {
-                Some(store) => {
-                    match store.update_meta(req.kind, &req.reference, now_ms(), change) {
-                        Ok(m) => m,
-                        Err(e) => return store_failed(store, "meta", &e),
-                    }
-                }
+                Some(store) => match store.update_meta(req.kind, &req.reference, now, change) {
+                    Ok(m) => m,
+                    Err(e) => return store_failed(store, "meta", &e),
+                },
                 // No store: the request over empty meta, not kept.
                 None => {
                     let mut m = UserMeta::default();
                     change(&mut m);
-                    m.updated = Some(now_ms());
+                    m.updated = Some(now);
                     m
                 }
             };
@@ -652,7 +662,7 @@ fn live(snapshot: &Snapshot, now: i64, settings: &Settings) -> LiveResponse {
 ///
 /// - `account`, `project`, `kind`: equal (`-` matches null); `class`; `tooling` `0`/`1`; `status` (a live status, or
 ///   `ended` for no live process); `outcome`; `archived` `0`/`1`; `from`/`to` bound the last use
-///   (`Session::last_used`: `last_message`, else `last`; epoch ms); `tag` (one of the session's tags) and `pinned=1` from the session's meta.
+///   (`Session::last_used`: `last_message`, else `last`; epoch ms); `tag` (one of the session's tags), `pinned=1` and `held=1` from the session's meta.
 /// - `q`: every word must appear in the title, prompts, reply or summary, case-insensitively (the
 ///   store's full-text search replaces this in phase 6).
 /// - `sort`: `last` (the last use, default `-last`), `created`, `turns`, `project`, `title` or
@@ -702,6 +712,7 @@ fn sessions(ctx: &Ctx, query: &str) -> Result<SessionsResponse, ApiResponse> {
         .unwrap_or_default();
     let tag = param("tag");
     let pinned_only = param("pinned").as_deref() == Some("1");
+    let held_only = param("held").as_deref() == Some("1");
     let meta = ctx.all_meta();
 
     let matches = |r: &Row| {
@@ -728,6 +739,7 @@ fn sessions(ctx: &Ctx, query: &str) -> Result<SessionsResponse, ApiResponse> {
         };
         let m = meta.get(&(MetaKind::Session, s.id.clone()));
         (!pinned_only || m.is_some_and(|m| m.pinned))
+            && (!held_only || m.is_some_and(|m| m.held_at.is_some()))
             && tag
                 .as_deref()
                 .is_none_or(|t| m.is_some_and(|m| m.tags.iter().any(|x| x == t)))
@@ -2043,6 +2055,76 @@ mod tests {
         assert_eq!(only("tag=x"), ["a"]);
         assert!(only("tag=y").is_empty());
         assert_eq!(only("pinned=0").len(), 2);
+    }
+
+    #[test]
+    fn a_hold_round_trips_through_meta_live_and_sessions() {
+        let store = Store::open_in_memory().unwrap();
+        let snap = Snapshot {
+            at: now_ms(),
+            live: vec![row("a", |_| {}, Some(LiveStatus::Idle))],
+            sessions: Arc::new(vec![
+                Arc::new(row("a", |_| {}, Some(LiveStatus::Idle))),
+                Arc::new(row("b", |_| {}, None)),
+            ]),
+        };
+        let ctx = with_store(&snap, &store);
+        let post = |body: Value| -> UserMeta {
+            let r: MetaResponse = typed(api(&ctx, "POST", "/api/meta", Some(&body)));
+            r.meta
+        };
+        // Not held: the meta answers without the hold's keys.
+        let pin = api(
+            &ctx,
+            "POST",
+            "/api/meta",
+            Some(&json!({ "kind": "session", "ref": "a", "pinned": true })),
+        );
+        assert!(pin.body["meta"].get("held_at").is_none(), "{}", pin.body);
+        let held = post(
+            json!({ "kind": "session", "ref": "a", "held": true, "hold_note": "SY-12 check" }),
+        );
+        let at = held.held_at.expect("held");
+        assert_eq!(held.hold_note.as_deref(), Some("SY-12 check"));
+        assert!(held.pinned, "the rest kept");
+        // Held again: the time kept; a note alone replaces the note.
+        let again = post(json!({ "kind": "session", "ref": "a", "held": true }));
+        assert_eq!(
+            (again.held_at, again.hold_note.as_deref()),
+            (Some(at), Some("SY-12 check"))
+        );
+        let noted = post(json!({ "kind": "session", "ref": "a", "hold_note": "a reply" }));
+        assert_eq!(
+            (noted.held_at, noted.hold_note.as_deref()),
+            (Some(at), Some("a reply"))
+        );
+        // A note alone doesn't hold a session that isn't.
+        let b = post(json!({ "kind": "session", "ref": "b", "hold_note": "x" }));
+        assert_eq!((b.held_at, b.hold_note), (None, None));
+        // Live rows, the sessions list and its filter carry it.
+        let live: LiveResponse = typed(api(&ctx, "GET", "/api/live", None));
+        let meta = live.sessions[0].meta.as_ref().unwrap();
+        assert_eq!(
+            (meta.held_at, meta.hold_note.as_deref()),
+            (Some(at), Some("a reply"))
+        );
+        let raw = api(&ctx, "GET", "/api/live", None);
+        assert_eq!(raw.body["sessions"][0]["meta"]["held_at"], at);
+        let only = |q: &str| -> Vec<String> {
+            let r: SessionsResponse = typed(api(&ctx, "GET", &format!("/api/sessions?{q}"), None));
+            ids(&r.sessions, |r| &r.session.id)
+        };
+        assert_eq!(only("held=1"), ["a"]);
+        assert_eq!(only("held=0").len(), 2);
+        // Unheld: the note goes too.
+        let un = post(json!({ "kind": "session", "ref": "a", "held": false, "hold_note": "y" }));
+        assert_eq!((un.held_at, un.hold_note), (None, None));
+        assert!(only("held=1").is_empty());
+        // Projects can't be held; unknown keys are still refused.
+        let project = json!({ "kind": "project", "ref": "garden", "held": true });
+        assert_eq!(api(&ctx, "POST", "/api/meta", Some(&project)).status, 400);
+        let bad = json!({ "kind": "session", "ref": "a", "hold": true });
+        assert_eq!(api(&ctx, "POST", "/api/meta", Some(&bad)).status, 400);
     }
 
     #[test]

@@ -263,6 +263,10 @@ fn normalise(case: &str, mut body: Value) -> Value {
     if case == "meta" {
         body["meta"]["updated"] = json!(0);
     }
+    if case == "meta_hold" {
+        body["meta"]["updated"] = json!(0);
+        body["meta"]["held_at"] = json!(0);
+    }
     body
 }
 
@@ -418,6 +422,8 @@ fn settings() {
 fn meta() {
     let body = json!({ "kind": "session", "ref": "s-tidy", "done": true });
     check("meta", "POST", "/api/meta", Some(body));
+    let hold = json!({ "kind": "session", "ref": "s-tidy", "held": true, "hold_note": "the county's reply" });
+    check("meta_hold", "POST", "/api/meta", Some(hold));
 }
 
 #[test]

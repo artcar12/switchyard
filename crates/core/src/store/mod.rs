@@ -15,7 +15,9 @@
 //!   keeps its default, and the bad ones are logged, so one bad value can't reset the others.
 //! - **User meta**: one row per (kind, ref); `tags` is a JSON array. A row is kept once written,
 //!   also when every field is back to its default. `pinned_at` is when it was last pinned (null
-//!   while unpinned), so other edits don't reorder the pins.
+//!   while unpinned), so other edits don't reorder the pins. A session's hold (SY-42, migration 6)
+//!   is `held_at` (epoch ms, null when not held) and `hold_note`; `clear_resumed_holds` clears
+//!   the holds of sessions that went busy after them.
 //! - **Class flips**: one row per project key that has a per-project flip (spec §2
 //!   Classification); clearing the flip deletes the row. The engine applies them over the base
 //!   rule (`classify::Rules`) while there is no shared project-classes file; with the file, they
@@ -39,7 +41,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
 use crate::classify::ClassFlips;
-use crate::model::{Class, MetaKind, Settings, Topic, UserMeta};
+use crate::engine::Row;
+use crate::model::{Class, LiveStatus, MetaKind, Settings, Topic, UserMeta};
 
 mod search;
 
@@ -147,10 +150,16 @@ const MIGRATIONS: &[&str] = &[
     // 5: drops `app_flag`, a table that interim SY-24 builds (never on main) made as their
     // migration 5, so a store one of them opened (at version 5) opens here too.
     "DROP TABLE IF EXISTS app_flag;",
+    // 6 (SY-42): a session's hold, when it was set (epoch ms) and its note.
+    "ALTER TABLE user_meta ADD COLUMN held_at INTEGER;
+     ALTER TABLE user_meta ADD COLUMN hold_note TEXT;",
 ];
 
 /// The schema version this build writes.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+
+/// The `user_meta` columns `meta_at` reads, in its order.
+const META_COLUMNS: &str = "pinned, done, tags, note, updated, held_at, hold_note";
 
 /// How long a write waits for another connection's lock before failing.
 const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -421,7 +430,7 @@ impl Store {
         let conn = self.conn();
         Ok(conn
             .query_row(
-                "SELECT pinned, done, tags, note, updated FROM user_meta WHERE kind = ?1 AND ref = ?2",
+                &format!("SELECT {META_COLUMNS} FROM user_meta WHERE kind = ?1 AND ref = ?2"),
                 params![kind_name(kind), reference],
                 meta_row,
             )
@@ -441,7 +450,7 @@ impl Store {
         let tx = conn.transaction()?;
         let mut meta = tx
             .query_row(
-                "SELECT pinned, done, tags, note, updated FROM user_meta WHERE kind = ?1 AND ref = ?2",
+                &format!("SELECT {META_COLUMNS} FROM user_meta WHERE kind = ?1 AND ref = ?2"),
                 params![kind_name(kind), reference],
                 meta_row,
             )
@@ -452,10 +461,12 @@ impl Store {
         let tags = serde_json::to_string(&meta.tags).unwrap_or_else(|_| "[]".to_owned());
         // `pinned_at`: now when newly pinned, kept while pinned, null when unpinned.
         tx.execute(
-            "INSERT INTO user_meta (kind, ref, pinned, done, tags, note, updated, pinned_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, CASE WHEN ?3 THEN ?7 END)
+            "INSERT INTO user_meta (kind, ref, pinned, done, tags, note, updated, pinned_at,
+                                    held_at, hold_note)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, CASE WHEN ?3 THEN ?7 END, ?8, ?9)
              ON CONFLICT (kind, ref) DO UPDATE SET pinned = excluded.pinned, done = excluded.done,
                  tags = excluded.tags, note = excluded.note, updated = excluded.updated,
+                 held_at = excluded.held_at, hold_note = excluded.hold_note,
                  pinned_at = CASE
                      WHEN NOT excluded.pinned THEN NULL
                      WHEN user_meta.pinned THEN user_meta.pinned_at
@@ -468,7 +479,9 @@ impl Store {
                 meta.done,
                 tags,
                 meta.note,
-                meta.updated
+                meta.updated,
+                meta.held_at,
+                meta.hold_note
             ],
         )?;
         search::meta_changed(&tx, kind, reference, &meta);
@@ -479,7 +492,7 @@ impl Store {
     /// Every meta entry.
     pub fn all_meta(&self) -> Result<MetaMap, StoreError> {
         Ok(self
-            .meta_rows("SELECT kind, ref, pinned, done, tags, note, updated FROM user_meta")?
+            .meta_rows(&format!("SELECT kind, ref, {META_COLUMNS} FROM user_meta"))?
             .into_iter()
             .map(|(kind, reference, meta)| ((kind, reference), meta))
             .collect())
@@ -487,10 +500,92 @@ impl Store {
 
     /// The pinned projects and sessions, longest pinned first (then by kind and ref).
     pub fn pinned(&self) -> Result<Vec<(MetaKind, String, UserMeta)>, StoreError> {
-        self.meta_rows(
-            "SELECT kind, ref, pinned, done, tags, note, updated FROM user_meta WHERE pinned
-             ORDER BY pinned_at, kind, ref",
-        )
+        self.meta_rows(&format!(
+            "SELECT kind, ref, {META_COLUMNS} FROM user_meta WHERE pinned
+             ORDER BY pinned_at, kind, ref"
+        ))
+    }
+
+    /// Hold session `id` as of `now` (`UserMeta::hold`: an existing hold keeps its time; a
+    /// `note` replaces the old one, `None` keeps it). Returns the new meta.
+    pub fn set_hold(
+        &self,
+        id: &str,
+        note: Option<String>,
+        now: i64,
+    ) -> Result<UserMeta, StoreError> {
+        self.update_meta(MetaKind::Session, id, now, |m| m.hold(now, note))
+    }
+
+    /// Clear session `id`'s hold. Returns the new meta.
+    pub fn clear_hold(&self, id: &str, now: i64) -> Result<UserMeta, StoreError> {
+        self.update_meta(MetaKind::Session, id, now, UserMeta::unhold)
+    }
+
+    /// Clear the hold of every session whose live row in `live` is busy since after the hold was
+    /// set (spec §2 Panel, SY-42): it started work again. A busy period that began before the hold
+    /// (a session that held itself mid-turn) keeps it. True when a hold was cleared.
+    pub fn clear_resumed_holds(&self, live: &[Row], now: i64) -> Result<bool, StoreError> {
+        let held: Vec<(String, i64)> = {
+            let conn = self.conn();
+            let mut st = conn.prepare(
+                "SELECT ref, held_at FROM user_meta WHERE kind = 'session' AND held_at IS NOT NULL",
+            )?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?
+        };
+        if held.is_empty() {
+            return Ok(false);
+        }
+        let mut cleared = false;
+        for (id, held_at) in held {
+            let resumed = live.iter().any(|r| {
+                r.session.id == id
+                    && r.status == Some(LiveStatus::Busy)
+                    && r.session.status_since.is_some_and(|since| since > held_at)
+            });
+            if resumed {
+                // Only the hold it saw: one set again since (a newer `held_at`) stays.
+                self.update_meta(MetaKind::Session, &id, now, |m| {
+                    if m.held_at == Some(held_at) {
+                        m.unhold();
+                    }
+                })?;
+                cleared = true;
+            }
+        }
+        Ok(cleared)
+    }
+
+    /// Whether the store knows session `id`: the search index has it (any provider) or it has
+    /// meta. The CLI's check before it holds a session by id.
+    pub fn knows_session(&self, id: &str) -> Result<bool, StoreError> {
+        let conn = self.conn();
+        let meta: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM user_meta WHERE kind = 'session' AND ref = ?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if meta {
+            return Ok(true);
+        }
+        // The search tables are rebuilt when missing (`search`): none yet knows nothing.
+        let indexed = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM search_session WHERE id = ?1)",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        Ok(indexed)
+    }
+
+    /// SQLite's `data_version` for this connection: it changes when another connection (another
+    /// process: the CLI's `hold`) commits to the DB, and not for this connection's own writes.
+    pub fn data_version(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn()
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?)
     }
 
     /// Whether summaries are on for the project `key` (off until turned on).
@@ -723,7 +818,8 @@ fn meta_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UserMeta> {
     meta_at(r, 0)
 }
 
-/// The meta in columns `at..at + 5`: pinned, done, tags, note, updated.
+/// The meta in columns `at..at + 7` (`META_COLUMNS`): pinned, done, tags, note, updated,
+/// held_at, hold_note.
 fn meta_at(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<UserMeta> {
     Ok(UserMeta {
         pinned: r.get(at)?,
@@ -731,6 +827,8 @@ fn meta_at(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<UserMeta> {
         tags: tags_of(&r.get::<_, String>(at + 2)?),
         note: r.get(at + 3)?,
         updated: r.get(at + 4)?,
+        held_at: r.get(at + 5)?,
+        hold_note: r.get(at + 6)?,
     })
 }
 
@@ -885,13 +983,191 @@ mod tests {
         };
         // Version 4, as main's builds left it: migrated, nothing lost.
         let store = Store::open(&make("v4.db", 4, "")).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 5);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(store.class_override("garden").unwrap(), Some(Class::Work));
         // Version 5 with the interim builds' `app_flag`: opens as it is, no longer refused.
         let interim = "CREATE TABLE app_flag (key TEXT PRIMARY KEY, value TEXT NOT NULL);";
         let store = Store::open(&make("v5.db", 5, interim)).unwrap();
         assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         assert_eq!(store.class_override("garden").unwrap(), Some(Class::Work));
+    }
+
+    #[test]
+    fn a_version_5_store_with_meta_gains_holds_and_keeps_its_meta() {
+        let dir = Dir::new("v5-meta");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join(DB_FILE);
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..5] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER NOT NULL);
+                 INSERT INTO schema_version (version) VALUES (5);
+                 INSERT INTO user_meta (kind, ref, pinned, done, tags, note, updated, pinned_at)
+                     VALUES ('session', 's1', 1, 0, '[\"x\"]', 'n', 7, 7),
+                            ('project', 'garden', 0, 1, '[]', '', 8, NULL);",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 6);
+        let s1 = store.meta(MetaKind::Session, "s1").unwrap().unwrap();
+        assert_eq!(
+            s1,
+            UserMeta {
+                pinned: true,
+                tags: vec!["x".into()],
+                note: "n".into(),
+                updated: Some(7),
+                ..UserMeta::default()
+            }
+        );
+        assert!(
+            store
+                .meta(MetaKind::Project, "garden")
+                .unwrap()
+                .unwrap()
+                .done
+        );
+        assert_eq!(store.pinned().unwrap().len(), 1);
+        // The new columns work, and the pin keeps its place.
+        let held = store.set_hold("s1", Some("review".into()), 20).unwrap();
+        assert_eq!(
+            (held.held_at, held.hold_note.as_deref()),
+            (Some(20), Some("review"))
+        );
+        assert!(held.pinned);
+    }
+
+    #[test]
+    fn a_hold_keeps_its_time_takes_a_new_note_and_clears() {
+        let store = Store::open_in_memory().unwrap();
+        let m = store.set_hold("s", None, 10).unwrap();
+        assert_eq!((m.held_at, m.hold_note), (Some(10), None));
+        let m = store.set_hold("s", Some("ticket".into()), 20).unwrap();
+        assert_eq!(
+            (m.held_at, m.hold_note.as_deref()),
+            (Some(10), Some("ticket"))
+        );
+        // No note: kept; a blank one clears it.
+        let m = store.set_hold("s", None, 30).unwrap();
+        assert_eq!(m.hold_note.as_deref(), Some("ticket"));
+        let m = store.set_hold("s", Some("  ".into()), 40).unwrap();
+        assert_eq!((m.held_at, m.hold_note), (Some(10), None));
+        // Other edits leave it alone.
+        let m = store
+            .update_meta(MetaKind::Session, "s", 50, |m| m.pinned = true)
+            .unwrap();
+        assert_eq!(m.held_at, Some(10));
+        let m = store.clear_hold("s", 60).unwrap();
+        assert_eq!((m.held_at, m.hold_note, m.pinned), (None, None, true));
+        assert_eq!(
+            store.meta(MetaKind::Session, "s").unwrap().unwrap().held_at,
+            None
+        );
+    }
+
+    /// A live row for `id` in `status` since `since`.
+    fn live_row(id: &str, status: &str, since: Option<i64>) -> Row {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "provider": "claude_code", "machine": "box", "account": "cli",
+            "kind": "cli", "class": "personal", "project": "garden", "project_source": "cwd",
+            "turns": 2, "archived": false, "dormant": false, "outcome": "ok", "prs": [],
+            "pid": 42, "status": status, "status_since": since, "owner": null
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_hold_clears_once_its_session_goes_busy_after_it() {
+        let store = Store::open_in_memory().unwrap();
+        for id in ["mid-turn", "idle", "resumed", "no-time", "waiting", "gone"] {
+            store.set_hold(id, Some("n".into()), 100).unwrap();
+        }
+        let held = |id: &str| {
+            store
+                .meta(MetaKind::Session, id)
+                .unwrap()
+                .unwrap()
+                .held_at
+                .is_some()
+        };
+        let live = vec![
+            // Busy since before the hold (it held itself mid-turn): kept.
+            live_row("mid-turn", "busy", Some(90)),
+            live_row("idle", "idle", Some(150)),
+            live_row("no-time", "busy", None),
+            live_row("waiting", "waiting", Some(150)),
+            // Busy since after the hold: cleared.
+            live_row("resumed", "busy", Some(101)),
+        ];
+        assert!(store.clear_resumed_holds(&live, 200).unwrap());
+        assert!(!held("resumed"));
+        for id in ["mid-turn", "idle", "no-time", "waiting", "gone"] {
+            assert!(held(id), "{id}");
+        }
+        // Nothing more to clear; the mid-turn session's next turn clears it.
+        assert!(!store.clear_resumed_holds(&live, 210).unwrap());
+        let next = vec![live_row("mid-turn", "busy", Some(300))];
+        assert!(store.clear_resumed_holds(&next, 310).unwrap());
+        assert!(!held("mid-turn"));
+        // A busy period at the hold's own ms doesn't count as after it.
+        store.set_hold("same", None, 400).unwrap();
+        let same = vec![live_row("same", "busy", Some(400))];
+        assert!(!store.clear_resumed_holds(&same, 410).unwrap());
+        assert!(held("same"));
+    }
+
+    #[test]
+    fn data_version_moves_for_another_connections_writes_only() {
+        let dir = Dir::new("data-version");
+        let db = dir.0.join(DB_FILE);
+        let app = Store::open(&db).unwrap();
+        let v0 = app.data_version().unwrap();
+        app.set_hold("s", None, 1).unwrap();
+        assert_eq!(app.data_version().unwrap(), v0, "its own write");
+        let cli = Store::open(&db).unwrap();
+        cli.set_hold("t", Some("n".into()), 2).unwrap();
+        let v1 = app.data_version().unwrap();
+        assert_ne!(v1, v0, "another connection's write");
+        assert_eq!(app.data_version().unwrap(), v1, "steady with no write");
+        assert_eq!(
+            app.meta(MetaKind::Session, "t").unwrap().unwrap().held_at,
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn known_sessions_are_the_indexed_ones_and_those_with_meta() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(!store.knows_session("s1").unwrap());
+        store
+            .conn()
+            .execute(
+                "INSERT INTO search_session (provider, id, meta_hash, text_hash, account, class)
+                 VALUES ('opencode', 's1', 0, 0, 'a', 'personal')",
+                [],
+            )
+            .unwrap();
+        assert!(store.knows_session("s1").unwrap());
+        store
+            .update_meta(MetaKind::Session, "s2", 1, |m| m.done = true)
+            .unwrap();
+        assert!(store.knows_session("s2").unwrap());
+        // A project's meta isn't a session.
+        store
+            .update_meta(MetaKind::Project, "s3", 1, |m| m.done = true)
+            .unwrap();
+        assert!(!store.knows_session("s3").unwrap());
+        // Without the search tables (dropped for a rebuild): meta only, no error.
+        store
+            .conn()
+            .execute_batch("DROP TABLE search_fts; DROP TABLE search_session;")
+            .unwrap();
+        assert!(!store.knows_session("s1").unwrap());
+        assert!(store.knows_session("s2").unwrap());
     }
 
     #[test]

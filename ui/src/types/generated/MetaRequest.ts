@@ -4,4 +4,14 @@ import type { MetaKind } from "./MetaKind";
 /**
  * POST /api/meta: set some of a project's or session's meta; omitted fields keep their value.
  */
-export type MetaRequest = { kind: MetaKind, ref: string, pinned?: boolean, done?: boolean, tags?: Array<string>, note?: string, };
+export type MetaRequest = { kind: MetaKind, ref: string, pinned?: boolean, done?: boolean, tags?: Array<string>, note?: string, 
+/**
+ * Hold (true) or unhold (false) the session (SY-42). Holding keeps an existing hold's time;
+ * unholding clears its note too.
+ */
+held?: boolean, 
+/**
+ * The hold's note, replacing the old one (blank clears it). Ignored while not held and when
+ * `held` is false.
+ */
+hold_note?: string, };

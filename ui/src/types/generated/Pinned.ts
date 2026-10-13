@@ -8,4 +8,13 @@ export type Pinned = { kind: MetaKind, ref: string, pinned: boolean, done: boole
 /**
  * Last change, epoch ms.
  */
-updated: number | null, };
+updated: number | null, 
+/**
+ * When the session was held (SY-42: parked on something Switchyard can't see), epoch ms;
+ * absent when it isn't. The hold clears itself once the session goes busy after this.
+ */
+held_at?: number, 
+/**
+ * What the hold waits on; absent when not held or held without a note.
+ */
+hold_note?: string, };
