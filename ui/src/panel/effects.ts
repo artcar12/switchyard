@@ -28,6 +28,12 @@ const TRACKS = new Map<string, Track>();
 /** Defines a track under a name (once, at module load) and returns the name. */
 export function defineTrack(name: string, t: Track): string {
   if (!(t.step > 0) || t.values.length === 0) throw new Error(`effect track ${name}: needs a step and values`);
+  // The shared shapes (blinkTrack, chaseTrack) define the same name again with the same track; a
+  // different track under a taken name would step one skin's elements on another's values.
+  const was = TRACKS.get(name);
+  if (was && (was.prop !== t.prop || was.step !== t.step || was.values.join() !== t.values.join())) {
+    throw new Error(`effect track ${name}: already defined differently`);
+  }
   TRACKS.set(name, t);
   return name;
 }

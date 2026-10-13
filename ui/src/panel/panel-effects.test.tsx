@@ -54,4 +54,34 @@ describe('the panel’s effect ticker', () => {
     await new Promise((r) => setTimeout(r, 600));
     expect(shown(els).every((v) => v === '')).toBe(true);
   });
+
+  it('stops while the OS asks for reduced motion, followed live, with the switch still on', async () => {
+    // A reduce-motion query the test turns on and off, telling its listeners as the OS would.
+    let reduce = true;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal('matchMedia', (q: string) => ({
+      get matches() { return q.includes('reduce') && reduce; },
+      addEventListener: (_: string, f: () => void) => listeners.add(f),
+      removeEventListener: (_: string, f: () => void) => listeners.delete(f),
+    }));
+    try {
+      setAnimations(true);
+      render(<Panel />, root);
+      await vi.waitFor(() => expect(fxEls().length).toBeGreaterThan(0));
+      expect(root.querySelector('.shell')!.getAttribute('data-anim')).toBe('on');
+      await new Promise((r) => setTimeout(r, 600));
+      expect(shown(fxEls()).every((v) => v === '')).toBe(true);
+
+      reduce = false;
+      listeners.forEach((f) => f());
+      await vi.waitFor(() => expect(shown(fxEls()).every((v) => v !== '')).toBe(true));
+
+      reduce = true;
+      listeners.forEach((f) => f());
+      await vi.waitFor(() => expect(shown(fxEls()).every((v) => v === '')).toBe(true));
+    } finally {
+      render(null, root);
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -488,6 +488,35 @@ describe('the skins', () => {
     expect(decl('.still *, .still *::before, .still *::after', 'transition')).toBe('none !important');
   });
 
+  it('give no stepped element a transition on the property it steps (it would animate every step)', () => {
+    // A rule reaches a node when its selector's last compound names only the node's tag and classes
+    // (attributes and pseudo-classes aside). Broad on purpose: a rule from another skin counts too.
+    const reaches = (compound: string, n: { tag: string; cls: string }) => {
+      const bare = compound.replace(/\[[^\]]*\]|::?[\w-]+(\([^)]*\))?/g, '');
+      const tag = bare.match(/^[a-z][\w-]*/)?.[0];
+      const classes = [...bare.matchAll(/\.([\w-]+)/g)].map((m) => m[1]);
+      return (!!tag || classes.length > 0) && (!tag || tag === n.tag) && classes.every((c) => n.cls.split(' ').includes(c));
+    };
+    // The matcher itself: it reaches a stepped element through its last compound, and only then.
+    expect(reaches('.neon[data-fx]', { tag: 'div', cls: 'l neon' })).toBe(true);
+    expect(reaches('i', { tag: 'i', cls: '' })).toBe(true);
+    expect(reaches('.tube:hover', { tag: 'div', cls: 'l neon' })).toBe(false);
+    expect(reaches('*', { tag: 'i', cls: '' })).toBe(false); // .still * sets none anyway
+    for (const d of SKINS) {
+      for (const n of skinTracks(d)) {
+        const prop = trackOf(n.fx!)!.prop;
+        for (const [sel, decls] of CSS) {
+          const t = [decls.transition, decls['transition-property']].filter(Boolean).join(' ');
+          if (!t || t.startsWith('none')) continue;
+          for (const part of split(sel, /,/)) {
+            if (!reaches(part.trim().split(/[\s>+~]+/).pop()!, n)) continue;
+            expect(t, `${d.id}: ${part.trim()} on a ${prop} track`).not.toMatch(new RegExp(`\\b(${prop}|all)\\b`));
+          }
+        }
+      }
+    }
+  });
+
   it('change the page at most 12.5 times a second, every effect on screen at once', () => {
     for (const d of SKINS) {
       const els = skinTracks(d).map((n) => ({ t: trackOf(n.fx!)!, k: n.k }));

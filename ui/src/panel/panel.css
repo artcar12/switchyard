@@ -43,7 +43,9 @@
      property. The animations-off switch (.still on the shell, below) and the OS's reduce-motion
      setting stop the layer, which takes its values off, without the skin doing anything; the CSS
      draws the resting look (a skin that shows one in still mode, as the chase's 0.3, adds a .still
-     rule).
+     rule). A stepped element that carries a blur or glow gets will-change on its property while
+     the effects run (.shell[data-anim="on"] ...[data-fx]), so the glow is painted once and each
+     step only recomposites it.
    appearance.test.ts reads this file and every skin's CSS and checks these rules for every skin in
    skins/index.ts. */
 

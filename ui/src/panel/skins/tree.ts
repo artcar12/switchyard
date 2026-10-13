@@ -3,6 +3,8 @@
 import { Fragment, type VNode } from 'preact';
 
 export interface Node {
+  /** The element's tag ('' for a text node). */
+  tag: string;
   cls: string;
   style: Record<string, string>;
   text: string;
@@ -14,7 +16,7 @@ export interface Node {
 
 export function tree(v: unknown): Node[] {
   if (v === null || v === undefined || typeof v === 'boolean') return [];
-  if (typeof v === 'string' || typeof v === 'number') return [{ cls: '', style: {}, text: String(v), fx: null, k: 0, children: [] }];
+  if (typeof v === 'string' || typeof v === 'number') return [{ tag: '', cls: '', style: {}, text: String(v), fx: null, k: 0, children: [] }];
   if (Array.isArray(v)) return v.flatMap(tree);
   const n = v as VNode<Record<string, unknown>>;
   if (typeof n.type === 'function' && n.type !== Fragment) return tree((n.type as (p: unknown) => unknown)(n.props));
@@ -22,7 +24,7 @@ export function tree(v: unknown): Node[] {
   if (n.type === Fragment) return children;
   const text = children.map((c) => c.text).join('');
   return [{
-    cls: String(n.props.class ?? ''), style: (n.props.style ?? {}) as Record<string, string>, text,
+    tag: String(n.type), cls: String(n.props.class ?? ''), style: (n.props.style ?? {}) as Record<string, string>, text,
     fx: (n.props['data-fx'] as string | undefined) ?? null, k: Number(n.props['data-fx-k'] ?? 0), children,
   }];
 }

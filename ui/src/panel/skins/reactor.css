@@ -47,6 +47,8 @@
    s x 0.45, 60% white lit and 20% unlit. Only the fill blinks (blink 0.15, 0.45 s), its glow with it. */
 .rx .lamp { --s: 12px; position: relative; flex: none; width: calc(var(--s) + 4px); height: calc(var(--s) + 4px); border-radius: 50%; background: #111210; }
 .rx .lamp .fill { position: absolute; inset: 2px; border-radius: 50%; background: rgb(var(--c)); box-shadow: 0 0 calc(var(--s) * 1.2) rgb(var(--c)); }
+/* Its own layer while it blinks, so the glow is painted once, not on every step. */
+.shell[data-anim="on"] .rx .lamp .fill[data-fx] { will-change: opacity; }
 .rx .lamp::after { content: ""; position: absolute; inset: 2px; border-radius: 50%; pointer-events: none;
                    background: radial-gradient(circle calc(var(--s) * .45) at 35% 30%, rgb(255 255 255 / .6), transparent); }
 .rx .lamp.off .fill { box-shadow: none; }

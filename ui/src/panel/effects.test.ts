@@ -72,6 +72,9 @@ describe('tracks', () => {
     expect(fx('a')).toEqual({ 'data-fx': 'a' });
     expect(fx('a', 2)).toEqual({ 'data-fx': 'a', 'data-fx-k': '2' });
     expect(() => defineTrack('bad', { prop: 'opacity', step: 0, values: ['1'] })).toThrow();
+    // A name is one track: defined again the same is fine, differently is a mistake.
+    expect(blinkTrack(0.25, 400)).toBe('blink-0.25-400');
+    expect(() => defineTrack('blink-0.25-400', { prop: 'opacity', step: 400, values: ['1', '0.3'] })).toThrow();
   });
 
   it('sample an eased keyframe loop for as many steps as it takes to repeat', () => {
