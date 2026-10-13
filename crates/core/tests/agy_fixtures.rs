@@ -227,11 +227,15 @@ fn every_fixture_indexes_one_cli_session() {
         assert!(s.turns >= 1, "{name}");
         assert!(s.first_prompt.is_some() && s.created.is_some(), "{name}");
         assert!(s.last.is_some(), "{name}");
-        assert!(
-            s.last_message.is_some_and(|m| m >= s.created.unwrap()),
-            "{name}: {:?}",
-            s.last_message
-        );
+        // The newest USER_INPUT or PLANNER_RESPONSE line's created_at (19:24:53Z = base).
+        let base = 1_791_401_093_000;
+        let newest = match name {
+            "background-task" => base + 138_000,
+            "idle-final" => base + 476_000,
+            "stale-after-kill" => base + 922_000,
+            _ => base,
+        };
+        assert_eq!(s.last_message, Some(newest), "{name}");
         assert_eq!((s.pid, s.status_since), (None, None));
         // Nothing changed: nothing to report, and the store isn't copied again.
         let again = p.index(Scan::Changed).unwrap();

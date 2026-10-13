@@ -2460,7 +2460,7 @@ mod tests {
         let snap = r.engine.prime(r.t0);
         assert_eq!(r.calls(), (vec![Live], 2, 1));
         assert!(snap.at > 0);
-        // Newest `last` first.
+        // Most recently used first (no last messages here: newest `last`).
         assert_eq!(r.ids(), ["b", "c", "a"]);
         assert_eq!(snap.live.len(), 1);
         assert_eq!(snap.live[0].status, Some(LiveStatus::Busy));
