@@ -14,8 +14,11 @@
 //!   (provider, id): a row whose `Arc` is the one seen last time is skipped unhashed, the others
 //!   are hashed (FNV-1a, fixed across builds) over their text and their facets (account, class)
 //!   separately, and only what changed is written. A row whose text changed is written whole
-//!   (and indexed again); one whose facets or `last` only changed gets a plain update the FTS
-//!   index never sees (`last` moves on every turn of a busy session). Rows gone from the
+//!   (and indexed again); one whose facets or last use only changed gets a plain update the FTS
+//!   index never sees (last use moves on every turn of a busy session). The `last` column holds
+//!   the session's last use (`Session::last_used`: its last message, else its `last`), so hits are
+//!   dated and ordered like the rest of the UI, and opening a session writes nothing; rows stored by a build that kept `last` there are
+//!   rewritten by the first sync, their stored value no longer matching. Rows gone from the
 //!   snapshot are deleted per provider, only for the providers whose sessions the snapshot holds
 //!   in full (`engine::FullIndex`: after the prime it holds only what the live sessions needed,
 //!   and a provider whose scans fail keeps only what it had). Writes go in transactions of
@@ -164,7 +167,7 @@ pub struct SyncReport {
     pub added: usize,
     /// Rows whose text or facets (account, class) changed.
     pub changed: usize,
-    /// Rows whose `last` alone changed.
+    /// Rows whose last use alone changed.
     pub moved: usize,
     pub removed: usize,
 }
@@ -182,7 +185,7 @@ impl SyncReport {
     }
 }
 
-/// What the index keeps of a session, as hashes (its text; its facets) and `last`.
+/// What the index keeps of a session, as hashes (its text; its facets) and its last use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Hashes {
     meta: i64,
@@ -193,7 +196,7 @@ struct Hashes {
 enum Write {
     /// A new row, or one whose text changed.
     Upsert(Arc<Row>, Hashes),
-    /// A row whose facets or `last` only changed.
+    /// A row whose facets or last use only changed.
     Meta(Arc<Row>, Hashes),
     Delete(Provider, String),
 }
@@ -386,7 +389,7 @@ impl Store {
                 snippet: one_line(&snippet.unwrap_or_default()),
             });
         }
-        // Projects whose name, tags or note match; class and last from their newest session.
+        // Projects whose name, tags or note match; class and last from their last used session.
         let mut st = conn.prepare_cached(
             "SELECT project, class, MAX(last), COUNT(*) FROM search_session
              WHERE project IS NOT NULL AND project <> ''
@@ -424,7 +427,7 @@ impl Store {
     }
 
     /// The filter values (GET /api/facets): the indexed sessions' accounts, providers and
-    /// projects (each with its newest session's class), and every tag in the user meta.
+    /// projects (each with its last used session's class), and every tag in the user meta.
     pub fn facets(&self) -> Result<Facets, StoreError> {
         let conn = self.conn();
         let accounts = strings(
@@ -661,7 +664,7 @@ fn hashes(s: &Session) -> Hashes {
     Hashes {
         meta: meta as i64,
         text: text as i64,
-        last: s.last,
+        last: s.last_used(),
     }
 }
 
@@ -855,6 +858,70 @@ mod tests {
             .unwrap();
         assert_ne!(fts_data(&store), before);
         fts_in_step(&store);
+    }
+
+    #[test]
+    fn hits_are_dated_and_ordered_by_last_use() {
+        let store = Store::open_in_memory().unwrap();
+        let mut sync = SearchSync::default();
+        // Equal matches: "opened" was opened (its `last` moved) after "used" was last used.
+        let opened = row("opened", |s| {
+            s.title = Some("Tune the lantern".into());
+            s.project = Some("harbour".into());
+            s.last_message = Some(1_000);
+            s.last = Some(9_000);
+        });
+        let used = row("used", |s| {
+            s.title = Some("Tune the lantern".into());
+            s.project = Some("harbour".into());
+            s.last_message = Some(5_000);
+            s.last = Some(5_000);
+        });
+        let fresh = row("fresh", |s| {
+            s.title = Some("Tune the lantern".into());
+            s.last_message = None;
+            s.last = Some(3_000);
+        });
+        store
+            .sync_search(&[opened, used.clone(), fresh], &all(), &mut sync)
+            .unwrap();
+        let found = store.search("lantern", 50).unwrap();
+        let hits: Vec<(&str, Option<i64>)> = found
+            .sessions
+            .iter()
+            .map(|h| (h.id.as_str(), h.last))
+            .collect();
+        assert_eq!(
+            hits,
+            [
+                ("used", Some(5_000)),
+                ("fresh", Some(3_000)),
+                ("opened", Some(1_000))
+            ]
+        );
+        let found = store.search("harbour", 50).unwrap();
+        assert_eq!(found.projects[0].last, Some(5_000));
+        // Opening a session again (`last` alone): nothing to write.
+        let reopened = row("used", |s| {
+            s.title = Some("Tune the lantern".into());
+            s.project = Some("harbour".into());
+            s.last_message = Some(5_000);
+            s.last = Some(12_000);
+        });
+        let r = store.sync_search(&[reopened], &none(), &mut sync).unwrap();
+        assert!(!r.wrote());
+        // A row stored with its `last` (by an older build) is rewritten by the next sync.
+        store
+            .conn()
+            .execute("UPDATE search_session SET last = 9 WHERE id = 'used'", [])
+            .unwrap();
+        let mut sync = SearchSync::default();
+        let r = store.sync_search(&[used], &none(), &mut sync).unwrap();
+        assert_eq!(r.moved, 1);
+        assert_eq!(
+            store.search("harbour", 50).unwrap().projects[0].last,
+            Some(5_000)
+        );
     }
 
     #[test]

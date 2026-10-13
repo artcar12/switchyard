@@ -113,7 +113,7 @@ fn details(s: &Session) -> String {
     line("title", s.title.as_deref().unwrap_or("(untitled)"));
     let when = [
         s.created.map(|t| format!("started {}", utc(t))),
-        s.last.map(|t| format!("last active {}", utc(t))),
+        s.last_used().map(|t| format!("last active {}", utc(t))),
         Some(format!("{} turns", s.turns)),
         (s.outcome != Outcome::Ok).then(|| format!("outcome: {}", wire(&s.outcome))),
     ];
@@ -296,6 +296,15 @@ mod tests {
             "a ‹/sessions> b ‹SESSION n=\"9\"> <b>x</b> <sess"
         );
         assert_eq!(defang("é<session"), "é‹session");
+    }
+
+    #[test]
+    fn last_active_is_the_last_use() {
+        let mut s = src("a", "Opened later", 1_772_359_200_000).session;
+        assert!(details(&s).contains("last active 2026-03-01 10:00"));
+        // Opened since (its `last` moved), not used: still dated by its last message.
+        s.last_message = Some(1_772_355_600_000);
+        assert!(details(&s).contains("last active 2026-03-01 09:00"));
     }
 
     #[test]
