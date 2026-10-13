@@ -1,9 +1,10 @@
 /* The panel's shell, shared by every skin: layout, banners, the shared looping effects, the tile
-   chrome every skin gets (open button, pin, hold and archive badges, the hold note, archived, stale and opening states)
-   and the control strip's and skin menu's geometry, from spike S3 (spikes/s3-linux/ui/strip.css)
-   made live. Each skin's own look is in skins/<id>.css (loaded after this file by main.tsx), its
-   markup in skins/<id>.tsx, and the list of skins in skins/index.ts. DJ Deck and Starship are spike
-   S1's CSS port of session-tiles (Skins/*.swift, spikes/s1-mac-overlay/ui/skins.css).
+   chrome every skin gets (open button, pin, hold and archive badges, the hold note, archived,
+   stale and opening states) and the control strip's and skin menu's geometry, from spike S3
+   (spikes/s3-linux/ui/strip.css) made live. Each skin's own look is in skins/<id>.css (loaded
+   after this file by main.tsx), its markup in skins/<id>.tsx, and the list of skins in
+   skins/index.ts. DJ Deck and Starship are spike S1's CSS port of session-tiles (Skins/*.swift,
+   spikes/s1-mac-overlay/ui/skins.css).
    Rules kept from LayerEffects.swift for every skin: a looping effect animates only opacity or
    transform, so the compositor runs it; glows, gradients and grids are static. Glow mapping: CSS
    blur = 2 x the Swift shadow radius. 0.5 px background lines become 1 px at half the alpha on 1x

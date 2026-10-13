@@ -104,6 +104,9 @@ cargo run -p switchyard-cli -- doctor          # check the config file and each 
 cargo run -p switchyard-cli -- classes migrate # counts of the stored flips and work_repos to move
                                                # into ~/.config/project-classes.json; --apply adds
                                                # them once (recorded; --again to rerun)
+cargo run -p switchyard-cli -- hold <id> --note "CI run"  # hold a session (--clear to unhold)
 ```
 
-The built binary is `target/debug/switchyard` (or `target/release/switchyard`).
+The built binary is `target/debug/switchyard` (or `target/release/switchyard`). `cargo install --path crates/cli`
+puts `switchyard` on your PATH, so an agent can run `switchyard hold --self --note "..."` to hold its
+own Claude Code session.
