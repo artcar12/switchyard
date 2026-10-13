@@ -10,7 +10,10 @@
 //!   file's rules (as the host has them), else the stored flips over the engine's config, so a
 //!   flip just set or cleared shows before the engine's next tick reclassifies the rows (the
 //!   engine's class when the flips can't be read).
-//! - A session's activity is its `last`; a live session's is the latest of its `last`,
+//! - A session's activity is its last use (`Session::last_used`: `last_message`, else `last`).
+//!   A live session with a message: an idle one's is its `last_message` (opening a session
+//!   restarts its process, and so its idle `status_since`), one in any other status the later of
+//!   that and `status_since` (as the panel and `/api/live`, which count only idle by message). A live session with none yet: the latest of its `last`,
 //!   `status_since` and `started`, else the snapshot's time (a session that just started has no
 //!   `last` yet but is the newest there is).
 //! - `sessions`, `first` (earliest `created`, else activity), `last` (latest activity),
@@ -32,7 +35,7 @@ use std::sync::Arc;
 
 use crate::classify::{ClassFlips, Rules, pr_finished};
 use crate::engine::Row;
-use crate::model::{Class, MetaKind, Pr, Session, Topic};
+use crate::model::{Class, LiveStatus, MetaKind, Pr, Session, Topic};
 use crate::model::{Config, ProjectClasses};
 use crate::store::{MetaMap, StoredSummary};
 
@@ -212,8 +215,14 @@ fn grouped<'a>(ctx: &Ctx<'a>) -> HashMap<String, Vec<&'a Row>> {
 /// A session's last activity (see the module docs); `at` is the snapshot's time.
 fn activity(r: &Row, at: i64) -> Option<i64> {
     let s = &r.session;
-    if r.status.is_none() {
-        return s.last;
+    let Some(status) = r.status else {
+        return s.last_used();
+    };
+    if let Some(msg) = s.last_message {
+        return Some(match status {
+            LiveStatus::Idle => msg,
+            _ => s.status_since.map_or(msg, |t| t.max(msg)),
+        });
     }
     [s.last, s.status_since, s.started]
         .into_iter()
@@ -360,6 +369,58 @@ mod tests {
             state: None,
             branch: None,
         }
+    }
+
+    /// A session's activity is its last use; a live one's ignores an idle status that opening it
+    /// restarted, keeps a busy one's, and falls back to the old rule before its first message.
+    #[test]
+    fn activity_is_the_last_use() {
+        use crate::model::tests::sample_session;
+        let row = |status: Option<LiveStatus>, f: &dyn Fn(&mut Session)| {
+            let mut session = sample_session();
+            session.last = Some(50);
+            session.last_message = Some(40);
+            session.status_since = status.map(|_| 90);
+            session.started = status.map(|_| 90);
+            f(&mut session);
+            Row {
+                session,
+                status,
+                owner: None,
+                record: None,
+                resume: None,
+                prose: None,
+            }
+        };
+        let keep = |_: &mut Session| {};
+        assert_eq!(activity(&row(None, &keep), 100), Some(40));
+        let no_msg = |s: &mut Session| s.last_message = None;
+        assert_eq!(activity(&row(None, &no_msg), 100), Some(50));
+        assert_eq!(activity(&row(Some(LiveStatus::Idle), &keep), 100), Some(40));
+        assert_eq!(
+            activity(&row(Some(LiveStatus::Unknown), &keep), 100),
+            Some(90)
+        );
+        assert_eq!(activity(&row(Some(LiveStatus::Busy), &keep), 100), Some(90));
+        let busy_since_older = |s: &mut Session| s.status_since = Some(20);
+        assert_eq!(
+            activity(&row(Some(LiveStatus::Waiting), &busy_since_older), 100),
+            Some(40)
+        );
+        assert_eq!(
+            activity(&row(Some(LiveStatus::Idle), &no_msg), 100),
+            Some(90)
+        );
+        let bare = |s: &mut Session| {
+            s.last_message = None;
+            s.last = None;
+            s.status_since = None;
+            s.started = None;
+        };
+        assert_eq!(
+            activity(&row(Some(LiveStatus::Idle), &bare), 100),
+            Some(100)
+        );
     }
 
     #[test]

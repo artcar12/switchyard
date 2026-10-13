@@ -38,6 +38,8 @@ pub(crate) struct Row {
     pub last_reply: Option<String>,
     pub created: Option<i64>,
     pub last: Option<i64>,
+    /// The transcript's last real message (`Facts::last_message`).
+    pub last_message: Option<i64>,
     pub turns: u32,
     pub archived: bool,
     pub prs: Vec<Pr>,
@@ -160,6 +162,7 @@ pub(crate) fn build_session(scan: &Facts, meta: Option<&Meta>, projects_root: &s
             .flatten()
             .filter(|&v| v != 0)
             .max(),
+        last_message: scan.last_message.filter(|&v| v != 0),
         turns,
         archived: m.is_some_and(|m| m.archived),
         prs: m.map(|m| m.prs.clone()).unwrap_or_default(),
@@ -463,6 +466,7 @@ pub(crate) fn join_live(
                 last_reply: None,
                 created: None,
                 last: None,
+                last_message: None,
                 turns: 0,
                 archived: m.is_some_and(|m| m.archived),
                 prs: Vec::new(),

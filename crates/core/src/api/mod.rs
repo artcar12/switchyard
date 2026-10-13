@@ -598,7 +598,9 @@ fn store_failed(store: &Store, what: &str, e: &crate::store::StoreError) -> ApiR
 
 /// GET /api/live: the snapshot's live rows in claude-dash's order: waiting first, longest-waiting
 /// first, then busy, idle and unknown, most recent status change first (error last, as
-/// claude-dash ranks statuses it doesn't list). Every row is stale when the snapshot's last live
+/// claude-dash ranks statuses it doesn't list). An idle row ranks by its last message instead
+/// (its status change when it has none): opening a session restarts its process and so its idle
+/// status, which isn't use. Every row is stale when the snapshot's last live
 /// read is older than `stale_after_s` (the engine stalled), as claude-dash marked a machine that
 /// stopped reporting.
 fn live(snapshot: &Snapshot, now: i64, settings: &Settings) -> LiveResponse {
@@ -624,7 +626,11 @@ fn live(snapshot: &Snapshot, now: i64, settings: &Settings) -> LiveResponse {
         LiveStatus::Error => 9,
     };
     sessions.sort_by_key(|r| {
-        let since = r.session.status_since.unwrap_or(0);
+        let since = match r.status {
+            LiveStatus::Idle => r.session.last_message.or(r.session.status_since),
+            _ => r.session.status_since,
+        };
+        let since = since.unwrap_or(0);
         let since = if r.status == LiveStatus::Waiting {
             since
         } else {
@@ -645,12 +651,13 @@ fn live(snapshot: &Snapshot, now: i64, settings: &Settings) -> LiveResponse {
 /// GET /api/sessions, as claude-dash's `sessions` query over the snapshot's session rows:
 ///
 /// - `account`, `project`, `kind`: equal (`-` matches null); `class`; `tooling` `0`/`1`; `status` (a live status, or
-///   `ended` for no live process); `outcome`; `archived` `0`/`1`; `from`/`to` bound `last`
-///   (epoch ms); `tag` (one of the session's tags) and `pinned=1` from the session's meta.
+///   `ended` for no live process); `outcome`; `archived` `0`/`1`; `from`/`to` bound the last use
+///   (`Session::last_used`: `last_message`, else `last`; epoch ms); `tag` (one of the session's tags) and `pinned=1` from the session's meta.
 /// - `q`: every word must appear in the title, prompts, reply or summary, case-insensitively (the
 ///   store's full-text search replaces this in phase 6).
-/// - `sort`: `last` (default `-last`), `created`, `turns`, `project`, `title` or `account`, `-` for
-///   descending; nulls last either way; ties keep the snapshot's order (newest `last` first).
+/// - `sort`: `last` (the last use, default `-last`), `created`, `turns`, `project`, `title` or
+///   `account`, `-` for descending; nulls last either way; ties keep the snapshot's order (newest
+///   use first).
 /// - `limit` (default 100, at most 1000) and `offset` page the result; `total` counts before
 ///   paging.
 fn sessions(ctx: &Ctx, query: &str) -> Result<SessionsResponse, ApiResponse> {
@@ -738,8 +745,8 @@ fn sessions(ctx: &Ctx, query: &str) -> Result<SessionsResponse, ApiResponse> {
                 .as_deref()
                 .is_none_or(|want| wire_name(&s.outcome) == want)
             && archived.as_deref().is_none_or(|a| s.archived == (a == "1"))
-            && from.is_none_or(|f| s.last.is_some_and(|l| l >= f))
-            && to.is_none_or(|t| s.last.is_some_and(|l| l <= t))
+            && from.is_none_or(|f| s.last_used().is_some_and(|l| l >= f))
+            && to.is_none_or(|t| s.last_used().is_some_and(|l| l <= t))
             && (words.is_empty() || found())
     };
     let mut rows: Vec<&Row> = ctx
@@ -759,7 +766,7 @@ fn sessions(ctx: &Ctx, query: &str) -> Result<SessionsResponse, ApiResponse> {
             "created" => s.created,
             "turns" => Some(i64::from(s.turns)),
             "project" | "title" | "account" => None,
-            _ => s.last,
+            _ => s.last_used(),
         }
     };
     let txt = |r: &Row| -> Option<String> {
@@ -977,6 +984,15 @@ mod tests {
                 row("idle-new", st(6), Some(LiveStatus::Idle)),
                 row("wait-old", st(2), Some(LiveStatus::Waiting)),
                 row("unknown", st(3), Some(LiveStatus::Unknown)),
+                // Just opened: its idle status is the newest, its last message the oldest.
+                row(
+                    "idle-opened",
+                    |s| {
+                        s.status_since = Some(7);
+                        s.last_message = Some(0);
+                    },
+                    Some(LiveStatus::Idle),
+                ),
             ],
             sessions: Arc::new(vec![]),
         };
@@ -984,7 +1000,14 @@ mod tests {
         assert_eq!(
             ids(&r.sessions, |r| &r.session.id),
             [
-                "wait-old", "wait-new", "busy", "idle-new", "idle-old", "unknown", "err"
+                "wait-old",
+                "wait-new",
+                "busy",
+                "idle-new",
+                "idle-old",
+                "idle-opened",
+                "unknown",
+                "err"
             ]
         );
         assert!(r.sessions.iter().all(|r| !r.stale));
@@ -992,7 +1015,7 @@ mod tests {
         assert!(live(&snap, 10_000 + 90_001, &Settings::default()).sessions[0].stale);
         // Through the router.
         let body = api(&Ctx::new(&snap), "GET", "/api/live", None).body;
-        assert_eq!(body["sessions"].as_array().unwrap().len(), 7);
+        assert_eq!(body["sessions"].as_array().unwrap().len(), 8);
         assert_eq!(body["sessions"][0]["status"], "waiting");
         assert_eq!(body["sessions"][0]["machine"], "host");
     }
@@ -1110,6 +1133,31 @@ mod tests {
             );
             assert_eq!(r.status, 400, "{bad}");
         }
+    }
+
+    /// `sort=last` and `from`/`to` go by the last use: the last message, else `last`.
+    #[test]
+    fn sessions_sort_and_bound_by_last_use() {
+        let at = |last: i64, msg: Option<i64>| {
+            move |s: &mut Session| {
+                s.last = Some(last);
+                s.last_message = msg;
+            }
+        };
+        let rows = vec![
+            row("opened", at(90, Some(10)), None),
+            row("used", at(50, Some(40)), None),
+            row("new", at(30, None), None),
+        ];
+        let snap = Snapshot {
+            at: 1,
+            live: vec![],
+            sessions: Arc::new(rows.into_iter().map(Arc::new).collect()),
+        };
+        assert_eq!(list(&snap, ""), ["used", "new", "opened"]);
+        assert_eq!(list(&snap, "sort=last"), ["opened", "new", "used"]);
+        assert_eq!(list(&snap, "from=30"), ["used", "new"]);
+        assert_eq!(list(&snap, "to=20"), ["opened"]);
     }
 
     fn typed<T: DeserializeOwned>(r: ApiResponse) -> T {

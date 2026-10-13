@@ -6,7 +6,7 @@ import { ClsToggle } from '../components/session';
 import { ago, clock, dateTime, toMs } from '../format';
 import { href } from '../router';
 import { bump, dataVersion, drawerStore, liveStore, loadedProject, projectStore, toast, useStore } from '../state';
-import { SUMMARY_POLL_MS, branchCounts, refusal, summaryView, timeline } from './model';
+import { SUMMARY_POLL_MS, branchCounts, lastUsed, refusal, summaryView, timeline } from './model';
 
 export function ProjectDetail({ pkey }: { pkey: string }) {
   const ver = useStore(dataVersion);
@@ -188,7 +188,7 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
                           {(s.prs || []).slice(0, 2).map((pr, i) => <PrChip key={i} pr={pr} />)}
                           <PrVerdict finished={s.pr_finished} />
                           <div class="meta">
-                            <span>{s.last ? clock(s.last) : '—'}</span>
+                            <span>{lastUsed(s) ? clock(lastUsed(s)!) : '—'}</span>
                             {s.account && <span>{s.account}</span>}
                             {s.branch && <span>{s.branch}</span>}
                             {s.turns != null && <span>{s.turns} turns</span>}

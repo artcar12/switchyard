@@ -635,6 +635,24 @@ fn index_rows_follow_the_store() {
         {
             bad.push(format!("{name}: {s:?}"));
         }
+        // Last message: the newest message's creation.
+        let newest: i64 = home
+            .writer
+            .as_ref()
+            .unwrap()
+            .query_row(
+                "SELECT max(coalesce(json_extract(data, '$.time.created'), time_created)) \
+                 FROM message WHERE session_id = ?1",
+                [sid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if s.last_message != Some(newest) {
+            bad.push(format!(
+                "{name}: last_message {:?}, expected {newest}",
+                s.last_message
+            ));
+        }
         // Sub-agent sessions are not rows.
         if d.sessions.len() != 1 {
             bad.push(format!("{name}: {} rows", d.sessions.len()));
@@ -650,14 +668,19 @@ fn index_rows_follow_the_store() {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 
-    // A change moves the cursor; a deleted session is removed.
+    // A change moves the cursor; a deleted session is removed. A rename moves the row's
+    // `time_updated` (`last`) but not the last message.
     home.store("waiting-permission", 0);
     let mut p = Opencode::new(&home.cfg);
-    p.index(Scan::Changed).unwrap();
+    let before = p.index(Scan::Changed).unwrap().sessions[0].clone();
     let sid = "ses_ee8332ecbffeu076APcF1p0Qhk";
     let w = home.writer.as_ref().unwrap();
-    w.execute("UPDATE session SET title = 'Renamed' WHERE id = ?1", [sid])
-        .unwrap();
+    w.execute(
+        "UPDATE session SET title = 'Renamed', time_updated = time_updated + 3600000 \
+         WHERE id = ?1",
+        [sid],
+    )
+    .unwrap();
     w.execute(
         "UPDATE event_sequence SET seq = seq + 1 WHERE aggregate_id = ?1",
         [sid],
@@ -666,6 +689,9 @@ fn index_rows_follow_the_store() {
     let d = p.index(Scan::Changed).unwrap();
     assert_eq!(d.sessions.len(), 1);
     assert_eq!(d.sessions[0].title.as_deref(), Some("Renamed"));
+    assert_eq!(d.sessions[0].last, before.last.map(|t| t + 3_600_000));
+    assert!(before.last_message.is_some());
+    assert_eq!(d.sessions[0].last_message, before.last_message);
     w.execute("DELETE FROM session WHERE id = ?1", [sid])
         .unwrap();
     let d = p.index(Scan::Changed).unwrap();
@@ -1106,6 +1132,7 @@ fn sample() -> switchyard_core::model::Session {
         last_reply: None,
         created: None,
         last: None,
+        last_message: None,
         turns: 0,
         archived: false,
         dormant: false,

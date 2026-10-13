@@ -67,7 +67,22 @@ needs_action_text: string | null,
 /**
  * Prompts and reply, clipped to `constants::PROMPT_CLIP` characters.
  */
-first_prompt: string | null, last_prompt: string | null, last_reply: string | null, created: number | null, last: number | null, turns: number, 
+first_prompt: string | null, last_prompt: string | null, last_reply: string | null, created: number | null, 
+/**
+ * The newest activity the agent's store records (Claude Code: the later of the desktop
+ * record's `lastActivityAt` and the transcript's last entry of any kind; opencode: the
+ * session row's `time_updated`; agy: the summary's last modified time). Change detection and
+ * search re-indexing watch it.
+ */
+last: number | null, 
+/**
+ * The newest real message, a user prompt or the agent's reply (Claude Code: the later of the
+ * last real user prompt and the last main-thread assistant entry, not counting entries the
+ * CLI writes itself; opencode: the newest message; agy: the newest user or model step). Opening a session doesn't move it, so "last
+ * used" (recency, idle and dormant clocks) reads it; null before the first message. Not in
+ * Session v1.
+ */
+last_message: number | null, turns: number, 
 /**
  * Desktop record's archive flag.
  */

@@ -154,6 +154,7 @@ impl Ctx {
             last_reply: clipped(facts.last_reply.as_ref(), PROMPT_CLIP),
             created: facts.created,
             last: row.last_modified.or(row.last_user_input),
+            last_message: facts.last_message,
             turns: facts.turns,
             archived: false,
             dormant: false,

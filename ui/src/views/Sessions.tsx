@@ -5,6 +5,7 @@ import { reclassify, saveMeta } from '../actions';
 import { ClassChip, Empty, PrChip, PrVerdict, SearchIcon, Skel, StatusPill, useEscape } from '../components/ui';
 import { ClsToggle, OpenBtn, ProjectLink } from '../components/session';
 import { age, ago } from '../format';
+import { lastUsed } from './model';
 import { href, navigate } from '../router';
 import { dataVersion, drawerStore, liveStore, toast, useStore } from '../state';
 
@@ -228,7 +229,7 @@ export function Sessions({ q }: { q: URLSearchParams }) {
                       <td><span style="display:inline-flex;gap:4px;align-items:center">{(r.prs || []).slice(0, 1).map((p, i) => <PrChip key={i} pr={p} />)}{(r.prs?.length || 0) > 1 && <span class="faint xsmall">+{r.prs!.length - 1}</span>}<PrVerdict finished={r.pr_finished} /></span></td>
                       <td class="r">{r.turns ?? '—'}</td>
                       <td class="r faint">{age(r.created)}</td>
-                      <td class="r" title={ago(r.last)}>{age(r.last)}</td>
+                      <td class="r" title={ago(lastUsed(r))}>{age(lastUsed(r))}</td>
                       <td onClick={(e) => e.stopPropagation()}>
                         <span class="row-acts">
                           <button class={pinned ? 'on' : ''} aria-label={pinned ? 'Unpin' : 'Pin'} aria-pressed={pinned} onClick={() => saveMeta('session', r.id, { pinned: !pinned }, true)}>
@@ -249,7 +250,7 @@ export function Sessions({ q }: { q: URLSearchParams }) {
                 <div class="l1">
                   <StatusPill status={statusOf(r) as never} sm />
                   <span class="t">{r.title || '(untitled)'}</span>
-                  <span class="faint xsmall">{age(r.last)}</span>
+                  <span class="faint xsmall">{age(lastUsed(r))}</span>
                 </div>
                 <div class="l2">{r.project || '—'}{r.branch ? ` / ${r.branch}` : ''}{r.account ? ` · ${r.account}` : ''}</div>
                 <div class="l3">

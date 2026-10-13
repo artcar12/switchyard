@@ -47,6 +47,7 @@
       "instance": null,
       "kind": "code",
       "last": 1772359140000,
+      "last_message": 1772359140000,
       "last_prompt": "Yes, and keep the old dates as a fallback.",
       "last_reply": null,
       "machine": "devbox",

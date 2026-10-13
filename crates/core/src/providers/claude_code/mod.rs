@@ -295,6 +295,7 @@ impl ClaudeCode {
             last_reply: r.last_reply.clone(),
             created: r.created,
             last: r.last,
+            last_message: r.last_message,
             turns: r.turns,
             archived: r.archived,
             dormant: r.dormant,

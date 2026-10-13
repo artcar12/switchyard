@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { LiveResponse, LiveRow, LiveStatus, OpenItem, Project, ProseTurn, SessionDetail, SessionRow, SummaryStatus, Topic } from '../api';
 import { dayLabel } from '../format';
 import {
-  branchCounts, detailKey, drawerView, idleHidden, isFor, itemSession, needs, projectNeeds, omittedNote, projectList, refusal, toolingKept, showsLiveError, shownLive, summaryView, timeline, turnRuns, withRowOf,
+  branchCounts, detailKey, drawerView, idleHidden, isFor, itemSession, lastUsed, needs, projectNeeds, omittedNote, projectList, refusal, toolingKept, showsLiveError, shownLive, summaryView, timeline, turnRuns, withRowOf,
 } from './model';
 
 const NOW = Date.UTC(2026, 9, 8, 12, 0, 0);
@@ -16,7 +16,7 @@ function session(id: string, over: Partial<SessionRow> = {}): SessionRow {
     title: `title ${id}`, summary: null, needs_user: null, needs_action_text: null, first_prompt: null, last_prompt: null,
     last_reply: null, created: null, last: null, turns: 1, archived: false, dormant: false, outcome: 'ok', error_kind: null,
     api_status: null, resets_at: null, prs: [], pr_finished: null, host_session_id: null, entrypoint: null, pid: null, started: null,
-    status_since: null, waiting_for: null, tooling: false, ...over,
+    status_since: null, waiting_for: null, tooling: false, last_message: null, ...over,
   };
 }
 const live = (id: string, status: LiveStatus, sinceMin: number, over: Partial<LiveRow> = {}): LiveRow =>
@@ -93,6 +93,14 @@ describe('the live list', () => {
     expect(hidden).toBe(2);
   });
 
+  it('an idle session is quiet since its last message, not since it was opened (SY-39)', () => {
+    const opened = live('opened', 'idle', 0, { last_message: NOW - 60 * MIN });
+    const talked = live('talked', 'idle', 90, { last_message: NOW - 5 * MIN });
+    const { shown, hidden } = shownLive([opened, talked], NOW, 1800);
+    expect(shown.map((s) => s.id)).toEqual(['talked']);
+    expect(hidden).toBe(1);
+  });
+
   it('hides nothing before the settings load', () => {
     expect(idleHidden(live('quiet', 'idle', 600), NOW, undefined)).toBe(false);
     expect(shownLive([live('q', 'idle', 600)], NOW, null).hidden).toBe(0);
@@ -145,6 +153,18 @@ describe('the project timeline', () => {
       ['No date', ['d']],
     ]);
     expect(days[0][0].startsWith('Today')).toBe(true);
+  });
+
+  it('dates a session by its last message when it has one', () => {
+    const rows = [session('opened', { last: NOW - 10 * MIN, last_message: NOW - 3 * DAY }), session('new', { last: NOW - 10 * MIN })];
+    expect(timeline(rows, NOW).map(([l, rs]) => [l, rs.map((r) => r.id)])).toEqual([
+      [dayLabel(NOW - 3 * DAY, NOW), ['opened']],
+      [dayLabel(NOW - 10 * MIN, NOW), ['new']],
+    ]);
+    expect(lastUsed(rows[0])).toBe(NOW - 3 * DAY);
+    expect(lastUsed(rows[1])).toBe(NOW - 10 * MIN);
+    expect(lastUsed({ last: null, last_message: null })).toBe(null);
+    expect(lastUsed({})).toBe(null);
   });
 
   it('counts branches, most used first', () => {

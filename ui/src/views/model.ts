@@ -65,13 +65,20 @@ export function itemSession(it: { sessions?: ItemSession[] | null }): AnySession
   return s ? { id: s.id, provider: s.provider } : null;
 }
 
+/** When a session was last used: its last message, else (none yet) its newest entry. Opening a
+ *  session moves neither (SY-39). */
+export function lastUsed(s: { last?: number | null; last_message?: number | null }): number | null {
+  return s.last_message ?? s.last ?? null;
+}
+
 // ---- Live sessions: idle ones quiet for longer than the Live status setting drop off.
 
-/** Whether an idle session has been quiet for longer than `hideIdleS` seconds (since its status
- *  began, else its last activity). Pinned sessions and sessions in any other status stay. */
+/** Whether an idle session has been quiet for longer than `hideIdleS` seconds (since its last
+ *  message, else since its status began, else its last activity). Pinned sessions and sessions in
+ *  any other status stay. */
 export function idleHidden(s: LiveRow, now: number, hideIdleS: number | null | undefined): boolean {
   if (s.status !== 'idle' || !hideIdleS || s.meta?.pinned) return false;
-  const since = s.status_since ?? s.last;
+  const since = s.last_message ?? s.status_since ?? s.last;
   return since != null && now - since > hideIdleS * 1000;
 }
 
@@ -114,12 +121,13 @@ export function projectList(
 
 // ---- Project page: sessions over time.
 
-/** The sessions grouped by day of last activity, in the order given (newest first from the api);
- *  sessions with no date go under "No date". */
+/** The sessions grouped by day of last use (`lastUsed`), in the order given (newest first from the
+ *  api); sessions with no date go under "No date". */
 export function timeline(sessions: SessionRow[], now = Date.now()): [string, SessionRow[]][] {
   const days: [string, SessionRow[]][] = [];
   for (const s of sessions) {
-    const label = s.last ? dayLabel(s.last, now) : 'No date';
+    const at = lastUsed(s);
+    const label = at ? dayLabel(at, now) : 'No date';
     const found = days.find(([l]) => l === label);
     if (found) found[1].push(s);
     else days.push([label, [s]]);

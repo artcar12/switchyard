@@ -5,7 +5,7 @@ import { ClassChip, CopyBtn, PrChip, PrVerdict, Star, StatusPill, TagEditor, use
 import { ClsToggle, OpenBtn, ProjectLink, errorLine } from '../components/session';
 import { clock, dateTime, ago } from '../format';
 import { dataVersion, drawerStore, liveStore, useStore } from '../state';
-import { detailKey, drawerView, isFor, omittedNote, showsLiveError, turnRuns, withRowOf } from './model';
+import { detailKey, drawerView, isFor, lastUsed, omittedNote, showsLiveError, turnRuns, withRowOf } from './model';
 
 const EMPTY_META: Meta = { pinned: false, done: false, tags: [], note: '', updated: null };
 
@@ -103,7 +103,7 @@ export function SessionDrawer() {
             <dt>Account</dt><dd class="mono">{s.account || '—'}</dd>
             {s.kind && <><dt>Kind</dt><dd>{s.kind}</dd></>}
             <dt>Created</dt><dd>{dateTime(s.created)}</dd>
-            <dt>Last activity</dt><dd>{dateTime(s.last)} <span class="faint">· {ago(s.last)}</span></dd>
+            <dt>Last activity</dt><dd>{dateTime(lastUsed(s))} <span class="faint">· {ago(lastUsed(s))}</span></dd>
             <dt>Turns</dt><dd>{s.turns ?? '—'}</dd>
             <dt>Outcome</dt><dd><Outcome s={s} /></dd>
             {showsLiveError(status, s) && <><dt>Error</dt><dd class="outcome-err">{errorLine(s, clock)}</dd></>}

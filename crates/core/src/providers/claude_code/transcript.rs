@@ -59,7 +59,10 @@ pub(crate) const ENTRY: Want = Want::Keys(&[
     ("isSidechain", ALL),
     ("isMeta", ALL),
     ("uuid", ALL),
-    ("message", Want::Keys(&[("content", Want::Each(&BLOCK))])),
+    (
+        "message",
+        Want::Keys(&[("content", Want::Each(&BLOCK)), ("model", ALL)]),
+    ),
     (
         "toolUseResult",
         Want::Keys(&[
@@ -260,6 +263,9 @@ pub(crate) struct Facts {
     pub last_reply: Option<String>,
     pub created: Option<i64>,
     pub last: Option<i64>,
+    /// The later of the last real user prompt's and the last main-thread assistant entry's
+    /// timestamps: what only sending a message moves (SY-35).
+    pub last_message: Option<i64>,
     pub turns: u32,
     /// Repo name -> count, in first-mention order.
     pub mentions: Vec<(String, u32)>,
@@ -285,6 +291,7 @@ impl Facts {
             last_reply: None,
             created: None,
             last: None,
+            last_message: None,
             turns,
             mentions: Vec::new(),
             outcome: Outcome::Ok,
@@ -310,6 +317,9 @@ pub(crate) struct TranscriptScan {
     first: Option<String>,
     last_user: Option<String>,
     last_asst: Option<String>,
+    /// Timestamps of the last real user prompt and the last main-thread assistant entry.
+    last_user_at: Option<i64>,
+    last_asst_at: Option<i64>,
     title: Option<String>,
     cwd: Option<String>,
     branch: Option<String>,
@@ -345,6 +355,8 @@ impl TranscriptScan {
             first: None,
             last_user: None,
             last_asst: None,
+            last_user_at: None,
+            last_asst_at: None,
             title: None,
             cwd: None,
             branch: None,
@@ -459,6 +471,7 @@ impl TranscriptScan {
                         self.first = Some(txt.to_owned());
                     }
                     self.last_user = Some(txt.to_owned());
+                    self.last_user_at = self.last_user_at.max(iso_ms_json(ts.as_ref()));
                     self.interrupt_at = None;
                 }
             }
@@ -466,6 +479,11 @@ impl TranscriptScan {
                 self.newest_at = Some(n);
                 self.err = api_error(&e);
                 self.err_at = Some(n);
+                // An entry the CLI writes itself (model `<synthetic>`, e.g. "No response
+                // requested.") isn't a reply; an API error, synthetic too, answers a prompt.
+                if self.err.is_some() || get_str(msg, "model") != Some("<synthetic>") {
+                    self.last_asst_at = self.last_asst_at.max(iso_ms_json(ts.as_ref()));
+                }
                 if self.err.is_some() {
                     return;
                 }
@@ -670,6 +688,7 @@ impl TranscriptScan {
             last_reply: self.last_asst.clone(),
             created: iso_ms_json(self.t0.as_ref()),
             last: iso_ms_json(self.t1.as_ref()),
+            last_message: self.last_user_at.max(self.last_asst_at),
             turns: self.turns,
             mentions: self.mentions.clone(),
             outcome,
@@ -836,6 +855,90 @@ mod tests {
             result("12:00:06", "t1", r#"{"taskId":"m1","timeoutMs":600000}"#),
         ]);
         assert_eq!(f.agents, vec![]);
+    }
+
+    fn entry(kind: &str, at: &str, extra: &str, content: &str) -> String {
+        format!(
+            r#"{{"type":"{kind}","timestamp":"2026-10-01T{at}Z"{extra},"message":{{"content":{content}}}}}"#
+        )
+    }
+
+    /// The last message is the later of the last real prompt and the last main-thread assistant
+    /// entry; entries that aren't messages leave it alone.
+    #[test]
+    fn last_message_is_the_newest_prompt_or_reply() {
+        let mut lines = vec![
+            entry("user", "12:00:00", "", r#""first question""#),
+            entry(
+                "assistant",
+                "12:00:10",
+                "",
+                r#"[{"type":"text","text":"an answer"}]"#,
+            ),
+        ];
+        assert_eq!(scan(&lines).last_message, Some(T0 + 10_000));
+
+        // Not messages: a meta entry, a sidechain prompt and reply, a tool result, a command
+        // wrapper, an interrupt, a system entry, a title.
+        lines.extend([
+            entry("user", "12:01:00", r#","isMeta":true"#, r#""caveat""#),
+            entry(
+                "user",
+                "12:01:01",
+                r#","isSidechain":true"#,
+                r#""sub prompt""#,
+            ),
+            entry(
+                "assistant",
+                "12:01:02",
+                r#","isSidechain":true"#,
+                r#"[{"type":"text","text":"sub reply"}]"#,
+            ),
+            result("12:01:03", "t9", "{}"),
+            entry(
+                "user",
+                "12:01:04",
+                "",
+                r#""<command-name>/clear</command-name>""#,
+            ),
+            entry("user", "12:01:05", "", r#""[Request interrupted by user]""#),
+            r#"{"type":"system","timestamp":"2026-10-01T12:01:06Z","content":"done"}"#.to_owned(),
+            r#"{"type":"custom-title","customTitle":"Named"}"#.to_owned(),
+        ]);
+        let f = scan(&lines);
+        assert_eq!(f.last_message, Some(T0 + 10_000));
+        assert_eq!(f.last, Some(T0 + 66_000));
+
+        // A prompt moves it, and so does the reply after it (a tool call counts as a reply).
+        lines.push(entry("user", "12:02:00", "", r#""next question""#));
+        assert_eq!(scan(&lines).last_message, Some(T0 + 120_000));
+        lines.push(entry(
+            "assistant",
+            "12:02:05",
+            "",
+            r#"[{"type":"tool_use","id":"t1","name":"Read","input":{}}]"#,
+        ));
+        assert_eq!(scan(&lines).last_message, Some(T0 + 125_000));
+        // A synthetic entry isn't a reply; an API error is.
+        lines.push(entry(
+            "assistant",
+            "12:03:00",
+            "",
+            r#"[{"type":"text","text":"No response requested."}],"model":"<synthetic>""#,
+        ));
+        assert_eq!(scan(&lines).last_message, Some(T0 + 125_000));
+        lines.push(entry(
+            "assistant",
+            "12:03:10",
+            r#","isApiErrorMessage":true,"error":"rate_limit""#,
+            r#"[{"type":"text","text":"limit reached"}],"model":"<synthetic>""#,
+        ));
+        assert_eq!(scan(&lines).last_message, Some(T0 + 190_000));
+        // Out of order (a prompt stamped before the reply it follows): the later stands.
+        lines.push(entry("user", "12:02:01", "", r#""queued question""#));
+        assert_eq!(scan(&lines).last_message, Some(T0 + 190_000));
+
+        assert_eq!(scan(&[]).last_message, None);
     }
 
     #[test]
