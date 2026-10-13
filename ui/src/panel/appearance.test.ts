@@ -7,7 +7,10 @@ import css from './panel.css?raw';
 import panelTsx from './Panel.tsx?raw';
 import sharedTsx from './skins/shared.tsx?raw';
 import stripTsx from './Strip.tsx?raw';
-import { SKIN_BY_ID, SKINS, skinDef } from './skins';
+import { nextChange, trackOf } from './effects';
+import type { Tile, TileStatus } from './model';
+import { SKIN_BY_ID, SKINS, skinDef, type SkinDef } from './skins';
+import { onTracks } from './skins/tree';
 
 // The skin contract (top of panel.css) is checked for every skin in the registry, against the shared
 // CSS and every skin's own file (skins/<id>.css).
@@ -52,6 +55,19 @@ function px(value: string, vars: Record<string, number>): number {
     .replace(/(\d*\.?\d+)px/g, '$1');
   if (!/^[\d.\s+\-*/()]+$/.test(expr)) throw new Error(`can't evaluate ${value}`);
   return Number(new Function(`return ${expr}`)());
+}
+
+/** A selector's compounds, split at its combinators outside parentheses and brackets. */
+function compounds(sel: string): string[] {
+  const out: string[] = [];
+  let depth = 0, cur = '';
+  for (const ch of sel.trim()) {
+    if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth--;
+    if (depth === 0 && /[\s>+~]/.test(ch)) { if (cur) out.push(cur); cur = ''; } else cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
 }
 
 /** Splits a value at `sep` outside parentheses. */
@@ -353,6 +369,20 @@ describe('the look menu', () => {
   });
 });
 
+/** Every element on an effect track in a skin's header and tiles, a tile in every status (busy twice,
+ *  with and without tags) and a pinned idle one: everything the skin can step at once. */
+function skinTracks(d: SkinDef) {
+  const statuses: TileStatus[] = ['waiting', 'busy', 'idle', 'held', 'error', 'unknown', 'dormant', 'offline'];
+  const tile = (status: TileStatus, over: Partial<Tile> = {}): Tile => ({
+    id: status, status, title: 'A title', project: 'proj', since: 0, waitingFor: null, errorKind: null, resetsAt: null,
+    pinned: false, held: false, holdNote: null, holdable: true, archived: false, archivable: false, stale: false,
+    provider: 'claude_code', kind: 'cli', tags: [], ...over,
+  });
+  const tiles = [...statuses.map((s) => tile(s)), tile('idle', { pinned: true }),
+    tile('busy', { tags: [{ text: 'x', slot: 0, kind: 'provider', source: 'x', seenIn: [] }] })];
+  return [d.Header({ tiles, close: null }), ...tiles.map((t) => d.Tile({ t, now: 60_000, badges: null }))].flatMap(onTracks);
+}
+
 /** The @keyframes blocks in a stylesheet: name and the properties they animate. */
 function keyframes(text: string): { name: string; props: string[] }[] {
   const plain = text.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -442,6 +472,20 @@ describe('the skins', () => {
     }
   });
 
+  it('name their shell class only on the .shell element itself, never below it', () => {
+    // The shell class sits on .shell (Panel), so `.shell .dj x` matches nothing: it's `.shell.dj x`.
+    for (const d of SKINS) {
+      for (const sel of rules(SKIN_CSS[d.id]).keys()) {
+        for (const part of split(sel, /,/)) {
+          const cs = compounds(part);
+          const at = cs.findIndex((c) => /\.shell(?![\w-])/.test(c));
+          const below = at < 0 ? [] : cs.slice(at + 1);
+          expect(below.filter((c) => new RegExp(`\\.${d.shell}(?![\\w-])`).test(c)), `${d.id}.css: ${part}`).toEqual([]);
+        }
+      }
+    }
+  });
+
   it('set their accent and muted colours and draw their own background', () => {
     for (const d of SKINS) {
       const k = CSS.get(`.${d.shell}`) ?? {};
@@ -451,14 +495,82 @@ describe('the skins', () => {
     }
   });
 
-  it('animate only opacity or transform in a loop, and every animation stops when animations are off', () => {
-    for (const [file, text] of [['panel.css', css], ...Object.entries(SKIN_CSS)]) {
-      for (const k of keyframes(text)) {
-        for (const p of k.props) expect(['opacity', 'transform'], `${file} @keyframes ${k.name}`).toContain(p);
+  it('run no CSS animation: every loop is a track on the shared effect layer, stepping opacity or transform', () => {
+    for (const [file, text] of [['panel.css', css], ['legend.css', legendCss], ...Object.entries(SKIN_CSS)]) {
+      const plain = text.replace(/\/\*[\s\S]*?\*\//g, '');
+      expect(keyframes(text), file).toEqual([]);
+      // The only animation rule left is the still mode's `none`.
+      expect(plain.match(/animation[\w-]*\s*:[^;}]*/g) ?? [], file)
+        .toEqual(file === 'panel.css' ? ['animation: none !important'] : []);
+    }
+    for (const d of SKINS) {
+      for (const n of skinTracks(d)) {
+        const t = trackOf(n.fx!);
+        expect(t, `${d.id}: ${n.fx}`).toBeDefined();
+        for (const v of t!.values) {
+          if (t!.prop === 'opacity') expect(Number(v), `${d.id}: ${n.fx}`).toSatisfy((x: number) => x >= 0 && x <= 1);
+          else expect(v, `${d.id}: ${n.fx}`).toMatch(/^(rotate|scaleY)\(-?[\d.]+(deg)?\)$/);
+        }
       }
     }
-    expect(decl('.still *, .still *::before, .still *::after', 'animation')).toBe('none !important');
     expect(decl('.still *, .still *::before, .still *::after', 'transition')).toBe('none !important');
+  });
+
+  it('give no stepped element a transition on the property it steps (it would animate every step)', () => {
+    // A rule reaches a node when its selector's last compound names only the node's tag and classes
+    // (attributes and pseudo-classes aside); one naming neither (`*`, `[x]`, `:where(...)`) reaches
+    // every node. Broad on purpose: a rule from another skin counts too.
+    const reaches = (compound: string, n: { tag: string; cls: string }) => {
+      const bare = compound.replace(/\[[^\]]*\]|::?[\w-]+(\((?:[^()]|\([^()]*\))*\))?/g, '');
+      const tag = bare.match(/^[a-z][\w-]*/)?.[0];
+      const classes = [...bare.matchAll(/\.([\w-]+)/g)].map((m) => m[1]);
+      return (!tag || tag === n.tag) && classes.every((c) => n.cls.split(' ').includes(c));
+    };
+    // The properties a rule transitions: transition-property, else each shorthand item's property
+    // (none named, or only a duration set, is `all`).
+    const timing = /^(-?[\d.]+m?s|ease(-in|-out|-in-out)?|linear(\(.*\))?|step-(start|end)|steps\(.*\)|cubic-bezier\(.*\)|allow-discrete|normal)$/;
+    const transitioned = (decls: Record<string, string>): string[] => {
+      if (decls['transition-property']) return split(decls['transition-property'], /,/).map((p) => p.trim());
+      if (decls.transition) {
+        return split(decls.transition, /,/).map((item) => split(item.trim(), /\s+/).find((w) => !timing.test(w)) ?? 'all');
+      }
+      return decls['transition-duration'] ? ['all'] : [];
+    };
+    // The matcher itself.
+    expect(reaches(compounds('.cyt .neon[data-fx]').pop()!, { tag: 'div', cls: 'l neon' })).toBe(true);
+    expect(reaches(compounds('.chase i').pop()!, { tag: 'i', cls: '' })).toBe(true);
+    expect(reaches(compounds('.cyt:hover > .tube').pop()!, { tag: 'div', cls: 'l neon' })).toBe(false);
+    expect(reaches(compounds('.st > *').pop()!, { tag: 'i', cls: '' })).toBe(true);
+    expect(reaches(compounds('.a :where(.b .c)').pop()!, { tag: 'i', cls: '' })).toBe(true);
+    expect(transitioned({ transition: 'transform .12s ease-out, opacity .15s' })).toEqual(['transform', 'opacity']);
+    expect(transitioned({ transition: '.15s ease-out' })).toEqual(['all']);
+    expect(transitioned({ 'transition-duration': '.2s' })).toEqual(['all']);
+    expect(transitioned({ transition: 'none !important' })).toEqual(['none']);
+    for (const d of SKINS) {
+      for (const n of skinTracks(d)) {
+        const prop = trackOf(n.fx!)!.prop;
+        for (const [sel, decls] of CSS) {
+          const props = transitioned(decls).filter((p) => p === prop || p === 'all');
+          if (props.length === 0) continue;
+          for (const part of split(sel, /,/)) {
+            expect(reaches(compounds(part).pop()!, n), `${d.id}: ${part.trim()} transitions ${props} on a ${prop} track`).toBe(false);
+          }
+        }
+      }
+    }
+  });
+
+  it('change the page at most 12.5 times a second, every effect on screen at once', () => {
+    for (const d of SKINS) {
+      const els = skinTracks(d).map((n) => ({ t: trackOf(n.fx!)!, k: n.k }));
+      // Every moment in a minute at which some effect changes value.
+      const at = new Set<number>();
+      for (const { t, k } of els) {
+        for (let now = nextChange(t, 0, k); now < 60_000; now = nextChange(t, now, k)) at.add(now);
+      }
+      expect(at.size / 60, d.id).toBeLessThanOrEqual(12.5);
+      if (d.id !== 'classic') expect(at.size, `${d.id} has effects`).toBeGreaterThan(0);
+    }
   });
 
   it('fall back to the first skin for an id this build doesn’t know', () => {

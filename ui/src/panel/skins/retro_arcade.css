@@ -1,6 +1,7 @@
 /* Retro Arcade: session-tiles Skins/ArcadeSkin.swift (and its LayerEffects.swift loops). Follows the
    skin contract at the top of panel.css; the LED chase's geometry and still/reduce-motion rest come
-   from the shared .chase there. Markup: retro_arcade.tsx.
+   from the shared .chase there. Its loops (the attract blink and the chase) are tracks on the shared
+   effect layer, defined in retro_arcade.tsx. Markup: retro_arcade.tsx.
    Font: session-tiles used the system monospaced design (SF Mono) everywhere, not a pixel font; the
    stack below is the closest a webview has on every OS (no font is bundled for it).
    Colours: ArcadeSkin's own hex values. Error is Switchyard's: arcade orange (retro_arcade.tsx).
@@ -43,8 +44,8 @@
 /* ---------- header (ArcadeHeader): 10.5 black monospaced, 24 high, spacing 10 ---------- */
 .arcade .hdr { display: flex; align-items: center; gap: 10px; font-size: 10.5px; font-weight: 900; white-space: nowrap; overflow: hidden;
                font-variant-numeric: tabular-nums; }
-/* 1UP: hard on/off every half second, like attract-mode text (Flicker.attract: [1, 0] over 1 s, discrete). */
-.arcade .hdr .up1 { flex: none; color: rgb(var(--hi)); animation: arcade-attract 1s linear infinite; }
+/* 1UP: hard on/off every half second, like attract-mode text (Flicker.attract; retro_arcade.tsx). */
+.arcade .hdr .up1 { flex: none; color: rgb(var(--hi)); }
 .arcade .hdr .title { color: rgb(var(--yel)); text-shadow: 0 0 6px rgb(var(--yel) / .6); overflow: hidden; text-overflow: ellipsis; min-width: 0;
                       padding: 6px; margin: -6px; } /* room for the glow (shadow radius 3) inside the ellipsis clip */
 .arcade .hdr .coin { color: rgb(85 85 106); }
@@ -52,10 +53,6 @@
 .arcade .hdr .p1 { color: rgb(61 224 255); }
 .arcade .hdr .close { color: #7a7aa0; }
 .arcade .grid { grid-template-columns: repeat(auto-fill, minmax(calc(150px * var(--tile-scale)), 1fr)); gap: calc(8px * var(--tile-scale)); }
-
-/* Each value held for its share of the cycle with 1 ms linear ramps between (as the shared chase), so
-   it looks discrete and stays on the compositor. */
-@keyframes arcade-attract { 0%, 49.9% { opacity: 1 } 50%, 99.9% { opacity: 0 } 100% { opacity: 1 } }
 
 /* ---------- tiles (ArcadeTile) ---------- */
 /* PixelRect: corners cut in two 3 px steps. --ra-o is the shape, --ra-i the shape 2 px in (inside the
@@ -113,22 +110,16 @@
             line-height: 1.2; max-height: calc(9.5px * 1.2 * var(--text-scale)); overflow: hidden; }
 .cab .lbl { font-size: calc(9.5px * var(--text-scale)); font-weight: 900; line-height: 1.2; color: rgb(var(--c)); white-space: nowrap; overflow: hidden;
             text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
-/* INSERT COIN blinks hard on and off (Flicker.attract), like 1UP. */
-.cab.s-waiting .lbl { animation: arcade-attract 1s linear infinite; }
+/* INSERT COIN blinks hard on and off (Flicker.attract, retro_arcade.tsx), like 1UP. */
 .cab.s-offline .lbl { color: rgb(255 45 111 / .7); } /* GAME OVER in waiting's colour at 70% */
 .cab .why { font-size: calc(8.5px * var(--text-scale)); font-weight: 700; color: rgb(var(--c) / .75); white-space: nowrap; overflow: hidden;
             text-overflow: ellipsis; min-width: 0; flex: 1 1 0; max-width: max-content; }
-/* LEDChase(count 6, or 3 with tags; 4x4 segments, spacing 2, step 0.12 s): the shared .chase with
-   square segments and this skin's step; at rest (animations off) every segment is at 0.3 (panel.css). */
+/* LEDChase(count 6, or 3 with tags; 4x4 segments, spacing 2, step 0.12 s; retro_arcade.tsx): the
+   shared .chase with square segments; at rest (animations off) every segment is at 0.3 (panel.css). */
 .cab .chase { flex: none; }
-.cab .chase i { width: 4px; animation-name: arcade-chase6; animation-duration: .72s; }
-.cab .n3 .chase i { animation-name: arcade-chase3; animation-duration: .36s; }
+.cab .chase i { width: 4px; }
 .cab .tag { font-size: calc(8.5px * var(--text-scale)); font-weight: 900; color: rgb(var(--tc)); padding: 1px 3px; white-space: nowrap;
             background: #1c1c40; box-shadow: inset 0 0 0 1px rgb(var(--tc)); }
-
-/* Lit segment, then 0.55, 0.3, and 0.12 for the rest (LEDChaseView.level), one step each. */
-@keyframes arcade-chase6 { 0%, 16.6% { opacity: 1 } 16.7%, 33.3% { opacity: .55 } 33.4%, 49.9% { opacity: .3 } 50%, 99.9% { opacity: .12 } 100% { opacity: 1 } }
-@keyframes arcade-chase3 { 0%, 33.2% { opacity: 1 } 33.3%, 66.6% { opacity: .55 } 66.7%, 99.9% { opacity: .3 } 100% { opacity: 1 } }
 
 /* ---------- control strip and skin menu: ControlStyle ---------- */
 /* A 1 px rule in the track colour over the strip, inset by the panel padding as in session-tiles. */

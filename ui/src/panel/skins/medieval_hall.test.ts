@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Tile, TileStatus } from '../model';
-import { medievalHall, mhDim, mhLabel } from './medieval_hall';
+import { trackOf } from '../effects';
+import { MH_TORCH, medievalHall, mhDim, mhLabel } from './medieval_hall';
+import { onTracks } from './tree';
 import css from './medieval_hall.css?raw';
 
 const STATUSES: TileStatus[] = ['waiting', 'busy', 'idle', 'held', 'error', 'unknown', 'dormant', 'offline'];
@@ -63,11 +65,15 @@ describe('Medieval Hall', () => {
   });
 
   it('flickers only the torch, by opacity, on a summoning banner', () => {
-    const anims = [...plain.matchAll(/([^{}]+)\{[^{}]*animation\s*:([^;}]+)/g)].map((m) => [m[1].trim(), m[2].trim()]);
-    expect(anims).toEqual([['.hb .torch', 'mh-torch 1.4s linear infinite']]);
-    const frames = plain.match(/@keyframes mh-torch\s*\{([\s\S]*?)\n\}/)![1];
-    expect([...frames.matchAll(/opacity:\s*([\d.]+)/g)].map((m) => Number(m[1])))
-      .toEqual([1, 0.72, 0.95, 0.6, 0.88, 0.78, 1, 0.66, 0.9, 0.82, 1]);
-    expect([...frames.matchAll(/([\w-]+)\s*:/g)].every((m) => m[1] === 'opacity')).toBe(true);
+    const fx = (s: TileStatus) => onTracks(medievalHall.Tile({ t: tile({ status: s }), now: 0, badges: null }))
+      .map((n) => `${n.cls}:${n.fx}`);
+    expect(fx('waiting')).toEqual([`l glow torch:${MH_TORCH}`, `t charge torch:${MH_TORCH}`]);
+    for (const s of STATUSES.filter((x) => x !== 'waiting')) expect(fx(s), s).toEqual([]);
+    // Flicker.torch's keyframes (1.4 s), each held for 140 ms.
+    const torch = trackOf(MH_TORCH)!;
+    expect(torch.prop).toBe('opacity');
+    expect(torch.step * torch.values.length).toBe(1400);
+    expect(torch.values.map(Number)).toEqual([1, 0.72, 0.95, 0.6, 0.88, 0.78, 1, 0.66, 0.9, 0.82]);
+    expect(plain).not.toMatch(/animation|@keyframes/);
   });
 });

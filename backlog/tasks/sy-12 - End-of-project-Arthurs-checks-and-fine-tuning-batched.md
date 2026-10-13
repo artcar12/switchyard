@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-13 13:51'
+updated_date: '2026-10-13 17:14'
 labels: []
 dependencies: []
 priority: low
@@ -120,4 +120,10 @@ Wave 3 skins (by eye, each from the skin menu; compare with session-tiles if it'
 Skin CPU, visible: with the panel on screen and uncovered, run python3 -I scripts/measure-skin-cpu.py 'target/release/bundle/macos/Switchyard Dev.app' (build it first: npm run tauri -- build --bundles app --config app/tauri.dev.conf.json) and check each skin stays near DJ Deck's figure; the agent's background run (SY-30..34 notes) may have been throttled by occlusion.
 
 SY-39 last used (by eye, Mac, build from main after the SY-39 merge): (1) Panel at the default 1h standby, DORMANT on. In the Claude app, open a Code session last used days ago and type nothing: its tile doesn't appear (or, with standby ∞, appears with a clock of days, not 00:00) and doesn't jump to the top; the dashboard's live card says days ago. (2) Send it a short prompt: the tile shows (busy, then idle with a clock from the reply); record whether it vanished for a second right after the reply (known lag up to 2 s, spec §12 SY-39). (3) Same for a terminal session: `claude --resume` an old session without typing; then, in a running terminal session, `/resume` another old one: neither moves to the top. (4) opencode: open an old session in opencode's own UI (TUI) without sending anything; its row in Sessions keeps its old age. (5) agy: open an old conversation in agy without sending anything; same. Record per step: ok / what moved.
+
+SY-40 (skin effects on one stepped JS ticker, 2026-10-13):
+- Mac CPU, visible rerun: on an idle machine (no builds, load < 2), panel on screen and not covered, screen unlocked, run python3 -I scripts/measure-skin-cpu.py on a release dev bundle for all seven skins with --skins dj_deck,starship,classic,cyberpunk,medieval_hall,reactor,retro_arcade; target <= 3% of one core per skin, animations on (SY-40 AC4). The agent's runs couldn't prove it: one was under load 4-21 with the screen in use, the quieter rerun had the screen locked (spikes/REPORT.md, SY-40).
+- Latitude check: each of the seven skins with the animation switch turned on, 5 live tiles incl. busy and waiting, 60 s, app plus WebKit helpers; target <= 5% of one core per skin (was 17-22% with CSS animations, SY-10). Linux still defaults the switch to off.
+- By eye, Mac and Latitude: each skin's stepped effects still read as that skin. Defaults (spec §12, change if wrong): blinks hard on/off at session-tiles' half-period (DJ 0.4/0.5 s, Starship 0.4/0.5 s, Reactor 0.45 s); chases step 0.1 s (Starship), 0.08 s (Cyberpunk), 0.12 s (Retro Arcade); DJ meters take a new level every 200 ms; Cyberpunk neon flicker 160 ms a value (2.88 s loop, was 2.6 s); Retro Arcade attract 0.48 s on/off (was 0.5); Reactor needles step every 150 ms (waiting 0.75 s loop, busy 3.15 s); Medieval torch holds each value 140 ms (was eased). Also check the glows on Cyberpunk's neon, Medieval's torch, Starship's LED, Reactor's lamp and DJ's CUE LED look unchanged (they're on their own layers while stepping).
+- Seen in passing, not SY-40: in Medieval Hall at 400 px wide, long titles look clipped and overlap the 'House …' line (dev preview with mock data; .hb .name CSS unchanged by SY-40).
 <!-- SECTION:NOTES:END -->

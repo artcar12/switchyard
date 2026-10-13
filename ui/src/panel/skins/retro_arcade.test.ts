@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Tile, TileStatus } from '../model';
-import { arcadeLabel, RA, RA_PINNED_IDLE, retroArcade, SPRITES } from './retro_arcade';
+import { trackOf } from '../effects';
+import { arcadeLabel, RA, RA_ATTRACT, RA_CHASE, RA_PINNED_IDLE, retroArcade, SPRITES } from './retro_arcade';
+import { onTracks } from './tree';
 import css from './retro_arcade.css?raw';
 
 const STATUSES: TileStatus[] = ['waiting', 'busy', 'idle', 'held', 'error', 'unknown', 'dormant', 'offline'];
@@ -47,11 +49,22 @@ describe('Retro Arcade', () => {
     expect(new Set(STATUSES.map((s) => SPRITES[s].join('/'))).size).toBe(STATUSES.length);
   });
 
-  it('loops only opacity, on keyframes of its own, which the shared still and reduce-motion rules stop', () => {
-    const names = [...plain.matchAll(/@keyframes\s+([\w-]+)/g)].map((m) => m[1]);
-    expect(names.sort()).toEqual(['arcade-attract', 'arcade-chase3', 'arcade-chase6']);
-    // No skin rule sets an animation with !important, which would outrank `.still * { animation: none !important }`.
-    expect(plain).not.toMatch(/animation[^;]*!important/);
+  it('blinks 1UP and INSERT COIN on one attract track and chases busy tiles, stepping only opacity', () => {
+    const fx = (over: Partial<Tile>) => onTracks(retroArcade.Tile({ t: tile(over), now: 0, badges: null }))
+      .map((n) => `${n.cls}:${n.fx}:${n.k}`);
+    expect(fx({ status: 'waiting' })).toEqual([`lbl:${RA_ATTRACT}:0`]);
+    expect(fx({ status: 'busy' })).toEqual(Array.from({ length: 6 }, (_, k) => `:${RA_CHASE[6]}:${k}`));
+    expect(fx({ status: 'busy', tags: [{ text: 'x', slot: 0, kind: 'provider', source: 'x', seenIn: [] }] })).toEqual(Array.from({ length: 3 }, (_, k) => `:${RA_CHASE[3]}:${k}`));
+    for (const s of STATUSES.filter((x) => x !== 'waiting' && x !== 'busy')) expect(fx({ status: s }), s).toEqual([]);
+    expect(onTracks(retroArcade.Header({ tiles: [], close: null })).map((n) => `${n.cls}:${n.fx}`)).toEqual([`up1:${RA_ATTRACT}`]);
+    const attract = trackOf(RA_ATTRACT)!, chase6 = trackOf(RA_CHASE[6])!, chase3 = trackOf(RA_CHASE[3])!;
+    expect([attract.prop, ...attract.values]).toEqual(['opacity', '1', '0']);
+    // On the chase's grid, so the two change together.
+    expect(attract.step % chase6.step).toBe(0);
+    expect(chase6.values.map(Number)).toEqual([1, .55, .3, .12, .12, .12]);
+    expect(chase3.values.map(Number)).toEqual([1, .55, .3]);
+    expect([chase6.step, chase3.step]).toEqual([120, 120]);
+    expect(plain).not.toMatch(/animation|@keyframes/);
     // The chase's segments keep the shared .chase opacity (0.12, and 0.3 at rest when still).
     expect(plain).not.toMatch(/\.chase i\s*\{[^}]*opacity/);
   });

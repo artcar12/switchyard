@@ -4,6 +4,7 @@
 // red SCRAM lamp with the needle trembling in the red, busy = green RUN lamp with a hunting needle,
 // idle = amber standby lamp. Its CSS is reactor.css.
 import type { ComponentChildren } from 'preact';
+import { defineTrack, fx, keyframes, sampled } from '../effects';
 import { clock, summary, type Tile, type TileStatus } from '../model';
 import { blink, Tags, upper, type SkinDef } from './shared';
 
@@ -54,12 +55,25 @@ export function rxLine(t: Tile): { text: string; alarm: boolean } {
 }
 
 /** Needle angle at rest, in degrees from vertical (scale -60..60); waiting and busy swing from it
- *  through the keyframes in reactor.css. Error, Switchyard's, sits hard against the top stop. */
+ *  (RX_SWING). Error, Switchyard's, sits hard against the top stop. */
 export const RX_NEEDLE: Record<TileStatus, number> = {
   waiting: 55, busy: -25, idle: -48, held: -36, error: 60, unknown: 0, dormant: -60, offline: -60,
 };
-/** Which needles swing (session-tiles: more than one keyframe), and the keyframes' name in reactor.css. */
-export const RX_SWING: Partial<Record<TileStatus, string>> = { waiting: 'swing-wait', busy: 'swing-run' };
+
+/** The reactor's effects step on one 150 ms grid, so they change together: at most 6.7 times a
+ *  second. session-tiles' timings are close to it: the SCRAM lamps blink every 0.45 s; the waiting
+ *  needle trembles in the red through 55 59 53 58 54 (0.6 s there, each held 150 ms here, 0.75 s);
+ *  the busy needle hunts through -25 20 -5 38 5 30 -15 (3.2 s, eased; sampled every 150 ms over
+ *  3.15 s). */
+export const RX_STEP = 150;
+const rotate = (deg: number) => `rotate(${Math.round(deg * 10) / 10}deg)`;
+/** Which needles swing, and their tracks; each starts at the status's rest angle. */
+export const RX_SWING: Partial<Record<TileStatus, string>> = {
+  waiting: defineTrack('rx-needle-wait', { prop: 'transform', step: RX_STEP, values: [55, 59, 53, 58, 54].map(rotate) }),
+  busy: defineTrack('rx-needle-run', {
+    prop: 'transform', step: RX_STEP, values: sampled(21 * RX_STEP, RX_STEP, keyframes([-25, 20, -5, 38, 5, 30, -15])).map(rotate),
+  }),
+};
 
 const asleep = (s: TileStatus) => s === 'dormant' || s === 'offline';
 
@@ -91,7 +105,7 @@ function Dial({ status }: { status: TileStatus }) {
         <path d={DIAL.redShort} stroke="#c8281e" stroke-width=".7" />
         <path d={DIAL.arc} stroke="#c8281e" stroke-width="2" fill="none" />
       </svg>
-      <i class={`ndl${swing ? ` ${swing}` : ''}`} style={{ '--a': `${RX_NEEDLE[status]}deg` }} />
+      <i class="ndl" style={{ '--a': `${RX_NEEDLE[status]}deg` }} {...(swing ? fx(swing) : {})} />
       <i class="hub" />
     </span>
   );
@@ -100,10 +114,9 @@ function Dial({ status }: { status: TileStatus }) {
 /** Round incandescent lamp in a black bezel: the fill (which blinks) carries the glow, the glass
  *  highlight over it stays still. Unlit (no glow, a dim highlight) for sleeping sessions. */
 function Lamp({ c, lit, flashing }: { c?: string; lit: boolean; flashing: boolean }) {
-  const b = blink(flashing, 15, .45);
   return (
     <span class={`lamp${lit ? '' : ' off'}`} style={c ? { '--c': c } : undefined}>
-      <i class={`fill${b.cls}`} style={b.style} />
+      <i class="fill" {...blink(flashing, .15, 3 * RX_STEP)} />
     </span>
   );
 }

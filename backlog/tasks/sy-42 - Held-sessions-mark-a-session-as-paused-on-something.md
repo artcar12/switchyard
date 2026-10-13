@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-10-13 15:14'
-updated_date: '2026-10-13 15:14'
+updated_date: '2026-10-13 16:13'
 labels:
   - panel
   - store
@@ -25,10 +25,10 @@ A session parked on something Switchyard cannot see (another session or ticket, 
 - [ ] #1 A session can be held or unheld from its panel tile and from the dashboard drawer, with an optional note
 - [ ] #2 `switchyard hold (<id> | --self) [--note] [--clear]` sets or clears a hold. `--self` finds the calling Claude Code session through its parent processes. An unknown id or no Claude ancestor exits non-zero with a clear message
 - [ ] #3 A held idle or dormant session shows as its own held status in all seven skins, with the note when given. It is never hidden by the standby slider and sorts after idle
-- [ ] #4 A hold clears itself once the session goes busy after the hold was set; a busy period that began before the hold does not clear it
-- [ ] #5 Held sessions do not count toward the tray waiting count or Needs-you, and the dashboard does not hide them as quiet idle
-- [ ] #6 A hold written by the CLI shows in the running app within about 2 s, without a restart
-- [ ] #7 Tests cover the store migration, the API round-trip, the auto-clear rule, the CLI including --self, the panel model and every skin; spec §1/§12 updated; Arthur checks appended to SY-12
+- [ ] #4 A hold written by the CLI shows in the running app within about 2 s, without a restart
+- [ ] #5 A hold clears itself when the session gets a new prompt after the hold was set (Claude, opencode and agy); a background shell, a permission prompt or an app restart does not clear it
+- [ ] #6 Held idle and dormant sessions do not count toward the tray waiting count or Needs-you, and the dashboard does not hide them as quiet idle; a held session that is waiting or in error keeps its real status and still counts
+- [ ] #7 Tests cover the store migration, the API round-trip, the auto-clear rule, the CLI including --self, the panel model and every skin; spec §2/§12 updated; Arthur checks appended to SY-12
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -40,3 +40,9 @@ A session parked on something Switchyard cannot see (another session or ticket, 
 4. UI: TileStatus held (idle or dormant row with a hold), exempt from standby, ranked after idle, since = held_at; hold badge with optimistic override; note as subtitle; held look in all seven skins; dashboard exempts held from idle hiding, shows held + note, drawer Hold/Unhold; mock transport.
 5. Bindings, goldens, spec §1/§12, README CLI install line, SY-12 checks; gates; fresh-context review; merge to main, push.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Review round 1 (Claude subagent + opencode minimax-m3): clear rule moved from busy-after-hold to a new prompt after the hold (a background shell or permission prompt re-stamped busy and cleared a hold set in the same turn); explicit hold always sets held_at = now, note-only edits keep it; panel note form uses pointerdown click-away (WebKit buttons take no focus); held waiting/error keep counting (default, change if wrong); holds thread on INDEX_POLL, seeds data_version at start; CLI errors to stderr, unreadable config exit 1, 200-char note cap.
+<!-- SECTION:NOTES:END -->

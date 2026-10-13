@@ -1,6 +1,7 @@
 /* Cyberpunk: session-tiles Skins/CyberpunkSkin.swift, its loops from LayerEffects.swift (the neon
    Flicker and the LED chase). Follows the skin contract at the top of panel.css; the shared LED chase
-   is there, and this file retimes it. Markup: cyberpunk.tsx.
+   is there, and this file resizes it. Both loops are tracks on the shared effect layer, defined in
+   cyberpunk.tsx. Markup: cyberpunk.tsx.
    Colours: session-tiles' own (status colours in cyberpunk.tsx). Error is Switchyard's: neon orange.
    Glows: CSS blur = 2 x the Swift shadow radius; SwiftUI .blur(radius: r) is filter: blur(r).
    Controls: its ControlStyle (accent pink, track #2A1840, cap #1A0F2A with a 22% white top sheen and
@@ -53,9 +54,11 @@
 .cyt:hover > .tube { opacity: 1; }
 .cyt.s-dormant > .tube, .cyt.s-offline > .tube { opacity: .5; }
 /* Halo: stroke(lineWidth 4) at 50%, blurred 4, so a 4 px ring centred on the edge (the layer is 2 px
-   larger than the tile; cut 10 + 2(2 - sqrt 2) outside, 4 px in). The blur sits on the halo's own
-   static layer, never on the buzzing one above it. Evenodd polygons trace the outside, then the hole. */
+   larger than the tile; cut 10 + 2(2 - sqrt 2) outside, 4 px in). The halo sits inside the buzzing
+   .neon, so while the effects step .neon gets its own layer (will-change): the blur is painted once and
+   each step only changes the layer's opacity. Evenodd polygons trace the outside, then the hole. */
 .cyt .halo { inset: -2px; filter: blur(4px); }
+.shell[data-steps="on"] .cyt .neon[data-fx] { will-change: opacity; }
 .cyt .halo i { position: absolute; inset: 0; background: rgb(var(--c) / .5);
                clip-path: polygon(evenodd, 0 0, calc(100% - 11.17px) 0, 100% 11.17px, 100% 100%, 11.17px 100%, 0 calc(100% - 11.17px), 0 0,
                                   4px 4px, calc(100% - 12.83px) 4px, calc(100% - 4px) 12.83px, calc(100% - 4px) calc(100% - 4px),
@@ -65,15 +68,6 @@
              clip-path: polygon(evenodd, 0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px), 0 0,
                                 1.5px 1.5px, calc(100% - 10.62px) 1.5px, calc(100% - 1.5px) 10.62px, calc(100% - 1.5px) calc(100% - 1.5px),
                                 10.62px calc(100% - 1.5px), 1.5px calc(100% - 10.62px), 1.5px 1.5px); }
-
-/* Flicker.neon: 18 values over 2.6 s, discrete; a buzzing tube that drops out three times. Each value
-   is held for its 1/18 with near-instant linear steps between (looks discrete, stays on the
-   compositor, as the shared chase). Waiting tiles buzz their tube and their status line. */
-@keyframes cy-neon {
-  0%, 22.2% { opacity: 1 } 22.23%, 27.76% { opacity: .15 } 27.78%, 33.31% { opacity: 1 } 33.33%, 38.87% { opacity: .35 }
-  38.89%, 72.2% { opacity: 1 } 72.23%, 77.76% { opacity: .1 } 77.78%, 83.31% { opacity: .8 } 83.33%, 100% { opacity: 1 }
-}
-.cyt.s-waiting .neon, .cyt.s-waiting .r3 .status { animation: cy-neon 2.6s linear infinite; }
 
 .cyt > .t { position: relative; display: flex; min-width: 0; }
 /* Kanji tag and title, top-aligned 6 apart; the tag sits 1 px down, centred on the title's first line. */
@@ -107,11 +101,9 @@
 .cyt .eng { display: inline-flex; flex-wrap: wrap; gap: 100px 6px; align-items: center; min-width: 0;
             line-height: 1.2; max-height: calc(9px * 1.2 * var(--text-scale)); overflow: hidden; }
 .cyt .eng .chase { flex: none; }
-/* LEDChase(count 8, segment 6 x 3, spacing 2, step 0.08): one lit segment, a 0.55 / 0.3 tail, the
-   rest at 0.12, over 0.64 s; each value held for one step (12.5%). Still: every segment at 0.3 (panel.css). */
+/* LEDChase(count 8, segment 6 x 3, spacing 2, step 0.08; cyberpunk.tsx). Still: every segment at 0.3 (panel.css). */
 .cyt .chase { gap: 2px; height: 3px; }
-.cyt .chase i { width: 6px; height: 3px; animation-name: cy-chase; animation-duration: .64s; }
-@keyframes cy-chase { 0%, 12.4% { opacity: 1 } 12.5%, 24.9% { opacity: .55 } 25%, 37.4% { opacity: .3 } 37.5%, 99.9% { opacity: .12 } 100% { opacity: 1 } }
+.cyt .chase i { width: 6px; height: 3px; }
 
 /* ---------- control strip and skin menu: violet hardware, pink light ---------- */
 /* A 1 px track-coloured rule over the strip, inset by the panel padding, on the panel background. */

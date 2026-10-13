@@ -1,6 +1,7 @@
 // DJ Deck, ported from session-tiles (Skins/DJDeckSkin.swift) by spike S1 (spikes/s1-mac-overlay/ui)
 // and fed by real tiles here. Its CSS is dj_deck.css.
 import type { ComponentChildren } from 'preact';
+import { defineTrack, fx, keyframes, sampled } from '../effects';
 import { clock, summary, type Tile, type TileStatus } from '../model';
 import { blink, holdText, Tags, tileColor, upper, type SkinDef } from './shared';
 
@@ -14,8 +15,15 @@ const DJ_PINNED_IDLE = '180 92 255';
 const DJ_LEVEL: Record<TileStatus, number> = { waiting: .95, busy: .85, idle: .72, held: .6, error: .85, unknown: .4, dormant: .3, offline: .3 };
 const DJ_TAGS = ['79 240 224', '255 111 207', '168 255 96', '255 228 92', '255 255 255'];
 
-/** Level meter bars: rest scale and period (session-tiles LevelMeter). */
-const LM: [number, number][] = [[.6, .23], [.85, .31], [.5, .19], [.7, .27]];
+/** Level meter bars: rest scale and period in ms (session-tiles LevelMeter: scaleY .25 <-> 1 over the
+ *  period, eased, autoreverse). Stepped, every bar takes a new level 5 times a second, sampled from
+ *  that loop, so each keeps its own rhythm. */
+const LM: [number, number][] = [[.6, 230], [.85, 310], [.5, 190], [.7, 270]];
+export const DJ_METER_STEP = 200;
+export const DJ_METER = LM.map(([, p], k) => defineTrack(`dj-meter-${k}`, {
+  prop: 'transform', step: DJ_METER_STEP,
+  values: sampled(2 * p, DJ_METER_STEP, keyframes([.25, 1])).map((v) => `scaleY(${Math.round(v * 100) / 100})`),
+}));
 
 export function djLabel(t: Tile): string | null {
   switch (t.status) {
@@ -30,8 +38,7 @@ export function djLabel(t: Tile): string | null {
 function DjHeader({ tiles, close }: { tiles: Tile[]; close: ComponentChildren }) {
   const s = summary(tiles);
   const ctr = (label: string, count: number, c: string, strobe = false) => {
-    const b = blink(strobe && count > 0, 25, .4);
-    return <div class={`ctr${count ? ' on' : ''}`} style={{ '--c': c }}><span class={`led${b.cls}`} style={b.style} />{label} {count}</div>;
+    return <div class={`ctr${count ? ' on' : ''}`} style={{ '--c': c }}><span class="led" {...blink(strobe && count > 0, .25, 400)} />{label} {count}</div>;
   };
   return (
     <div class="hdr" data-tauri-drag-region="deep">
@@ -45,11 +52,10 @@ function DjHeader({ tiles, close }: { tiles: Tile[]; close: ComponentChildren })
 
 function DjPad({ t, now, badges }: { t: Tile; now: number; badges: ComponentChildren }) {
   const label = djLabel(t);
-  const b = blink(t.status === 'waiting', 55, .5);
   return (
     <>
       <div class="l glow" />
-      <div class={`l back${b.cls}`} style={b.style} />
+      <div class="l back" {...blink(t.status === 'waiting', .55, 500)} />
       <div class="l hot" /><div class="l rim" />
       <div class="t name">{t.title}</div>
       <div class="t fill" />
@@ -58,7 +64,7 @@ function DjPad({ t, now, badges }: { t: Tile; now: number; badges: ComponentChil
         <span class="proj">{t.project.toUpperCase()}</span>
         <Tags tags={t.tags} palette={DJ_TAGS} />
         <span class="sp" />
-        {t.status === 'busy' && <span class="lm">{LM.map(([rest, p], k) => <i key={k} style={{ '--rest': rest, '--p': `${p}s` }} />)}</span>}
+        {t.status === 'busy' && <span class="lm">{LM.map(([rest], k) => <i key={k} style={{ '--rest': rest }} {...fx(DJ_METER[k])} />)}</span>}
         {t.since !== null && <span class="clock">{clock(t.since, now)}</span>}
       </div>
       {badges}

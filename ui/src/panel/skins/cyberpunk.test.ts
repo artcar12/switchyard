@@ -1,7 +1,8 @@
-import { Fragment, type VNode } from 'preact';
 import { describe, expect, it } from 'vitest';
 import type { Tile, TileStatus } from '../model';
-import { cyberLabel, cyberpunk } from './cyberpunk';
+import { trackOf } from '../effects';
+import { CY_CHASE, CY_NEON, cyberLabel, cyberpunk } from './cyberpunk';
+import { all, onTracks, tree } from './tree';
 import css from './cyberpunk.css?raw';
 
 const MIN = 60_000;
@@ -24,22 +25,6 @@ function decls(sel: string): Record<string, string> {
   }
   return out;
 }
-
-interface Node { cls: string; style: Record<string, string>; text: string; children: Node[] }
-
-/** The tile's element tree, function components (Tags) expanded: no DOM needed. */
-function tree(v: unknown): Node[] {
-  if (v === null || v === undefined || typeof v === 'boolean') return [];
-  if (typeof v === 'string' || typeof v === 'number') return [{ cls: '', style: {}, text: String(v), children: [] }];
-  if (Array.isArray(v)) return v.flatMap(tree);
-  const n = v as VNode<Record<string, unknown>>;
-  if (typeof n.type === 'function' && n.type !== Fragment) return tree((n.type as (p: unknown) => unknown)(n.props));
-  const children = tree(n.props.children);
-  if (n.type === Fragment) return children;
-  const text = children.map((c) => c.text).join('');
-  return [{ cls: String(n.props.class ?? ''), style: (n.props.style ?? {}) as Record<string, string>, text, children }];
-}
-const all = (ns: Node[]): Node[] => ns.flatMap((n) => [n, ...all(n.children)]);
 
 function renderTile(over: Partial<Tile>) {
   const t = tile(over);
@@ -87,11 +72,18 @@ describe('Cyberpunk', () => {
     expect(idle.one('status')?.text).toBe('// IDLE');
   });
 
-  it('buzzes only waiting tiles, plays only opacity loops, and dims the asleep ones', () => {
-    expect(decls('.cyt.s-waiting .neon').animation).toBe('cy-neon 2.6s linear infinite');
-    expect(decls('.cyt.s-waiting .r3 .status').animation).toBe('cy-neon 2.6s linear infinite');
-    const animated = [...plain.matchAll(/([^{}]+)\{[^{}]*animation(-name)?\s*:/g)].map((m) => m[1].trim());
-    expect(animated).toEqual(['.cyt.s-waiting .neon, .cyt.s-waiting .r3 .status', '.cyt .chase i']);
+  it('buzzes only waiting tiles, chases only busy ones, steps only opacity, and dims the asleep ones', () => {
+    const fx = (over: Partial<Tile>) => onTracks(cyberpunk.Tile({ t: tile(over), now: 0, badges: null }))
+      .map((n) => `${n.cls}:${n.fx}:${n.k}`);
+    expect(fx({ status: 'waiting' })).toEqual([`l neon:${CY_NEON}:0`, `status:${CY_NEON}:0`]);
+    expect(fx({ status: 'busy' })).toEqual(Array.from({ length: 8 }, (_, k) => `:${CY_CHASE}:${k}`));
+    for (const s of STATUSES.filter((x) => x !== 'waiting' && x !== 'busy')) expect(fx({ status: s }), s).toEqual([]);
+    // Flicker.neon's 18 values, each held for two chase steps, so the two change together.
+    const neon = trackOf(CY_NEON)!, chase = trackOf(CY_CHASE)!;
+    expect(neon.values.map(Number)).toEqual([1, 1, 1, 1, .15, 1, .35, 1, 1, 1, 1, 1, 1, .1, .8, 1, 1, 1]);
+    expect([neon.prop, neon.step, chase.prop, chase.step]).toEqual(['opacity', 160, 'opacity', 80]);
+    expect(chase.values.map(Number)).toEqual([1, .55, .3, .12, .12, .12, .12, .12]);
+    expect(plain).not.toMatch(/animation|@keyframes/);
     expect(decls('.cyt.s-dormant > .tube').opacity).toBe('.5');
     expect(decls('.cyt.s-offline > .tube').opacity).toBe('.5');
     expect(decls('.cyt.s-dormant .name').color).toBe('#8c7aa8');

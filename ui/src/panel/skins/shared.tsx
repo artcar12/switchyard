@@ -2,9 +2,10 @@
 // source tags. A skin draws the header and the inside of each tile; the tile itself (its classes,
 // the open button, pin and archive badges, the "Opening…" tag) is drawn around it by Panel.tsx
 // (TileView), so clicks, pins and archive work the same in every skin. Colours are "r g b"
-// triplets for the CSS.
+// triplets for the CSS. Looping effects are tracks on the shared effect layer (../effects.ts).
 import type { ComponentChildren, JSX } from 'preact';
 import type { Skin } from '../../api';
+import { blinkTrack, fx } from '../effects';
 import type { SourceTag, Tile, TileStatus } from '../model';
 
 /** One skin: its menu entry, its classes, its components and the metrics the contract test checks.
@@ -62,10 +63,10 @@ export function tooltip(t: Tile): string {
   return `${t.title}\n${t.project ? `${t.project} · ` : ''}${status}${extra.map((x) => ` · ${x}`).join('')}\n${action}`;
 }
 
-/** A blinking layer's class and period (LayerEffects blink: opacity 1 → low, autoreverse). The
- *  `b<low>` keyframes live in panel.css (15, 20, 25, 30, 55). */
-export const blink = (on: boolean, low: number, period: number) =>
-  on ? { cls: ` blink b${low}`, style: { '--p': `${period}s` } } : { cls: '', style: {} };
+/** A blinking element's attributes: the shared effect layer's on/off blink (effects.ts), full for
+ *  `period` ms then at `low` opacity for as long; nothing when it doesn't blink. */
+export const blink = (on: boolean, low: number, period: number): Record<string, string> =>
+  on ? fx(blinkTrack(low, period)) : {};
 
 /** Source tags, each a `.tag` span with its palette colour as --tc. */
 export function Tags({ tags, palette }: { tags: SourceTag[]; palette: string[] }) {

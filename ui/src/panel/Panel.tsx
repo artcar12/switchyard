@@ -9,9 +9,10 @@
 // legend's heartbeat rewrites one localStorage key every 2 minutes, legend.ts). The panel redraws
 // when data arrives (`changed`), when a control moves, and when a clock's minute flips or a session
 // crosses the standby cutoff (one timer, set to that moment; none at all when no tile shows a
-// clock). With animations off every CSS animation stops.
+// clock). The skins' effects step on one more timer (effects.ts), set to their next change while
+// any is on screen; with animations off it stops and every effect rests.
 import type { ComponentChildren } from 'preact';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { HOLD_NOTE_MAX } from '../api';
 import { useStore } from '../state';
 import {
@@ -19,6 +20,7 @@ import {
   setFilter, setHold, startPanelData, togglePin,
 } from './data';
 import { lookOf, shellProps } from './appearance';
+import { useEffectTicker } from './effects';
 import { LEGEND_HEARTBEAT_MS, legendReport, publishLegend, touchLegend } from './legend';
 import { buildPanel, nextChangeAt, withTagLine, type Tile } from './model';
 import { skinDef, tooltip, type SkinDef } from './skins';
@@ -131,23 +133,11 @@ function Banner({ text, onClick, kind }: { text: string; onClick?: () => void; k
   );
 }
 
-/** Every loop is put on one clock (S1's wall-clock alignment, LayerClock.alignedBeginTime), so
- *  blinkers with the same period stay in step however late their tile appeared. Each CSS
- *  animation is aligned once, when it first shows up. */
-const aligned = new WeakSet<Animation>();
-function alignAnimations() {
-  if (typeof document.getAnimations !== 'function' || typeof CSSAnimation === 'undefined') return;
-  for (const a of document.getAnimations()) {
-    if (!(a instanceof CSSAnimation) || aligned.has(a)) continue;
-    aligned.add(a);
-    a.startTime = 0;
-  }
-}
-
 export function Panel() {
   const d = useStore(panelStore);
   const filter = useStore(filterStore);
   const [, setTick] = useState(0);
+  const shell = useRef<HTMLDivElement>(null);
   // The tile whose hold note is being asked for (HoldForm).
   const [holding, setHolding] = useState<string | null>(null);
   useEffect(() => { startPanelData(); }, []);
@@ -200,7 +190,9 @@ export function Panel() {
     return () => { window.clearInterval(id); document.removeEventListener('visibilitychange', beat); };
   }, []);
 
-  useLayoutEffect(() => { if (animations) alignAnimations(); });
+  // The skins' effects (effects.ts): read off the wall clock, so effects with the same step stay in
+  // step however late their tile appeared (S1's alignment, LayerClock.alignedBeginTime).
+  const stepping = useEffectTicker(shell, animations);
 
   const close: ComponentChildren = (
     <button class="close" aria-label="Close panel" title="Close (the tray's Show panel brings it back)" onClick={() => hidePanel()}>
@@ -211,7 +203,7 @@ export function Panel() {
   const empty = result.tiles.length === 0;
 
   return (
-    <div class={`shell ${def.shell}${animations ? '' : ' still'}`} data-skin={skin} data-anim={animations ? 'on' : 'off'}
+    <div ref={shell} class={`shell ${def.shell}${animations ? '' : ' still'}`} data-skin={skin} data-anim={animations ? 'on' : 'off'} data-steps={stepping ? 'on' : 'off'}
       {...shellProps(look)}>
       <section class="panel" data-tauri-drag-region>
         <def.Header tiles={result.tiles} close={close} />

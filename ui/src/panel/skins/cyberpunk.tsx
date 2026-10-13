@@ -3,6 +3,7 @@
 // condensed caps and kanji status tags. Waiting tiles buzz like a failing neon sign and their titles
 // split into pink and cyan; busy tiles run a cyan data chase. Its CSS is cyberpunk.css.
 import type { ComponentChildren } from 'preact';
+import { chaseTrack, defineTrack, fx } from '../effects';
 import { clock, summary, type Tile, type TileStatus } from '../model';
 import { holdText, Tags, tileColor, upper, type SkinDef } from './shared';
 
@@ -19,6 +20,16 @@ const CY: Record<TileStatus, string> = {
 };
 const CY_PINNED_IDLE = '124 255 79';
 const CY_TAGS = [CYAN, PINK, '182 255 59', '255 229 59', '255 255 255'];
+
+/** The busy data chase: 8 segments, one step every 80 ms (LEDChase). */
+export const CY_CHASE = chaseTrack(8, 80);
+/** Flicker.neon: 18 values, each held for one step; a buzzing tube that drops out three times. The
+ *  step is two chase steps (160 ms, 2.88 s a loop; session-tiles' was 2.6 s), so a waiting and a busy
+ *  tile change together: at most 12.5 changes a second. */
+export const CY_NEON = defineTrack('cy-neon', {
+  prop: 'opacity', step: 160,
+  values: ['1', '1', '1', '1', '0.15', '1', '0.35', '1', '1', '1', '1', '1', '1', '0.1', '0.8', '1', '1', '1'],
+});
 
 const KANJI: Record<TileStatus, string> = {
   waiting: '警告', idle: '待機', held: '保留', busy: '稼働', error: '故障', unknown: '不明', dormant: '休眠', offline: '切断',
@@ -55,12 +66,14 @@ function CyHeader({ tiles, close }: { tiles: Tile[]; close: ComponentChildren })
 
 function CyTile({ t, now, badges }: { t: Tile; now: number; badges: ComponentChildren }) {
   const { kanji, line } = cyberLabel(t);
+  // Waiting tiles buzz their tube and their status line.
+  const buzz = t.status === 'waiting' ? fx(CY_NEON) : {};
   return (
     <>
       <div class="l base" />
       <div class="l tint" />
       {/* The neon tube: a soft halo and a bright core. .tube holds its resting opacity, .neon buzzes. */}
-      <div class="l tube"><div class="l neon"><div class="l halo"><i /></div><div class="l core" /></div></div>
+      <div class="l tube"><div class="l neon" {...buzz}><div class="l halo"><i /></div><div class="l core" /></div></div>
       <div class="t r1"><span class="kj">{kanji}</span><span class="name">{t.title}</span></div>
       <div class="t r2">
         <span class="proj">{t.project.toLowerCase()}</span>
@@ -74,10 +87,10 @@ function CyTile({ t, now, badges }: { t: Tile; now: number; badges: ComponentChi
           ? (
             <span class="eng">
               <span class="status">{line}</span>
-              <span class="chase">{Array.from({ length: 8 }, (_, k) => <i key={k} style={{ animationDelay: `${k * .08}s` }} />)}</span>
+              <span class="chase">{Array.from({ length: 8 }, (_, k) => <i key={k} {...fx(CY_CHASE, k)} />)}</span>
             </span>
           )
-          : <span class="status">{line}</span>}
+          : <span class="status" {...buzz}>{line}</span>}
       </div>
       {badges}
     </>
