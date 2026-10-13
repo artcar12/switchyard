@@ -532,7 +532,21 @@ fn lay_over(row: &mut Row, lv: &Row) {
             row.status_since = Some(done);
         }
     }
+    // The live file is read every live tick, the transcript only at the next index pass (up to
+    // `INDEX_POLL` later). A process idle since a status change after it started (a turn ended)
+    // was used then, even before the transcript shows the reply; one idle since it started was
+    // only opened (SY-35: opening writes the two times together).
+    if row.status == Some(LiveStatus::Idle)
+        && let (Some(started), Some(since)) = (lv.started.filter(|&s| s != 0), row.status_since)
+        && since > started.saturating_add(OPENED_WITHIN_MS)
+    {
+        row.last_message = row.last_message.max(Some(since));
+    }
 }
+
+/// How far a live file's `statusUpdatedAt` may trail its `startedAt` for the idle status to
+/// still be the one the process started with (opening a session).
+const OPENED_WITHIN_MS: i64 = 2_000;
 
 /// ccsession `_same_session`: a live process is the index row's session unless the row is a
 /// desktop record the process isn't running under.

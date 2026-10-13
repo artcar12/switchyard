@@ -59,7 +59,10 @@ pub(crate) const ENTRY: Want = Want::Keys(&[
     ("isSidechain", ALL),
     ("isMeta", ALL),
     ("uuid", ALL),
-    ("message", Want::Keys(&[("content", Want::Each(&BLOCK))])),
+    (
+        "message",
+        Want::Keys(&[("content", Want::Each(&BLOCK)), ("model", ALL)]),
+    ),
     (
         "toolUseResult",
         Want::Keys(&[
@@ -468,15 +471,19 @@ impl TranscriptScan {
                         self.first = Some(txt.to_owned());
                     }
                     self.last_user = Some(txt.to_owned());
-                    self.last_user_at = iso_ms_json(ts.as_ref()).or(self.last_user_at);
+                    self.last_user_at = self.last_user_at.max(iso_ms_json(ts.as_ref()));
                     self.interrupt_at = None;
                 }
             }
             Some("assistant") => {
                 self.newest_at = Some(n);
-                self.last_asst_at = iso_ms_json(ts.as_ref()).or(self.last_asst_at);
                 self.err = api_error(&e);
                 self.err_at = Some(n);
+                // An entry the CLI writes itself (model `<synthetic>`, e.g. "No response
+                // requested.") isn't a reply; an API error, synthetic too, answers a prompt.
+                if self.err.is_some() || get_str(msg, "model") != Some("<synthetic>") {
+                    self.last_asst_at = self.last_asst_at.max(iso_ms_json(ts.as_ref()));
+                }
                 if self.err.is_some() {
                     return;
                 }
@@ -912,9 +919,24 @@ mod tests {
             r#"[{"type":"tool_use","id":"t1","name":"Read","input":{}}]"#,
         ));
         assert_eq!(scan(&lines).last_message, Some(T0 + 125_000));
+        // A synthetic entry isn't a reply; an API error is.
+        lines.push(entry(
+            "assistant",
+            "12:03:00",
+            "",
+            r#"[{"type":"text","text":"No response requested."}],"model":"<synthetic>""#,
+        ));
+        assert_eq!(scan(&lines).last_message, Some(T0 + 125_000));
+        lines.push(entry(
+            "assistant",
+            "12:03:10",
+            r#","isApiErrorMessage":true,"error":"rate_limit""#,
+            r#"[{"type":"text","text":"limit reached"}],"model":"<synthetic>""#,
+        ));
+        assert_eq!(scan(&lines).last_message, Some(T0 + 190_000));
         // Out of order (a prompt stamped before the reply it follows): the later stands.
         lines.push(entry("user", "12:02:01", "", r#""queued question""#));
-        assert_eq!(scan(&lines).last_message, Some(T0 + 125_000));
+        assert_eq!(scan(&lines).last_message, Some(T0 + 190_000));
 
         assert_eq!(scan(&[]).last_message, None);
     }

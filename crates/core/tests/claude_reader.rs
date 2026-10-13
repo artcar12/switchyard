@@ -566,9 +566,8 @@ fn last_message_moves_on_messages_not_on_opening() {
     )
     .unwrap();
     let reindexed = p.index(Scan::Changed).unwrap();
-    for s in &reindexed.sessions {
-        assert_eq!(s.last_message, Some(T0 + 10_000));
-    }
+    assert_eq!(ids(&reindexed), ["s-old"], "the record changed");
+    assert_eq!(reindexed.sessions[0].last_message, Some(T0 + 10_000));
     let live = p.live(&native(), &[]).unwrap();
     assert_eq!(live.len(), 1, "{live:?}");
     assert_eq!(live[0].status, LiveStatus::Idle);
@@ -594,6 +593,23 @@ fn last_message_moves_on_messages_not_on_opening() {
     assert_eq!(replied.sessions[0].last_message, Some(T0 + 1_808_000));
     let live = p.live(&native(), &[]).unwrap();
     assert_eq!(live[0].session.last_message, Some(T0 + 1_808_000));
+
+    // The live file went busy and idle again after the process started, and the index hasn't read
+    // the turn yet: the live row counts that idle status as its last use; the index row doesn't.
+    let turn_end = opened + 120_000;
+    fs::write(
+        live_dir.join("1.json"),
+        serde_json::json!({"pid": procs.live.id(), "sessionId": "s-old", "cwd": garden,
+                           "status": "idle", "entrypoint": "claude-desktop",
+                           "kind": "interactive", "hostSessionId": "local_s-old",
+                           "startedAt": opened, "statusUpdatedAt": turn_end, "updatedAt": turn_end})
+        .to_string(),
+    )
+    .unwrap();
+    let live = p.live(&native(), &[]).unwrap();
+    assert_eq!(live[0].session.status_since, Some(turn_end));
+    assert_eq!(live[0].session.last_message, Some(turn_end));
+    assert!(p.index(Scan::Changed).unwrap().sessions.is_empty());
 }
 
 /// The desktop data root follows the OS: `~/Library/Application Support` on the Mac, and on Linux
