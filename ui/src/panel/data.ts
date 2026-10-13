@@ -267,15 +267,16 @@ export async function togglePin(t: Tile) {
   }
 }
 
-/** Hold a session with an optional note, or clear its hold (POST /api/meta, SY-42). Shows at
- *  once; reverts if the backend refuses. */
+/** Hold a session with an optional note, or clear its hold (POST /api/meta, SY-42). A blank note
+ *  is left out of the request, so a note the session has (from the CLI) stays. Shows at once;
+ *  reverts if the backend refuses. */
 export async function setHold(t: Tile, held: boolean, note: string | null = null) {
   const clean = note?.trim() || null;
   const want: Hold | null = held ? { at: Date.now(), note: clean } : null;
   const before = panelStore.get().holdOverrides.get(t.id);
   panelStore.set((p) => ({ ...p, holdOverrides: withOverride(p.holdOverrides, t.id, want) }));
   try {
-    const body = held ? { held, hold_note: clean ?? '' } : { held };
+    const body = held && clean ? { held, hold_note: clean } : { held };
     await perSession(`hold:${t.id}`, () => api.setMeta({ kind: 'session', ref: t.id, ...body }));
   } catch (e) {
     // Only undo this click's change: a later click on the same tile stands.

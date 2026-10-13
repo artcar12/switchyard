@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { api, type AnySession, type Meta, type ProseTurn, type SessionDetail } from '../api';
+import { api, HOLD_NOTE_MAX, type AnySession, type Meta, type ProseTurn, type SessionDetail } from '../api';
 import { saveMeta } from '../actions';
 import { ClassChip, CopyBtn, HoldChip, PrChip, PrVerdict, Star, StatusPill, TagEditor, useEscape } from '../components/ui';
 import { ClsToggle, OpenBtn, ProjectLink, errorLine } from '../components/session';
@@ -136,14 +136,17 @@ export function SessionDrawer() {
   );
 }
 
-/** Hold or unhold the session (SY-42), with an optional note on what it waits on. A held session
- *  can take a new note (Save) without losing its hold time. */
+/** Hold or unhold the session (SY-42), with an optional note on what it waits on. Hold is a fresh
+ *  hold (a blank note keeps one the session has, as from the CLI); a held session takes a new
+ *  note with Save, which keeps its hold time. */
 function HoldEditor({ id, meta }: { id: string; meta: Meta }) {
   const held = meta.held_at != null;
   const stored = meta.hold_note ?? '';
   const [note, setNote] = useState(stored);
   useEffect(() => { setNote(stored); }, [id, stored]);
-  const hold = () => saveMeta('session', id, { held: true, hold_note: note.trim() });
+  const hold = () => saveMeta('session', id, { held: true, ...(note.trim() ? { hold_note: note } : {}) });
+  const save = () => saveMeta('session', id, { hold_note: note });
+  const enter = held ? (note !== stored ? save : null) : hold;
   return (
     <div style="display:flex;flex-direction:column;gap:6px">
       <span class="eyebrow">Hold{held && <span class="faint"> · since {ago(meta.held_at)}</span>}</span>
@@ -155,9 +158,10 @@ function HoldEditor({ id, meta }: { id: string; meta: Meta }) {
           aria-label="What the session waits on"
           placeholder={held ? 'No note' : 'What it waits on (optional)'}
           onInput={(e) => setNote((e.target as HTMLInputElement).value)}
-          onKeyDown={(e) => { if (e.key === 'Enter' && (!held || note !== stored)) hold(); }}
+          maxLength={HOLD_NOTE_MAX}
+          onKeyDown={(e) => { if (e.key === 'Enter' && enter) enter(); }}
         />
-        {held && note !== stored && <button class="btn sm" onClick={hold}>Save</button>}
+        {held && note !== stored && <button class="btn sm" onClick={save}>Save</button>}
         {held
           ? <button class="btn sm" onClick={() => saveMeta('session', id, { held: false })}>Unhold</button>
           : <button class="btn sm primary" onClick={hold}>Hold</button>}

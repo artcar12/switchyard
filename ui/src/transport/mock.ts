@@ -13,6 +13,9 @@ import type {
 import { DEFAULT_SETTINGS } from '../settings/defaults';
 import { TransportError, type Method, type Transport } from './types';
 
+/** The core's `constants::HOLD_NOTE_MAX` (api.ts has it too; importing it here would be a cycle). */
+const HOLD_NOTE_MAX = 200;
+
 type Row = SessionRow;
 const MIN = 60_000;
 
@@ -269,12 +272,12 @@ export function mockTransport(): Transport {
         const m: Meta = {
           pinned: b.pinned ?? prev.pinned, done: b.done ?? prev.done, tags: b.tags ?? prev.tags, note: b.note ?? prev.note, updated: Date.now(),
         };
-        // A hold (SY-42) as the core keeps it: holding keeps its time, a blank note clears the note,
-        // unholding clears both; a note alone only changes a held session's.
+        // A hold (SY-42) as the core keeps it: holding is a fresh hold, a note alone edits a held
+        // session's and keeps its time, a blank note clears the note, unholding clears both.
         const held = b.held ?? prev.held_at != null;
         if (b.kind === 'session' && held) {
-          m.held_at = prev.held_at ?? Date.now();
-          const note = b.hold_note === undefined ? prev.hold_note : b.hold_note.trim() || undefined;
+          m.held_at = b.held ? Date.now() : prev.held_at;
+          const note = b.hold_note === undefined ? prev.hold_note : b.hold_note.trim().slice(0, HOLD_NOTE_MAX).trim() || undefined;
           if (note) m.hold_note = note;
         }
         (b.kind === 'session' ? meta : projectMeta).set(b.ref, m);

@@ -593,6 +593,10 @@ describe('holds (SY-42)', () => {
     const eff = applyHoldOverrides(server, over);
     // A pending note keeps the server's hold time; a new hold takes the click's.
     expect([...eff]).toEqual([['b', { at: 5, note: 'new' }], ['e', { at: 99, note: null }]]);
+    // A pending hold with no note keeps the server's note, and settles whatever note it has.
+    const keep = new Map<string, Hold | null>([['b', { at: 99, note: null }]]);
+    expect(applyHoldOverrides(server, keep).get('b')).toEqual({ at: 5, note: 'n' });
+    expect(settleHolds(keep, server).size).toBe(0);
     expect(applyHoldOverrides(server, new Map())).toBe(server);
     const settled = settleHolds(over, new Map([['b', { at: 5, note: 'new' }], ['e', { at: 7, note: null }]]));
     expect([...settled.keys()]).toEqual([]);

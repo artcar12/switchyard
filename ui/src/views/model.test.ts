@@ -77,8 +77,12 @@ describe('needs', () => {
 
   it('is empty when nothing waits', () => {
     expect(needs(resp([live('b', 'busy', 1), live('i', 'idle', 1)]))).toEqual([]);
-    // A held session (SY-42) is idle: it never needs you.
-    expect(needs(resp([live('h', 'idle', 90, { meta: meta({ held_at: NOW - 60 * MIN, hold_note: 'CI' }) })]))).toEqual([]);
+    // A held idle session (SY-42) never needs you; a held one that is waiting or failed does: the
+    // real status wins.
+    const heldMeta = meta({ held_at: NOW - 60 * MIN, hold_note: 'CI' });
+    expect(needs(resp([live('h', 'idle', 90, { meta: heldMeta })]))).toEqual([]);
+    const got = needs(resp([live('hw', 'waiting', 5, { meta: heldMeta }), live('he', 'error', 3, { meta: heldMeta })]));
+    expect(got.map((n) => (n.kind === 'project' ? n.p.key : `${n.kind}:${n.s.id}`))).toEqual(['wait:hw', 'err:he']);
   });
 });
 

@@ -12,6 +12,7 @@
 // clock). With animations off every CSS animation stops.
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { HOLD_NOTE_MAX } from '../api';
 import { useStore } from '../state';
 import {
   dismissNotice, effectiveHolds, effectivePins, filterStore, hidePanel, openTile, panelStore, saveSettings, setArchived,
@@ -42,7 +43,7 @@ function Badges({ t, onHold }: { t: Tile; onHold: () => void }) {
         aria-label={t.held ? 'Unhold' : 'Hold'}
         title={t.held
           ? `Unhold${t.holdNote ? ` (held: ${t.holdNote})` : ''}: back to its own status`
-          : 'Hold: waiting on something Switchyard can’t see (clears itself when the session next works)'}>
+          : 'Hold: waiting on something Switchyard can’t see (clears itself when the session gets its next prompt)'}>
         <Icon d={PAUSE} />
       </button>
       {t.archivable && (
@@ -61,21 +62,38 @@ function Badges({ t, onHold }: { t: Tile; onHold: () => void }) {
   );
 }
 
-/** The hold's note, asked over the tile: Enter or Hold holds, Escape or a click away cancels. */
+/** The hold's note, asked over the tile: Enter or Hold holds, Escape or a click away cancels (a
+ *  capture `pointerdown` outside the form, as the strip's drop-up: WebKit buttons on macOS don't
+ *  take focus, so a focusout would cancel the Hold click itself). Focus moving to another control
+ *  in the page cancels too. */
 function HoldForm({ t, done }: { t: Tile; done: () => void }) {
   const [note, setNote] = useState('');
+  const form = useRef<HTMLFormElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  useEffect(() => { input.current?.focus(); }, []);
+  useEffect(() => {
+    input.current?.focus();
+    const away = (e: PointerEvent) => { if (!form.current?.contains(e.target as Node)) done(); };
+    document.addEventListener('pointerdown', away, true);
+    window.addEventListener('blur', done);
+    return () => {
+      document.removeEventListener('pointerdown', away, true);
+      window.removeEventListener('blur', done);
+    };
+  }, []);
   const hold = (e: Event) => {
     e.preventDefault();
     setHold(t, true, note);
     done();
   };
   return (
-    <form class="hold-form" onSubmit={hold} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); done(); } }}
-      onFocusOut={(e) => { if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) done(); }}>
-      <input ref={input} value={note} maxLength={200} placeholder="Waiting on… (optional)" aria-label="What the session waits on"
-        onInput={(e) => setNote((e.target as HTMLInputElement).value)} />
+    <form ref={form} class="hold-form" onSubmit={hold}
+      onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); done(); } }}
+      onFocusOut={(e) => {
+        const to = e.relatedTarget as Node | null;
+        if (to && !form.current?.contains(to)) done();
+      }}>
+      <input ref={input} value={note} maxLength={HOLD_NOTE_MAX} placeholder="Waiting on… (optional)"
+        aria-label="What the session waits on" onInput={(e) => setNote((e.target as HTMLInputElement).value)} />
       <button type="submit">Hold</button>
     </form>
   );

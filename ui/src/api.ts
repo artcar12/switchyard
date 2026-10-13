@@ -25,6 +25,10 @@ export type AnySession = Partial<Omit<SessionRow, 'status'>> & Partial<Omit<Live
   status?: LiveStatus | null;
 };
 
+/** Characters kept from a hold's note (SY-42; the core's `constants::HOLD_NOTE_MAX`, which cuts a
+ *  longer one): the note inputs stop there. */
+export const HOLD_NOTE_MAX = 200;
+
 const enc = encodeURIComponent;
 const t = transport;
 

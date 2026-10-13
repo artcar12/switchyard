@@ -383,24 +383,25 @@ export function serverHolds(live: Pick<LiveResponse, 'sessions'> | null, ended: 
   return m;
 }
 
-/** Holds with the user's pending changes applied: a Hold sets one, null clears it. */
+/** Holds with the user's pending changes applied: a Hold sets one, null clears it. A pending hold
+ *  with no note keeps the note the backend has (a hold without a note doesn't clear one). */
 export function applyHoldOverrides(base: Map<string, Hold>, overrides: Map<string, Hold | null>): Map<string, Hold> {
   if (overrides.size === 0) return base;
   const m = new Map(base);
   for (const [id, h] of overrides) {
-    if (h) m.set(id, { at: base.get(id)?.at ?? h.at, note: h.note });
+    if (h) m.set(id, { at: base.get(id)?.at ?? h.at, note: h.note ?? base.get(id)?.note ?? null });
     else m.delete(id);
   }
   return m;
 }
 
-/** Drops the hold overrides the backend now agrees with (held or not, and the same note). Returns
- *  the same map when nothing settled. */
+/** Drops the hold overrides the backend now agrees with (held or not, and the same note, or any
+ *  note for a hold without one). Returns the same map when nothing settled. */
 export function settleHolds(overrides: Map<string, Hold | null>, server: Map<string, Hold>): Map<string, Hold | null> {
   let out: Map<string, Hold | null> | null = null;
   for (const [id, h] of overrides) {
     const s = server.get(id);
-    if (h ? !!s && s.note === h.note : !s) {
+    if (h ? !!s && (h.note === null || s.note === h.note) : !s) {
       out ??= new Map(overrides);
       out.delete(id);
     }
