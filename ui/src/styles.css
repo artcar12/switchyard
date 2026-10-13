@@ -208,6 +208,11 @@ h1 { font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
 .verdict { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 11px; white-space: nowrap; flex: none; }
 .verdict.done { color: var(--pr-merged); background: var(--sunken); }
 .verdict.waiting { color: var(--ink-2); border: 1px dashed var(--line-strong); }
+.held-chip {
+  display: inline-block; height: 18px; line-height: 18px; padding: 0 6px; border-radius: 4px; font-size: 11px; color: var(--ink-2);
+  background: var(--sunken); border: 1px solid var(--line-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  min-width: 0; max-width: 220px;
+}
 .manual { font-size: 10.5px; color: var(--ink-2); padding: 0 5px; border-radius: 3px; border: 1px dashed var(--line-strong); white-space: nowrap; }
 
 .badge {

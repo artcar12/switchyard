@@ -4,23 +4,24 @@
 // split into pink and cyan; busy tiles run a cyan data chase. Its CSS is cyberpunk.css.
 import type { ComponentChildren } from 'preact';
 import { clock, summary, type Tile, type TileStatus } from '../model';
-import { Tags, tileColor, upper, type SkinDef } from './shared';
+import { holdText, Tags, tileColor, upper, type SkinDef } from './shared';
 
 const PINK = '255 46 136';
 const CYAN = '0 240 255';
 
 // session-tiles' colours. Error is Switchyard's (session-tiles had no error status): neon orange, a
 // hot sign colour of its own between waiting's pink and idle's yellow, kept apart from the
-// pinned-idle green and the cool violets of unknown and the asleep states.
+// pinned-idle green and the cool violets of unknown and the asleep states. Held (SY-42) is
+// Switchyard's too: an electric blue, between busy's cyan and the violets.
 const CY: Record<TileStatus, string> = {
-  waiting: PINK, idle: '255 210 63', busy: CYAN, error: '255 90 31',
+  waiting: PINK, idle: '255 210 63', held: '64 128 255', busy: CYAN, error: '255 90 31',
   unknown: '167 139 250', dormant: '90 90 138', offline: '74 66 96',
 };
 const CY_PINNED_IDLE = '124 255 79';
 const CY_TAGS = [CYAN, PINK, '182 255 59', '255 229 59', '255 255 255'];
 
 const KANJI: Record<TileStatus, string> = {
-  waiting: '警告', idle: '待機', busy: '稼働', error: '故障', unknown: '不明', dormant: '休眠', offline: '切断',
+  waiting: '警告', idle: '待機', held: '保留', busy: '稼働', error: '故障', unknown: '不明', dormant: '休眠', offline: '切断',
 };
 
 /** The tile's kanji tag and status line (CyberTile.tag and statusLine). */
@@ -30,6 +31,7 @@ export function cyberLabel(t: Tile): { kanji: string; line: string } {
     case 'waiting': return { kanji, line: `!! ${upper(t.waitingFor || 'input required')} !!` };
     case 'busy': return { kanji, line: '▶ JACKED IN' };
     case 'idle': return { kanji, line: '// IDLE' };
+    case 'held': return { kanji, line: holdText(t, '// ON HOLD', ' · ', upper) };
     case 'error': return { kanji, line: `!! SYSTEM FAULT${t.errorKind ? ` · ${upper(t.errorKind)}` : ''} !!` };
     case 'unknown': return { kanji, line: '// UNKNOWN' };
     case 'dormant': return { kanji, line: '// SLEEP MODE' };

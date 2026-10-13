@@ -2,24 +2,25 @@
 // and fed by real tiles here. Its CSS is dj_deck.css.
 import type { ComponentChildren } from 'preact';
 import { clock, summary, type Tile, type TileStatus } from '../model';
-import { blink, Tags, tileColor, upper, type SkinDef } from './shared';
+import { blink, holdText, Tags, tileColor, upper, type SkinDef } from './shared';
 
 // Error is Switchyard's (session-tiles had no error status): magenta, apart from waiting's red,
-// idle's amber and the pinned-idle violet.
+// idle's amber and the pinned-idle violet. Held (SY-42), a paused deck, is Switchyard's too: lime.
 const DJ: Record<TileStatus, string> = {
-  waiting: '255 45 85', idle: '255 164 27', busy: '30 167 255', error: '255 0 200',
+  waiting: '255 45 85', idle: '255 164 27', held: '150 230 60', busy: '30 167 255', error: '255 0 200',
   unknown: '154 154 165', dormant: '62 74 99', offline: '74 74 85',
 };
 const DJ_PINNED_IDLE = '180 92 255';
-const DJ_LEVEL: Record<TileStatus, number> = { waiting: .95, busy: .85, idle: .72, error: .85, unknown: .4, dormant: .3, offline: .3 };
+const DJ_LEVEL: Record<TileStatus, number> = { waiting: .95, busy: .85, idle: .72, held: .6, error: .85, unknown: .4, dormant: .3, offline: .3 };
 const DJ_TAGS = ['79 240 224', '255 111 207', '168 255 96', '255 228 92', '255 255 255'];
 
 /** Level meter bars: rest scale and period (session-tiles LevelMeter). */
 const LM: [number, number][] = [[.6, .23], [.85, .31], [.5, .19], [.7, .27]];
 
-function djLabel(t: Tile): string | null {
+export function djLabel(t: Tile): string | null {
   switch (t.status) {
     case 'waiting': return upper(t.waitingFor || 'waiting');
+    case 'held': return holdText(t, '⏸ PAUSE', ' · ', upper);
     case 'error': return t.errorKind ? `ERROR · ${upper(t.errorKind)}` : 'ERROR';
     case 'unknown': case 'dormant': case 'offline': return t.status.toUpperCase();
     default: return null;

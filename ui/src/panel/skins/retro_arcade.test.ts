@@ -3,10 +3,10 @@ import type { Tile, TileStatus } from '../model';
 import { arcadeLabel, RA, RA_PINNED_IDLE, retroArcade, SPRITES } from './retro_arcade';
 import css from './retro_arcade.css?raw';
 
-const STATUSES: TileStatus[] = ['waiting', 'busy', 'idle', 'error', 'unknown', 'dormant', 'offline'];
+const STATUSES: TileStatus[] = ['waiting', 'busy', 'idle', 'held', 'error', 'unknown', 'dormant', 'offline'];
 const tile = (over: Partial<Tile>): Tile => ({
   id: 'a', status: 'idle', title: 'A title', project: 'proj', since: null, waitingFor: null, errorKind: null, resetsAt: null,
-  pinned: false, archived: false, archivable: false, stale: false, provider: 'claude_code', kind: 'cli', tags: [], ...over,
+  pinned: false, held: false, holdNote: null, archived: false, archivable: false, stale: false, provider: 'claude_code', kind: 'cli', tags: [], ...over,
 });
 const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
@@ -31,6 +31,8 @@ describe('Retro Arcade', () => {
     expect(label({ status: 'idle', pinned: true }).text).toBe('PRESS START');
     expect(label({ status: 'error' })).toEqual({ text: 'TILT', why: null });
     expect(label({ status: 'error', errorKind: 'rate_limit' })).toEqual({ text: 'TILT', why: 'RATE LIMIT' });
+    expect(label({ status: 'held' })).toEqual({ text: 'PAUSED', why: null });
+    expect(label({ status: 'held', holdNote: 'CI run' })).toEqual({ text: 'PAUSED', why: 'CI RUN' });
     expect(label({ status: 'unknown' }).text).toBe('UNKNOWN');
     expect(label({ status: 'dormant' }).text).toBe('CONTINUE?');
     expect(label({ status: 'offline' }).text).toBe('GAME OVER');

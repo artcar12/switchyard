@@ -74,10 +74,10 @@ export function lastUsed(s: { last?: number | null; last_message?: number | null
 // ---- Live sessions: idle ones quiet for longer than the Live status setting drop off.
 
 /** Whether an idle session has been quiet for longer than `hideIdleS` seconds (since its last
- *  message, else since its status began, else its last activity). Pinned sessions and sessions in
- *  any other status stay. */
+ *  message, else since its status began, else its last activity). Pinned and held (SY-42) sessions
+ *  and sessions in any other status stay. */
 export function idleHidden(s: LiveRow, now: number, hideIdleS: number | null | undefined): boolean {
-  if (s.status !== 'idle' || !hideIdleS || s.meta?.pinned) return false;
+  if (s.status !== 'idle' || !hideIdleS || s.meta?.pinned || s.meta?.held_at != null) return false;
   const since = s.last_message ?? s.status_since ?? s.last;
   return since != null && now - since > hideIdleS * 1000;
 }

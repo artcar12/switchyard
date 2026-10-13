@@ -4,13 +4,13 @@
 // classic.css paints a flat background in the HUD material's tone instead.
 import type { ComponentChildren } from 'preact';
 import { summary, type Tile, type TileStatus } from '../model';
-import { Tags, tileColor, type SkinDef } from './shared';
+import { holdText, Tags, tileColor, type SkinDef } from './shared';
 
 // The colours are CSS variables (classic.css), since they follow light and dark mode. Error is
 // Switchyard's (session-tiles had no error status): magenta, as in the other skins, apart from
-// waiting's red and the pinned-idle violet.
+// waiting's red and the pinned-idle violet. Held (SY-42) is Switchyard's too: teal.
 const CL: Record<TileStatus, string> = {
-  waiting: 'var(--cl-waiting)', idle: 'var(--cl-idle)', busy: 'var(--cl-busy)', error: 'var(--cl-error)',
+  waiting: 'var(--cl-waiting)', idle: 'var(--cl-idle)', held: 'var(--cl-held)', busy: 'var(--cl-busy)', error: 'var(--cl-error)',
   unknown: 'var(--cl-unknown)', dormant: 'var(--cl-dormant)', offline: 'var(--cl-offline)',
 };
 const CL_PINNED_IDLE = 'var(--cl-pinned)';
@@ -29,6 +29,7 @@ export function classicLabel(t: Tile): { text: string; plain: boolean } | null {
   switch (t.status) {
     case 'waiting': return { text: t.waitingFor ? `Waiting: ${spaced(t.waitingFor)}` : 'Waiting', plain: false };
     case 'error': return { text: t.errorKind ? `Error: ${spaced(t.errorKind)}` : 'Error', plain: false };
+    case 'held': return { text: holdText(t, 'Held'), plain: false };
     case 'unknown': return { text: 'Status: unknown', plain: true };
     case 'dormant': return { text: 'Not running', plain: false };
     case 'offline': return { text: 'Offline', plain: false };

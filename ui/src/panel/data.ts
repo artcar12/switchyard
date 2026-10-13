@@ -1,15 +1,15 @@
-// The panel's data: the live snapshot, the sessions with no process (dormant and offline tiles),
-// the settings, and the user's pending pin and archive changes. Everything goes through the api
-// seam and is refetched on the backend's `changed` event; nothing polls, except a terminal resume
-// on its way, every 2 s for at most about 2 minutes (opening.ts). The decisions about what
-// to show are in model.ts.
+// The panel's data: the live snapshot, the sessions with no process (dormant, held and offline
+// tiles), the settings, and the user's pending pin, hold and archive changes. Everything goes
+// through the api seam and is refetched on the backend's `changed` event; nothing polls, except a
+// terminal resume on its way, every 2 s for at most about 2 minutes (opening.ts). The decisions
+// about what to show are in model.ts.
 import { OPEN_STALLED, openErrorText, openWatcher } from '../actions';
 import { api, type LiveResponse, type SessionRow, type Settings } from '../api';
 import { createStore } from '../state';
 import { inTauri, transport } from '../transport';
 import {
-  applyOverrides, endedFrom, parseFilter, serverPins, settleOverrides, updatePinCache, type Filter, type PinInfo,
-  type Tile,
+  applyHoldOverrides, applyOverrides, endedFrom, parseFilter, serverHolds, serverPins, settleHolds, settleOverrides,
+  updatePinCache, type Filter, type Hold, type PinInfo, type Tile,
 } from './model';
 import {
   EMPTY_SYNC, keyedQueue, queueSave, readLanded, readStarted, revertOverride, saveBody, saveFailed, saveLanded,
@@ -25,6 +25,8 @@ export interface PanelData {
   pinOverrides: Map<string, boolean>;
   /** Archive flags the user set that the backend doesn't report yet: id → archived. */
   archiveOverrides: Map<string, boolean>;
+  /** Holds the user set (a Hold) or cleared (null) that the backend doesn't report yet. */
+  holdOverrides: Map<string, Hold | null>;
   pinCache: Record<string, PinInfo>;
   /** The live snapshot couldn't be read. */
   error: string | null;
@@ -52,7 +54,7 @@ function readPinCache(): Record<string, PinInfo> {
 }
 
 export const panelStore = createStore<PanelData>({
-  live: null, ended: [], settings: null, pinOverrides: new Map(), archiveOverrides: new Map(),
+  live: null, ended: [], settings: null, pinOverrides: new Map(), archiveOverrides: new Map(), holdOverrides: new Map(),
   pinCache: readPinCache(), error: null, notice: null, opening: new Map(),
 });
 
@@ -71,6 +73,9 @@ export function setFilter(patch: Partial<Filter>) {
 /** Pinned ids as shown: the backend's pins with the user's pending changes on top. */
 export const effectivePins = (d: PanelData) => applyOverrides(serverPins(d.live), d.pinOverrides);
 
+/** Holds as shown: the backend's holds with the user's pending changes on top. */
+export const effectiveHolds = (d: PanelData) => applyHoldOverrides(serverHolds(d.live, d.ended), d.holdOverrides);
+
 // ---- fetching
 
 const liveSeq = sequence();
@@ -81,7 +86,10 @@ export async function refreshLive() {
     if (!liveSeq.current(mine)) return;
     panelStore.set((d) => {
       const pinOverrides = settleOverrides(d.pinOverrides, serverPins(live));
-      const next = { ...d, live, error: null, pinOverrides, archiveOverrides: settleArchive(d.archiveOverrides, live, d.ended) };
+      const holdOverrides = settleHolds(d.holdOverrides, serverHolds(live, d.ended));
+      const next = {
+        ...d, live, error: null, pinOverrides, holdOverrides, archiveOverrides: settleArchive(d.archiveOverrides, live, d.ended),
+      };
       return withPinCache(next, d.live?.sessions.map((r) => r.id));
     });
   } catch (e) {
@@ -92,7 +100,8 @@ export async function refreshLive() {
 const endedSeq = sequence();
 /** Sessions with no live process, within the standby window: dormant tiles and offline pins.
  *  Claude desktop Code sessions only (session-tiles' dormant tiles are the Claude app's sidebar);
- *  a pinned CLI session that ended shows from the pin cache. */
+ *  a pinned CLI session that ended shows from the pin cache. Held ones (`held=1`) whatever their
+ *  age, for held tiles. */
 export async function refreshEnded() {
   const mine = endedSeq.next();
   const q: Record<string, string> = { status: 'ended', kind: 'code', sort: '-last', limit: '1000' };
@@ -108,10 +117,19 @@ export async function refreshEnded() {
     const d0 = panelStore.get();
     const liveIds = new Set(d0.live?.sessions.map((s) => s.id));
     const missing = [...effectivePins(d0)].some((id) => !liveIds.has(id) && !seen.has(id));
-    const p = missing ? await api.sessions({ status: 'ended', pinned: '1', limit: '1000' }).catch(() => null) : null;
+    const [p, h] = await Promise.all([
+      missing ? api.sessions({ status: 'ended', pinned: '1', limit: '1000' }).catch(() => null) : null,
+      api.sessions({ status: 'ended', held: '1', limit: '1000' }).catch(() => null),
+    ]);
     if (!endedSeq.current(mine)) return;
-    const ended = [...r.sessions, ...(p?.sessions ?? []).filter((s) => !seen.has(s.id))];
-    panelStore.set((d) => ({ ...d, ended, archiveOverrides: settleArchive(d.archiveOverrides, d.live, ended) }));
+    const ended = [...r.sessions];
+    for (const s of [...(p?.sessions ?? []), ...(h?.sessions ?? [])]) {
+      if (!seen.has(s.id)) { seen.add(s.id); ended.push(s); }
+    }
+    panelStore.set((d) => ({
+      ...d, ended, archiveOverrides: settleArchive(d.archiveOverrides, d.live, ended),
+      holdOverrides: settleHolds(d.holdOverrides, serverHolds(d.live, ended)),
+    }));
   } catch {
     /* keep the last list; the live tiles don't depend on it */
   }
@@ -246,6 +264,26 @@ export async function togglePin(t: Tile) {
       return pinOverrides === p.pinOverrides ? p : { ...p, pinOverrides };
     });
     notify(`Couldn't ${pinned ? 'pin' : 'unpin'} “${t.title}”: ${(e as Error).message}`);
+  }
+}
+
+/** Hold a session with an optional note, or clear its hold (POST /api/meta, SY-42). Shows at
+ *  once; reverts if the backend refuses. */
+export async function setHold(t: Tile, held: boolean, note: string | null = null) {
+  const clean = note?.trim() || null;
+  const want: Hold | null = held ? { at: Date.now(), note: clean } : null;
+  const before = panelStore.get().holdOverrides.get(t.id);
+  panelStore.set((p) => ({ ...p, holdOverrides: withOverride(p.holdOverrides, t.id, want) }));
+  try {
+    const body = held ? { held, hold_note: clean ?? '' } : { held };
+    await perSession(`hold:${t.id}`, () => api.setMeta({ kind: 'session', ref: t.id, ...body }));
+  } catch (e) {
+    // Only undo this click's change: a later click on the same tile stands.
+    panelStore.set((p) => {
+      const holdOverrides = revertOverride(p.holdOverrides, t.id, want, before);
+      return holdOverrides === p.holdOverrides ? p : { ...p, holdOverrides };
+    });
+    notify(`Couldn't ${held ? 'hold' : 'unhold'} “${t.title}”: ${(e as Error).message}`);
   }
 }
 

@@ -5,10 +5,10 @@ import { cyberLabel, cyberpunk } from './cyberpunk';
 import css from './cyberpunk.css?raw';
 
 const MIN = 60_000;
-const STATUSES: TileStatus[] = ['waiting', 'busy', 'idle', 'error', 'unknown', 'dormant', 'offline'];
+const STATUSES: TileStatus[] = ['waiting', 'busy', 'idle', 'held', 'error', 'unknown', 'dormant', 'offline'];
 const tile = (over: Partial<Tile>): Tile => ({
   id: 'a', status: 'idle', title: 'A title', project: 'Proj', since: null, waitingFor: null, errorKind: null, resetsAt: null,
-  pinned: false, archived: false, archivable: false, stale: false, provider: 'claude_code', kind: 'cli', tags: [], ...over,
+  pinned: false, held: false, holdNote: null, archived: false, archivable: false, stale: false, provider: 'claude_code', kind: 'cli', tags: [], ...over,
 });
 const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
@@ -62,6 +62,8 @@ describe('Cyberpunk', () => {
     expect(label({ status: 'waiting', waitingFor: 'tool_use' }).line).toBe('!! TOOL USE !!');
     expect(label({ status: 'busy' })).toEqual({ kanji: '稼働', line: '▶ JACKED IN' });
     expect(label({ status: 'idle' })).toEqual({ kanji: '待機', line: '// IDLE' });
+    expect(label({ status: 'held' })).toEqual({ kanji: '保留', line: '// ON HOLD' });
+    expect(label({ status: 'held', holdNote: 'CI run' }).line).toBe('// ON HOLD · CI RUN');
     expect(label({ status: 'error' })).toEqual({ kanji: '故障', line: '!! SYSTEM FAULT !!' });
     expect(label({ status: 'error', errorKind: 'rate_limit' }).line).toBe('!! SYSTEM FAULT · RATE LIMIT !!');
     expect(label({ status: 'unknown' })).toEqual({ kanji: '不明', line: '// UNKNOWN' });

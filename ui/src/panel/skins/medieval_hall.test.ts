@@ -3,10 +3,10 @@ import type { Tile, TileStatus } from '../model';
 import { medievalHall, mhDim, mhLabel } from './medieval_hall';
 import css from './medieval_hall.css?raw';
 
-const STATUSES: TileStatus[] = ['waiting', 'busy', 'idle', 'error', 'unknown', 'dormant', 'offline'];
+const STATUSES: TileStatus[] = ['waiting', 'busy', 'idle', 'held', 'error', 'unknown', 'dormant', 'offline'];
 const tile = (over: Partial<Tile>): Tile => ({
   id: 'a', status: 'idle', title: 'A title', project: 'proj', since: null, waitingFor: null, errorKind: null, resetsAt: null,
-  pinned: false, archived: false, archivable: false, stale: false, provider: 'claude_code', kind: 'cli', tags: [], ...over,
+  pinned: false, held: false, holdNote: null, archived: false, archivable: false, stale: false, provider: 'claude_code', kind: 'cli', tags: [], ...over,
 });
 const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
@@ -39,7 +39,7 @@ describe('Medieval Hall', () => {
     expect(dim({ status: 'dormant' })).toBe(true);
     expect(dim({ status: 'offline' })).toBe(true);
     expect(dim({ status: 'idle', pinned: true })).toBe(false);
-    for (const s of ['waiting', 'busy', 'error', 'unknown'] as const) expect(dim({ status: s }), s).toBe(false);
+    for (const s of ['waiting', 'busy', 'held', 'error', 'unknown'] as const) expect(dim({ status: s }), s).toBe(false);
     expect(medievalHall.style(tile({ status: 'dormant' }))).toMatchObject({ '--a': 0.55, '--g': 0.45 });
     expect(medievalHall.style(tile({ status: 'busy' }))['--a']).toBeUndefined();
   });
@@ -50,6 +50,8 @@ describe('Medieval Hall', () => {
     expect(label({ status: 'waiting', waitingFor: 'tool_use' })).toBe('Summons: tool use');
     expect(label({ status: 'busy' })).toBe('At work');
     expect(label({ status: 'idle' })).toBe('At rest');
+    expect(label({ status: 'held' })).toBe('Abiding');
+    expect(label({ status: 'held', holdNote: 'CI run' })).toBe('Abiding: CI run');
     expect(label({ status: 'error' })).toBe('Stricken');
     expect(label({ status: 'error', errorKind: 'rate_limit' })).toBe('Stricken: rate limit');
     expect(label({ status: 'unknown' })).toBe('Fate unknown');

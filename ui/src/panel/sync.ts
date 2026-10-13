@@ -23,7 +23,7 @@ export function keyedQueue() {
 }
 
 /** A per-id override map with one entry set (or removed, for undefined). */
-export function withOverride(m: Map<string, boolean>, id: string, v: boolean | undefined): Map<string, boolean> {
+export function withOverride<V>(m: Map<string, V>, id: string, v: V | undefined): Map<string, V> {
   const n = new Map(m);
   if (v === undefined) n.delete(id);
   else n.set(id, v);
@@ -32,7 +32,7 @@ export function withOverride(m: Map<string, boolean>, id: string, v: boolean | u
 
 /** After a failed write: put back the override from before it, but only if it still holds the
  *  value that write tried (a later click on the same tile stands). Same map when nothing changes. */
-export function revertOverride(m: Map<string, boolean>, id: string, tried: boolean, before: boolean | undefined): Map<string, boolean> {
+export function revertOverride<V>(m: Map<string, V>, id: string, tried: V, before: V | undefined): Map<string, V> {
   return m.get(id) === tried ? withOverride(m, id, before) : m;
 }
 

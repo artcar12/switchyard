@@ -5,13 +5,14 @@
 import type { ComponentChildren, JSX } from 'preact';
 import { summary, type Tile, type TileStatus } from '../model';
 import { shortDuration } from './classic';
-import { Tags, tileColor, type SkinDef } from './shared';
+import { holdText, Tags, tileColor, type SkinDef } from './shared';
 
 // Heraldic tinctures: gules for a summons, azure at work, ochre at rest, purpure for a pinned rest.
 // Error is Switchyard's (session-tiles had no error status): murrey, heraldry's mulberry, the
 // skin's take on the magenta the other skins use, apart from the gules summons and the purpure pin.
+// Held (SY-42) is Switchyard's too: vert, a banner kept furled until its lord returns.
 const MH: Record<TileStatus, string> = {
-  waiting: '163 32 30', idle: '138 106 34', busy: '36 80 143', error: '142 31 92',
+  waiting: '163 32 30', idle: '138 106 34', held: '30 110 64', busy: '36 80 143', error: '142 31 92',
   unknown: '79 79 85', dormant: '62 74 58', offline: '58 54 51',
 };
 const MH_PINNED_IDLE = '91 42 134';
@@ -29,6 +30,7 @@ export function mhLabel(t: Tile): { text: string; cls: string } {
     case 'waiting': return { text: `Summons: ${t.waitingFor ? spaced(t.waitingFor) : 'thy presence'}`, cls: 'summons' };
     case 'busy': return { text: 'At work', cls: 'work' };
     case 'idle': return { text: 'At rest', cls: 'rest' };
+    case 'held': return { text: holdText(t, 'Abiding'), cls: 'abide' };
     case 'error': return { text: t.errorKind ? `Stricken: ${spaced(t.errorKind)}` : 'Stricken', cls: 'stricken' };
     // session-tiles showed the raw status string here; Switchyard has none.
     case 'unknown': return { text: 'Fate unknown', cls: 'unknown' };
@@ -38,12 +40,14 @@ export function mhLabel(t: Tile): { text: string; cls: string } {
 }
 
 // The banner's charge, in place of session-tiles' SF Symbols (flame.fill, hammer.fill, moon.fill,
-// questionmark, zzz, shield.slash) which a webview doesn't have; a bolt for Switchyard's error.
+// questionmark, zzz, shield.slash) which a webview doesn't have; a bolt for Switchyard's error and
+// an hourglass for its held.
 const stroke = { fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' } as const;
 const CHARGE: Record<TileStatus, JSX.Element> = {
   waiting: <path d="M8.6 1c.3 2.6 3.9 4.6 3.9 8.6 0 3.1-2 5.4-4.5 5.4S3.5 12.7 3.5 9.9c0-2.1 1-3.5 2-4.4.1 1.4.7 2.5 1.6 3-.2-2.4.3-5.3 1.5-7.5z" />,
   busy: <path d="M1.3 13.3l7-7 1.4 1.4-7 7a1 1 0 0 1-1.4-1.4zM6.6 4.4l2.8-2.8 5 5-2.8 2.8z" />,
   idle: <path d="M6.2 1.3a6.8 6.8 0 1 0 8.5 8.5 5.6 5.6 0 0 1-8.5-8.5z" />,
+  held: <path d="M3 1h10v1.5H11.6c0 2.6-2.2 3.9-2.2 5.5s2.2 2.9 2.2 5.5H13V15H3v-1.5h1.4c0-2.6 2.2-3.9 2.2-5.5S4.4 5.1 4.4 2.5H3z" />,
   error: <path d="M9.6.8 3 9.2h4.4l-1 6 6.6-8.4H8.6z" />,
   unknown: <><path d="M5.3 5.6a2.7 2.7 0 1 1 3.9 2.4c-.8.4-1.2 1-1.2 1.8v.9" {...stroke} stroke-width={1.8} /><circle cx="8" cy="13.6" r="1.1" /></>,
   dormant: <path d="M1.5 9.5H6l-4.5 5H6M7.5 5H11L7.5 9H11M12 1.5h2.5L12 4.5h2.5" {...stroke} stroke-width={1.3} />,

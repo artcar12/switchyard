@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { LiveResponse, LiveRow, LiveStatus, SessionRow } from '../api';
 import {
   applyOverrides, buildPanel, clickKnob, clock, DEFAULT_FILTER, describeTag, endedFrom, instanceTag, nextChangeAt, parseFilter,
-  serverPins, settleOverrides, sourceTags, standbyCutoffMs, standbyLabel, STANDBY_STOPS, summary, TAG_COUNTED, tagLegend, TAG_KINDS, titleOf,
-  turnKnob, updatePinCache, withTagLine, type Filter, type PanelInput,
+  applyHoldOverrides, serverHolds, settleHolds, serverPins, settleOverrides, sourceTags, standbyCutoffMs, standbyLabel, STANDBY_STOPS, summary, TAG_COUNTED, tagLegend, TAG_KINDS, titleOf,
+  turnKnob, updatePinCache, withTagLine, type Filter, type Hold, type PanelInput,
 } from './model';
 import { tooltip } from './skins';
 
@@ -27,7 +27,7 @@ const dormant = (id: string, lastMin: number, over: Partial<SessionRow> = {}): S
 
 function panel(p: Omit<Partial<PanelInput>, 'filter'> & { filter?: Partial<Filter> }) {
   return buildPanel({
-    live: [], ended: [], pins: new Set(), archived: new Map(), pinCache: {}, now: NOW, ...p,
+    live: [], ended: [], pins: new Set(), holds: new Map(), archived: new Map(), pinCache: {}, now: NOW, ...p,
     filter: { ...DEFAULT_FILTER, ...p.filter },
   });
 }
@@ -117,7 +117,7 @@ describe('last used (SY-39)', () => {
 
   it('the standby wake-up follows the last message', () => {
     const recent = live('recent', 'idle', 0, { last_message: NOW - 50 * MIN });
-    const inp = { live: [recent], ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set<string>(), archived: new Map() };
+    const inp = { live: [recent], ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set<string>(), holds: new Map(), archived: new Map() };
     const r = panel({ live: [recent] });
     expect(nextChangeAt(r.tiles, inp)).toBe(NOW + 60_000);
     // The clock's next minute comes first; without tiles, the 1h window closing 10 minutes from
@@ -442,27 +442,27 @@ describe('clocks and redraws', () => {
   });
 
   it('no tiles and nothing near a cutoff: no timer', () => {
-    expect(nextChangeAt([], { live: [], ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), archived: new Map() })).toBeNull();
+    expect(nextChangeAt([], { live: [], ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), holds: new Map(), archived: new Map() })).toBeNull();
   });
 
   it('the next minute flip of any clock', () => {
     const rows = [live('a', 'busy', 0.5), live('b', 'waiting', 2.25)];
     const r = panel({ live: rows });
-    expect(nextChangeAt(r.tiles, { live: rows, ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), archived: new Map() })).toBe(NOW + 30_000);
+    expect(nextChangeAt(r.tiles, { live: rows, ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), holds: new Map(), archived: new Map() })).toBe(NOW + 30_000);
   });
 
   it('an idle session about to cross the standby cutoff', () => {
     const rows = [live('i', 'idle', 59.9)];
     const filter = DEFAULT_FILTER;
-    const at = nextChangeAt([], { live: rows, ended: [], filter, now: NOW, pins: new Set(), archived: new Map() });
+    const at = nextChangeAt([], { live: rows, ended: [], filter, now: NOW, pins: new Set(), holds: new Map(), archived: new Map() });
     expect(at).toBe(NOW - 59.9 * MIN + 60 * MIN + 1);
-    expect(ids(buildPanel({ live: rows, ended: [], pins: new Set(), archived: new Map(), pinCache: {}, filter, now: at! }))).toEqual([]);
+    expect(ids(buildPanel({ live: rows, ended: [], pins: new Set(), holds: new Map(), archived: new Map(), pinCache: {}, filter, now: at! }))).toEqual([]);
   });
 
   it('no cutoff wake-ups where the cutoff decides nothing (WAIT, BUSY, SHOW ALL, pinned)', () => {
     const rows = [live('i', 'idle', 59.9)];
     const at = (f: Partial<Filter>, pins = new Set<string>()) =>
-      nextChangeAt([], { live: rows, ended: [], filter: { ...DEFAULT_FILTER, ...f }, now: NOW, pins, archived: new Map() });
+      nextChangeAt([], { live: rows, ended: [], filter: { ...DEFAULT_FILTER, ...f }, now: NOW, pins, holds: new Map(), archived: new Map() });
     expect(at({ status: 'waiting' })).toBeNull();
     expect(at({ status: 'busy' })).toBeNull();
     expect(at({ showAll: true })).toBeNull();
@@ -472,7 +472,7 @@ describe('clocks and redraws', () => {
 
   it('archived idle sessions wake nothing; neither does a local archive', () => {
     const at = (rows: LiveRow[], archived = new Map<string, boolean>()) =>
-      nextChangeAt([], { live: rows, ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), archived });
+      nextChangeAt([], { live: rows, ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), holds: new Map(), archived });
     expect(at([live('i', 'idle', 59.9, { archived: true })])).toBeNull();
     expect(at([live('i', 'idle', 59.9)], new Map([['i', true]]))).toBeNull();
     expect(at([live('i', 'idle', 59.9, { archived: true })], new Map([['i', false]]))).not.toBeNull();
@@ -480,7 +480,7 @@ describe('clocks and redraws', () => {
 
   it('a dormant session about to leave the standby window, and the ones that never would', () => {
     const at = (ended: SessionRow[], over: Partial<Pick<PanelInput, 'live' | 'pins' | 'archived'>> = {}, f: Partial<Filter> = {}) =>
-      nextChangeAt([], { live: [], ended, filter: { ...DEFAULT_FILTER, ...f }, now: NOW, pins: new Set(), archived: new Map(), ...over });
+      nextChangeAt([], { live: [], ended, filter: { ...DEFAULT_FILTER, ...f }, now: NOW, pins: new Set(), holds: new Map(), archived: new Map(), ...over });
     const d = dormant('d', 59.5);
     // DORMANT off still counts it in the strip, so the crossing matters either way.
     expect(at([d])).toBe(NOW + 0.5 * MIN + 1);
@@ -503,7 +503,7 @@ describe('clocks and redraws', () => {
       filter: { showDormant: true, standbyStop: STANDBY_STOPS.length - 1 },
     });
     expect(r.tiles.map((t) => [t.id, t.status, t.since])).toEqual([['gone', 'offline', null], ['l', 'busy', null], ['d', 'dormant', null]]);
-    expect(nextChangeAt(r.tiles, { live: [], ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), archived: new Map() })).toBeNull();
+    expect(nextChangeAt(r.tiles, { live: [], ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), holds: new Map(), archived: new Map() })).toBeNull();
     // A dormant row with no time is outside any finite window.
     expect(r.dormant).toBe(1);
     expect(panel({ ended: [dormant('d', 0, { last: null, created: null })] }).dormant).toBe(0);
@@ -519,6 +519,86 @@ describe('clocks and redraws', () => {
   it('header counts', () => {
     const r = panel({ live: [live('w', 'waiting', 1), live('e', 'error', 1), live('b', 'busy', 1)], ended: [dormant('d', 1)], filter: { showDormant: true } });
     expect(summary(r.tiles)).toMatchObject({ waiting: 1, busy: 1, other: 1, dormant: 1, online: 3 });
+  });
+});
+
+describe('holds (SY-42)', () => {
+  const held = (...ids: [string, number, string?][]) =>
+    new Map<string, Hold>(ids.map(([id, atMin, note]) => [id, { at: NOW - atMin * MIN, note: note ?? null }]));
+
+  it('a held idle session is a held tile, clocked from its hold, after idle and before busy', () => {
+    const r = panel({
+      live: [live('b', 'busy', 1), live('h2', 'idle', 30), live('h1', 'idle', 30), live('i', 'idle', 1), live('w', 'waiting', 1)],
+      holds: held(['h1', 20, 'review'], ['h2', 5]),
+    });
+    expect(r.tiles.map((t) => [t.id, t.status])).toEqual([['w', 'waiting'], ['i', 'idle'], ['h1', 'held'], ['h2', 'held'], ['b', 'busy']]);
+    const h1 = r.tiles.find((t) => t.id === 'h1')!;
+    expect([h1.since, h1.held, h1.holdNote]).toEqual([NOW - 20 * MIN, true, 'review']);
+    expect(r.tiles.find((t) => t.id === 'i')).toMatchObject({ held: false, holdNote: null });
+  });
+
+  it('a held busy, waiting or error session keeps its status and shows the hold as pending', () => {
+    const r = panel({ live: [live('b', 'busy', 1), live('w', 'waiting', 1)], holds: held(['b', 5, 'x'], ['w', 5]) });
+    expect(r.tiles.map((t) => [t.id, t.status, t.held])).toEqual([['w', 'waiting', true], ['b', 'busy', true]]);
+    expect(tooltip(r.tiles[1]).split('\n')[1]).toBe('proj · busy · held (x)');
+  });
+
+  it('the standby slider never hides a held session, live or dormant; DORMANT off neither', () => {
+    const r = panel({
+      live: [live('h', 'idle', 600)],
+      ended: [dormant('hd', 600), dormant('d', 600), dormant('d2', 5)],
+      holds: held(['h', 500], ['hd', 550]),
+      filter: { standbyStop: 0 },
+    });
+    expect(r.tiles.map((t) => [t.id, t.status])).toEqual([['hd', 'held'], ['h', 'held']]); // longest held first
+    expect(r.hidden).toBe(0);
+    // The strip's dormant count leaves held ones out.
+    expect(panel({ ended: [dormant('hd', 5), dormant('d', 5)], holds: held(['hd', 1]) }).dormant).toBe(1);
+  });
+
+  it('held shows at the ANY and IDLE knob positions only, and with SHOW ALL', () => {
+    const inp = { live: [live('h', 'idle', 1)], ended: [dormant('hd', 1)], holds: held(['h', 1], ['hd', 1]) };
+    expect(ids(panel({ ...inp, filter: { status: 'idle' } }))).toEqual(['h', 'hd']);
+    expect(ids(panel({ ...inp, filter: { status: 'waiting' } }))).toEqual([]);
+    expect(ids(panel({ ...inp, filter: { status: 'busy' } }))).toEqual([]);
+    expect(ids(panel({ ...inp, filter: { status: 'busy', showAll: true } }))).toEqual(['h', 'hd']);
+  });
+
+  it('a pinned dormant held session is held, not offline; an archived one has no tile', () => {
+    const r = panel({ ended: [dormant('p', 90), dormant('a', 1, { archived: true })], pins: new Set(['p']), holds: held(['p', 30, 'n'], ['a', 1]) });
+    expect(r.tiles.map((t) => [t.id, t.status, t.since, t.holdNote])).toEqual([['p', 'held', NOW - 30 * MIN, 'n']]);
+  });
+
+  it('a held session wakes no standby timer', () => {
+    const at = (ended: SessionRow[], rows: LiveRow[]) =>
+      nextChangeAt([], { live: rows, ended, filter: DEFAULT_FILTER, now: NOW, pins: new Set(), holds: held(['i', 1], ['d', 1]), archived: new Map() });
+    expect(at([], [live('i', 'idle', 59.9)])).toBeNull();
+    expect(at([dormant('d', 59.5)], [])).toBeNull();
+  });
+
+  it('the header counts held apart, not online', () => {
+    const r = panel({ live: [live('h', 'idle', 1), live('i', 'idle', 1)], ended: [dormant('hd', 1)], holds: held(['h', 1], ['hd', 1]) });
+    expect(summary(r.tiles)).toMatchObject({ idle: 1, held: 2, online: 1 });
+  });
+
+  it('server holds come from meta (a live row\'s wins); overrides apply and settle', () => {
+    const meta = (held_at: number | null, hold_note: string | null = null) =>
+      ({ pinned: false, done: false, tags: [], note: '', updated: 1, ...(held_at === null ? {} : { held_at }), ...(hold_note ? { hold_note } : {}) });
+    const server = serverHolds(
+      { sessions: [live('a', 'idle', 1, { meta: meta(null) }), live('b', 'idle', 1, { meta: meta(5, 'n') })] },
+      [session('a', { meta: meta(1) }), session('c', { meta: meta(2) }), session('d')],
+    );
+    expect([...server]).toEqual([['c', { at: 2, note: null }], ['b', { at: 5, note: 'n' }]]);
+    const over = new Map<string, Hold | null>([['b', { at: 99, note: 'new' }], ['c', null], ['e', { at: 99, note: null }]]);
+    const eff = applyHoldOverrides(server, over);
+    // A pending note keeps the server's hold time; a new hold takes the click's.
+    expect([...eff]).toEqual([['b', { at: 5, note: 'new' }], ['e', { at: 99, note: null }]]);
+    expect(applyHoldOverrides(server, new Map())).toBe(server);
+    const settled = settleHolds(over, new Map([['b', { at: 5, note: 'new' }], ['e', { at: 7, note: null }]]));
+    expect([...settled.keys()]).toEqual([]);
+    const pending = settleHolds(over, server);
+    expect([...pending.keys()]).toEqual(['b', 'c', 'e']);
+    expect(pending).toBe(over);
   });
 });
 

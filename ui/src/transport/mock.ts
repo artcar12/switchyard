@@ -165,6 +165,7 @@ export function mockTransport(): Transport {
         const hay = [r.title, r.first_prompt, r.last_prompt, r.summary].join('\n').toLowerCase();
         if (!p('q')!.toLowerCase().split(/\s+/).every((w) => hay.includes(w))) return false;
       }
+      if (p('held') === '1' && meta.get(r.id)?.held_at == null) return false;
       return !p('tag') && (p('pinned') !== '1' || !!meta.get(r.id)?.pinned);
     });
     out = out.sort((a, b) => (used(b) ?? 0) - (used(a) ?? 0));
@@ -268,6 +269,14 @@ export function mockTransport(): Transport {
         const m: Meta = {
           pinned: b.pinned ?? prev.pinned, done: b.done ?? prev.done, tags: b.tags ?? prev.tags, note: b.note ?? prev.note, updated: Date.now(),
         };
+        // A hold (SY-42) as the core keeps it: holding keeps its time, a blank note clears the note,
+        // unholding clears both; a note alone only changes a held session's.
+        const held = b.held ?? prev.held_at != null;
+        if (b.kind === 'session' && held) {
+          m.held_at = prev.held_at ?? Date.now();
+          const note = b.hold_note === undefined ? prev.hold_note : b.hold_note.trim() || undefined;
+          if (note) m.hold_note = note;
+        }
         (b.kind === 'session' ? meta : projectMeta).set(b.ref, m);
         changed('meta');
         return { ok: true, meta: m } satisfies MetaResponse;

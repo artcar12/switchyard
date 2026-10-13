@@ -9,8 +9,9 @@ import { blink, Tags, upper, type SkinDef } from './shared';
 
 // Lamp colours, as "r g b". Error is Switchyard's (session-tiles had no error status): a magenta
 // lamp, as in the other skins, apart from SCRAM's red and the pinned-idle blue lamp.
+// Held (SY-42) is Switchyard's too: a cyan HOLD lamp, apart from the pinned-idle blue.
 export const RX_LAMP: Record<TileStatus, string> = {
-  waiting: '255 59 42', idle: '255 170 34', busy: '75 224 101', error: '255 69 208',
+  waiting: '255 59 42', idle: '255 170 34', held: '40 220 225', busy: '75 224 101', error: '255 69 208',
   unknown: '244 241 224', dormant: '110 122 134', offline: '60 63 56',
 };
 export const RX_PINNED_IDLE = '79 168 255';
@@ -25,6 +26,7 @@ export function rxStamp(t: Tile): { text: string; color: string } {
     case 'waiting': return { text: 'SCRAM', color: 'rgb(200 40 30)' };
     case 'busy': return { text: 'RUN', color: 'rgb(46 125 58)' };
     case 'idle': return { text: 'STBY', color: t.pinned ? 'rgb(42 111 176)' : 'rgb(154 101 16)' };
+    case 'held': return { text: 'HOLD', color: 'rgb(18 118 122)' };
     case 'error': return { text: 'FAULT', color: 'rgb(163 36 138)' };
     // session-tiles stamped the raw status word; Switchyard's tiles don't carry it.
     case 'unknown': return { text: 'UNKNOWN', color: `rgb(${INK})` };
@@ -41,10 +43,12 @@ export function channel(id: string): string {
   return `CH-${String(h % 100).padStart(2, '0')}`;
 }
 
-/** The line under the instruments: what a waiting session wants, or channel and project. */
+/** The line under the instruments: what a waiting session wants, what a held one waits on, or
+ *  channel and project. */
 export function rxLine(t: Tile): { text: string; alarm: boolean } {
   if (t.status === 'waiting') return { text: upper(t.waitingFor || 'operator required'), alarm: true };
   if (t.status === 'error') return { text: upper(t.errorKind || 'system fault'), alarm: true };
+  if (t.status === 'held' && t.holdNote) return { text: upper(t.holdNote), alarm: false };
   const ch = channel(t.id);
   return { text: t.project ? `${ch} · ${t.project}` : ch, alarm: false };
 }
@@ -52,7 +56,7 @@ export function rxLine(t: Tile): { text: string; alarm: boolean } {
 /** Needle angle at rest, in degrees from vertical (scale -60..60); waiting and busy swing from it
  *  through the keyframes in reactor.css. Error, Switchyard's, sits hard against the top stop. */
 export const RX_NEEDLE: Record<TileStatus, number> = {
-  waiting: 55, busy: -25, idle: -48, error: 60, unknown: 0, dormant: -60, offline: -60,
+  waiting: 55, busy: -25, idle: -48, held: -36, error: 60, unknown: 0, dormant: -60, offline: -60,
 };
 /** Which needles swing (session-tiles: more than one keyframe), and the keyframes' name in reactor.css. */
 export const RX_SWING: Partial<Record<TileStatus, string>> = { waiting: 'swing-wait', busy: 'swing-run' };

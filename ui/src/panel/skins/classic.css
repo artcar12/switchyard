@@ -5,7 +5,7 @@
    window here is opaque, so the background is a flat colour in that material's tone. It has no
    looping effects; hover and press are short transitions, which animations-off stops too.
    Colours: session-tiles' own, as sRGB 0-255 (Color(red:green:blue:) x 255). Error is Switchyard's:
-   magenta, as in the other skins. Controls: its ControlStyle (accent = the system accent blue, track
+   magenta, as in the other skins; so is held (SY-42): teal. Controls: its ControlStyle (accent = the system accent blue, track
    = primary at 15%, cap = white 96% with a 22% top sheen and a 15% black edge, shadow radius 1.5 so
    blur 3). */
 
@@ -17,6 +17,7 @@
   --cl-red: #ff453a; --cl-track: rgb(255 255 255 / .15); --cl-menu: #2c2c2e;
   --cl-waiting: rgb(199 51 51); --cl-idle: rgb(199 128 13); --cl-busy: rgb(41 102 204); --cl-error: rgb(184 41 143);
   --cl-unknown: rgb(152 152 157); --cl-dormant: rgb(92 107 133 / .8); --cl-offline: rgb(82 82 82); --cl-pinned: rgb(128 77 199);
+  --cl-held: rgb(26 133 122);
   --cl-cap: linear-gradient(rgb(255 255 255 / .22), transparent), rgb(245 245 245);
   --cl-cap-shadow: inset 0 0 0 1px rgb(0 0 0 / .15), 0 1px 3px rgb(0 0 0 / .35);
   --skin-font: system-ui, -apple-system, sans-serif;
@@ -31,6 +32,7 @@
     --cl-red: #ff3b30; --cl-track: rgb(0 0 0 / .15); --cl-menu: #f6f6f6;
     --cl-waiting: rgb(219 51 51); --cl-idle: rgb(224 143 13); --cl-busy: rgb(41 115 224); --cl-error: rgb(204 46 158);
     --cl-unknown: rgb(142 142 147); --cl-dormant: rgb(92 107 133); --cl-offline: rgb(140 140 140); --cl-pinned: rgb(143 77 219);
+    --cl-held: rgb(20 150 136);
     background: #e9e9eb;
   }
 }
@@ -41,6 +43,7 @@
   --cl-red: #ff3b30; --cl-track: rgb(0 0 0 / .15); --cl-menu: #f6f6f6;
   --cl-waiting: rgb(219 51 51); --cl-idle: rgb(224 143 13); --cl-busy: rgb(41 115 224); --cl-error: rgb(204 46 158);
   --cl-unknown: rgb(142 142 147); --cl-dormant: rgb(92 107 133); --cl-offline: rgb(140 140 140); --cl-pinned: rgb(143 77 219);
+  --cl-held: rgb(20 150 136);
   background: #e9e9eb;
 }
 

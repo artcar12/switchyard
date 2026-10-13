@@ -8,8 +8,9 @@ import type { Skin } from '../../api';
 import type { SourceTag, Tile, TileStatus } from '../model';
 
 /** One skin: its menu entry, its classes, its components and the metrics the contract test checks.
- *  The tile element gets `<tile> s-<status>` plus `pinned`, `archived`, `stale` and `opening` when
- *  they apply, and the inline style from `style`. */
+ *  The tile element gets `<tile> s-<status>` plus `pinned`, `held`, `archived`, `stale` and
+ *  `opening` when they apply, and the inline style from `style`. A skin names the held status
+ *  (SY-42) in its own idiom, with the hold's note when there is one (`holdText`). */
 export interface SkinDef {
   id: Skin;
   /** In the skin menu and the dashboard's Appearance settings. */
@@ -41,15 +42,22 @@ export const tileColor = (t: Tile, map: Record<TileStatus, string>, pinnedIdle: 
   t.pinned && t.status === 'idle' ? pinnedIdle : map[t.status];
 
 export const upper = (s: string) => s.replace(/_/g, ' ').toUpperCase();
+
+/** A held tile's status words: `word`, then the hold's note after `sep` when it has one. */
+export const holdText = (t: Tile, word: string, sep = ': ', note: (n: string) => string = (n) => n) =>
+  t.holdNote ? `${word}${sep}${note(t.holdNote)}` : word;
 const hhmm = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
 /** The tile's tooltip (session-tiles TileButton.help). */
 export function tooltip(t: Tile): string {
   const status = t.status === 'waiting' && t.waitingFor ? `waiting (${t.waitingFor})`
     : t.status === 'error' ? `error${t.errorKind ? ` (${t.errorKind.replace(/_/g, ' ')})` : ''}${t.resetsAt ? `, resets ${hhmm(t.resetsAt)}` : ''}`
+    : t.status === 'held' && t.holdNote ? `held (${t.holdNote})`
     : t.status;
-  // Source tags aren't listed here: Panel.tsx adds a line naming each (model.ts withTagLine).
-  const extra = [t.pinned && 'pinned', t.archived && 'archived', t.stale && 'stale'].filter(Boolean);
+  // Source tags aren't listed here: Panel.tsx adds a line naming each (model.ts withTagLine). A
+  // held session that is still busy says so after its status.
+  const pending = t.held && t.status !== 'held' ? `held${t.holdNote ? ` (${t.holdNote})` : ''}` : null;
+  const extra = [t.pinned && 'pinned', pending, t.archived && 'archived', t.stale && 'stale'].filter(Boolean);
   const action = t.kind === 'cli' ? 'Click to resume in a terminal' : 'Click to open in Claude';
   return `${t.title}\n${t.project ? `${t.project} · ` : ''}${status}${extra.map((x) => ` · ${x}`).join('')}\n${action}`;
 }

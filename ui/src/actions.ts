@@ -1,9 +1,9 @@
-import { api, ApiError, type Cls, type Meta } from './api';
+import { api, ApiError, type Cls, type Meta, type MetaRequest } from './api';
 import { createOpenWatcher } from './opening';
 import { bump, toast } from './state';
 
 export async function saveMeta(
-  kind: 'project' | 'session', ref: string, patch: Partial<Omit<Meta, 'updated'>>, quiet = false,
+  kind: 'project' | 'session', ref: string, patch: Omit<MetaRequest, 'kind' | 'ref'>, quiet = false,
 ): Promise<Meta | null> {
   try {
     const r = await api.setMeta({ kind, ref, ...patch });

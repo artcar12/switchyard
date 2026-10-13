@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { LiveRow, LiveResponse, OpenItem } from '../api';
 import { saveMeta } from '../actions';
-import { AccountBadge, ClassChip, Empty, PrChip, PrVerdict, Skel, Star, StatusPill } from '../components/ui';
+import { AccountBadge, ClassChip, Empty, HoldChip, PrChip, PrVerdict, Skel, Star, StatusPill } from '../components/ui';
 import { OpenBtn, ProjectLink, errorLine } from '../components/session';
 import { ago, clock, waitAge } from '../format';
 import { href } from '../router';
@@ -127,6 +127,7 @@ function LiveCard({ s, now }: { s: LiveRow; now: number }) {
       <div class="top">
         <StatusPill status={s.status} />
         <ClassChip cls={s.class} tooling={s.tooling} />
+        <HoldChip meta={s.meta} />
         {s.status === 'waiting' && s.waiting_for && <span class="faint xsmall mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{s.waiting_for}</span>}
         {s.status === 'error' && <span class="xsmall outcome-err">{errorLine(s, clock)}</span>}
         <span style="flex:1" />

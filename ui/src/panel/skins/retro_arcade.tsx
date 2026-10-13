@@ -9,8 +9,9 @@ import { Tags, tileColor, upper, type SkinDef } from './shared';
 // ArcadeSkin.color. Error is Switchyard's (session-tiles had no error status): arcade orange (the
 // fourth ghost's), apart from waiting's pink-red, idle's yellow, unknown's purple and the pinned-idle
 // green.
+// Held (SY-42) is Switchyard's too: PAUSED in white, the pause screen's colour.
 export const RA: Record<TileStatus, string> = {
-  waiting: '255 45 111', idle: '255 225 77', busy: '61 224 255', error: '255 138 31',
+  waiting: '255 45 111', idle: '255 225 77', held: '235 235 245', busy: '61 224 255', error: '255 138 31',
   unknown: '176 124 255', dormant: '106 122 176', offline: '85 85 106',
 };
 export const RA_PINNED_IDLE = '92 255 92';
@@ -21,6 +22,7 @@ export const SPRITES: Record<TileStatus, string[]> = {
   waiting: ['..####..', '.##..##.', '##.##.##', '##.##.##', '##.##.##', '##.##.##', '.##..##.', '..####..'], // coin
   busy: ['...##...', '...##...', '..####..', '.##..##.', '########', '##.##.##', '#..##..#', '...##...'], // ship
   idle: ['########', '.#....#.', '..#..#..', '...##...', '...##...', '..#..#..', '.#.##.#.', '########'], // hourglass
+  held: ['........', '.##..##.', '.##..##.', '.##..##.', '.##..##.', '.##..##.', '.##..##.', '........'], // pause
   error: ['..####..', '.######.', '##.##.##', '##.##.##', '########', '########', '########', '#..##..#'], // ghost
   unknown: ['..####..', '.##..##.', '.....##.', '....##..', '...##...', '...##...', '........', '...##...'], // question
   dormant: ['..####..', '.###....', '###.....', '###.....', '###.....', '###.....', '.###....', '..####..'], // moon
@@ -45,6 +47,7 @@ export function arcadeLabel(t: Tile): { text: string; why: string | null } {
     case 'waiting': return { text: 'INSERT COIN', why: t.waitingFor ? upper(t.waitingFor) : null };
     case 'busy': return { text: 'NOW PLAYING', why: null };
     case 'idle': return { text: 'PRESS START', why: null };
+    case 'held': return { text: 'PAUSED', why: t.holdNote ? upper(t.holdNote) : null };
     case 'error': return { text: 'TILT', why: t.errorKind ? upper(t.errorKind) : null };
     case 'unknown': return { text: 'UNKNOWN', why: null };
     case 'dormant': return { text: 'CONTINUE?', why: null };

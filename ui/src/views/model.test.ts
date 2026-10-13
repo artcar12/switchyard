@@ -77,19 +77,22 @@ describe('needs', () => {
 
   it('is empty when nothing waits', () => {
     expect(needs(resp([live('b', 'busy', 1), live('i', 'idle', 1)]))).toEqual([]);
+    // A held session (SY-42) is idle: it never needs you.
+    expect(needs(resp([live('h', 'idle', 90, { meta: meta({ held_at: NOW - 60 * MIN, hold_note: 'CI' }) })]))).toEqual([]);
   });
 });
 
 describe('the live list', () => {
-  it('hides idle sessions quiet for longer than the setting, not pinned or other ones', () => {
+  it('hides idle sessions quiet for longer than the setting, not pinned, held or other ones', () => {
     const rows = [
       live('quiet', 'idle', 31), live('fresh', 'idle', 29), live('busy-long', 'busy', 120),
       live('pinned', 'idle', 120, { meta: meta({ pinned: true }) }),
+      live('held', 'idle', 120, { meta: meta({ held_at: NOW - 100 * MIN }) }),
       live('by-last', 'idle', 0, { status_since: null, last: NOW - 60 * MIN }),
       live('no-time', 'idle', 0, { status_since: null, last: null }),
     ];
     const { shown, hidden } = shownLive(rows, NOW, 1800);
-    expect(shown.map((s) => s.id)).toEqual(['fresh', 'busy-long', 'pinned', 'no-time']);
+    expect(shown.map((s) => s.id)).toEqual(['fresh', 'busy-long', 'pinned', 'held', 'no-time']);
     expect(hidden).toBe(2);
   });
 

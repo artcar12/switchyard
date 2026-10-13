@@ -5,10 +5,10 @@ import css from './reactor.css?raw';
 import reactorSrc from './reactor.tsx?raw';
 import { channel, reactor, RX_NEEDLE, RX_SWING, rxLine, rxStamp } from './reactor';
 
-const STATUSES: TileStatus[] = ['waiting', 'busy', 'idle', 'error', 'unknown', 'dormant', 'offline'];
+const STATUSES: TileStatus[] = ['waiting', 'busy', 'idle', 'held', 'error', 'unknown', 'dormant', 'offline'];
 const tile = (over: Partial<Tile>): Tile => ({
   id: 'a', status: 'idle', title: 'A title', project: 'proj', since: null, waitingFor: null, errorKind: null, resetsAt: null,
-  pinned: false, archived: false, archivable: false, stale: false, provider: 'claude_code', kind: 'cli', tags: [], ...over,
+  pinned: false, held: false, holdNote: null, archived: false, archivable: false, stale: false, provider: 'claude_code', kind: 'cli', tags: [], ...over,
 });
 const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
@@ -52,6 +52,8 @@ describe('Reactor', () => {
     const text = (over: Partial<Tile>) => rxStamp(tile(over)).text;
     expect(['waiting', 'busy', 'idle', 'error', 'dormant', 'offline'].map((s) => text({ status: s as TileStatus })))
       .toEqual(['SCRAM', 'RUN', 'STBY', 'FAULT', 'COLD', 'OFF']);
+    // Held (SY-42) is Switchyard's.
+    expect(text({ status: 'held' })).toBe('HOLD');
     expect(text({ status: 'idle', pinned: true })).toBe('STBY');
   });
 
@@ -63,6 +65,8 @@ describe('Reactor', () => {
     expect(line({ status: 'error', errorKind: 'rate_limit' })).toEqual({ text: 'RATE LIMIT', alarm: true });
     expect(line({ id: 'x', status: 'busy', project: 'demo' })).toEqual({ text: `${channel('x')} · demo`, alarm: false });
     expect(line({ id: 'x', status: 'idle', project: '' }).text).toBe(channel('x'));
+    expect(line({ status: 'held', holdNote: 'CI run' })).toEqual({ text: 'CI RUN', alarm: false });
+    expect(line({ id: 'x', status: 'held', project: 'demo' }).text).toBe(`${channel('x')} · demo`);
   });
 
   it('numbers channels as session-tiles did: stable, two digits', () => {

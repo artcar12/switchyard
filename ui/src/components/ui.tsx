@@ -1,6 +1,6 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import type { Cls, Pr, RowStatus } from '../api';
+import type { Cls, Meta, Pr, RowStatus } from '../api';
 import { snippetParts } from '../snippet';
 import { toast } from '../state';
 
@@ -22,6 +22,14 @@ export function ClassChip({ cls, tooling }: { cls: Cls | null | undefined; tooli
       {tooling && <ToolingMark />}
     </>
   );
+}
+
+/** The session is held (SY-42): marked as waiting on something Switchyard can't see, with what
+ *  when the hold has a note. Nothing when it isn't held. */
+export function HoldChip({ meta }: { meta: Meta | null | undefined }) {
+  if (meta?.held_at == null) return null;
+  const note = meta.hold_note;
+  return <span class="held-chip" title={note ? `Held: ${note}` : 'Held'}>held{note ? ` · ${note}` : ''}</span>;
 }
 
 /** The project is internal tooling: work, but finished only once its PR is merged (spec §2). */

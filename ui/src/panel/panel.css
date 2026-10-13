@@ -1,5 +1,5 @@
 /* The panel's shell, shared by every skin: layout, banners, the shared looping effects, the tile
-   chrome every skin gets (open button, pin and archive badges, archived, stale and opening states)
+   chrome every skin gets (open button, pin, hold and archive badges, the hold note, archived, stale and opening states)
    and the control strip's and skin menu's geometry, from spike S3 (spikes/s3-linux/ui/strip.css)
    made live. Each skin's own look is in skins/<id>.css (loaded after this file by main.tsx), its
    markup in skins/<id>.tsx, and the list of skins in skins/index.ts. DJ Deck and Starship are spike
@@ -13,7 +13,7 @@
    Every skin is one class on .shell (.dj, .ss, ...: SkinDef.shell) and one class on each tile (.pad,
    .st, ...: SkinDef.tile); its CSS is skins/<id>.css, and every rule in it is scoped by one of those
    two classes, so skins never touch each other or the shared rules. The tile element also carries
-   s-<status>, pinned, archived, stale and opening (Panel.tsx TileView). The shell carries the user's
+   s-<status>, pinned, held, archived, stale and opening (Panel.tsx TileView). The shell carries the user's
    appearance settings (Panel.tsx, appearance.ts); a skin honours them so that each setting works in
    every skin, and at the defaults changes nothing:
    - --tile-scale (0.8 small, 1 medium, 1.25 large; also data-tile-size="small|medium|large"): the
@@ -123,6 +123,15 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .bdg.on { opacity: .95; pointer-events: auto; }
 .bdg.arch.on { opacity: .75; }
 .grid > :hover .bdg:hover { opacity: 1; }
+/* The hold's note (SY-42), asked over the tile when its hold badge is clicked. */
+.hold-form { position: absolute; inset: 0; z-index: 3; display: flex; align-items: center; gap: 4px; padding: 4px;
+             background: rgb(0 0 0 / .78); border-radius: inherit; cursor: default; }
+.hold-form input { flex: 1 1 auto; min-width: 0; font: inherit; font-size: calc(11px * var(--text-scale)); color: #fff;
+                   background: rgb(255 255 255 / .1); border: 1px solid rgb(255 255 255 / .3); border-radius: 4px; padding: 3px 5px;
+                   -webkit-user-select: text; user-select: text; }
+.hold-form button { flex: none; font-size: calc(10px * var(--text-scale)); font-weight: 700; padding: 3px 7px; border-radius: 4px;
+                    background: rgb(255 255 255 / .2); }
+.hold-form button:hover { background: rgb(255 255 255 / .3); }
 
 /* ---------- control strip (session-tiles ControlDeck; S3 strip.css) ---------- */
 .strip { flex: none; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; padding: 6px 8px 8px; }

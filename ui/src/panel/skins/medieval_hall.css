@@ -92,6 +92,8 @@
 .hb .why.summons { color: #ffd9a0; }
 .hb .why.work { color: rgb(var(--parch) / .85); }
 .hb .why.rest { color: rgb(var(--parch) / .6); }
+/* Switchyard's held (SY-42): a pale green, the vert banner's own. */
+.hb .why.abide { color: #b8e8c4; }
 /* Switchyard's error: a warm rose, apart from the summons' pale amber. */
 .hb .why.stricken { color: #ffb0c4; }
 .hb .why.unknown { color: rgb(var(--parch) / .7); }

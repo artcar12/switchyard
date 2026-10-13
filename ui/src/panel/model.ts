@@ -1,13 +1,14 @@
 // Panel state as pure functions (no DOM, no transport), so it can be unit-tested: which sessions
-// get a tile and in what order, the control strip's filters, pins, dormant and offline tiles,
-// source tags, and when the clocks next need a redraw. The rules follow session-tiles'
+// get a tile and in what order, the control strip's filters, pins, holds, dormant and offline
+// tiles, source tags, and when the clocks next need a redraw. The rules follow session-tiles'
 // VisibilityRules.swift, TileFilter and PinStore; differences are noted where they occur.
 import type { LiveResponse, LiveRow, LiveStatus, Provider, SessionKind, SessionRow } from '../api';
 
-/** A tile's status: a live status, or one of session-tiles' two "asleep" states.
- *  dormant: a Claude desktop session with no running process. offline: a pinned session whose
- *  process has gone. */
-export type TileStatus = LiveStatus | 'dormant' | 'offline';
+/** A tile's status: a live status, held, or one of session-tiles' two "asleep" states.
+ *  held (SY-42): an idle or dormant session the user marked as waiting on something Switchyard
+ *  can't see. dormant: a Claude desktop session with no running process. offline: a pinned session
+ *  whose process has gone. */
+export type TileStatus = LiveStatus | 'held' | 'dormant' | 'offline';
 
 /** Status knob positions, in knob order. */
 export const KNOB = ['any', 'waiting', 'idle', 'busy'] as const;
@@ -116,6 +117,11 @@ export interface Tile {
   /** The stored pin (with the user's pending change), whatever the PINNED switch says: the badge
    *  shows it and a click flips it. */
   pinned: boolean;
+  /** The stored hold (with the user's pending change): the hold badge shows it. A busy, waiting
+   *  or error tile can be held too (its status shows until it is idle). */
+  held: boolean;
+  /** What the hold waits on; null when not held or held without a note. */
+  holdNote: string | null;
   /** The desktop record's archive flag; archived tiles only show under SHOW ALL. */
   archived: boolean;
   /** Has a Claude desktop record, so it can be archived (spec §3 Archive). */
@@ -137,8 +143,9 @@ export interface PinInfo {
 }
 
 /** Tile order by status (session-tiles SessionStatus: waiting, idle, busy, unknown, dormant,
- *  offline). Switchyard adds error, which session-tiles didn't have: after busy. */
-const RANK: Record<TileStatus, number> = { waiting: 0, idle: 1, busy: 2, error: 3, unknown: 4, dormant: 5, offline: 6 };
+ *  offline). Switchyard adds error, which session-tiles didn't have: after busy; and held (SY-42):
+ *  after idle. */
+const RANK: Record<TileStatus, number> = { waiting: 0, idle: 1, held: 2, busy: 3, error: 4, unknown: 5, dormant: 6, offline: 7 };
 
 const lastSegment = (p: string | null | undefined) => {
   if (!p) return '';
@@ -360,6 +367,47 @@ export function settleOverrides(overrides: Map<string, boolean>, server: Set<str
   return out ?? overrides;
 }
 
+// ---- holds (SY-42): the backend's holds with the user's pending changes on top
+
+/** A session's hold: since when (epoch ms) and its note. */
+export interface Hold { at: number; note: string | null }
+
+/** Held sessions as the backend reports them: each live and ended row's meta (a live row's wins). */
+export function serverHolds(live: Pick<LiveResponse, 'sessions'> | null, ended: SessionRow[]): Map<string, Hold> {
+  const m = new Map<string, Hold>();
+  for (const r of [...ended, ...(live?.sessions ?? [])]) {
+    const at = r.meta?.held_at;
+    if (at != null) m.set(r.id, { at, note: r.meta?.hold_note ?? null });
+    else m.delete(r.id);
+  }
+  return m;
+}
+
+/** Holds with the user's pending changes applied: a Hold sets one, null clears it. */
+export function applyHoldOverrides(base: Map<string, Hold>, overrides: Map<string, Hold | null>): Map<string, Hold> {
+  if (overrides.size === 0) return base;
+  const m = new Map(base);
+  for (const [id, h] of overrides) {
+    if (h) m.set(id, { at: base.get(id)?.at ?? h.at, note: h.note });
+    else m.delete(id);
+  }
+  return m;
+}
+
+/** Drops the hold overrides the backend now agrees with (held or not, and the same note). Returns
+ *  the same map when nothing settled. */
+export function settleHolds(overrides: Map<string, Hold | null>, server: Map<string, Hold>): Map<string, Hold | null> {
+  let out: Map<string, Hold | null> | null = null;
+  for (const [id, h] of overrides) {
+    const s = server.get(id);
+    if (h ? !!s && s.note === h.note : !s) {
+      out ??= new Map(overrides);
+      out.delete(id);
+    }
+  }
+  return out ?? overrides;
+}
+
 // ---- the panel
 
 export interface PanelInput {
@@ -370,6 +418,8 @@ export interface PanelInput {
   ended: SessionRow[];
   /** Pinned session ids, overrides applied. */
   pins: Set<string>;
+  /** Held sessions, overrides applied (applyHoldOverrides). */
+  holds: Map<string, Hold>;
   /** Archive flags the user just set, ahead of the backend: id → archived. */
   archived: Map<string, boolean>;
   /** Last-known title and project of pinned sessions, for offline tiles not in `ended`. */
@@ -390,9 +440,14 @@ export interface PanelResult {
 
 const isArchived = (r: { id: string; archived: boolean }, local: Map<string, boolean>) => local.get(r.id) ?? r.archived;
 
+/** A held tile shows at the ANY and IDLE knob positions (held is a kind of idle), whatever the
+ *  standby slider says; SHOW ALL shows it too. */
+const heldVisible = (f: Filter) => f.showAll || f.status === 'any' || f.status === 'idle';
+
 // An unknown start time (null) shows no clock. For the standby cutoff an idle session with none
 // counts as just started (kept), a dormant one as too old (hidden unless the window is ∞).
-function liveVisible(status: LiveStatus, since: number | null, f: Filter, now: number): boolean {
+function liveVisible(status: TileStatus, since: number | null, f: Filter, now: number): boolean {
+  if (status === 'held') return heldVisible(f);
   if (f.showAll) return true;
   if (f.status !== 'any' && f.status !== status) return false;
   const cutoff = standbyCutoffMs(f);
@@ -414,12 +469,19 @@ const liveSince = (r: LiveRow): number | null =>
   (r.status === 'idle' ? r.last_message : null) ?? r.status_since ?? r.last ?? r.started ?? null;
 const endedSince = (r: SessionRow): number | null => r.last_message ?? r.last ?? r.created ?? null;
 
+/** A live row's tile status: held when it is idle and held; busy, waiting and error keep theirs. */
+const liveStatus = (r: LiveRow, holds: Map<string, Hold>): TileStatus =>
+  r.status === 'idle' && holds.has(r.id) ? 'held' : r.status;
+
 /** Which sessions get a tile and in what order (session-tiles VisibilityRules.ordered):
  *
  * - Pinned tiles first and always shown; a pinned session with no process becomes an offline
  *   tile. With PINNED off they are hidden instead (SHOW ALL still shows live ones).
- * - Within each group: waiting (longest first), idle, busy, error, unknown (oldest status first),
- *   dormant (most recent first), offline.
+ * - Within each group: waiting (longest first), idle, held (longest held first), busy, error,
+ *   unknown (oldest status first), dormant (most recent first), offline.
+ * - A held idle or dormant session (SY-42) is a held tile, its clock from the hold. The standby
+ *   slider never hides it and it needs no DORMANT switch; it shows at the ANY and IDLE knob
+ *   positions. A pinned dormant one is held rather than offline.
  * - An archived session gets no tile, pinned or not; SHOW ALL still shows live ones (dimmed) so
  *   they can be unarchived.
  * - Dormant tiles (DORMANT on) follow the standby window and the ANY and IDLE knob positions;
@@ -434,32 +496,41 @@ export function buildPanel(inp: PanelInput): PanelResult {
   // live row, pinned ended ones, and dormant ones inside the standby window; never an archived
   // ended one.
   const cutoff = standbyCutoffMs(f);
-  const counted = ended.filter((r) => !liveIds.has(r.id) && !isArchived(r, inp.archived) && (inp.pins.has(r.id)
+  const holds = inp.holds;
+  const heldDormant = (r: SessionRow) => r.dormant && holds.has(r.id);
+  const counted = ended.filter((r) => !liveIds.has(r.id) && !isArchived(r, inp.archived) && (inp.pins.has(r.id) || heldDormant(r)
     || (r.dormant && (f.showAll || cutoff === null || (endedSince(r) !== null && now - endedSince(r)! <= cutoff)))));
   const tags = sourceTags([...live, ...counted]);
+  const hold = (id: string) => ({ held: holds.has(id), holdNote: holds.get(id)?.note ?? null });
+  const liveTileSince = (r: LiveRow, status: TileStatus) => (status === 'held' ? holds.get(r.id)!.at : liveSince(r));
 
   const shown = live.filter((r) => {
     if (isArchived(r, inp.archived) || (!f.showPinned && inp.pins.has(r.id))) return f.showAll;
-    return pinned.has(r.id) || liveVisible(r.status, liveSince(r), f, now);
+    const status = liveStatus(r, holds);
+    return pinned.has(r.id) || liveVisible(status, liveTileSince(r, status), f, now);
   });
 
-  const tiles: Tile[] = shown.map((r) => ({
-    id: r.id,
-    status: r.status,
-    title: titleOf(r),
-    project: projectOf(r),
-    since: liveSince(r),
-    waitingFor: r.waiting_for,
-    errorKind: r.error_kind,
-    resetsAt: r.resets_at,
-    pinned: inp.pins.has(r.id),
-    archived: isArchived(r, inp.archived),
-    archivable: hasRecord(r),
-    stale: r.stale,
-    provider: r.provider,
-    kind: r.kind,
-    tags: tags.get(r.id) ?? [],
-  }));
+  const tiles: Tile[] = shown.map((r) => {
+    const status = liveStatus(r, holds);
+    return {
+      id: r.id,
+      status,
+      title: titleOf(r),
+      project: projectOf(r),
+      since: liveTileSince(r, status),
+      waitingFor: r.waiting_for,
+      errorKind: r.error_kind,
+      resetsAt: r.resets_at,
+      pinned: inp.pins.has(r.id),
+      ...hold(r.id),
+      archived: isArchived(r, inp.archived),
+      archivable: hasRecord(r),
+      stale: r.stale,
+      provider: r.provider,
+      kind: r.kind,
+      tags: tags.get(r.id) ?? [],
+    };
+  });
 
   for (const id of pinned) {
     if (liveIds.has(id)) continue;
@@ -467,17 +538,19 @@ export function buildPanel(inp: PanelInput): PanelResult {
     if (row && isArchived(row, inp.archived)) continue;
     if (!row && inp.archived.get(id)) continue;
     const cached = inp.pinCache[id];
+    const held = !!row && heldDormant(row);
     tiles.push({
       id,
-      status: 'offline',
+      status: held ? 'held' : 'offline',
       title: row ? titleOf(row) : cached?.title || id,
       project: row ? projectOf(row) : cached?.project || '',
       // session-tiles counts an offline tile's time from when it was last seen running.
-      since: cached?.lastSeen ?? (row ? endedSince(row) : null),
+      since: held ? holds.get(id)!.at : cached?.lastSeen ?? (row ? endedSince(row) : null),
       waitingFor: null,
       errorKind: null,
       resetsAt: null,
       pinned: true,
+      ...hold(id),
       archived: false,
       archivable: row ? hasRecord(row) : false,
       stale: false,
@@ -487,29 +560,29 @@ export function buildPanel(inp: PanelInput): PanelResult {
     });
   }
 
-  const eligible = ended.filter((r) =>
-    r.dormant && !liveIds.has(r.id) && !inp.pins.has(r.id) && !isArchived(r, inp.archived)
-    && dormantVisible(endedSince(r), f, now));
-  if (f.showDormant) {
-    for (const r of eligible) {
-      tiles.push({
-        id: r.id,
-        status: 'dormant',
-        title: titleOf(r),
-        project: projectOf(r),
-        since: endedSince(r),
-        waitingFor: null,
-        errorKind: null,
-        resetsAt: null,
-        pinned: false,
-        archived: false,
-        archivable: true,
-        stale: false,
-        provider: r.provider,
-        kind: r.kind,
-        tags: tags.get(r.id) ?? [],
-      });
-    }
+  const asleep = ended.filter((r) => r.dormant && !liveIds.has(r.id) && !inp.pins.has(r.id) && !isArchived(r, inp.archived));
+  const eligible = asleep.filter((r) => !holds.has(r.id) && dormantVisible(endedSince(r), f, now));
+  const held = heldVisible(f) ? asleep.filter((r) => holds.has(r.id)) : [];
+  for (const r of [...held, ...(f.showDormant ? eligible : [])]) {
+    const h = holds.get(r.id);
+    tiles.push({
+      id: r.id,
+      status: h ? 'held' : 'dormant',
+      title: titleOf(r),
+      project: projectOf(r),
+      since: h ? h.at : endedSince(r),
+      waitingFor: null,
+      errorKind: null,
+      resetsAt: null,
+      pinned: false,
+      ...hold(r.id),
+      archived: false,
+      archivable: true,
+      stale: false,
+      provider: r.provider,
+      kind: r.kind,
+      tags: tags.get(r.id) ?? [],
+    });
   }
 
   tiles.sort((a, b) => {
@@ -564,10 +637,10 @@ export function clock(since: number, now: number): string {
 }
 
 /** When the panel next looks different with no new data: the next minute flip of any tile's clock,
- *  or an idle or dormant session crossing the standby cutoff. null when nothing will change (no
- *  tiles, nothing near a cutoff), so no timer runs at all. */
+ *  or an idle or dormant session crossing the standby cutoff (a held one never does). null when
+ *  nothing will change (no tiles, nothing near a cutoff), so no timer runs at all. */
 export function nextChangeAt(
-  tiles: Tile[], inp: Pick<PanelInput, 'live' | 'ended' | 'filter' | 'now' | 'pins' | 'archived'>,
+  tiles: Tile[], inp: Pick<PanelInput, 'live' | 'ended' | 'filter' | 'now' | 'pins' | 'archived' | 'holds'>,
 ): number | null {
   const { now, filter: f } = inp;
   let next = Infinity;
@@ -579,7 +652,7 @@ export function nextChangeAt(
   const cutoff = standbyCutoffMs(f);
   // Only where the cutoff decides anything: ANY or IDLE, not SHOW ALL, and only for sessions it
   // can show or hide. Pinned ones are kept (PINNED on) or hidden (off) whatever the time; archived
-  // ones are hidden; a dormant row with a live process is a live tile.
+  // ones are hidden; a dormant row with a live process is a live tile; held ones are kept.
   if (cutoff !== null && standbyLive(f)) {
     const liveIds = new Set(inp.live.map((r) => r.id));
     const wake = (since: number | null) => {
@@ -588,23 +661,26 @@ export function nextChangeAt(
       if (at > now) next = Math.min(next, at);
     };
     for (const r of inp.live) {
-      if (r.status !== 'idle' || inp.pins.has(r.id) || isArchived(r, inp.archived)) continue;
+      if (r.status !== 'idle' || inp.pins.has(r.id) || inp.holds.has(r.id) || isArchived(r, inp.archived)) continue;
       wake(liveSince(r));
     }
     for (const r of inp.ended) {
-      if (!r.dormant || liveIds.has(r.id) || inp.pins.has(r.id) || isArchived(r, inp.archived)) continue;
+      if (!r.dormant || liveIds.has(r.id) || inp.pins.has(r.id) || inp.holds.has(r.id) || isArchived(r, inp.archived)) continue;
       wake(endedSince(r));
     }
   }
   return next === Infinity ? null : next;
 }
 
-/** Header counts (session-tiles PanelSummary). */
+/** Header counts (session-tiles PanelSummary). Held tiles count apart from idle; `online` leaves
+ *  them out, as it does dormant ones. */
 export function summary(tiles: Tile[]) {
   const n = (s: TileStatus) => tiles.filter((t) => t.status === s).length;
   const waiting = n('waiting'), idle = n('idle'), busy = n('busy');
   const other = n('error') + n('unknown');
-  return { waiting, idle, busy, other, dormant: n('dormant'), offline: n('offline'), online: waiting + idle + busy + other };
+  return {
+    waiting, idle, busy, other, held: n('held'), dormant: n('dormant'), offline: n('offline'), online: waiting + idle + busy + other,
+  };
 }
 
 /** The `from` bound for the ended-sessions query: the standby window, or none (∞, SHOW ALL). */

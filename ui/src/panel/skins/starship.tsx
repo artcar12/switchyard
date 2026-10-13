@@ -2,35 +2,47 @@
 // and fed by real tiles here. Its CSS is starship.css.
 import type { ComponentChildren } from 'preact';
 import { clock, summary, type Tile, type TileStatus } from '../model';
-import { blink, Tags, tileColor, upper, type SkinDef } from './shared';
+import { blink, holdText, Tags, tileColor, upper, type SkinDef } from './shared';
 
 // Error is Switchyard's (session-tiles had no error status): magenta, apart from waiting's red,
-// idle's amber and the pinned-idle violet.
+// idle's amber and the pinned-idle violet. Held (SY-42) is Switchyard's too: a docking green.
 const SS: Record<TileStatus, string> = {
-  waiting: '255 59 48', idle: '255 176 0', busy: '57 197 255', error: '255 64 200',
+  waiting: '255 59 48', idle: '255 176 0', held: '120 230 120', busy: '57 197 255', error: '255 64 200',
   unknown: '143 163 173', dormant: '90 122 140', offline: '74 90 100',
 };
 const SS_PINNED_IDLE = '199 125 255';
 const SS_TAGS = ['95 227 255', '255 106 213', '107 240 154', '255 224 102', '255 255 255'];
 
+/** The status line's words (the busy chase and the waiting blink are drawn around them). */
+export function ssLabel(t: Tile): string {
+  switch (t.status) {
+    case 'waiting': return `⚠ ${upper(t.waitingFor || 'awaiting orders')}`;
+    case 'busy': return 'ENGAGED';
+    case 'idle': return 'STANDBY';
+    case 'held': return holdText(t, '⏸ HOLD', ' · ', upper);
+    case 'error': return `✖ FAULT${t.errorKind ? ` · ${upper(t.errorKind)}` : ''}`;
+    case 'unknown': return 'STATUS UNKNOWN';
+    case 'dormant': return '❄ CRYOSLEEP';
+    case 'offline': return '◌ SIGNAL LOST';
+  }
+}
+
 function ssStatus(t: Tile) {
+  const text = ssLabel(t);
   switch (t.status) {
     case 'waiting': {
       const b = blink(true, 25, .5);
-      return <span class={`status${b.cls}`} style={b.style}>⚠ {upper(t.waitingFor || 'awaiting orders')}</span>;
+      return <span class={`status${b.cls}`} style={b.style}>{text}</span>;
     }
     case 'busy':
       return (
         <span class="eng">
-          <span class="status">ENGAGED</span>
+          <span class="status">{text}</span>
           <span class="chase">{Array.from({ length: 10 }, (_, k) => <i key={k} style={{ animationDelay: `${k * .1}s` }} />)}</span>
         </span>
       );
-    case 'idle': return <span class="status dim">STANDBY</span>;
-    case 'error': return <span class="status">✖ FAULT{t.errorKind ? ` · ${upper(t.errorKind)}` : ''}</span>;
-    case 'unknown': return <span class="status">STATUS UNKNOWN</span>;
-    case 'dormant': return <span class="status">❄ CRYOSLEEP</span>;
-    case 'offline': return <span class="status">◌ SIGNAL LOST</span>;
+    case 'idle': return <span class="status dim">{text}</span>;
+    default: return <span class="status">{text}</span>;
   }
 }
 

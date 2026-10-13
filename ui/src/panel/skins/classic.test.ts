@@ -4,10 +4,10 @@ import { classic, classicLabel, shortDuration } from './classic';
 import css from './classic.css?raw';
 
 const MIN = 60_000;
-const STATUSES: TileStatus[] = ['waiting', 'busy', 'idle', 'error', 'unknown', 'dormant', 'offline'];
+const STATUSES: TileStatus[] = ['waiting', 'busy', 'idle', 'held', 'error', 'unknown', 'dormant', 'offline'];
 const tile = (over: Partial<Tile>): Tile => ({
   id: 'a', status: 'idle', title: 'A title', project: 'proj', since: null, waitingFor: null, errorKind: null, resetsAt: null,
-  pinned: false, archived: false, archivable: false, stale: false, provider: 'claude_code', kind: 'cli', tags: [], ...over,
+  pinned: false, held: false, holdNote: null, archived: false, archivable: false, stale: false, provider: 'claude_code', kind: 'cli', tags: [], ...over,
 });
 
 /** The custom properties set in the first rule whose selector is exactly `sel`. */
@@ -36,6 +36,8 @@ describe('Classic', () => {
     expect(label({ status: 'error' })).toBe('Error');
     expect(label({ status: 'error', errorKind: 'rate_limit' })).toBe('Error: rate limit');
     expect(label({ status: 'unknown' })).toBe('Status: unknown');
+    expect(label({ status: 'held' })).toBe('Held');
+    expect(label({ status: 'held', holdNote: 'CI run' })).toBe('Held: CI run');
     expect(label({ status: 'dormant' })).toBe('Not running');
     expect(label({ status: 'offline' })).toBe('Offline');
     expect(label({ status: 'busy' })).toBeNull();

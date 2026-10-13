@@ -1,6 +1,6 @@
 // The live panel (spec §1, §2 Panel): tiles from the engine snapshot in the chosen skin, the
-// control strip, pins, dormant, archive and a close button. Data and actions are in data.ts, the
-// rules in model.ts, the skins in skins/ and the strip in Strip.tsx.
+// control strip, pins, holds, dormant, archive and a close button. Data and actions are in
+// data.ts, the rules in model.ts, the skins in skins/ and the strip in Strip.tsx.
 //
 // Each skin's header is the window's drag strip (data-tauri-drag-region="deep": anywhere in it but
 // its buttons): with Overlay on (macOS) the panel has no native title bar, so the page moves it.
@@ -11,11 +11,11 @@
 // crosses the standby cutoff (one timer, set to that moment; none at all when no tile shows a
 // clock). With animations off every CSS animation stops.
 import type { ComponentChildren } from 'preact';
-import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useStore } from '../state';
 import {
-  dismissNotice, effectivePins, filterStore, hidePanel, openTile, panelStore, saveSettings, setArchived, setFilter,
-  startPanelData, togglePin,
+  dismissNotice, effectiveHolds, effectivePins, filterStore, hidePanel, openTile, panelStore, saveSettings, setArchived,
+  setFilter, setHold, startPanelData, togglePin,
 } from './data';
 import { lookOf, shellProps } from './appearance';
 import { LEGEND_HEARTBEAT_MS, legendReport, publishLegend, touchLegend } from './legend';
@@ -26,16 +26,25 @@ import { Strip } from './Strip';
 const PIN = 'M16 3l5 5-3 1-4 4 1 5-2 2-4-4-5 5-1-1 5-5-4-4 2-2 5 1 4-4z';
 const BOX = 'M3 4h18v4H3zM5 9h14v11H5zM9 12h6v2H9z';
 const UNDO = 'M9 5L3 11l6 6v-4h6a4 4 0 0 1 0 8h-3v2h3a6 6 0 0 0 0-12H9z';
+const PAUSE = 'M6 4h4v16H6zM14 4h4v16h-4z';
 
 function Icon({ d }: { d: string }) {
   return <svg viewBox="0 0 24 24" aria-hidden="true"><path d={d} /></svg>;
 }
 
-/** Pin and archive toggles in a tile's top-right corner (session-tiles PinBadge, ArchiveBadge):
- *  shown on hover, and always on pinned or archived tiles. */
-function Badges({ t }: { t: Tile }) {
+/** Pin, hold and archive toggles in a tile's top-right corner (session-tiles PinBadge,
+ *  ArchiveBadge; the hold is SY-42's): shown on hover, and always on pinned, held or archived
+ *  tiles. Holding asks for an optional note first (`onHold`); unholding is one click. */
+function Badges({ t, onHold }: { t: Tile; onHold: () => void }) {
   return (
     <div class="badges">
+      <button class={`bdg hold${t.held ? ' on' : ''}`} onClick={() => (t.held ? setHold(t, false) : onHold())}
+        aria-label={t.held ? 'Unhold' : 'Hold'}
+        title={t.held
+          ? `Unhold${t.holdNote ? ` (held: ${t.holdNote})` : ''}: back to its own status`
+          : 'Hold: waiting on something Switchyard can’t see (clears itself when the session next works)'}>
+        <Icon d={PAUSE} />
+      </button>
       {t.archivable && (
         <button class={`bdg arch${t.archived ? ' on' : ''}`} onClick={() => setArchived(t, !t.archived)}
           aria-label={t.archived ? 'Unarchive' : 'Archive'}
@@ -52,18 +61,41 @@ function Badges({ t }: { t: Tile }) {
   );
 }
 
+/** The hold's note, asked over the tile: Enter or Hold holds, Escape or a click away cancels. */
+function HoldForm({ t, done }: { t: Tile; done: () => void }) {
+  const [note, setNote] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => { input.current?.focus(); }, []);
+  const hold = (e: Event) => {
+    e.preventDefault();
+    setHold(t, true, note);
+    done();
+  };
+  return (
+    <form class="hold-form" onSubmit={hold} onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); done(); } }}
+      onFocusOut={(e) => { if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) done(); }}>
+      <input ref={input} value={note} maxLength={200} placeholder="Waiting on… (optional)" aria-label="What the session waits on"
+        onInput={(e) => setNote((e.target as HTMLInputElement).value)} />
+      <button type="submit">Hold</button>
+    </form>
+  );
+}
+
 /** A tile is a list item holding two kinds of control side by side, never one inside the other: a
  *  transparent button over the whole tile that opens the session, and the badges above it. */
-function TileView({ t, now, skin, opening }: { t: Tile; now: number; skin: SkinDef; opening: boolean }) {
-  const cls = `${skin.tile} s-${t.status}${t.pinned ? ' pinned' : ''}${t.archived ? ' archived' : ''}${t.stale ? ' stale' : ''}${opening ? ' opening' : ''}`;
+function TileView({ t, now, skin, opening, holding, setHolding }: {
+  t: Tile; now: number; skin: SkinDef; opening: boolean; holding: boolean; setHolding: (on: boolean) => void;
+}) {
+  const cls = `${skin.tile} s-${t.status}${t.pinned ? ' pinned' : ''}${t.held ? ' held' : ''}${t.archived ? ' archived' : ''}${t.stale ? ' stale' : ''}${opening ? ' opening' : ''}`;
   const base = withTagLine(tooltip(t), t.tags);
   const tip = opening ? `Opening in a terminal…\n${base}` : base;
-  const badges = <Badges t={t} />;
+  const badges = <Badges t={t} onHold={() => setHolding(true)} />;
   return (
     <div class={cls} style={skin.style(t)} role="listitem" title={tip} aria-busy={opening || undefined}>
       <button class="hit" aria-label={tip.split('\n').join('. ')} onClick={() => openTile(t)} />
       <skin.Tile t={t} now={now} badges={badges} />
       {opening && <span class="opening-tag" aria-hidden="true">Opening…</span>}
+      {holding && <HoldForm t={t} done={() => setHolding(false)} />}
     </div>
   );
 }
@@ -95,18 +127,21 @@ export function Panel() {
   const d = useStore(panelStore);
   const filter = useStore(filterStore);
   const [, setTick] = useState(0);
+  // The tile whose hold note is being asked for (HoldForm).
+  const [holding, setHolding] = useState<string | null>(null);
   useEffect(() => { startPanelData(); }, []);
 
   const now = Date.now();
   const pins = useMemo(() => effectivePins(d), [d.live, d.pinOverrides]);
+  const holds = useMemo(() => effectiveHolds(d), [d.live, d.ended, d.holdOverrides]);
   const live = d.live?.sessions ?? [];
   const result = buildPanel({
-    live, ended: d.ended, pins, archived: d.archiveOverrides, pinCache: d.pinCache, filter, now,
+    live, ended: d.ended, pins, holds, archived: d.archiveOverrides, pinCache: d.pinCache, filter, now,
   });
 
   // Redraw when the next clock minute flips or a session crosses the standby cutoff; never more
   // than once a second, and not while the panel is hidden (it redraws when shown again).
-  const next = nextChangeAt(result.tiles, { live, ended: d.ended, filter, now, pins, archived: d.archiveOverrides });
+  const next = nextChangeAt(result.tiles, { live, ended: d.ended, filter, now, pins, holds, archived: d.archiveOverrides });
   useEffect(() => {
     if (next === null) return;
     const id = window.setTimeout(() => {
@@ -164,7 +199,10 @@ export function Panel() {
           </div>
         ) : (
           <div class="grid" role="list" aria-label="Live sessions">
-            {result.tiles.map((t) => <TileView key={t.id} t={t} now={now} skin={def} opening={d.opening.has(t.id)} />)}
+            {result.tiles.map((t) => (
+              <TileView key={t.id} t={t} now={now} skin={def} opening={d.opening.has(t.id)}
+                holding={holding === t.id} setHolding={(on) => setHolding(on ? t.id : null)} />
+            ))}
           </div>
         )}
       </section>

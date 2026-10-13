@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, type AnySession, type Meta, type ProseTurn, type SessionDetail } from '../api';
 import { saveMeta } from '../actions';
-import { ClassChip, CopyBtn, PrChip, PrVerdict, Star, StatusPill, TagEditor, useEscape } from '../components/ui';
+import { ClassChip, CopyBtn, HoldChip, PrChip, PrVerdict, Star, StatusPill, TagEditor, useEscape } from '../components/ui';
 import { ClsToggle, OpenBtn, ProjectLink, errorLine } from '../components/session';
 import { clock, dateTime, ago } from '../format';
 import { dataVersion, drawerStore, liveStore, useStore } from '../state';
@@ -78,6 +78,7 @@ export function SessionDrawer() {
           <div style="display:flex;align-items:center;gap:8px">
             <StatusPill status={status} />
             <ClassChip cls={s.class} tooling={s.tooling} />
+            <HoldChip meta={meta} />
             {override && <span class="manual" title="The project's class was set by hand">manual</span>}
             {status === 'waiting' && s.waiting_for && <span class="faint xsmall mono">{s.waiting_for}</span>}
             <span style="flex:1" />
@@ -113,6 +114,8 @@ export function SessionDrawer() {
             <dd><TagEditor tags={meta.tags} onChange={(tags) => saveMeta('session', s.id, { tags }, true)} /></dd>
           </dl>
 
+          <HoldEditor id={s.id} meta={meta} />
+
           <div style="display:flex;flex-direction:column;gap:6px">
             <span class="eyebrow">Note</span>
             <textarea
@@ -130,6 +133,36 @@ export function SessionDrawer() {
         </div>
       </aside>
     </>
+  );
+}
+
+/** Hold or unhold the session (SY-42), with an optional note on what it waits on. A held session
+ *  can take a new note (Save) without losing its hold time. */
+function HoldEditor({ id, meta }: { id: string; meta: Meta }) {
+  const held = meta.held_at != null;
+  const stored = meta.hold_note ?? '';
+  const [note, setNote] = useState(stored);
+  useEffect(() => { setNote(stored); }, [id, stored]);
+  const hold = () => saveMeta('session', id, { held: true, hold_note: note.trim() });
+  return (
+    <div style="display:flex;flex-direction:column;gap:6px">
+      <span class="eyebrow">Hold{held && <span class="faint"> · since {ago(meta.held_at)}</span>}</span>
+      <div style="display:flex;align-items:center;gap:6px">
+        <input
+          class="input"
+          style="flex:1;min-width:0"
+          value={note}
+          aria-label="What the session waits on"
+          placeholder={held ? 'No note' : 'What it waits on (optional)'}
+          onInput={(e) => setNote((e.target as HTMLInputElement).value)}
+          onKeyDown={(e) => { if (e.key === 'Enter' && (!held || note !== stored)) hold(); }}
+        />
+        {held && note !== stored && <button class="btn sm" onClick={hold}>Save</button>}
+        {held
+          ? <button class="btn sm" onClick={() => saveMeta('session', id, { held: false })}>Unhold</button>
+          : <button class="btn sm primary" onClick={hold}>Hold</button>}
+      </div>
+    </div>
   );
 }
 
