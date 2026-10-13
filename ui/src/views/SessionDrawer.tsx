@@ -4,7 +4,7 @@ import { saveMeta } from '../actions';
 import { ClassChip, CopyBtn, HoldChip, PrChip, PrVerdict, Star, StatusPill, TagEditor, useEscape } from '../components/ui';
 import { ClsToggle, OpenBtn, ProjectLink, errorLine } from '../components/session';
 import { clock, dateTime, ago } from '../format';
-import { dataVersion, drawerStore, liveStore, useStore } from '../state';
+import { dataVersion, drawerStore, liveStore, toast, useStore } from '../state';
 import { detailKey, drawerView, isFor, lastUsed, omittedNote, showsLiveError, turnRuns, withRowOf } from './model';
 
 const EMPTY_META: Meta = { pinned: false, done: false, tags: [], note: '', updated: null };
@@ -145,7 +145,11 @@ function HoldEditor({ id, meta }: { id: string; meta: Meta }) {
   const [note, setNote] = useState(stored);
   useEffect(() => { setNote(stored); }, [id, stored]);
   const hold = () => saveMeta('session', id, { held: true, ...(note.trim() ? { hold_note: note } : {}) });
-  const save = () => saveMeta('session', id, { hold_note: note });
+  // Quiet: the reply says whether the hold was still there (it may have cleared itself since).
+  const save = async () => {
+    const m = await saveMeta('session', id, { hold_note: note }, true);
+    if (m) toast(m.held_at != null ? 'Saved' : 'Not held any more');
+  };
   const enter = held ? (note !== stored ? save : null) : hold;
   return (
     <div style="display:flex;flex-direction:column;gap:6px">

@@ -655,19 +655,24 @@ fn index_rows_follow_the_store() {
                 s.last_message
             ));
         }
-        // Last prompt: the newest user message's creation (SY-42's hold clear).
+        // Last prompt: the newest user message with text of its own (SY-42's hold clear); a
+        // user-typed `!cmd` (synthetic text only) is none.
         let prompt: Option<i64> = home
             .writer
             .as_ref()
             .unwrap()
             .query_row(
-                "SELECT max(coalesce(json_extract(data, '$.time.created'), time_created)) \
-                 FROM message WHERE session_id = ?1 AND json_extract(data, '$.role') = 'user'",
+                "SELECT max(coalesce(json_extract(m.data, '$.time.created'), m.time_created)) \
+                 FROM message m WHERE m.session_id = ?1 AND json_extract(m.data, '$.role') = 'user' \
+                 AND EXISTS (SELECT 1 FROM part p WHERE p.message_id = m.id \
+                   AND json_extract(p.data, '$.type') = 'text' \
+                   AND trim(json_extract(p.data, '$.text')) <> '' \
+                   AND NOT coalesce(json_extract(p.data, '$.synthetic'), 0))",
                 [sid],
                 |r| r.get(0),
             )
             .unwrap();
-        if s.last_prompt_at != prompt || prompt.is_none() {
+        if s.last_prompt_at != prompt || prompt.is_none() != shell_only {
             bad.push(format!(
                 "{name}: last_prompt_at {:?}, expected {prompt:?}",
                 s.last_prompt_at
@@ -742,6 +747,34 @@ fn index_rows_follow_the_store() {
     let end = before.last_message.unwrap().max(created) + 600_000;
     assert_eq!(complete(end), Some(end));
     assert_eq!(complete(0), Some(before.last_message.unwrap().max(created)));
+    // A user message opencode writes itself (a compaction's or a `!cmd` run's: synthetic text
+    // only) is no prompt; one the user typed is.
+    let prompt0 = before.last_prompt_at.expect("a prompt");
+    let mut user_message = |n: u32, at: i64, synthetic: bool| {
+        let mid = format!("msg_test{n}");
+        let data = serde_json::json!({"role": "user", "time": {"created": at}}).to_string();
+        w.execute(
+            "INSERT INTO message (id, session_id, time_created, time_updated, data) \
+             VALUES (?1, ?2, ?3, ?3, ?4)",
+            rusqlite::params![mid, sid, at, data],
+        )
+        .unwrap();
+        let part = serde_json::json!({"type": "text", "text": "Continue", "synthetic": synthetic});
+        w.execute(
+            "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) \
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+            rusqlite::params![format!("prt_test{n}"), mid, sid, at, part.to_string()],
+        )
+        .unwrap();
+        w.execute(
+            "UPDATE event_sequence SET seq = seq + 1 WHERE aggregate_id = ?1",
+            [sid],
+        )
+        .unwrap();
+        p.index(Scan::Changed).unwrap().sessions[0].last_prompt_at
+    };
+    assert_eq!(user_message(1, end + 1_000, true), Some(prompt0));
+    assert_eq!(user_message(2, end + 2_000, false), Some(end + 2_000));
     w.execute("DELETE FROM session WHERE id = ?1", [sid])
         .unwrap();
     let d = p.index(Scan::Changed).unwrap();

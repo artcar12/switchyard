@@ -198,6 +198,24 @@ impl StoreError {
         )
     }
 
+    /// Whether the store couldn't be opened or written for want of access: read-only, a denied
+    /// permission, or a file SQLite couldn't open (a sandbox that doesn't allow the data dir).
+    pub fn is_access(&self) -> bool {
+        match self {
+            StoreError::Sqlite(rusqlite::Error::SqliteFailure(e, _)) => matches!(
+                e.code,
+                rusqlite::ErrorCode::ReadOnly
+                    | rusqlite::ErrorCode::PermissionDenied
+                    | rusqlite::ErrorCode::CannotOpen
+            ),
+            StoreError::Io(e) => matches!(
+                e.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+            ),
+            _ => false,
+        }
+    }
+
     /// What failed, without SQLite's message (which may quote the statement's text): for logs
     /// next to requests that carry session text.
     pub fn kind(&self) -> String {

@@ -36,7 +36,9 @@
 //!   exits 0; errors go to stderr: 2 for an id the store doesn't know, 3 when the store is busy
 //!   or locked, 4 for `--self` with no Claude Code session among the parents, 1 for a config
 //!   file `--self` can't use and other store problems (no store there, one that can't be opened
-//!   or is newer). Opening the store brings it up to this build's schema, as the app does.
+//!   or is newer; one it can't open or write for want of access adds that the store is in the
+//!   app's data dir, which a sandboxed command can't write). Opening the store brings it up to
+//!   this build's schema, as the app does.
 //!
 //! `--once` reads with the default config (spec §3 Config file; `~/.claude`, `~/Projects`, the
 //! Claude desktop data dirs): it is the oracle diff harness, which compares with ccsessiond.
@@ -345,20 +347,29 @@ fn hold(
 }
 
 /// A store error in `hold`, printed: 3 when the store is busy or locked, else 1.
-fn hold_failed(out: &mut impl Write, db: &Path, e: &StoreError) -> io::Result<u8> {
+fn hold_failed(err: &mut impl Write, db: &Path, e: &StoreError) -> io::Result<u8> {
     if e.is_busy() {
         writeln!(
-            out,
+            err,
             "switchyard hold: the store at {} is busy (locked by another process); try again",
             db.display()
         )?;
         return Ok(HOLD_BUSY);
     }
     writeln!(
-        out,
+        err,
         "switchyard hold: the store at {} can't be used: {e}",
         db.display()
     )?;
+    if e.is_access() {
+        let dir = db.parent().unwrap_or(db);
+        writeln!(
+            err,
+            "switchyard hold: the store is in the app's data dir, {}; a sandboxed command (an \
+             agent's Bash tool) can't write there: run it outside the sandbox, or allow that dir",
+            dir.display()
+        )?;
+    }
     Ok(1)
 }
 
@@ -1014,6 +1025,43 @@ mod tests {
         let config = serde_json::json!({ "claude_dir": other }).to_string();
         std::fs::write(data.join(CONFIG_FILE), config).unwrap();
         assert_eq!(hold_with(&args, &paths, &procs, 300).2, 0);
+    }
+
+    #[test]
+    fn hold_names_the_data_dir_when_the_store_cant_be_written() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = home_with_a_transcript("hold-readonly");
+        let paths = paths_at(&home.0);
+        let data = home.0.join("data");
+        let db = data.join(DB_FILE);
+        Store::open(&db)
+            .unwrap()
+            .update_meta(MetaKind::Session, "s1", 1, |m| m.done = true)
+            .unwrap();
+        let mode = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap()
+        };
+        // As a sandbox that doesn't allow the data dir: nothing there can be written.
+        for f in std::fs::read_dir(&data).unwrap() {
+            mode(&f.unwrap().path(), 0o444);
+        }
+        mode(&data, 0o555);
+        let args = ["hold", "s1", "--data-dir", data.to_str().unwrap()];
+        let (out, text, code) = hold_with(&args, &paths, &Procs(Default::default()), 9);
+        mode(&data, 0o755);
+        for f in std::fs::read_dir(&data).unwrap() {
+            mode(&f.unwrap().path(), 0o644);
+        }
+        assert_eq!((out.as_str(), code), ("", 1), "{text}");
+        assert!(text.contains("can't be used"), "{text}");
+        assert!(
+            text.contains(&format!(
+                "the store is in the app's data dir, {}",
+                data.display()
+            )),
+            "{text}"
+        );
+        assert!(text.contains("outside the sandbox"), "{text}");
     }
 
     #[test]

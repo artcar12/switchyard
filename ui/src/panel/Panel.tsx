@@ -35,17 +35,20 @@ function Icon({ d }: { d: string }) {
 
 /** Pin, hold and archive toggles in a tile's top-right corner (session-tiles PinBadge,
  *  ArchiveBadge; the hold is SY-42's): shown on hover, and always on pinned, held or archived
- *  tiles. Holding asks for an optional note first (`onHold`); unholding is one click. */
+ *  tiles. Holding asks for an optional note first (`onHold`); unholding is one click. A tile with
+ *  no row behind it (`holdable` false) has no hold badge. */
 function Badges({ t, onHold }: { t: Tile; onHold: () => void }) {
   return (
     <div class="badges">
-      <button class={`bdg hold${t.held ? ' on' : ''}`} onClick={() => (t.held ? setHold(t, false) : onHold())}
-        aria-label={t.held ? 'Unhold' : 'Hold'}
-        title={t.held
-          ? `Unhold${t.holdNote ? ` (held: ${t.holdNote})` : ''}: back to its own status`
-          : 'Hold: waiting on something Switchyard can’t see (clears itself when the session gets its next prompt)'}>
-        <Icon d={PAUSE} />
-      </button>
+      {t.holdable && (
+        <button class={`bdg hold${t.held ? ' on' : ''}`} onClick={() => (t.held ? setHold(t, false) : onHold())}
+          aria-label={t.held ? 'Unhold' : 'Hold'}
+          title={t.held
+            ? `Unhold${t.holdNote ? ` (held: ${t.holdNote})` : ''}: back to its own status`
+            : 'Hold: waiting on something Switchyard can’t see (clears itself when the session gets its next prompt)'}>
+          <Icon d={PAUSE} />
+        </button>
+      )}
       {t.archivable && (
         <button class={`bdg arch${t.archived ? ' on' : ''}`} onClick={() => setArchived(t, !t.archived)}
           aria-label={t.archived ? 'Unarchive' : 'Archive'}
@@ -156,6 +159,10 @@ export function Panel() {
   const result = buildPanel({
     live, ended: d.ended, pins, holds, archived: d.archiveOverrides, pinCache: d.pinCache, filter, now,
   });
+  // The note form's tile left the grid (filtered, gone, held from elsewhere): drop it, so the form
+  // doesn't come back by itself when the tile does.
+  const holdingShown = holding !== null && result.tiles.some((t) => t.id === holding && t.holdable);
+  useEffect(() => { if (holding !== null && !holdingShown) setHolding(null); }, [holding, holdingShown]);
 
   // Redraw when the next clock minute flips or a session crosses the standby cutoff; never more
   // than once a second, and not while the panel is hidden (it redraws when shown again).

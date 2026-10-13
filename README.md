@@ -109,4 +109,7 @@ cargo run -p switchyard-cli -- hold <id> --note "CI run"  # hold a session (--cl
 
 The built binary is `target/debug/switchyard` (or `target/release/switchyard`). `cargo install --path crates/cli`
 puts `switchyard` on your PATH, so an agent can run `switchyard hold --self --note "..."` to hold its
-own Claude Code session.
+own Claude Code session. `hold` writes to the store in the app's data dir
+(`~/Library/Application Support/com.artcar12.switchyard` on the Mac,
+`~/.local/share/com.artcar12.switchyard` on Linux), so from a sandboxed Bash tool it has to run
+outside the sandbox, or the sandbox has to allow that dir.

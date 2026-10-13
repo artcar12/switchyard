@@ -122,6 +122,9 @@ export interface Tile {
   held: boolean;
   /** What the hold waits on; null when not held or held without a note. */
   holdNote: string | null;
+  /** A row is behind the tile (live or ended), so it can be held: a pinned tile drawn from the pin
+   *  cache alone has no hold badge, as a hold the backend never reports would stay pending. */
+  holdable: boolean;
   /** The desktop record's archive flag; archived tiles only show under SHOW ALL. */
   archived: boolean;
   /** Has a Claude desktop record, so it can be archived (spec §3 Archive). */
@@ -525,6 +528,7 @@ export function buildPanel(inp: PanelInput): PanelResult {
       pinned: inp.pins.has(r.id),
       ...hold(r.id),
       archived: isArchived(r, inp.archived),
+      holdable: true,
       archivable: hasRecord(r),
       stale: r.stale,
       provider: r.provider,
@@ -553,6 +557,7 @@ export function buildPanel(inp: PanelInput): PanelResult {
       pinned: true,
       ...hold(id),
       archived: false,
+      holdable: !!row,
       archivable: row ? hasRecord(row) : false,
       stale: false,
       provider: row?.provider ?? 'claude_code',
@@ -578,6 +583,7 @@ export function buildPanel(inp: PanelInput): PanelResult {
       pinned: false,
       ...hold(r.id),
       archived: false,
+      holdable: true,
       archivable: true,
       stale: false,
       provider: r.provider,

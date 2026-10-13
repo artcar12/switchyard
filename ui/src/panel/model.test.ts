@@ -564,6 +564,14 @@ describe('holds (SY-42)', () => {
     expect(ids(panel({ ...inp, filter: { status: 'busy', showAll: true } }))).toEqual(['h', 'hd']);
   });
 
+  it('only a tile with a row behind it can be held (not one from the pin cache alone)', () => {
+    const r = panel({
+      live: [live('l', 'busy', 1)], ended: [dormant('p', 90)], pins: new Set(['p', 'gone']),
+      pinCache: { gone: { title: 'Gone', project: 'P', lastSeen: NOW - MIN } },
+    });
+    expect(Object.fromEntries(r.tiles.map((t) => [t.id, t.holdable]))).toEqual({ gone: false, p: true, l: true });
+  });
+
   it('a pinned dormant held session is held, not offline; an archived one has no tile', () => {
     const r = panel({ ended: [dormant('p', 90), dormant('a', 1, { archived: true })], pins: new Set(['p']), holds: held(['p', 30, 'n'], ['a', 1]) });
     expect(r.tiles.map((t) => [t.id, t.status, t.since, t.holdNote])).toEqual([['p', 'held', NOW - 30 * MIN, 'n']]);

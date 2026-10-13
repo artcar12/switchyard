@@ -406,6 +406,18 @@ fn first_text<'a>(
     Ok(None)
 }
 
+/// When the user last sent the session a prompt (SY-42's hold clear): the creation of the newest
+/// user message with text of its own (`message_text`), so not the synthetic ones opencode writes
+/// itself (a compaction, the auto-continue after it, a `!cmd` shell run).
+fn last_prompt_at(conn: &Connection, msgs: &[store::Msg]) -> rusqlite::Result<Option<i64>> {
+    for m in msgs.iter().rev().filter(|m| m.user && m.created != 0) {
+        if message_text(conn, &m.id)?.is_some() {
+            return Ok(Some(m.created));
+        }
+    }
+    Ok(None)
+}
+
 /// One index row.
 fn read_session(
     conn: &Connection,
@@ -469,12 +481,7 @@ fn read_session(
             .map(|m| m.completed.unwrap_or(m.created))
             .filter(|&t| t != 0)
             .max(),
-        last_prompt_at: msgs
-            .iter()
-            .filter(|m| m.user)
-            .map(|m| m.created)
-            .filter(|&t| t != 0)
-            .max(),
+        last_prompt_at: last_prompt_at(conn, &msgs)?,
         turns: u32::try_from(msgs.iter().filter(|m| m.user).count()).unwrap_or(u32::MAX),
         archived: h.time_archived.is_some(),
         dormant: false,

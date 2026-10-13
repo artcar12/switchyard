@@ -58,6 +58,7 @@ pub(crate) const ENTRY: Want = Want::Keys(&[
     ("gitBranch", ALL),
     ("isSidechain", ALL),
     ("isMeta", ALL),
+    ("isCompactSummary", ALL),
     ("uuid", ALL),
     (
         "message",
@@ -266,8 +267,10 @@ pub(crate) struct Facts {
     /// The later of the last real user prompt's and the last main-thread assistant entry's
     /// timestamps: what only sending a message moves (SY-35).
     pub last_message: Option<i64>,
-    /// The last real user prompt's timestamp (`last_message`'s rules: no meta, sidechain,
-    /// interrupt or `<...>` wrapper entry, so no task notification or command), for holds (SY-42).
+    /// When the user last sent the session something, for holds (SY-42): a real prompt (no
+    /// meta, sidechain, interrupt, compact summary or `<...>` wrapper entry, so no task
+    /// notification), an image-only prompt, or a slash command or skill a reply answered
+    /// (`TranscriptScan::prompted`).
     pub last_prompt_at: Option<i64>,
     pub turns: u32,
     /// Repo name -> count, in first-mention order.
@@ -324,6 +327,13 @@ pub(crate) struct TranscriptScan {
     /// Timestamps of the last real user prompt and the last main-thread assistant entry.
     last_user_at: Option<i64>,
     last_asst_at: Option<i64>,
+    /// The last time the user sent the session something (SY-42's hold clear): a real prompt
+    /// that isn't a compact summary, an image-only prompt, or a slash command or skill that a
+    /// reply answered. Not ccsession's; nothing else reads it.
+    last_prompt_at: Option<i64>,
+    /// A slash command's time until a reply answers it (then it is a prompt) or another user
+    /// entry comes first (a local command such as `/model`, which no reply answers).
+    command_at: Option<i64>,
     title: Option<String>,
     cwd: Option<String>,
     branch: Option<String>,
@@ -361,6 +371,8 @@ impl TranscriptScan {
             last_asst: None,
             last_user_at: None,
             last_asst_at: None,
+            last_prompt_at: None,
+            command_at: None,
             title: None,
             cwd: None,
             branch: None,
@@ -379,6 +391,43 @@ impl TranscriptScan {
             ended: HashMap::new(),
             seen: HashSet::new(),
             bad_lines: 0,
+        }
+    }
+
+    /// `last_prompt_at` for one main-thread, non-meta user entry (`txt` its stripped text):
+    ///
+    /// - a real prompt (text not starting with `<`) counts, unless it is a compact summary (the
+    ///   CLI writes one as a user entry when it compacts the conversation);
+    /// - an image-only prompt (an image block, no text, no tool result) counts;
+    /// - a slash command or skill (`<command-name>`) counts once a reply follows it; its local
+    ///   output entries (`<local-command-…>`) keep it waiting, any other user entry (a prompt,
+    ///   a tool result, a task notification) drops it.
+    fn prompted(&mut self, e: &Json, content: Option<&Json>, txt: &str, at: Option<i64>) {
+        if txt.starts_with('<') {
+            if txt.contains("<command-name>") {
+                self.command_at = at;
+            } else if !txt.starts_with("<local-command-") {
+                self.command_at = None;
+            }
+            return;
+        }
+        self.command_at = None;
+        if txt.starts_with(INTERRUPTED) || get_truthy(Some(e), "isCompactSummary") {
+            return;
+        }
+        let image_only = || match content {
+            Some(Json::Arr(blocks)) => {
+                let kind = |k: &str| {
+                    blocks
+                        .iter()
+                        .any(|b| b.is_obj() && get_str(Some(b), "type") == Some(k))
+                };
+                kind("image") && !kind("tool_result")
+            }
+            _ => false,
+        };
+        if !txt.is_empty() || image_only() {
+            self.last_prompt_at = self.last_prompt_at.max(at);
         }
     }
 
@@ -465,8 +514,11 @@ impl TranscriptScan {
             Some("user") => {
                 self.agent_result(&e, get(msg, "content"));
                 self.newest_at = Some(n);
-                let txt = text_of(get(msg, "content"));
+                let content = get(msg, "content");
+                let txt = text_of(content);
                 let txt = strip(&txt);
+                let at = iso_ms_json(ts.as_ref());
+                self.prompted(&e, content, txt, at);
                 if txt.starts_with(INTERRUPTED) {
                     self.interrupt_at = Some(n);
                 } else if !txt.is_empty() && !txt.starts_with('<') {
@@ -475,7 +527,7 @@ impl TranscriptScan {
                         self.first = Some(txt.to_owned());
                     }
                     self.last_user = Some(txt.to_owned());
-                    self.last_user_at = self.last_user_at.max(iso_ms_json(ts.as_ref()));
+                    self.last_user_at = self.last_user_at.max(at);
                     self.interrupt_at = None;
                 }
             }
@@ -487,6 +539,8 @@ impl TranscriptScan {
                 // requested.") isn't a reply; an API error, synthetic too, answers a prompt.
                 if self.err.is_some() || get_str(msg, "model") != Some("<synthetic>") {
                     self.last_asst_at = self.last_asst_at.max(iso_ms_json(ts.as_ref()));
+                    // A reply answers the slash command before it: that was a prompt.
+                    self.last_prompt_at = self.last_prompt_at.max(self.command_at.take());
                 }
                 if self.err.is_some() {
                     return;
@@ -693,7 +747,7 @@ impl TranscriptScan {
             created: iso_ms_json(self.t0.as_ref()),
             last: iso_ms_json(self.t1.as_ref()),
             last_message: self.last_user_at.max(self.last_asst_at),
-            last_prompt_at: self.last_user_at,
+            last_prompt_at: self.last_prompt_at,
             turns: self.turns,
             mentions: self.mentions.clone(),
             outcome,
@@ -946,8 +1000,8 @@ mod tests {
         assert_eq!(scan(&[]).last_message, None);
     }
 
-    /// The last prompt is the last real user prompt only: a reply, a task notification, a
-    /// command wrapper, a meta or sidechain entry and an interrupt leave it alone (SY-42's hold
+    /// The last prompt is the last thing the user sent: a real prompt; not a reply, a task
+    /// notification, a meta or sidechain entry, an interrupt or a compact summary (SY-42's hold
     /// clear).
     #[test]
     fn last_prompt_at_moves_on_real_prompts_only() {
@@ -966,12 +1020,6 @@ mod tests {
                 "",
                 r#""<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>""#,
             ),
-            entry(
-                "user",
-                "12:01:04",
-                "",
-                r#""<command-name>/clear</command-name>""#,
-            ),
             entry("user", "12:01:05", r#","isMeta":true"#, r#""caveat""#),
             entry(
                 "user",
@@ -980,15 +1028,85 @@ mod tests {
                 r#""sub prompt""#,
             ),
             entry("user", "12:01:07", "", r#""[Request interrupted by user]""#),
+            entry(
+                "user",
+                "12:01:08",
+                r#","isCompactSummary":true"#,
+                r#""This session is being continued from a previous conversation.""#,
+            ),
         ]);
         let f = scan(&lines);
-        assert_eq!(
-            (f.last_prompt_at, f.last_message),
-            (Some(T0), Some(T0 + 10_000))
-        );
+        assert_eq!(f.last_prompt_at, Some(T0));
+        // The compact summary still counts as a turn and a message (ccsession's rules).
+        assert_eq!((f.turns, f.last_message), (2, Some(T0 + 68_000)));
         lines.push(entry("user", "12:02:00", "", r#""next question""#));
         assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 120_000));
         assert_eq!(scan(&[]).last_prompt_at, None);
+    }
+
+    /// A slash command or skill is a prompt once a reply answers it; a local command (its own
+    /// output, no reply) isn't, nor is one a later user entry overtook. An image-only prompt is
+    /// one; a tool result isn't.
+    #[test]
+    fn last_prompt_at_counts_answered_commands_and_image_prompts() {
+        let command = |at: &str, name: &str| {
+            entry(
+                "user",
+                at,
+                "",
+                &format!(
+                    r#""<command-message>{name}</command-message>\n<command-name>/{name}</command-name>""#
+                ),
+            )
+        };
+        let reply = |at: &str| entry("assistant", at, "", r#"[{"type":"text","text":"done"}]"#);
+        let mut lines = vec![
+            entry("user", "12:00:00", "", r#""first question""#),
+            reply("12:00:05"),
+        ];
+        // A local command: its output, no reply.
+        lines.extend([
+            command("12:01:00", "model"),
+            entry(
+                "user",
+                "12:01:00",
+                "",
+                r#""<local-command-stdout>Set model</local-command-stdout>""#,
+            ),
+        ]);
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0));
+        // A tool result, then a reply: the local command stays uncounted.
+        lines.extend([result("12:01:30", "t1", "{}"), reply("12:01:31")]);
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0));
+        // A skill the model answers: a prompt, at the command's time.
+        lines.extend([command("12:02:00", "review"), reply("12:02:09")]);
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 120_000));
+        // A synthetic entry is no reply.
+        lines.extend([
+            command("12:03:00", "custom"),
+            entry(
+                "assistant",
+                "12:03:01",
+                "",
+                r#"[{"type":"text","text":"No response requested."}],"model":"<synthetic>""#,
+            ),
+        ]);
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 120_000));
+        // An image with no text is a prompt; a tool result carrying an image isn't.
+        lines.push(entry(
+            "user",
+            "12:04:00",
+            "",
+            r#"[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]"#,
+        ));
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 240_000));
+        lines.push(entry(
+            "user",
+            "12:05:00",
+            "",
+            r#"[{"type":"tool_result","tool_use_id":"t2","content":"ok"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]"#,
+        ));
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 240_000));
     }
 
     #[test]
