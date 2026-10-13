@@ -33,12 +33,12 @@
 //!   an id must be one the store knows (indexed, or with meta). Holding is a fresh hold (it
 //!   clears once the session gets a prompt after it); a note is cut to 200 characters, and
 //!   without `--note` a held session keeps its note. It prints `held <id>` or `cleared <id>` and
-//!   exits 0; errors go to stderr: 2 for an id the store doesn't know, 3 when the store is busy
-//!   or locked, 4 for `--self` with no Claude Code session among the parents, 1 for a config
-//!   file `--self` can't use and other store problems (no store there, one that can't be opened
-//!   or is newer; one it can't open or write for want of access adds that the store is in the
-//!   app's data dir, which a sandboxed command can't write). Opening the store brings it up to
-//!   this build's schema, as the app does.
+//!   exits 0; errors go to stderr: 3 when the store is busy or locked, 4 for `--self` with no
+//!   Claude Code session among the parents, 5 for an id the store doesn't know (2 is clap's,
+//!   for a usage error), 1 for a config file `--self` can't use and other store problems (no
+//!   store there, one that can't be opened or is newer; one it can't open or write for want of
+//!   access adds that the store is in the app's data dir, which a sandboxed command can't
+//!   write). Opening the store brings it up to this build's schema, as the app does.
 //!
 //! `--once` reads with the default config (spec §3 Config file; `~/.claude`, `~/Projects`, the
 //! Claude desktop data dirs): it is the oracle diff harness, which compares with ccsessiond.
@@ -106,7 +106,7 @@ enum Command {
         command: ClassesCommand,
     },
     /// Hold a session that waits on something Switchyard can't see, or clear its hold. The hold
-    /// clears itself when the session next starts work.
+    /// clears once the session gets a new prompt.
     Hold(HoldArgs),
 }
 
@@ -129,10 +129,10 @@ struct HoldArgs {
     data_dir: Option<PathBuf>,
 }
 
-/// `hold`'s exit codes besides 0 and 1.
-const HOLD_UNKNOWN: u8 = 2;
+/// `hold`'s exit codes besides 0 and 1 (clap's usage errors are 2).
 const HOLD_BUSY: u8 = 3;
 const HOLD_NO_CLAUDE: u8 = 4;
+const HOLD_UNKNOWN: u8 = 5;
 
 #[derive(Debug, Subcommand)]
 enum ClassesCommand {
@@ -859,14 +859,16 @@ mod tests {
         assert_eq!(h.note.as_deref(), Some("a reply"));
         assert_eq!(h.data_dir.as_deref(), Some(Path::new("/d")));
         assert!(hold(&["hold", "--self", "--clear"]).unwrap().clear);
-        // An id or --self, not both; no note with --clear.
+        // An id or --self, not both; no note with --clear. A usage error exits 2 (clap's), a code
+        // none of hold's own share.
         for bad in [
             &["hold"][..],
             &["hold", "s1", "--self"],
             &["hold", "s1", "--clear", "--note", "x"],
         ] {
-            assert!(parse(bad).is_err(), "{bad:?}");
+            assert_eq!(parse(bad).unwrap_err().exit_code(), 2, "{bad:?}");
         }
+        assert_eq!((HOLD_BUSY, HOLD_NO_CLAUDE, HOLD_UNKNOWN), (3, 4, 5));
     }
 
     /// `hold` in `paths`'s home with `args`, the parents in `procs` from `ppid`: stdout, stderr

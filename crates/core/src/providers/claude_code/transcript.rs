@@ -59,6 +59,7 @@ pub(crate) const ENTRY: Want = Want::Keys(&[
     ("isSidechain", ALL),
     ("isMeta", ALL),
     ("isCompactSummary", ALL),
+    ("origin", Want::Keys(&[("kind", ALL)])),
     ("uuid", ALL),
     (
         "message",
@@ -398,18 +399,26 @@ impl TranscriptScan {
     ///
     /// - a real prompt (text not starting with `<`) counts, unless it is a compact summary (the
     ///   CLI writes one as a user entry when it compacts the conversation);
+    /// - so does one stamped `origin.kind: "human"` whatever its text starts with (the desktop
+    ///   app's prompts can lead with a `<system-reminder>`, `<pasted_content>` or
+    ///   `<artifact-view-context>` block); an entry with no `origin` (older transcripts, SDK
+    ///   prompts) keeps the text rule;
     /// - an image-only prompt (an image block, no text, no tool result) counts;
-    /// - a slash command or skill (`<command-name>`) counts once a reply follows it; its local
-    ///   output entries (`<local-command-…>`) keep it waiting, any other user entry (a prompt,
-    ///   a tool result, a task notification) drops it.
+    /// - a slash command or skill (`<command-name>`, typed ones are `human` too) counts once a
+    ///   reply follows it; its local output entries (`<local-command-…>`) keep it waiting, any
+    ///   other user entry (a prompt, a tool result, a task notification) drops it.
     fn prompted(&mut self, e: &Json, content: Option<&Json>, txt: &str, at: Option<i64>) {
         if txt.starts_with('<') {
             if txt.contains("<command-name>") {
                 self.command_at = at;
-            } else if !txt.starts_with("<local-command-") {
-                self.command_at = None;
+                return;
             }
-            return;
+            if get_str(get(Some(e), "origin"), "kind") != Some("human") {
+                if !txt.starts_with("<local-command-") {
+                    self.command_at = None;
+                }
+                return;
+            }
         }
         self.command_at = None;
         if txt.starts_with(INTERRUPTED) || get_truthy(Some(e), "isCompactSummary") {
@@ -1041,6 +1050,45 @@ mod tests {
         assert_eq!((f.turns, f.last_message), (2, Some(T0 + 68_000)));
         lines.push(entry("user", "12:02:00", "", r#""next question""#));
         assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 120_000));
+        // With no `origin`, text leading with a tag isn't a prompt.
+        lines.push(entry(
+            "user",
+            "12:03:00",
+            "",
+            r#""<system-reminder>x</system-reminder>\nquestion""#,
+        ));
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 120_000));
+        // A desktop prompt (`origin` human) is one, whatever it leads with: a reminder block
+        // before the prompt's, a reminder in the prompt's own block, pasted content alone.
+        let human = r#","origin":{"kind":"human"}"#;
+        for (at, content, want) in [
+            (
+                "12:04:00",
+                r#"[{"type":"text","text":"<system-reminder>x</system-reminder>"},{"type":"text","text":"question"}]"#,
+                240_000,
+            ),
+            (
+                "12:05:00",
+                r#""<system-reminder>x</system-reminder>\nquestion""#,
+                300_000,
+            ),
+            (
+                "12:06:00",
+                r#""<pasted_content>some text</pasted_content>""#,
+                360_000,
+            ),
+        ] {
+            lines.push(entry("user", at, human, content));
+            assert_eq!(scan(&lines).last_prompt_at, Some(T0 + want), "{content}");
+        }
+        // Not other origins.
+        lines.push(entry(
+            "user",
+            "12:07:00",
+            r#","origin":{"kind":"task-notification"}"#,
+            r#""<task-notification>\n<status>completed</status>\n</task-notification>""#,
+        ));
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 360_000));
         assert_eq!(scan(&[]).last_prompt_at, None);
     }
 
@@ -1049,11 +1097,12 @@ mod tests {
     /// one; a tool result isn't.
     #[test]
     fn last_prompt_at_counts_answered_commands_and_image_prompts() {
+        // Typed, so `origin` human: still a command, waiting for its reply.
         let command = |at: &str, name: &str| {
             entry(
                 "user",
                 at,
-                "",
+                r#","origin":{"kind":"human"}"#,
                 &format!(
                     r#""<command-message>{name}</command-message>\n<command-name>/{name}</command-name>""#
                 ),
