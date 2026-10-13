@@ -78,8 +78,8 @@ last: number | null,
 /**
  * The newest real message, a user prompt or the agent's reply (Claude Code: the later of the
  * last real user prompt and the last main-thread assistant entry, not counting entries the
- * CLI writes itself; opencode: when the newest message finished, a reply's completion else
- * its creation; agy: the newest user or model step). Opening a session doesn't move it, so
+ * CLI writes itself; opencode: the latest message end, a reply's completion else a message's
+ * creation; agy: the newest user or model step). Opening a session doesn't move it, so
  * "last used" (recency, idle and dormant clocks, search, the summary prompt) reads it; null
  * before the first message. Not in Session v1.
  */

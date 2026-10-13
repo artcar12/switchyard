@@ -462,7 +462,7 @@ fn read_session(
         last_reply: first_text(conn, msgs.iter().rev(), false)?,
         created: Some(h.time_created).filter(|&t| t != 0),
         last: Some(h.time_updated).filter(|&t| t != 0),
-        // When the newest message finished (a reply's completion, else its creation): the session
+        // The latest message end (a reply's completion, else a message's creation): the session
         // row's `time_updated` also moves on title and metadata updates.
         last_message: msgs
             .iter()

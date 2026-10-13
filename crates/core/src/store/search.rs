@@ -14,10 +14,10 @@
 //!   (provider, id): a row whose `Arc` is the one seen last time is skipped unhashed, the others
 //!   are hashed (FNV-1a, fixed across builds) over their text and their facets (account, class)
 //!   separately, and only what changed is written. A row whose text changed is written whole
-//!   (and indexed again); one whose facets or `last` only changed gets a plain update the FTS
-//!   index never sees (`last` moves on every turn of a busy session). The `last` column holds the
-//!   session's last use (`Session::last_used`: its last message, else its `last`), so hits are
-//!   dated and ordered like the rest of the UI; rows stored by a build that kept `last` there are
+//!   (and indexed again); one whose facets or last use only changed gets a plain update the FTS
+//!   index never sees (last use moves on every turn of a busy session). The `last` column holds
+//!   the session's last use (`Session::last_used`: its last message, else its `last`), so hits are
+//!   dated and ordered like the rest of the UI, and opening a session writes nothing; rows stored by a build that kept `last` there are
 //!   rewritten by the first sync, their stored value no longer matching. Rows gone from the
 //!   snapshot are deleted per provider, only for the providers whose sessions the snapshot holds
 //!   in full (`engine::FullIndex`: after the prime it holds only what the live sessions needed,
@@ -167,7 +167,7 @@ pub struct SyncReport {
     pub added: usize,
     /// Rows whose text or facets (account, class) changed.
     pub changed: usize,
-    /// Rows whose `last` alone changed.
+    /// Rows whose last use alone changed.
     pub moved: usize,
     pub removed: usize,
 }
@@ -196,7 +196,7 @@ struct Hashes {
 enum Write {
     /// A new row, or one whose text changed.
     Upsert(Arc<Row>, Hashes),
-    /// A row whose facets or `last` only changed.
+    /// A row whose facets or last use only changed.
     Meta(Arc<Row>, Hashes),
     Delete(Provider, String),
 }
@@ -427,7 +427,7 @@ impl Store {
     }
 
     /// The filter values (GET /api/facets): the indexed sessions' accounts, providers and
-    /// projects (each with its newest session's class), and every tag in the user meta.
+    /// projects (each with its last used session's class), and every tag in the user meta.
     pub fn facets(&self) -> Result<Facets, StoreError> {
         let conn = self.conn();
         let accounts = strings(

@@ -698,6 +698,32 @@ fn index_rows_follow_the_store() {
     assert_eq!(d.sessions[0].last, before.last.map(|t| t + 3_600_000));
     assert!(before.last_message.is_some());
     assert_eq!(d.sessions[0].last_message, before.last_message);
+    // The newest message completing moves the last message to its end; a completion of 0 is
+    // none, and the message counts from its creation again.
+    let (msg, created): (String, i64) = w
+        .query_row(
+            "SELECT id, coalesce(json_extract(data, '$.time.created'), time_created) \
+             FROM message WHERE session_id = ?1 ORDER BY time_created DESC, id DESC LIMIT 1",
+            [sid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let mut complete = |at: i64| {
+        w.execute(
+            "UPDATE message SET data = json_set(data, '$.time.completed', ?2) WHERE id = ?1",
+            rusqlite::params![msg, at],
+        )
+        .unwrap();
+        w.execute(
+            "UPDATE event_sequence SET seq = seq + 1 WHERE aggregate_id = ?1",
+            [sid],
+        )
+        .unwrap();
+        p.index(Scan::Changed).unwrap().sessions[0].last_message
+    };
+    let end = before.last_message.unwrap().max(created) + 600_000;
+    assert_eq!(complete(end), Some(end));
+    assert_eq!(complete(0), Some(before.last_message.unwrap().max(created)));
     w.execute("DELETE FROM session WHERE id = ?1", [sid])
         .unwrap();
     let d = p.index(Scan::Changed).unwrap();
