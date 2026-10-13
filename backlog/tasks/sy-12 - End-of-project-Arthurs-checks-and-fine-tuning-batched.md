@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-13 17:14'
+updated_date: '2026-10-13 18:02'
 labels: []
 dependencies: []
 priority: low
@@ -126,4 +126,14 @@ SY-40 (skin effects on one stepped JS ticker, 2026-10-13):
 - Latitude check: each of the seven skins with the animation switch turned on, 5 live tiles incl. busy and waiting, 60 s, app plus WebKit helpers; target <= 5% of one core per skin (was 17-22% with CSS animations, SY-10). Linux still defaults the switch to off.
 - By eye, Mac and Latitude: each skin's stepped effects still read as that skin. Defaults (spec §12, change if wrong): blinks hard on/off at session-tiles' half-period (DJ 0.4/0.5 s, Starship 0.4/0.5 s, Reactor 0.45 s); chases step 0.1 s (Starship), 0.08 s (Cyberpunk), 0.12 s (Retro Arcade); DJ meters take a new level every 200 ms; Cyberpunk neon flicker 160 ms a value (2.88 s loop, was 2.6 s); Retro Arcade attract 0.48 s on/off (was 0.5); Reactor needles step every 150 ms (waiting 0.75 s loop, busy 3.15 s); Medieval torch holds each value 140 ms (was eased). Also check the glows on Cyberpunk's neon, Medieval's torch, Starship's LED, Reactor's lamp and DJ's CUE LED look unchanged (they're on their own layers while stepping).
 - Seen in passing, not SY-40: in Medieval Hall at 400 px wide, long titles look clipped and overlap the 'House …' line (dev preview with mock data; .hb .name CSS unchanged by SY-40).
+
+SY-42 held sessions (Mac, Switchyard.app built from main 7710951 or later; install the app before using the CLI, which moves the store to v6):
+(1) Panel: hover an idle tile, click the pause badge (beside pin), type "CI", press Enter: the tile shows held with "CI" within about 1 s, sorts after the idle tiles, and stays when you drag STANDBY to its lowest stop. Repeat with the Hold button instead of Enter. Click the badge again: idle. Also with the Mac Overlay setting on: after the badge click, do your keystrokes land in the note box or in the app behind it?
+(2) Cycle all seven skins with a held tile showing: each shows its held word and the note (Classic "Held: CI", Starship "HOLD · CI", DJ Deck "PAUSE · CI", Cyberpunk "ON HOLD · CI", Medieval Hall "Abiding: CI", Reactor HOLD, Retro Arcade PAUSED).
+(3) Send the held session a prompt from the Claude app: the hold clears (the tile goes busy, then plain idle, not back to held). Hold it again, then interrupt a reply with Stop: the hold should stay; record whether it does.
+(4) Dashboard: open a session drawer, type a note, click Hold: a "held · note" chip shows in the drawer and on its live card. Edit the note, Save, then Unhold.
+(5) Install the CLI: cargo install --path crates/cli. From a terminal: switchyard hold <session id> --note x, and the panel shows it within about 2 s; switchyard hold <id> --clear clears it.
+(6) Ask a Claude Code session to run switchyard hold --self --note test: it prints "held <id>" and its tile shows held. If it fails with the sandbox hint, record that.
+(7) agy: hold an agy session, approve a permission prompt in it: the hold should stay. Record yes/no.
+Record per step: ok / what is wrong.
 <!-- SECTION:NOTES:END -->
