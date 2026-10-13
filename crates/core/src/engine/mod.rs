@@ -39,7 +39,8 @@
 //!
 //! The snapshot holds, per ccsessiond:
 //! - `live`: the live rows (`/v1/live`), in provider order, then the provider's read order.
-//! - `sessions`: every index row, newest `last` first, with the live row in place of the index row
+//! - `sessions`: every index row, most recently used first (`Session::last_used`; ccsessiond:
+//!   newest `last`), with the live row in place of the index row
 //!   with its id (`/v1/sessions`, whose view the live read updates by id), even when the live row
 //!   is another session's (a desktop transcript resumed in a terminal). A live session with no
 //!   index row is in `live` only, as in ccsessiond.
@@ -1959,12 +1960,13 @@ fn provider_inputs(cfg: &Config) -> Config {
     c
 }
 
-/// ccsessiond `query`: newest `last` first; ties by provider and id so the order is stable.
+/// Most recently used first (`Session::last_used`; ccsessiond's `query` orders by `last`); ties by
+/// provider and id so the order is stable.
 fn sort_rows(rows: &mut [Arc<Row>]) {
     rows.sort_by(|a, b| {
         let (a, b) = (&a.session, &b.session);
-        b.last
-            .cmp(&a.last)
+        b.last_used()
+            .cmp(&a.last_used())
             .then_with(|| a.provider.cmp(&b.provider))
             .then_with(|| a.id.cmp(&b.id))
     });
@@ -2284,6 +2286,33 @@ mod tests {
             exe: None,
             cwd: None,
         }
+    }
+
+    /// Index rows sort by last use: an opened session whose `last` is newest but whose last
+    /// message is old goes after one used since; no message yet falls back to `last`.
+    #[test]
+    fn rows_sort_by_last_use() {
+        let row = |id: &str, last: i64, msg: Option<i64>| {
+            Arc::new(Row {
+                session: Session {
+                    last_message: msg,
+                    ..session(id, last)
+                },
+                status: None,
+                owner: None,
+                record: None,
+                resume: None,
+                prose: None,
+            })
+        };
+        let mut rows = vec![
+            row("opened", 90, Some(10)),
+            row("used", 50, Some(40)),
+            row("new", 30, None),
+        ];
+        sort_rows(&mut rows);
+        let ids: Vec<&str> = rows.iter().map(|r| r.session.id.as_str()).collect();
+        assert_eq!(ids, ["used", "new", "opened"]);
     }
 
     fn session(id: &str, last: i64) -> Session {

@@ -17,7 +17,7 @@ function session(id: string, over: Partial<SessionRow> = {}): SessionRow {
     title: `title ${id}`, summary: null, needs_user: null, needs_action_text: null, first_prompt: null, last_prompt: null,
     last_reply: null, created: null, last: null, turns: 1, archived: false, dormant: false, outcome: 'ok', error_kind: null,
     api_status: null, resets_at: null, prs: [], pr_finished: null, host_session_id: null, entrypoint: null, pid: null, started: null,
-    status_since: null, waiting_for: null, tooling: false, ...over,
+    status_since: null, waiting_for: null, tooling: false, last_message: null, ...over,
   };
 }
 const live = (id: string, status: LiveStatus, sinceMin: number, over: Partial<SessionRow> = {}): LiveRow =>
@@ -80,6 +80,49 @@ describe('status knob and standby', () => {
     const r = panel({ live: rows, filter: { showAll: true, status: 'busy', standbyStop: 0 } });
     expect(ids(r).sort()).toEqual(['b', 'e', 'i', 'old', 'w']);
     expect(r.hidden).toBe(0);
+  });
+});
+
+describe('last used (SY-39)', () => {
+  const HOUR = 60 * MIN;
+  // Opened after three days untouched: a new process, so its idle status began now.
+  const opened = live('opened', 'idle', 0, { last_message: NOW - 72 * HOUR });
+
+  it('an idle tile ages from its last message, not from the open', () => {
+    expect(ids(panel({ live: [opened] }))).toEqual([]);
+    const r = panel({ live: [opened, live('i', 'idle', 10, { last_message: NOW - 20 * MIN })], filter: { standbyStop: STANDBY_STOPS.length - 1 } });
+    expect(r.tiles.map((t) => [t.id, t.since])).toEqual([['opened', NOW - 72 * HOUR], ['i', NOW - 20 * MIN]]);
+    expect(clock(r.tiles[0].since!, NOW)).toBe('72:00');
+  });
+
+  it('an idle tile with no message yet ages from its status, as before', () => {
+    const fresh = live('fresh', 'idle', 5);
+    expect(panel({ live: [fresh] }).tiles.map((t) => [t.id, t.since])).toEqual([['fresh', NOW - 5 * MIN]]);
+  });
+
+  it('busy, waiting and error tiles keep their time in status', () => {
+    const old = { last_message: NOW - 72 * HOUR };
+    const r = panel({ live: [live('w', 'waiting', 2, old), live('b', 'busy', 3, old), live('e', 'error', 4, old)] });
+    expect(r.tiles.map((t) => [t.id, t.since])).toEqual([['w', NOW - 2 * MIN], ['b', NOW - 3 * MIN], ['e', NOW - 4 * MIN]]);
+  });
+
+  it('a dormant tile ages from its last message, else its last entry', () => {
+    const ended = [dormant('used-long-ago', 5, { last_message: NOW - 3 * HOUR }), dormant('no-message', 5)];
+    const r = panel({ ended, filter: { showDormant: true } });
+    expect(r.tiles.map((t) => [t.id, t.since])).toEqual([['no-message', NOW - 5 * MIN]]);
+    expect(r.dormant).toBe(1);
+    const all = panel({ ended, filter: { showDormant: true, standbyStop: 5 } });
+    expect(all.tiles.map((t) => [t.id, t.since])).toEqual([['no-message', NOW - 5 * MIN], ['used-long-ago', NOW - 3 * HOUR]]);
+  });
+
+  it('the standby wake-up follows the last message', () => {
+    const recent = live('recent', 'idle', 0, { last_message: NOW - 50 * MIN });
+    const inp = { live: [recent], ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set<string>(), archived: new Map() };
+    const r = panel({ live: [recent] });
+    expect(nextChangeAt(r.tiles, inp)).toBe(NOW + 60_000);
+    // The clock's next minute comes first; without tiles, the 1h window closing 10 minutes from
+    // now (an hour after the last message) is the wake-up.
+    expect(nextChangeAt([], inp)).toBe(NOW - 50 * MIN + 60 * MIN + 1);
   });
 });
 

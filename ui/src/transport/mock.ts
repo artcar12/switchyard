@@ -24,7 +24,7 @@ function base(id: string, over: Partial<Row>): Row {
     needs_action_text: null, first_prompt: null, last_prompt: null, last_reply: null, created: null, last: null,
     turns: 4, archived: false, dormant: false, outcome: 'ok', error_kind: null, api_status: null, resets_at: null,
     prs: [], pr_finished: null, host_session_id: null, entrypoint: null, pid: null, started: null, status_since: null,
-    waiting_for: null, tooling: false, ...over,
+    waiting_for: null, tooling: false, last_message: over.last ?? null, ...over,
   };
 }
 
@@ -59,6 +59,11 @@ function fakeSessions(t0: number): Row[] {
       error_kind: 'rate_limit', api_status: 429, resets_at: t0 + 42 * MIN }),
     base('s-unknown', { ...live('unknown', 4, {}), provider: 'agy', project: 'notes-sync', cwd: '/home/dev/Projects/notes-sync',
       title: 'Profile the sync loop' }),
+    // Opened a moment ago after days untouched: a new process, so its idle status is new; its last
+    // message isn't.
+    base('s-idle-opened', { ...desk('Claude'), ...live('idle', 1, {}), host_session_id: 'local_s-idle-opened',
+      last: ago(3 * 1440), last_message: ago(3 * 1440), project: 'recipe-box', cwd: '/home/dev/Projects/recipe-box',
+      title: 'Revisit the shopping list export' }),
     base('s-archived-live', { ...desk('Claude'), ...live('idle', 15, {}), host_session_id: 'local_s-archived-live', archived: true,
       project: 'bike-log', cwd: '/home/dev/Projects/bike-log', title: 'Old experiment with map styles' }),
     // No live process: desktop records (dormant), a pinned one (offline tile), CLI history.
@@ -135,13 +140,16 @@ export function mockTransport(): Transport {
   const withMeta = (r: Row): Row => ({ ...r, meta: meta.get(r.id) ?? null });
   const liveRows = (): LiveRow[] => {
     const rank: Record<LiveStatus, number> = { waiting: 0, busy: 1, idle: 2, unknown: 3, error: 9 };
+    // As the core: an idle row ranks by its last message, others by their status change.
+    const since = (r: Row) => (r.status === 'idle' ? r.last_message : null) ?? r.status_since ?? 0;
     return rows.filter((r) => r.status)
       .map((r) => ({ ...withMeta(r), status: r.status!, stale: false }))
       .sort((a, b) => rank[a.status] - rank[b.status]
-        || (a.status === 'waiting' ? 1 : -1) * ((a.status_since ?? 0) - (b.status_since ?? 0)));
+        || (a.status === 'waiting' ? 1 : -1) * (since(a) - since(b)));
   };
   const pinned = (): Pinned[] => [...meta].filter(([, m]) => m.pinned).map(([ref, m]) => ({ kind: 'session', ref, ...m }));
 
+  const used = (r: Row) => r.last_message ?? r.last;
   const sessions = (query: string): SessionsResponse => {
     const q = new URLSearchParams(query);
     const p = (k: string) => q.get(k) || null;
@@ -151,15 +159,15 @@ export function mockTransport(): Transport {
       for (const k of ['kind', 'project', 'account', 'class'] as const) if (p(k) && r[k] !== p(k)) return false;
       if (p('tooling') && r.tooling !== (p('tooling') === '1')) return false;
       if (p('archived') && r.archived !== (p('archived') === '1')) return false;
-      if (p('from') && (r.last ?? 0) < Number(p('from'))) return false;
-      if (p('to') && (r.last ?? 0) > Number(p('to'))) return false;
+      if (p('from') && (used(r) ?? 0) < Number(p('from'))) return false;
+      if (p('to') && (used(r) ?? 0) > Number(p('to'))) return false;
       if (p('q')) {
         const hay = [r.title, r.first_prompt, r.last_prompt, r.summary].join('\n').toLowerCase();
         if (!p('q')!.toLowerCase().split(/\s+/).every((w) => hay.includes(w))) return false;
       }
       return !p('tag') && (p('pinned') !== '1' || !!meta.get(r.id)?.pinned);
     });
-    out = out.sort((a, b) => (b.last ?? 0) - (a.last ?? 0));
+    out = out.sort((a, b) => (used(b) ?? 0) - (used(a) ?? 0));
     const total = out.length;
     const offset = Number(p('offset') || 0), limit = Number(p('limit') || 100);
     return { total, sessions: out.slice(offset, offset + limit).map(withMeta) };
@@ -168,7 +176,7 @@ export function mockTransport(): Transport {
   // Projects folded from the rows, as the core does (crates/core api/projects.rs), simplified.
   const projectMeta = new Map<string, Meta>();
   if (!empty) projectMeta.set('garden-planner', { pinned: true, done: false, tags: ['home'], note: '', updated: Date.now() });
-  const byLast = (a: Row, b: Row) => (b.last ?? -1) - (a.last ?? -1);
+  const byLast = (a: Row, b: Row) => (used(b) ?? -1) - (used(a) ?? -1);
   const project = (key: string): Project | null => {
     const mine = rows.filter((r) => r.project === key).sort(byLast);
     if (!mine.length) return null;
@@ -181,8 +189,8 @@ export function mockTransport(): Transport {
     const n = mine[0];
     return {
       key, class: n.class, override: null, tooling: n.tooling, project: key, sessions: mine.length,
-      first: Math.min(...mine.map((r) => r.created ?? r.last ?? Infinity)),
-      last: Math.max(...mine.map((r) => r.last ?? 0)) || null,
+      first: Math.min(...mine.map((r) => r.created ?? used(r) ?? Infinity)),
+      last: Math.max(...mine.map((r) => used(r) ?? 0)) || null,
       accounts: tally((r) => r.account), providers: tally((r) => r.provider), prs,
       open_prs: prs.filter((p) => p.state === 'open').length, pr_finished: prFinished(n.class, n.tooling, prs), live: tally((r) => r.status),
       latest: { id: n.id, title: n.title, summary: n.summary, last_prompt: n.last_prompt },
@@ -299,6 +307,8 @@ export function mockTransport(): Transport {
         r.status_since = status ? Date.now() : null;
         r.dormant = !status && r.kind !== 'cli';
         r.last = Date.now();
+        // A session turning busy or waiting was sent a prompt; idle or ended moves no message.
+        if (status === 'busy' || status === 'waiting') r.last_message = r.last;
         changed();
         return `${id} → ${status ?? 'ended'}`;
       },

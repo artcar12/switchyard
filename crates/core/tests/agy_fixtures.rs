@@ -227,6 +227,11 @@ fn every_fixture_indexes_one_cli_session() {
         assert!(s.turns >= 1, "{name}");
         assert!(s.first_prompt.is_some() && s.created.is_some(), "{name}");
         assert!(s.last.is_some(), "{name}");
+        assert!(
+            s.last_message.is_some_and(|m| m >= s.created.unwrap()),
+            "{name}: {:?}",
+            s.last_message
+        );
         assert_eq!((s.pid, s.status_since), (None, None));
         // Nothing changed: nothing to report, and the store isn't copied again.
         let again = p.index(Scan::Changed).unwrap();

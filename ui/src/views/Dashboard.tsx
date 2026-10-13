@@ -7,7 +7,7 @@ import { ago, clock, waitAge } from '../format';
 import { href } from '../router';
 import { loadSettings, settingsStore } from '../settings/store';
 import { dataVersion, drawerStore, liveStore, useStore } from '../state';
-import { itemSession, needs, shownLive, type Need, type ProjectNeed } from './model';
+import { itemSession, lastUsed, needs, shownLive, type Need, type ProjectNeed } from './model';
 
 function Counts({ d }: { d: LiveResponse }) {
   const live = d.sessions.filter((s) => !s.stale);
@@ -142,7 +142,7 @@ function LiveCard({ s, now }: { s: LiveRow; now: number }) {
       {activity && <p class="clamp2">{activity}</p>}
       <div class="card-foot">
         <AccountBadge account={s.account} sm />
-        <span class="faint xsmall">{ago(s.last ?? s.status_since, now)}</span>
+        <span class="faint xsmall">{ago(lastUsed(s) ?? s.status_since, now)}</span>
         <span style="flex:1" />
         <OpenBtn s={s} />
       </div>

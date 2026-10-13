@@ -491,6 +491,111 @@ fn ids(delta: &switchyard_core::providers::IndexDelta) -> Vec<&str> {
     delta.sessions.iter().map(|s| s.id.as_str()).collect()
 }
 
+/// SY-39: opening a session (the app starts a new process, writing a live file whose status times
+/// are now, and stamps the record's `lastFocusedAt`; no transcript entry) leaves `last_message`
+/// where it was, though the live row's `status_since` is the open; a prompt moves it, and so does
+/// the reply.
+#[test]
+fn last_message_moves_on_messages_not_on_opening() {
+    const T0: i64 = 1_790_856_000_000; // 2026-10-01T12:00:00Z
+    let procs = Procs::start();
+    let home = Home::new("open");
+    let h = &home.0;
+    let garden = h.join("Projects/garden");
+    let recs = h.join("Library/Application Support/Claude").join(RECORDS);
+    let tx = h.join(".claude/projects/-garden");
+    let live_dir = h.join(".claude/sessions");
+    for d in [&garden, &recs, &tx, &live_dir] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let rec = |focused: i64| {
+        serde_json::json!({"sessionId": "local_s-old", "cliSessionId": "s-old", "cwd": garden,
+                           "title": "An old session", "createdAt": T0,
+                           "lastActivityAt": T0 + 20_000, "lastFocusedAt": focused})
+        .to_string()
+    };
+    let line = |kind: &str, at: &str, content: Value| {
+        format!(
+            "{}\n",
+            serde_json::json!({"type": kind, "timestamp": format!("2026-10-01T{at}.000Z"),
+                               "cwd": garden, "message": {"role": kind, "content": content}})
+        )
+    };
+    let append = |text: &str| {
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(tx.join("s-old.jsonl"))
+            .unwrap();
+        f.write_all(text.as_bytes()).unwrap();
+    };
+    fs::write(recs.join("local_s-old.json"), rec(T0 + 20_000)).unwrap();
+    fs::write(
+        tx.join("s-old.jsonl"),
+        line("user", "12:00:00", "a question".into())
+            + &line(
+                "assistant",
+                "12:00:10",
+                serde_json::json!([{"type": "text", "text": "an answer"}]),
+            )
+            + &format!(
+                "{}\n",
+                serde_json::json!({"type": "system", "timestamp": "2026-10-01T12:00:20.000Z"})
+            ),
+    )
+    .unwrap();
+
+    let mut p = ClaudeCode::new(&config(&Value::Null, h));
+    let first = p.index(Scan::Changed).unwrap();
+    assert_eq!(ids(&first), ["s-old"]);
+    let s = &first.sessions[0];
+    assert_eq!(s.last_message, Some(T0 + 10_000));
+    assert_eq!(s.last, Some(T0 + 20_000));
+    assert!(s.dormant);
+    assert!(p.live(&native(), &[]).unwrap().is_empty());
+
+    // Open it, days later: a new process and a focus stamp, no transcript entry.
+    let opened = T0 + 3 * 86_400_000;
+    fs::write(recs.join("local_s-old.json"), rec(opened)).unwrap();
+    fs::write(
+        live_dir.join("1.json"),
+        serde_json::json!({"pid": procs.live.id(), "sessionId": "s-old", "cwd": garden,
+                           "status": "idle", "entrypoint": "claude-desktop",
+                           "kind": "interactive", "hostSessionId": "local_s-old",
+                           "startedAt": opened, "statusUpdatedAt": opened, "updatedAt": opened})
+        .to_string(),
+    )
+    .unwrap();
+    let reindexed = p.index(Scan::Changed).unwrap();
+    for s in &reindexed.sessions {
+        assert_eq!(s.last_message, Some(T0 + 10_000));
+    }
+    let live = p.live(&native(), &[]).unwrap();
+    assert_eq!(live.len(), 1, "{live:?}");
+    assert_eq!(live[0].status, LiveStatus::Idle);
+    assert_eq!(live[0].session.status_since, Some(opened));
+    assert_eq!(live[0].session.last_message, Some(T0 + 10_000));
+    assert_eq!(live[0].session.last_used(), Some(T0 + 10_000));
+
+    // A prompt moves it.
+    append(&line("user", "12:30:00", "another question".into()));
+    let prompted = p.index(Scan::Changed).unwrap();
+    assert_eq!(ids(&prompted), ["s-old"]);
+    assert_eq!(prompted.sessions[0].last_message, Some(T0 + 1_800_000));
+    let live = p.live(&native(), &[]).unwrap();
+    assert_eq!(live[0].session.last_message, Some(T0 + 1_800_000));
+
+    // And so does the reply.
+    append(&line(
+        "assistant",
+        "12:30:08",
+        serde_json::json!([{"type": "text", "text": "another answer"}]),
+    ));
+    let replied = p.index(Scan::Changed).unwrap();
+    assert_eq!(replied.sessions[0].last_message, Some(T0 + 1_808_000));
+    let live = p.live(&native(), &[]).unwrap();
+    assert_eq!(live[0].session.last_message, Some(T0 + 1_808_000));
+}
+
 /// The desktop data root follows the OS: `~/Library/Application Support` on the Mac, and on Linux
 /// `$XDG_CONFIG_HOME`, else `~/.config`. Records there are found without `app_dirs`.
 #[test]
@@ -963,8 +1068,8 @@ fn snapshot_rows_match_the_successor_schema() {
         "instance": null, "account_id": null, "kind": "cli", "class": "personal", "tooling": false,
         "project": null, "project_source": "none", "cwd": null, "branch": null, "title": null,
         "summary": null, "needs_user": null, "needs_action_text": null, "first_prompt": null, "last_prompt": null,
-        "last_reply": null, "created": null, "last": null, "turns": 0, "archived": false,
-        "dormant": false, "outcome": "ok", "error_kind": null, "api_status": null,
+        "last_reply": null, "created": null, "last": null, "last_message": null, "turns": 0,
+        "archived": false, "dormant": false, "outcome": "ok", "error_kind": null, "api_status": null,
         "resets_at": null, "prs": [], "pr_finished": null, "host_session_id": null, "entrypoint": null, "pid": null,
         "started": null, "status_since": null, "waiting_for": null, "status": null, "owner": null
     });
@@ -976,6 +1081,7 @@ fn snapshot_rows_match_the_successor_schema() {
         ("pid", Value::from(7)),
         ("account", Value::Null),
         ("needs_action_text", Value::from("")),
+        ("last_message", Value::from("soon")),
     ] {
         let mut r = row.clone();
         r[key] = bad;

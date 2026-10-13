@@ -159,6 +159,7 @@ fn session(id: &str, provider: Provider, project: &str, last_min_ago: i64) -> Se
         last_reply: None,
         created: Some(T0 - (last_min_ago + 90) * MIN),
         last: Some(T0 - last_min_ago * MIN),
+        last_message: None,
         turns: 4,
         archived: false,
         dormant: false,

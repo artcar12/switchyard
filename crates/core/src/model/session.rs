@@ -143,7 +143,15 @@ pub struct Session {
     pub last_prompt: Option<String>,
     pub last_reply: Option<String>,
     pub created: Option<i64>,
+    /// The newest entry of any kind: what change detection and search re-indexing watch.
     pub last: Option<i64>,
+    /// The newest real message, a user prompt or the agent's reply (Claude Code: the later of the
+    /// last real user prompt and the last main-thread assistant entry; opencode: the newest
+    /// message; agy: the newest user or model step). Opening a session doesn't move it, so "last
+    /// used" (recency, idle and dormant clocks) reads it; null before the first message. Not in
+    /// Session v1.
+    #[serde(default)]
+    pub last_message: Option<i64>,
     pub turns: u32,
     /// Desktop record's archive flag.
     pub archived: bool,
@@ -174,6 +182,13 @@ pub struct Session {
     pub status_since: Option<i64>,
     /// What a waiting session waits for (permission, question, ...).
     pub waiting_for: Option<String>,
+}
+
+impl Session {
+    /// When the session was last used: its last message, else (no message yet) its `last`.
+    pub fn last_used(&self) -> Option<i64> {
+        self.last_message.or(self.last)
+    }
 }
 
 /// A session with a running process: a `Session` plus its (always present) live status. This is

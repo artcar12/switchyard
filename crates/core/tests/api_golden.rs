@@ -58,6 +58,7 @@ fn session(id: &str, project: Option<&str>, last_min_ago: i64) -> Session {
         last_reply: None,
         created: Some(T0 - (last_min_ago + 30) * MIN),
         last: Some(T0 - last_min_ago * MIN),
+        last_message: Some(T0 - last_min_ago * MIN),
         turns: 4,
         archived: false,
         dormant: false,
@@ -175,6 +176,7 @@ fn snapshot(now: i64) -> Snapshot {
     let mut fresh = running(session("s-fresh", Some("bike-log"), 0), LiveStatus::Idle, 1);
     fresh.created = None;
     fresh.last = None;
+    fresh.last_message = None;
     fresh.turns = 0;
     fresh.branch = None;
 

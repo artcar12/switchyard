@@ -407,8 +407,12 @@ function dormantVisible(since: number | null, f: Filter, now: number): boolean {
   return cutoff === null || (since !== null && now - since <= cutoff);
 }
 
-const liveSince = (r: LiveRow): number | null => r.status_since ?? r.last ?? r.started ?? null;
-const endedSince = (r: SessionRow): number | null => r.last ?? r.created ?? null;
+// When a tile's clock starts and its standby window runs from. An idle tile ages from the last
+// message (opening a session starts a new process, which resets its idle status: SY-39); busy,
+// waiting and error tiles count time in their status. With no message yet, as before.
+const liveSince = (r: LiveRow): number | null =>
+  (r.status === 'idle' ? r.last_message : null) ?? r.status_since ?? r.last ?? r.started ?? null;
+const endedSince = (r: SessionRow): number | null => r.last_message ?? r.last ?? r.created ?? null;
 
 /** Which sessions get a tile and in what order (session-tiles VisibilityRules.ordered):
  *

@@ -462,6 +462,9 @@ fn read_session(
         last_reply: first_text(conn, msgs.iter().rev(), false)?,
         created: Some(h.time_created).filter(|&t| t != 0),
         last: Some(h.time_updated).filter(|&t| t != 0),
+        // The newest message's creation: the session row's `time_updated` also moves on title and
+        // metadata updates.
+        last_message: msgs.iter().map(|m| m.created).filter(|&t| t != 0).max(),
         turns: u32::try_from(msgs.iter().filter(|m| m.user).count()).unwrap_or(u32::MAX),
         archived: h.time_archived.is_some(),
         dormant: false,

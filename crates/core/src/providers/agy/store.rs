@@ -302,6 +302,8 @@ pub(crate) struct Facts {
     pub first_prompt: Option<String>,
     pub last_prompt: Option<String>,
     pub last_reply: Option<String>,
+    /// The newest `USER_INPUT` or `PLANNER_RESPONSE` line's `created_at`, epoch ms.
+    pub last_message: Option<i64>,
 }
 
 /// One transcript line's prose: a user prompt (the text between `<USER_REQUEST>` tags) or a
@@ -390,8 +392,14 @@ impl TranscriptScan {
             if facts.created.is_none() {
                 facts.created = v.get("created_at").and_then(|t| t.as_str()).and_then(ts_ms);
             }
-            if v.get("type").and_then(|t| t.as_str()) == Some("USER_INPUT") {
+            let kind = v.get("type").and_then(|t| t.as_str());
+            if kind == Some("USER_INPUT") {
                 facts.turns += 1;
+            }
+            if matches!(kind, Some("USER_INPUT" | "PLANNER_RESPONSE"))
+                && let Some(at) = v.get("created_at").and_then(|t| t.as_str()).and_then(ts_ms)
+            {
+                facts.last_message = facts.last_message.max(Some(at));
             }
             if let Some((user, text, _)) = line_prose(&v) {
                 if user {
@@ -500,6 +508,44 @@ mod tests {
         assert_eq!(line_prose(&v), None);
         let v = serde_json::json!({"type": "GENERIC", "content": "out"});
         assert_eq!(line_prose(&v), None);
+    }
+
+    /// The last message is the newest user or model step; tool and other steps leave it alone,
+    /// and it moves only as lines are appended.
+    #[test]
+    fn last_message_is_the_newest_user_or_model_step() {
+        let dir = std::env::temp_dir().join(format!("switchyard-agy-last-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("transcript.jsonl");
+        let line = |kind: &str, at: &str| {
+            format!(
+                "{}\n",
+                serde_json::json!({"type": kind, "created_at": format!("2026-10-07T19:{at}Z"),
+                                   "content": "x"})
+            )
+        };
+        fs::write(
+            &path,
+            line("USER_INPUT", "00:00")
+                + &line("PLANNER_RESPONSE", "00:05")
+                + &line("RUN_COMMAND", "00:09"),
+        )
+        .unwrap();
+        let base = ts_ms("2026-10-07T19:00:00Z").unwrap();
+        let mut scan = TranscriptScan::default();
+        scan.update(&path).unwrap();
+        assert_eq!(scan.facts.last_message, Some(base + 5_000));
+        // Nothing appended: unchanged.
+        assert!(!scan.update(&path).unwrap());
+        assert_eq!(scan.facts.last_message, Some(base + 5_000));
+        let mut f = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        io::Write::write_all(&mut f, line("USER_INPUT", "10:00").as_bytes()).unwrap();
+        scan.update(&path).unwrap();
+        assert_eq!(scan.facts.last_message, Some(base + 600_000));
+        io::Write::write_all(&mut f, line("PLANNER_RESPONSE", "10:07").as_bytes()).unwrap();
+        scan.update(&path).unwrap();
+        assert_eq!(scan.facts.last_message, Some(base + 607_000));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
