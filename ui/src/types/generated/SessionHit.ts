@@ -10,7 +10,11 @@ tooling: boolean, project: string | null,
 /**
  * See `api::project_key`; null when the session has no project.
  */
-project_key: string | null, title: string | null, last: number | null, 
+project_key: string | null, title: string | null, 
+/**
+ * The session's last use (`Session::last_used`).
+ */
+last: number | null, 
 /**
  * FTS5 snippet around the best match, on one line, each matched token between U+0002 and
  * U+0003 (`store::SNIPPET_OPEN`, `SNIPPET_CLOSE`).

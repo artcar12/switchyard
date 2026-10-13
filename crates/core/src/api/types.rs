@@ -212,6 +212,7 @@ pub struct ProjectHit {
     pub tooling: bool,
     pub project: Option<String>,
     pub sessions: u32,
+    /// Its last used matching session's last use (`Session::last_used`).
     pub last: Option<i64>,
 }
 
@@ -227,6 +228,7 @@ pub struct SessionHit {
     /// See `api::project_key`; null when the session has no project.
     pub project_key: Option<String>,
     pub title: Option<String>,
+    /// The session's last use (`Session::last_used`).
     pub last: Option<i64>,
     /// FTS5 snippet around the best match, on one line, each matched token between U+0002 and
     /// U+0003 (`store::SNIPPET_OPEN`, `SNIPPET_CLOSE`).

@@ -635,16 +635,18 @@ fn index_rows_follow_the_store() {
         {
             bad.push(format!("{name}: {s:?}"));
         }
-        // Last message: the newest message's creation.
-        let newest: i64 = home
+        // Last message: when the newest message finished (its completion, else its creation).
+        let (newest, began): (i64, i64) = home
             .writer
             .as_ref()
             .unwrap()
             .query_row(
-                "SELECT max(coalesce(json_extract(data, '$.time.created'), time_created)) \
+                "SELECT max(coalesce(nullif(json_extract(data, '$.time.completed'), 0), \
+                     json_extract(data, '$.time.created'), time_created)), \
+                 max(coalesce(json_extract(data, '$.time.created'), time_created)) \
                  FROM message WHERE session_id = ?1",
                 [sid],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap();
         if s.last_message != Some(newest) {
@@ -652,6 +654,10 @@ fn index_rows_follow_the_store() {
                 "{name}: last_message {:?}, expected {newest}",
                 s.last_message
             ));
+        }
+        // A finished reply: its end, not its start (the user shell ran 20 s).
+        if name == "user-shell-done" && newest - began < 20_000 {
+            bad.push(format!("{name}: reply end {newest}, began {began}"));
         }
         // Sub-agent sessions are not rows.
         if d.sessions.len() != 1 {

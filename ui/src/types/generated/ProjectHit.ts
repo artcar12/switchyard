@@ -5,4 +5,8 @@ export type ProjectHit = { key: string, class: Class,
 /**
  * See `Project::tooling`.
  */
-tooling: boolean, project: string | null, sessions: number, last: number | null, };
+tooling: boolean, project: string | null, sessions: number, 
+/**
+ * Its last used matching session's last use (`Session::last_used`).
+ */
+last: number | null, };
