@@ -621,3 +621,35 @@ Clicking away moved only the other session's `lastFocusedAt`. So the reported bu
 - Default (change if wrong): a session with no message at all ages from its start, so a just-opened empty session shows for the standby window and then goes.
 
 Follow-up: SY-39 implements this.
+
+## SY-40: skin effects on one stepped JS ticker (measured 2026-10-13, Mac, agent shell)
+
+What changed: every looping skin effect (blinks, chases, meters, flickers, needles) steps on one shared JS ticker (`ui/src/panel/effects.ts`) instead of running as a CSS animation; no `@keyframes` remain. The page changes only when an effect takes its next step: at most 12.5 change moments a second per skin (a UI test counts them over a minute). Measured in the dev preview (Chrome, mock data, a tile in every status, 5 s each), change moments / inline style writes per second: DJ Deck 6 / 44, Starship 10 / 96, Classic 0 / 0, Cyberpunk 12.4 / 110, Medieval Hall 7 / 28, Reactor 6.6 / 33, Retro Arcade 8.2 / 63; animations off 0 / 0.
+
+Method: release bundles built with the dev identifier (`npm run tauri -- build --bundles app --config app/tauri.dev.conf.json`), before = 0a3fc7e (CSS animations), after = 6717503 (the ticker, before main's SY-39 merge, so only SY-40 differs). `python3 -I scripts/measure-skin-cpu.py '<bundle>' --skins dj_deck,starship,classic,cyberpunk,medieval_hall,reactor,retro_arcade`: `open -g -n`, 20 s settle, 60 s window, app plus WebKit helpers by responsible pid. `respkids` was compiled on its own (`clang -O2 tools/respkids.c -o target/tools/respkids` in `spikes/s1-mac-overlay`, the line `run.sh build` uses) rather than through the full spike build. The CLI wasn't built in this worktree, so the live tile count shows `?` (the real stores had 8-9 live sessions earlier in the day).
+
+Full run, % of one core, total (app / WebKit = total - app). Machine busy: load average 4.4 rising to 21, WindowServer 19-77% (the screen in use); the screen was locked for the first skin only.
+
+| Skin | Before (0a3fc7e) | After (6717503) | SY-30's run, 2026-10-12 (225251e) |
+|---|---|---|---|
+| DJ Deck | 4.39 (2.94 / 1.45) | 2.96 (2.68 / 0.28) | 6.60 (6.20 / 0.40) |
+| Starship | 6.57 (3.94 / 2.63) | 4.09 (2.98 / 1.11) | not measured |
+| Classic | 3.69 (2.46 / 1.23) | 3.21 (2.49 / 0.72) | 7.91 (6.89 / 1.02) |
+| Cyberpunk | 3.06 (2.05 / 1.01) | 5.31 (2.68 / 2.63) | 2.09 (1.93 / 0.16) |
+| Medieval Hall | 2.33 (1.81 / 0.52) | 5.29 (3.26 / 2.03) | 1.91 (1.91 / 0) |
+| Reactor | 8.10 (4.75 / 3.35) | 4.87 (3.33 / 1.54) | 1.88 (1.88 / 0) |
+| Retro Arcade | 7.34 (4.50 / 2.84) | 4.88 (2.95 / 1.93) | 2.11 (2.11 / 0) |
+
+Interleaved rerun of the three skins with the most stepping (after, before, after, before), quieter (load 3-7, WindowServer 19-28%), but with the screen locked for all but the first two runs:
+
+| Skin | After r1 | Before r1 | After r2 | Before r2 |
+|---|---|---|---|---|
+| Cyberpunk | 1.90 | 3.26 | 2.13 | 2.75 |
+| Medieval Hall | 2.31 | 3.20 | 2.91 | 3.26 |
+| Starship | 2.08 | 3.68 | 2.15 | 2.28 |
+
+Findings:
+- The app process (the engine) is most of the cost in every run: 1.8-4.8% of a core, moving with the machine's load, and the same with or without SY-40. Classic, which has no effects at all, measures 3.2-3.7%.
+- The WebKit share is small on the Mac either way (macOS composites CSS opacity and transform animations off the main thread, so the old loops were already cheap here; SY-40's target is WebKitGTK, which painted every frame). In the busy run it fell in 4 skins and rose in Cyberpunk and Medieval Hall; in the quieter rerun the after builds were lower in all six pairs, but a locked screen lets WebKit throttle, so that rerun mostly measures the app.
+- AC4 (<= 3% for every skin) is not proven: the busy run has five after-skins over 3%, mostly from the app process under load; the quiet rerun is under 3% but locked. A visible run on an idle machine, panel on screen, is in SY-12, with the Latitude check (target <= 5% of one core per skin, animations on), which is the measurement SY-40 exists for.
+- Caveat, as SY-14: `open -g -n` launches in the background, so the panel may be occluded, which lets WebKit throttle; the script flags a locked screen but can't tell whether the panel was covered.
