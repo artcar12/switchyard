@@ -17,7 +17,7 @@
 //!   also when every field is back to its default. `pinned_at` is when it was last pinned (null
 //!   while unpinned), so other edits don't reorder the pins. A session's hold (SY-42, migration 6)
 //!   is `held_at` (epoch ms, null when not held) and `hold_note`; `clear_resumed_holds` clears
-//!   the holds of sessions that went busy after them.
+//!   the holds of sessions that got a prompt after them.
 //! - **Class flips**: one row per project key that has a per-project flip (spec §2
 //!   Classification); clearing the flip deletes the row. The engine applies them over the base
 //!   rule (`classify::Rules`) while there is no shared project-classes file; with the file, they
@@ -35,14 +35,14 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
 use crate::classify::ClassFlips;
 use crate::engine::Row;
-use crate::model::{Class, LiveStatus, MetaKind, Settings, Topic, UserMeta};
+use crate::model::{Class, MetaKind, Settings, Topic, UserMeta};
 
 mod search;
 
@@ -455,6 +455,22 @@ impl Store {
         now: i64,
         change: impl FnOnce(&mut UserMeta),
     ) -> Result<UserMeta, StoreError> {
+        let written = self.update_meta_if(kind, reference, now, |m| {
+            change(m);
+            true
+        })?;
+        Ok(written.expect("an unconditional change writes"))
+    }
+
+    /// `update_meta`, written only when `change` returns true: otherwise nothing is written (no
+    /// `updated` stamp, no search update) and the result is `None`.
+    pub fn update_meta_if(
+        &self,
+        kind: MetaKind,
+        reference: &str,
+        now: i64,
+        change: impl FnOnce(&mut UserMeta) -> bool,
+    ) -> Result<Option<UserMeta>, StoreError> {
         let mut conn = self.conn();
         // Immediate: the write lock is taken (waiting up to `BUSY_TIMEOUT`) before the read, so
         // another process's commit in between (the app's, under the CLI's `hold`) can't fail the
@@ -468,7 +484,9 @@ impl Store {
             )
             .optional()?
             .unwrap_or_default();
-        change(&mut meta);
+        if !change(&mut meta) {
+            return Ok(None);
+        }
         meta.updated = Some(now);
         let tags = serde_json::to_string(&meta.tags).unwrap_or_else(|_| "[]".to_owned());
         // `pinned_at`: now when newly pinned, kept while pinned, null when unpinned.
@@ -498,7 +516,7 @@ impl Store {
         )?;
         search::meta_changed(&tx, kind, reference, &meta);
         tx.commit()?;
-        Ok(meta)
+        Ok(Some(meta))
     }
 
     /// Every meta entry.
@@ -518,14 +536,9 @@ impl Store {
         ))
     }
 
-    /// Hold session `id` as of `now` (`UserMeta::hold`: an existing hold keeps its time; a
-    /// `note` replaces the old one, `None` keeps it). Returns the new meta.
-    pub fn set_hold(
-        &self,
-        id: &str,
-        note: Option<String>,
-        now: i64,
-    ) -> Result<UserMeta, StoreError> {
+    /// Hold session `id` as of `now` (`UserMeta::hold`: a fresh hold; a `note` replaces the old
+    /// one, `None` keeps it). Returns the new meta.
+    pub fn set_hold(&self, id: &str, note: Option<&str>, now: i64) -> Result<UserMeta, StoreError> {
         self.update_meta(MetaKind::Session, id, now, |m| m.hold(now, note))
     }
 
@@ -534,10 +547,13 @@ impl Store {
         self.update_meta(MetaKind::Session, id, now, UserMeta::unhold)
     }
 
-    /// Clear the hold of every session whose live row in `live` is busy since after the hold was
-    /// set (spec §2 Panel, SY-42): it started work again. A busy period that began before the hold
-    /// (a session that held itself mid-turn) keeps it. True when a hold was cleared.
-    pub fn clear_resumed_holds(&self, live: &[Row], now: i64) -> Result<bool, StoreError> {
+    /// Clear the hold of every session in `sessions` (the snapshot's indexed sessions, live and
+    /// dormant) that got a prompt after the hold was set (`Session::last_prompt_at`, spec §2
+    /// Status, SY-42): the user came back to it. A status change alone (a background shell or a
+    /// permission prompt re-stamping a busy turn, a restart) never clears one. A hold set again
+    /// since this pass read it is left alone, unwritten. One session's failed write is logged
+    /// and the pass goes on. True when a hold was cleared.
+    pub fn clear_resumed_holds(&self, sessions: &[Arc<Row>], now: i64) -> Result<bool, StoreError> {
         let held: Vec<(String, i64)> = {
             let conn = self.conn();
             let mut st = conn.prepare(
@@ -549,21 +565,28 @@ impl Store {
         if held.is_empty() {
             return Ok(false);
         }
+        let mut prompted: HashMap<&str, i64> = HashMap::new();
+        for r in sessions.iter() {
+            if let Some(at) = r.session.last_prompt_at {
+                let e = prompted.entry(r.session.id.as_str()).or_insert(at);
+                *e = (*e).max(at);
+            }
+        }
         let mut cleared = false;
         for (id, held_at) in held {
-            let resumed = live.iter().any(|r| {
-                r.session.id == id
-                    && r.status == Some(LiveStatus::Busy)
-                    && r.session.status_since.is_some_and(|since| since > held_at)
+            if prompted.get(id.as_str()).is_none_or(|&at| at <= held_at) {
+                continue;
+            }
+            let wrote = self.update_meta_if(MetaKind::Session, &id, now, |m| {
+                let same = m.held_at == Some(held_at);
+                if same {
+                    m.unhold();
+                }
+                same
             });
-            if resumed {
-                // Only the hold it saw: one set again since (a newer `held_at`) stays.
-                self.update_meta(MetaKind::Session, &id, now, |m| {
-                    if m.held_at == Some(held_at) {
-                        m.unhold();
-                    }
-                })?;
-                cleared = true;
+            match wrote {
+                Ok(w) => cleared |= w.is_some(),
+                Err(e) => self.log_once(&format!("[holds] clearing a hold: {}", e.kind())),
             }
         }
         Ok(cleared)
@@ -1024,7 +1047,7 @@ mod tests {
             .unwrap();
         }
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 6);
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
         let s1 = store.meta(MetaKind::Session, "s1").unwrap().unwrap();
         assert_eq!(
             s1,
@@ -1045,7 +1068,7 @@ mod tests {
         );
         assert_eq!(store.pinned().unwrap().len(), 1);
         // The new columns work, and the pin keeps its place.
-        let held = store.set_hold("s1", Some("review".into()), 20).unwrap();
+        let held = store.set_hold("s1", Some("review"), 20).unwrap();
         assert_eq!(
             (held.held_at, held.hold_note.as_deref()),
             (Some(20), Some("review"))
@@ -1054,25 +1077,36 @@ mod tests {
     }
 
     #[test]
-    fn a_hold_keeps_its_time_takes_a_new_note_and_clears() {
+    fn a_hold_is_fresh_each_time_keeps_its_note_and_clears() {
         let store = Store::open_in_memory().unwrap();
         let m = store.set_hold("s", None, 10).unwrap();
-        assert_eq!((m.held_at, m.hold_note), (Some(10), None));
-        let m = store.set_hold("s", Some("ticket".into()), 20).unwrap();
+        assert_eq!((m.held_at, m.hold_note.as_deref()), (Some(10), None));
+        let m = store.set_hold("s", Some("ticket"), 20).unwrap();
         assert_eq!(
             (m.held_at, m.hold_note.as_deref()),
-            (Some(10), Some("ticket"))
+            (Some(20), Some("ticket"))
         );
-        // No note: kept; a blank one clears it.
+        // Held again without a note: a fresh time, the note kept; a blank one clears it.
         let m = store.set_hold("s", None, 30).unwrap();
-        assert_eq!(m.hold_note.as_deref(), Some("ticket"));
-        let m = store.set_hold("s", Some("  ".into()), 40).unwrap();
-        assert_eq!((m.held_at, m.hold_note), (Some(10), None));
+        assert_eq!(
+            (m.held_at, m.hold_note.as_deref()),
+            (Some(30), Some("ticket"))
+        );
+        // A note alone keeps the hold's time.
+        let m = store
+            .update_meta(MetaKind::Session, "s", 35, |m| m.set_hold_note("review"))
+            .unwrap();
+        assert_eq!(
+            (m.held_at, m.hold_note.as_deref()),
+            (Some(30), Some("review"))
+        );
+        let m = store.set_hold("s", Some("  "), 40).unwrap();
+        assert_eq!((m.held_at, m.hold_note.as_deref()), (Some(40), None));
         // Other edits leave it alone.
         let m = store
             .update_meta(MetaKind::Session, "s", 50, |m| m.pinned = true)
             .unwrap();
-        assert_eq!(m.held_at, Some(10));
+        assert_eq!(m.held_at, Some(40));
         let m = store.clear_hold("s", 60).unwrap();
         assert_eq!((m.held_at, m.hold_note, m.pinned), (None, None, true));
         assert_eq!(
@@ -1081,22 +1115,51 @@ mod tests {
         );
     }
 
-    /// A live row for `id` in `status` since `since`.
-    fn live_row(id: &str, status: &str, since: Option<i64>) -> Row {
-        serde_json::from_value(serde_json::json!({
+    #[test]
+    fn a_change_that_declines_writes_nothing() {
+        let store = Store::open_in_memory().unwrap();
+        store.set_hold("s", None, 10).unwrap();
+        let got = store.update_meta_if(MetaKind::Session, "s", 20, |m| {
+            m.unhold();
+            false
+        });
+        assert_eq!(got.unwrap(), None);
+        let m = store.meta(MetaKind::Session, "s").unwrap().unwrap();
+        assert_eq!((m.held_at, m.updated), (Some(10), Some(10)));
+    }
+
+    /// An indexed session `id`: live in `status` since `since` (or dormant, no status), its last
+    /// prompt at `prompt`.
+    fn session_row(
+        id: &str,
+        status: Option<&str>,
+        since: Option<i64>,
+        prompt: Option<i64>,
+    ) -> Arc<Row> {
+        let mut r: Row = serde_json::from_value(serde_json::json!({
             "id": id, "provider": "claude_code", "machine": "box", "account": "cli",
             "kind": "cli", "class": "personal", "project": "garden", "project_source": "cwd",
-            "turns": 2, "archived": false, "dormant": false, "outcome": "ok", "prs": [],
-            "pid": 42, "status": status, "status_since": since, "owner": null
+            "turns": 2, "archived": false, "dormant": status.is_none(), "outcome": "ok", "prs": [],
+            "pid": status.map(|_| 42), "status": status, "status_since": since, "owner": null
         }))
-        .unwrap()
+        .unwrap();
+        r.session.last_prompt_at = prompt;
+        Arc::new(r)
     }
 
     #[test]
-    fn a_hold_clears_once_its_session_goes_busy_after_it() {
+    fn a_hold_clears_once_its_session_gets_a_prompt_after_it() {
         let store = Store::open_in_memory().unwrap();
-        for id in ["mid-turn", "idle", "resumed", "no-time", "waiting", "gone"] {
-            store.set_hold(id, Some("n".into()), 100).unwrap();
+        for id in [
+            "self",
+            "permission",
+            "idle",
+            "prompted",
+            "dormant",
+            "no-prompt",
+            "gone",
+        ] {
+            store.set_hold(id, Some("n"), 100).unwrap();
         }
         let held = |id: &str| {
             store
@@ -1106,30 +1169,59 @@ mod tests {
                 .held_at
                 .is_some()
         };
-        let live = vec![
-            // Busy since before the hold (it held itself mid-turn): kept.
-            live_row("mid-turn", "busy", Some(90)),
-            live_row("idle", "idle", Some(150)),
-            live_row("no-time", "busy", None),
-            live_row("waiting", "waiting", Some(150)),
-            // Busy since after the hold: cleared.
-            live_row("resumed", "busy", Some(101)),
+        let rows = vec![
+            // Held itself mid-turn; a background shell re-stamps the busy status after the hold.
+            session_row("self", Some("busy"), Some(150), Some(90)),
+            // A permission prompt later in the same turn: waiting, then busy again.
+            session_row("permission", Some("busy"), Some(160), Some(80)),
+            session_row("idle", Some("idle"), Some(150), Some(50)),
+            session_row("no-prompt", Some("busy"), Some(150), None),
+            // A new prompt after the hold, live or dormant (the index read it): cleared.
+            session_row("prompted", Some("busy"), Some(101), Some(101)),
+            session_row("dormant", None, None, Some(120)),
         ];
-        assert!(store.clear_resumed_holds(&live, 200).unwrap());
-        assert!(!held("resumed"));
-        for id in ["mid-turn", "idle", "no-time", "waiting", "gone"] {
+        assert!(store.clear_resumed_holds(&rows, 200).unwrap());
+        for id in ["prompted", "dormant"] {
+            assert!(!held(id), "{id}");
+        }
+        for id in ["self", "permission", "idle", "no-prompt", "gone"] {
             assert!(held(id), "{id}");
         }
-        // Nothing more to clear; the mid-turn session's next turn clears it.
-        assert!(!store.clear_resumed_holds(&live, 210).unwrap());
-        let next = vec![live_row("mid-turn", "busy", Some(300))];
+        // Nothing more to clear; the self-held session's next prompt clears it.
+        assert!(!store.clear_resumed_holds(&rows, 210).unwrap());
+        let next = vec![session_row("self", Some("busy"), Some(300), Some(300))];
         assert!(store.clear_resumed_holds(&next, 310).unwrap());
-        assert!(!held("mid-turn"));
-        // A busy period at the hold's own ms doesn't count as after it.
+        assert!(!held("self"));
+        // A prompt at the hold's own ms doesn't count as after it.
         store.set_hold("same", None, 400).unwrap();
-        let same = vec![live_row("same", "busy", Some(400))];
+        let same = vec![session_row("same", Some("busy"), Some(400), Some(400))];
         assert!(!store.clear_resumed_holds(&same, 410).unwrap());
         assert!(held("same"));
+    }
+
+    #[test]
+    fn one_failed_clear_doesnt_stop_the_others() {
+        let store = Store::open_in_memory().unwrap();
+        for id in ["a", "bad", "z"] {
+            store.set_hold(id, None, 100).unwrap();
+        }
+        store
+            .conn()
+            .execute_batch(
+                "CREATE TRIGGER no_bad BEFORE UPDATE ON user_meta WHEN NEW.ref = 'bad'
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+        let rows: Vec<_> = ["a", "bad", "z"]
+            .iter()
+            .map(|id| session_row(id, Some("idle"), Some(150), Some(150)))
+            .collect();
+        assert!(store.clear_resumed_holds(&rows, 200).unwrap());
+        let held_at = |id: &str| store.meta(MetaKind::Session, id).unwrap().unwrap().held_at;
+        assert_eq!(
+            (held_at("a"), held_at("bad"), held_at("z")),
+            (None, Some(100), None)
+        );
     }
 
     #[test]
@@ -1141,7 +1233,7 @@ mod tests {
         app.set_hold("s", None, 1).unwrap();
         assert_eq!(app.data_version().unwrap(), v0, "its own write");
         let cli = Store::open(&db).unwrap();
-        cli.set_hold("t", Some("n".into()), 2).unwrap();
+        cli.set_hold("t", Some("n"), 2).unwrap();
         let v1 = app.data_version().unwrap();
         assert_ne!(v1, v0, "another connection's write");
         assert_eq!(app.data_version().unwrap(), v1, "steady with no write");

@@ -266,6 +266,9 @@ pub(crate) struct Facts {
     /// The later of the last real user prompt's and the last main-thread assistant entry's
     /// timestamps: what only sending a message moves (SY-35).
     pub last_message: Option<i64>,
+    /// The last real user prompt's timestamp (`last_message`'s rules: no meta, sidechain,
+    /// interrupt or `<...>` wrapper entry, so no task notification or command), for holds (SY-42).
+    pub last_prompt_at: Option<i64>,
     pub turns: u32,
     /// Repo name -> count, in first-mention order.
     pub mentions: Vec<(String, u32)>,
@@ -292,6 +295,7 @@ impl Facts {
             created: None,
             last: None,
             last_message: None,
+            last_prompt_at: None,
             turns,
             mentions: Vec::new(),
             outcome: Outcome::Ok,
@@ -689,6 +693,7 @@ impl TranscriptScan {
             created: iso_ms_json(self.t0.as_ref()),
             last: iso_ms_json(self.t1.as_ref()),
             last_message: self.last_user_at.max(self.last_asst_at),
+            last_prompt_at: self.last_user_at,
             turns: self.turns,
             mentions: self.mentions.clone(),
             outcome,
@@ -939,6 +944,51 @@ mod tests {
         assert_eq!(scan(&lines).last_message, Some(T0 + 190_000));
 
         assert_eq!(scan(&[]).last_message, None);
+    }
+
+    /// The last prompt is the last real user prompt only: a reply, a task notification, a
+    /// command wrapper, a meta or sidechain entry and an interrupt leave it alone (SY-42's hold
+    /// clear).
+    #[test]
+    fn last_prompt_at_moves_on_real_prompts_only() {
+        let mut lines = vec![entry("user", "12:00:00", "", r#""first question""#)];
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0));
+        lines.extend([
+            entry(
+                "assistant",
+                "12:00:10",
+                "",
+                r#"[{"type":"text","text":"an answer"}]"#,
+            ),
+            entry(
+                "user",
+                "12:01:00",
+                "",
+                r#""<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>""#,
+            ),
+            entry(
+                "user",
+                "12:01:04",
+                "",
+                r#""<command-name>/clear</command-name>""#,
+            ),
+            entry("user", "12:01:05", r#","isMeta":true"#, r#""caveat""#),
+            entry(
+                "user",
+                "12:01:06",
+                r#","isSidechain":true"#,
+                r#""sub prompt""#,
+            ),
+            entry("user", "12:01:07", "", r#""[Request interrupted by user]""#),
+        ]);
+        let f = scan(&lines);
+        assert_eq!(
+            (f.last_prompt_at, f.last_message),
+            (Some(T0), Some(T0 + 10_000))
+        );
+        lines.push(entry("user", "12:02:00", "", r#""next question""#));
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 120_000));
+        assert_eq!(scan(&[]).last_prompt_at, None);
     }
 
     #[test]

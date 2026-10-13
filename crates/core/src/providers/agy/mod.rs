@@ -155,6 +155,7 @@ impl Ctx {
             created: facts.created,
             last: row.last_modified.or(row.last_user_input),
             last_message: facts.last_message,
+            last_prompt_at: facts.last_prompt_at.max(row.last_user_input),
             turns: facts.turns,
             archived: false,
             dormant: false,

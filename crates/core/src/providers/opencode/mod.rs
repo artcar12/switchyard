@@ -469,6 +469,12 @@ fn read_session(
             .map(|m| m.completed.unwrap_or(m.created))
             .filter(|&t| t != 0)
             .max(),
+        last_prompt_at: msgs
+            .iter()
+            .filter(|m| m.user)
+            .map(|m| m.created)
+            .filter(|&t| t != 0)
+            .max(),
         turns: u32::try_from(msgs.iter().filter(|m| m.user).count()).unwrap_or(u32::MAX),
         archived: h.time_archived.is_some(),
         dormant: false,

@@ -655,6 +655,24 @@ fn index_rows_follow_the_store() {
                 s.last_message
             ));
         }
+        // Last prompt: the newest user message's creation (SY-42's hold clear).
+        let prompt: Option<i64> = home
+            .writer
+            .as_ref()
+            .unwrap()
+            .query_row(
+                "SELECT max(coalesce(json_extract(data, '$.time.created'), time_created)) \
+                 FROM message WHERE session_id = ?1 AND json_extract(data, '$.role') = 'user'",
+                [sid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if s.last_prompt_at != prompt || prompt.is_none() {
+            bad.push(format!(
+                "{name}: last_prompt_at {:?}, expected {prompt:?}",
+                s.last_prompt_at
+            ));
+        }
         // A finished reply: its end, not its start (the user shell ran 20 s).
         if name == "user-shell-done" && newest - began < 20_000 {
             bad.push(format!("{name}: reply end {newest}, began {began}"));
@@ -1165,6 +1183,7 @@ fn sample() -> switchyard_core::model::Session {
         created: None,
         last: None,
         last_message: None,
+        last_prompt_at: None,
         turns: 0,
         archived: false,
         dormant: false,

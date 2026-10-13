@@ -22,6 +22,10 @@ pub const TITLE_CLIP: usize = 120;
 /// Characters kept from a prompt or reply (ccsession `SNIPPET`).
 pub const PROMPT_CLIP: usize = 280;
 
+/// Characters kept from a hold's note (SY-42); the panel's and the drawer's note inputs stop
+/// there too.
+pub const HOLD_NOTE_MAX: usize = 200;
+
 /// A session with no repo cwd is attributed to the project its tool calls touched at least this
 /// often.
 pub const MIN_PATH_MENTIONS: u32 = 3;
@@ -38,6 +42,7 @@ mod tests {
         assert_eq!(PROCS_POLL, Duration::from_secs(10));
         assert_eq!(TITLE_CLIP, 120);
         assert_eq!(PROMPT_CLIP, 280);
+        assert_eq!(HOLD_NOTE_MAX, 200);
         assert_eq!(MIN_PATH_MENTIONS, 3);
     }
 }

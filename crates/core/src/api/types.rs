@@ -270,13 +270,14 @@ pub struct MetaRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub note: Option<String>,
-    /// Hold (true) or unhold (false) the session (SY-42). Holding keeps an existing hold's time;
-    /// unholding clears its note too.
+    /// Hold (true) or unhold (false) the session (SY-42). Holding is a fresh hold, as of now,
+    /// also over an existing one; unholding clears its note too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub held: Option<bool>,
-    /// The hold's note, replacing the old one (blank clears it). Ignored while not held and when
-    /// `held` is false.
+    /// The hold's note, replacing the old one: trimmed, cut to 200 characters, blank clears it.
+    /// Without `held`, it edits a held session's note and keeps the hold's time. Ignored while
+    /// not held and when `held` is false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub hold_note: Option<String>,

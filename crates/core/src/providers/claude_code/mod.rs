@@ -297,6 +297,7 @@ impl ClaudeCode {
             created: r.created,
             last: r.last,
             last_message: r.last_message,
+            last_prompt_at: r.last_prompt_at,
             turns: r.turns,
             archived: r.archived,
             dormant: r.dormant,

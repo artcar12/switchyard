@@ -56,6 +56,7 @@ pub(crate) mod tests {
             created: Some(1_700_000_000_000),
             last: Some(1_700_000_100_000),
             last_message: None,
+            last_prompt_at: None,
             turns: 3,
             archived: false,
             dormant: false,

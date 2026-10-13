@@ -574,6 +574,9 @@ fn last_message_moves_on_messages_not_on_opening() {
     assert_eq!(live[0].session.status_since, Some(opened));
     assert_eq!(live[0].session.last_message, Some(T0 + 10_000));
     assert_eq!(live[0].session.last_used(), Some(T0 + 10_000));
+    // Opening it sends no prompt either (SY-42: a hold stays).
+    let prompt_before = live[0].session.last_prompt_at;
+    assert!(prompt_before.is_some_and(|at| at < opened));
 
     // A prompt sent after the open moves it past the open.
     append(&line("user", "12:30:00", "another question".into()));
@@ -583,6 +586,8 @@ fn last_message_moves_on_messages_not_on_opening() {
     assert!(T0 + 1_800_000 > opened);
     let live = p.live(&native(), &[]).unwrap();
     assert_eq!(live[0].session.last_message, Some(T0 + 1_800_000));
+    assert_eq!(prompted.sessions[0].last_prompt_at, Some(T0 + 1_800_000));
+    assert_eq!(live[0].session.last_prompt_at, Some(T0 + 1_800_000));
 
     // And so does the reply.
     append(&line(
@@ -594,6 +599,8 @@ fn last_message_moves_on_messages_not_on_opening() {
     assert_eq!(replied.sessions[0].last_message, Some(T0 + 1_808_000));
     let live = p.live(&native(), &[]).unwrap();
     assert_eq!(live[0].session.last_message, Some(T0 + 1_808_000));
+    // A reply is no prompt.
+    assert_eq!(live[0].session.last_prompt_at, Some(T0 + 1_800_000));
 }
 
 /// The desktop data root follows the OS: `~/Library/Application Support` on the Mac, and on Linux

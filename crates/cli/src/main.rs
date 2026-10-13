@@ -30,11 +30,13 @@
 //!   within about 2 s (it watches the store's `data_version`). `--self` is the Claude Code session
 //!   this command runs in, found through its parent processes and their live files
 //!   (`claude_code::session_of_ancestor`, under `claude_dir` from that data dir's `config.json`);
-//!   an id must be one the store knows (indexed, or with meta). It prints `held <id>` or
-//!   `cleared <id>` and exits 0; 2 for an id the store doesn't know, 3 when the store is busy or
-//!   locked, 4 for `--self` with no Claude Code session among the parents, 1 for other store
-//!   problems (no store there, one that can't be opened or is newer). Opening the store brings
-//!   it up to this build's schema, as the app does.
+//!   an id must be one the store knows (indexed, or with meta). Holding is a fresh hold (it
+//!   clears once the session gets a prompt after it); a note is cut to 200 characters, and
+//!   without `--note` a held session keeps its note. It prints `held <id>` or `cleared <id>` and
+//!   exits 0; errors go to stderr: 2 for an id the store doesn't know, 3 when the store is busy
+//!   or locked, 4 for `--self` with no Claude Code session among the parents, 1 for a config
+//!   file `--self` can't use and other store problems (no store there, one that can't be opened
+//!   or is newer). Opening the store brings it up to this build's schema, as the app does.
 //!
 //! `--once` reads with the default config (spec §3 Config file; `~/.claude`, `~/Projects`, the
 //! Claude desktop data dirs): it is the oracle diff harness, which compares with ccsessiond.
@@ -49,6 +51,7 @@ use switchyard_core::classify::{
     CLASSES_MIGRATED_FILE, ClassFlips, MigrationPlan, MigrationRun, apply_migration,
     migration_plan, migration_runs, record_migration_run, utc_time,
 };
+use switchyard_core::constants::HOLD_NOTE_MAX;
 use switchyard_core::engine::{Engine, Snapshot};
 use switchyard_core::model::{
     CONFIG_FILE, Config, Paths, app_data_dir, dev_app_data_dir, project_classes_file, read_config,
@@ -210,6 +213,7 @@ fn run(cli: &Cli, paths: &Paths, out: &mut impl Write) -> io::Result<u8> {
             &native(),
             std::os::unix::process::parent_id(),
             out,
+            &mut io::stderr().lock(),
         ),
         None if cli.once => {
             let cfg = &Config::defaults(paths);
@@ -253,18 +257,31 @@ fn hold(
     platform: &dyn Platform,
     ppid: u32,
     out: &mut impl Write,
+    err: &mut impl Write,
 ) -> io::Result<u8> {
     let dir = args.data_dir.clone().unwrap_or_else(|| app_data_dir(paths));
     let id = match &args.id {
         Some(id) => id.clone(),
         None => {
-            // config.json's claude_dir; the defaults when it has problems (doctor names them).
-            let cfg = read_config(&dir.join(CONFIG_FILE), paths)
-                .unwrap_or_else(|_| Config::defaults(paths));
+            // config.json's claude_dir (the defaults when there is none).
+            let file = dir.join(CONFIG_FILE);
+            let cfg = match read_config(&file, paths) {
+                Ok(cfg) => cfg,
+                Err(problems) => {
+                    writeln!(
+                        err,
+                        "switchyard hold: can't use the config file {}: {} (switchyard doctor \
+                         checks it)",
+                        file.display(),
+                        problems.join("; ")
+                    )?;
+                    return Ok(1);
+                }
+            };
             let sessions = cfg.claude_dir.join("sessions");
             let Some(id) = session_of_ancestor(&sessions, platform, ppid) else {
                 writeln!(
-                    out,
+                    err,
                     "switchyard hold: no running Claude Code session among this command's parent \
                      processes (no live file for them in {}); pass the session id instead",
                     sessions.display()
@@ -277,7 +294,7 @@ fn hold(
     let db = dir.join(DB_FILE);
     if !db.is_file() {
         writeln!(
-            out,
+            err,
             "switchyard hold: no Switchyard store at {} (the app makes it on its first start; \
              --data-dir picks another build's)",
             db.display()
@@ -286,7 +303,7 @@ fn hold(
     }
     let store = match Store::open(&db) {
         Ok(store) => store,
-        Err(e) => return hold_failed(out, &db, &e),
+        Err(e) => return hold_failed(err, &db, &e),
     };
     // An id from a live file is the session's own; one typed in must be known.
     if args.id.is_some() {
@@ -294,28 +311,36 @@ fn hold(
             Ok(true) => {}
             Ok(false) => {
                 writeln!(
-                    out,
+                    err,
                     "switchyard hold: the store at {} knows no session {id} (the app indexes a \
                      session once it sees it)",
                     db.display()
                 )?;
                 return Ok(HOLD_UNKNOWN);
             }
-            Err(e) => return hold_failed(out, &db, &e),
+            Err(e) => return hold_failed(err, &db, &e),
         }
     }
     let now = now_ms();
     let written = if args.clear {
         store.clear_hold(&id, now)
     } else {
-        store.set_hold(&id, args.note.clone(), now)
+        if let Some(n) = &args.note
+            && n.trim().chars().count() > HOLD_NOTE_MAX
+        {
+            writeln!(
+                err,
+                "switchyard hold: the note is cut to its first {HOLD_NOTE_MAX} characters"
+            )?;
+        }
+        store.set_hold(&id, args.note.as_deref(), now)
     };
     match written {
         Ok(_) => {
             writeln!(out, "{} {id}", if args.clear { "cleared" } else { "held" })?;
             Ok(0)
         }
-        Err(e) => hold_failed(out, &db, &e),
+        Err(e) => hold_failed(err, &db, &e),
     }
 }
 
@@ -833,15 +858,21 @@ mod tests {
         }
     }
 
-    /// `hold` in `paths`'s home with `args`, the parents in `procs` from `ppid`: the output and
-    /// the exit code.
-    fn hold_with(args: &[&str], paths: &Paths, procs: &Procs, ppid: u32) -> (String, u8) {
+    /// `hold` in `paths`'s home with `args`, the parents in `procs` from `ppid`: stdout, stderr
+    /// and the exit code.
+    fn hold_with(args: &[&str], paths: &Paths, procs: &Procs, ppid: u32) -> (String, String, u8) {
         let Some(Command::Hold(h)) = parse(args).unwrap().command else {
             panic!("not hold: {args:?}")
         };
-        let mut buf = Vec::new();
-        let code = hold(&h, paths, procs, ppid, &mut buf).unwrap();
-        (String::from_utf8(buf).unwrap(), code)
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = hold(&h, paths, procs, ppid, &mut out, &mut err).unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (text(out), text(err), code)
+    }
+
+    /// What a successful `hold` gives: `line` on stdout, nothing on stderr, exit 0.
+    fn done(line: &str) -> (String, String, u8) {
+        (format!("{line}\n"), String::new(), 0)
     }
 
     /// A process table: each running pid's parent.
@@ -882,14 +913,14 @@ mod tests {
         let dir = data.to_str().unwrap();
         let none = Procs(Default::default());
         // No store there: refused, none made.
-        let (text, code) = hold_with(&["hold", "s1", "--data-dir", dir], &paths, &none, 9);
-        assert_eq!(code, 1, "{text}");
+        let (out, text, code) = hold_with(&["hold", "s1", "--data-dir", dir], &paths, &none, 9);
+        assert_eq!((out.as_str(), code), ("", 1), "{text}");
         assert!(text.contains("no Switchyard store at"), "{text}");
         assert!(!data.join(DB_FILE).exists());
         let store = Store::open(&data.join(DB_FILE)).unwrap();
         // An id the store doesn't know.
-        let (text, code) = hold_with(&["hold", "s-nope", "--data-dir", dir], &paths, &none, 9);
-        assert_eq!(code, HOLD_UNKNOWN, "{text}");
+        let (out, text, code) = hold_with(&["hold", "s-nope", "--data-dir", dir], &paths, &none, 9);
+        assert_eq!((out.as_str(), code), ("", HOLD_UNKNOWN), "{text}");
         assert!(text.contains("knows no session s-nope"), "{text}");
         assert_eq!(
             store.meta(MetaKind::Session, "s-nope").unwrap(),
@@ -901,20 +932,22 @@ mod tests {
             .update_meta(MetaKind::Session, "s1", 1, |m| m.pinned = true)
             .unwrap();
         let args = ["hold", "s1", "--note", "the review", "--data-dir", dir];
-        assert_eq!(
-            hold_with(&args, &paths, &none, 9),
-            ("held s1\n".to_owned(), 0)
-        );
+        assert_eq!(hold_with(&args, &paths, &none, 9), done("held s1"));
         let m = store.meta(MetaKind::Session, "s1").unwrap().unwrap();
         assert!(m.held_at.is_some() && m.pinned);
         assert_eq!(m.hold_note.as_deref(), Some("the review"));
         let clear = ["hold", "s1", "--clear", "--data-dir", dir];
-        assert_eq!(
-            hold_with(&clear, &paths, &none, 9),
-            ("cleared s1\n".to_owned(), 0)
-        );
+        assert_eq!(hold_with(&clear, &paths, &none, 9), done("cleared s1"));
         let m = store.meta(MetaKind::Session, "s1").unwrap().unwrap();
         assert_eq!((m.held_at, m.hold_note), (None, None));
+        // A note past its maximum is cut, and says so.
+        let long = "n".repeat(HOLD_NOTE_MAX + 1);
+        let args = ["hold", "s1", "--note", long.as_str(), "--data-dir", dir];
+        let (out, text, code) = hold_with(&args, &paths, &none, 9);
+        assert_eq!((out.as_str(), code), ("held s1\n", 0));
+        assert!(text.contains("cut to its first 200 characters"), "{text}");
+        let m = store.meta(MetaKind::Session, "s1").unwrap().unwrap();
+        assert_eq!(m.hold_note.unwrap().len(), HOLD_NOTE_MAX);
         // Through `run`, as main calls it.
         let (text, ok) = run_with(&["hold", "s1", "--data-dir", dir], &paths);
         assert!(ok && text == "held s1\n", "{text}");
@@ -937,8 +970,8 @@ mod tests {
             "--data-dir",
             dir,
         ];
-        let (text, code) = hold_with(&args, &paths, &procs, 300);
-        assert_eq!(code, HOLD_NO_CLAUDE, "{text}");
+        let (out, text, code) = hold_with(&args, &paths, &procs, 300);
+        assert_eq!((out.as_str(), code), ("", HOLD_NO_CLAUDE), "{text}");
         assert!(
             text.contains("no running Claude Code session among"),
             "{text}"
@@ -953,7 +986,7 @@ mod tests {
         // The live file's id, though the index doesn't have it yet.
         assert_eq!(
             hold_with(&args, &paths, &procs, 300),
-            ("held s-live-new\n".to_owned(), 0)
+            done("held s-live-new")
         );
         let m = store
             .meta(MetaKind::Session, "s-live-new")
@@ -963,19 +996,24 @@ mod tests {
         // Its process gone: no Claude ancestor any more.
         let gone = Procs([(300, 200), (100, 1)].into());
         let clear = ["hold", "--self", "--clear", "--data-dir", dir];
-        assert_eq!(hold_with(&clear, &paths, &gone, 300).1, HOLD_NO_CLAUDE);
+        assert_eq!(hold_with(&clear, &paths, &gone, 300).2, HOLD_NO_CLAUDE);
         assert_eq!(
             hold_with(&clear, &paths, &procs, 300),
-            ("cleared s-live-new\n".to_owned(), 0)
+            done("cleared s-live-new")
         );
         // claude_dir comes from the data dir's config.json.
         let other = home.0.join("other-claude");
         std::fs::create_dir_all(other.join("sessions")).unwrap();
         std::fs::rename(sessions.join("200.json"), other.join("sessions/200.json")).unwrap();
-        assert_eq!(hold_with(&args, &paths, &procs, 300).1, HOLD_NO_CLAUDE);
+        assert_eq!(hold_with(&args, &paths, &procs, 300).2, HOLD_NO_CLAUDE);
+        // A config.json it can't use: a config error, not "no Claude session".
+        std::fs::write(data.join(CONFIG_FILE), "{ not json").unwrap();
+        let (out, text, code) = hold_with(&args, &paths, &procs, 300);
+        assert_eq!((out.as_str(), code), ("", 1), "{text}");
+        assert!(text.contains("can't use the config file"), "{text}");
         let config = serde_json::json!({ "claude_dir": other }).to_string();
         std::fs::write(data.join(CONFIG_FILE), config).unwrap();
-        assert_eq!(hold_with(&args, &paths, &procs, 300).1, 0);
+        assert_eq!(hold_with(&args, &paths, &procs, 300).2, 0);
     }
 
     #[test]
@@ -991,8 +1029,8 @@ mod tests {
         let lock = rusqlite::Connection::open(&db).unwrap();
         lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
         let args = ["hold", "s1", "--data-dir", data.to_str().unwrap()];
-        let (text, code) = hold_with(&args, &paths, &Procs(Default::default()), 9);
-        assert_eq!(code, HOLD_BUSY, "{text}");
+        let (out, text, code) = hold_with(&args, &paths, &Procs(Default::default()), 9);
+        assert_eq!((out.as_str(), code), ("", HOLD_BUSY), "{text}");
         assert!(text.contains("is busy"), "{text}");
         lock.execute_batch("ROLLBACK").unwrap();
         assert_eq!(

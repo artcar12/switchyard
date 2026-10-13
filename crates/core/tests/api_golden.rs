@@ -59,6 +59,7 @@ fn session(id: &str, project: Option<&str>, last_min_ago: i64) -> Session {
         created: Some(T0 - (last_min_ago + 30) * MIN),
         last: Some(T0 - last_min_ago * MIN),
         last_message: Some(T0 - last_min_ago * MIN),
+        last_prompt_at: None,
         turns: 4,
         archived: false,
         dormant: false,

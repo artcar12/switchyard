@@ -304,6 +304,8 @@ pub(crate) struct Facts {
     pub last_reply: Option<String>,
     /// The newest `USER_INPUT` or `PLANNER_RESPONSE` line's `created_at`, epoch ms.
     pub last_message: Option<i64>,
+    /// The newest `USER_INPUT` line's `created_at`, epoch ms.
+    pub last_prompt_at: Option<i64>,
 }
 
 /// One transcript line's prose: a user prompt (the text between `<USER_REQUEST>` tags) or a
@@ -400,6 +402,9 @@ impl TranscriptScan {
                 && let Some(at) = v.get("created_at").and_then(|t| t.as_str()).and_then(ts_ms)
             {
                 facts.last_message = facts.last_message.max(Some(at));
+                if kind == Some("USER_INPUT") {
+                    facts.last_prompt_at = facts.last_prompt_at.max(Some(at));
+                }
             }
             if let Some((user, text, _)) = line_prose(&v) {
                 if user {
@@ -510,8 +515,8 @@ mod tests {
         assert_eq!(line_prose(&v), None);
     }
 
-    /// The last message is the newest user or model step; tool and other steps leave it alone,
-    /// and it moves only as lines are appended.
+    /// The last message is the newest user or model step, the last prompt the newest user step;
+    /// tool and other steps leave them alone, and they move only as lines are appended.
     #[test]
     fn last_message_is_the_newest_user_or_model_step() {
         let dir = std::env::temp_dir().join(format!("switchyard-agy-last-{}", std::process::id()));
@@ -535,6 +540,7 @@ mod tests {
         let mut scan = TranscriptScan::default();
         scan.update(&path).unwrap();
         assert_eq!(scan.facts.last_message, Some(base + 5_000));
+        assert_eq!(scan.facts.last_prompt_at, Some(base));
         // Nothing appended: unchanged.
         assert!(!scan.update(&path).unwrap());
         assert_eq!(scan.facts.last_message, Some(base + 5_000));
@@ -542,9 +548,11 @@ mod tests {
         io::Write::write_all(&mut f, line("USER_INPUT", "10:00").as_bytes()).unwrap();
         scan.update(&path).unwrap();
         assert_eq!(scan.facts.last_message, Some(base + 600_000));
+        assert_eq!(scan.facts.last_prompt_at, Some(base + 600_000));
         io::Write::write_all(&mut f, line("PLANNER_RESPONSE", "10:07").as_bytes()).unwrap();
         scan.update(&path).unwrap();
         assert_eq!(scan.facts.last_message, Some(base + 607_000));
+        assert_eq!(scan.facts.last_prompt_at, Some(base + 600_000));
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -11,7 +11,8 @@ export type Pinned = { kind: MetaKind, ref: string, pinned: boolean, done: boole
 updated: number | null, 
 /**
  * When the session was held (SY-42: parked on something Switchyard can't see), epoch ms;
- * absent when it isn't. The hold clears itself once the session goes busy after this.
+ * absent when it isn't. The hold clears itself once the session gets a prompt after this
+ * (`Session::last_prompt_at`).
  */
 held_at?: number, 
 /**

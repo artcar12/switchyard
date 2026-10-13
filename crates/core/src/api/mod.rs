@@ -308,13 +308,16 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
                 if let Some(v) = req.note.clone() {
                     m.note = v;
                 }
+                // Holding is a fresh hold; a note alone edits a held session's note and keeps
+                // its time. Notes are cut to `HOLD_NOTE_MAX` characters.
                 match req.held {
-                    Some(true) => m.hold(now, req.hold_note.clone()),
+                    Some(true) => m.hold(now, req.hold_note.as_deref()),
                     Some(false) => m.unhold(),
-                    None if m.held_at.is_some() && req.hold_note.is_some() => {
-                        m.hold(now, req.hold_note.clone());
+                    None => {
+                        if let Some(n) = &req.hold_note {
+                            m.set_hold_note(n);
+                        }
                     }
-                    None => {}
                 }
             };
             let meta = match ctx.store {
@@ -950,6 +953,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::constants::HOLD_NOTE_MAX;
     use crate::engine::Row;
     use crate::model::tests::sample_session;
     use crate::model::{Outcome, Pr, Session, SessionKind};
@@ -2087,17 +2091,24 @@ mod tests {
         let at = held.held_at.expect("held");
         assert_eq!(held.hold_note.as_deref(), Some("SY-12 check"));
         assert!(held.pinned, "the rest kept");
-        // Held again: the time kept; a note alone replaces the note.
+        // Held again: a fresh hold (as of now), the note kept; a note alone replaces the note
+        // and keeps the time.
+        std::thread::sleep(std::time::Duration::from_millis(2));
         let again = post(json!({ "kind": "session", "ref": "a", "held": true }));
-        assert_eq!(
-            (again.held_at, again.hold_note.as_deref()),
-            (Some(at), Some("SY-12 check"))
-        );
+        assert!(again.held_at.unwrap() > at);
+        assert_eq!(again.hold_note.as_deref(), Some("SY-12 check"));
+        let at = again.held_at.unwrap();
         let noted = post(json!({ "kind": "session", "ref": "a", "hold_note": "a reply" }));
         assert_eq!(
             (noted.held_at, noted.hold_note.as_deref()),
             (Some(at), Some("a reply"))
         );
+        // A long note is cut to its maximum.
+        let long = "n".repeat(HOLD_NOTE_MAX + 50);
+        let cut = post(json!({ "kind": "session", "ref": "a", "hold_note": long }));
+        assert_eq!(cut.hold_note.unwrap().len(), HOLD_NOTE_MAX);
+        let noted = post(json!({ "kind": "session", "ref": "a", "hold_note": "a reply" }));
+        assert_eq!(noted.held_at, Some(at));
         // A note alone doesn't hold a session that isn't.
         let b = post(json!({ "kind": "session", "ref": "b", "hold_note": "x" }));
         assert_eq!((b.held_at, b.hold_note), (None, None));

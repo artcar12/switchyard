@@ -156,6 +156,13 @@ pub struct Session {
     /// before the first message. Not in Session v1.
     #[serde(default)]
     pub last_message: Option<i64>,
+    /// The newest real user prompt, epoch ms (Claude Code: the last real user prompt, by
+    /// `last_message`'s rules; opencode: the newest user message's creation; agy: the newest
+    /// `USER_INPUT` step, or the summary's last user input when later). A hold clears once this
+    /// passes it (SY-42); a status change alone doesn't. Internal: not serialised.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub last_prompt_at: Option<i64>,
     pub turns: u32,
     /// Desktop record's archive flag.
     pub archived: bool,
