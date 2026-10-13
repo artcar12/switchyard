@@ -585,3 +585,39 @@ Files: `spikes/r3-terminal/` `lib.sh` (builder, fake agent, checks), `mac-test.s
 
 Left behind by the test: 1 Terminal window (`[Process completed]`); iTerm2 was started by the test and is still running.
 
+
+## SY-35: "last used" from the last message (run 2026-10-13, Mac, Arthur clicking)
+
+Watcher: `spikes/sy35-last-used/watch.py` polled every desktop record, live session file and transcript once a second and logged which timestamps moved (ids and times only). Arthur opened an old Code session (a `wastequip` worktree, last focused 10-01) without typing, waited, clicked away, then sent `say ok` in a new throwaway session (`claude-skills`).
+
+### Opening an old session without a prompt (AC1)
+
+| Field | Moved? |
+|---|---|
+| desktop record `lastFocusedAt` | yes, to the click (08:48:17) |
+| live file appears: `pid`, `startedAt`, `status` idle, `statusUpdatedAt`, `updatedAt` | yes, all to 08:48:19 (the app starts a new process) |
+| desktop record `lastActivityAt` | no |
+| transcript: last entry of any kind | no |
+| transcript: last real user message, last assistant message | no |
+
+Clicking away moved only the other session's `lastFocusedAt`. So the reported bug is `statusUpdatedAt`: a live idle tile takes its standby clock from it (`liveSince` in `ui/src/panel/model.ts`: `status_since ?? last ?? started`), and opening resets it to now. Closed sessions (`last` = later of `lastActivityAt` and the transcript's last entry) were not moved by opening, in this run.
+
+### Sending one prompt (AC2)
+
+`lastActivityAt` moved at the send (08:48:45) and again at the reply's end (08:48:53); `latestUserFrameAt` and the transcript's last user message moved to the prompt (08:48:49); the transcript's last assistant message to the reply (08:48:52); `completedTurns` went to 1; the live file went busy then idle (`statusUpdatedAt` 08:48:49, 08:48:53); the transcript's last entry moved to a `system` entry after the reply (08:48:53).
+
+### A field that moves only on a message (AC3)
+
+**The transcript's last real message**: the later of the last real user prompt (not meta, sidechain, tool result or a `<…>` command/notification wrapper) and the last main-thread assistant message. Opening didn't touch it; sending moved it. It is cheap for both live and closed Claude Code sessions: the transcript scanner (`claude_code/transcript.rs`, incremental by byte offset) already classifies every entry and keeps the last user prompt's text (`last_user`), so keeping its timestamp, and the last assistant message's, is two `Option<i64>` fields on `Facts`. Desktop-only alternatives are worse: `latestUserFrameAt` exists only for desktop sessions (and only once a prompt was sent), and `lastActivityAt` also moves at a turn's end and is absent for terminal sessions.
+
+### Recommendation (AC4)
+
+- **New field** `last_message` (ms) on Claude Code session rows, from the scan above; serialised beside `last`.
+- **STANDBY window**: an idle live tile and a dormant tile both age from `last_message`, falling back to today's values (`status_since`/`last`/`started`, `last`/`created`) only when the transcript has no message yet (a brand-new session). Busy, waiting and error tiles are unaffected (they show regardless of standby).
+- **Tile clock**: busy, waiting and error keep `status_since` (time in the current status is what those show); idle and dormant show time since `last_message`.
+- **Ordering**: tiles that sort by recency use `last_message` too, so opening an old session no longer moves it to the top.
+- **Dashboard "last activity"**: switch to `last_message` for the same reason (a session opened and left idle isn't activity); keep `last` (any entry) for change detection and search re-indexing, which want any write.
+- **opencode**: use the newest message's `time_created` from its store (the session row's `time_updated` also moves on title and metadata updates). **agy**: the newest user or model step's timestamp from its step log. Neither was clicked through in this run; check that opening them in their own UIs moves neither, when the follow-up lands.
+- Default (change if wrong): a session with no message at all ages from its start, so a just-opened empty session shows for the standby window and then goes.
+
+Follow-up: SY-39 implements this.
