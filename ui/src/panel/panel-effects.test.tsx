@@ -4,7 +4,7 @@
 // mock transport (made-up sessions in every status, settings with animations on).
 import { render } from 'preact';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { panelStore } from './data';
+import { panelStore, refreshSettings, saveSettings } from './data';
 import { Panel } from './Panel';
 
 const root = document.createElement('div');
@@ -28,6 +28,7 @@ describe('the panel’s effect ticker', () => {
       expect(fxEls().length).toBeGreaterThan(0);
     });
     expect(root.querySelector('.shell')!.getAttribute('data-anim')).toBe('on');
+    expect(root.querySelector('.shell')!.getAttribute('data-steps')).toBe('on');
     let els = fxEls();
     // Running: every effect shows a value at once, and they step (the meters every 200 ms).
     expect(shown(els).every((v) => v !== '')).toBe(true);
@@ -75,6 +76,7 @@ describe('the panel’s effect ticker', () => {
       reduce = false;
       listeners.forEach((f) => f());
       await vi.waitFor(() => expect(shown(fxEls()).every((v) => v !== '')).toBe(true));
+      expect(root.querySelector('.shell')!.getAttribute('data-steps')).toBe('on');
 
       reduce = true;
       listeners.forEach((f) => f());
@@ -87,5 +89,29 @@ describe('the panel’s effect ticker', () => {
       vi.unstubAllGlobals();
     }
     expect(listeners.size).toBe(0); // the panel stopped following the query
+  });
+
+  it('puts each skin’s glow layers (will-change) on elements it renders', async () => {
+    // Every will-change rule in a skin's file, with its .shell[data-steps="on"] scope.
+    const files = import.meta.glob<string>('./skins/*.css', { query: '?raw', import: 'default', eager: true });
+    setAnimations(true);
+    render(<Panel />, root);
+    try {
+      // The mock's settings have landed (saveSettings needs them).
+      await refreshSettings();
+      for (const [path, text] of Object.entries(files)) {
+        const sels = [...text.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{[^{}]*will-change[^{}]*\}/g)]
+          .map((m) => m[1].trim());
+        if (sels.length === 0) continue;
+        const skin = path.replace(/^\.\/skins\/|\.css$/g, '');
+        await saveSettings({ skin: skin as Parameters<typeof saveSettings>[0]['skin'] });
+        render(<Panel />, root);
+        await vi.waitFor(() => expect(root.querySelector('.shell')!.getAttribute('data-skin')).toBe(skin));
+        // The mock has a tile in every status, so each glow that steps is on screen.
+        for (const sel of sels) expect(root.querySelectorAll(sel).length, `${skin}: ${sel}`).toBeGreaterThan(0);
+      }
+    } finally {
+      render(null, root);
+    }
   });
 });

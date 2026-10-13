@@ -29,8 +29,9 @@ const TRACKS = new Map<string, Track>();
 export function defineTrack(name: string, t: Track): string {
   if (!(t.step > 0) || t.values.length === 0) throw new Error(`effect track ${name}: needs a step and values`);
   // The shared shapes (blinkTrack, chaseTrack) define the same name again with the same track; a
-  // different track under a taken name would step one skin's elements on another's values. Under
-  // vite dev a hot-updated skin redefines its edited tracks, so there the new one wins.
+  // different track under a taken name would step one skin's elements on another's values. Not
+  // under vite dev (import.meta.hot), where a hot-updated skin redefines the tracks it edited; the
+  // tests load every skin with the guard on.
   const was = TRACKS.get(name);
   const same = was && was.prop === t.prop && was.step === t.step && was.values.length === t.values.length
     && was.values.every((v, i) => v === t.values[i]);
