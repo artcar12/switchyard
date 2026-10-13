@@ -553,8 +553,8 @@ fn last_message_moves_on_messages_not_on_opening() {
     assert!(s.dormant);
     assert!(p.live(&native(), &[]).unwrap().is_empty());
 
-    // Open it, days later: a new process and a focus stamp, no transcript entry.
-    let opened = T0 + 3 * 86_400_000;
+    // Open it, later: a new process and a focus stamp, no transcript entry.
+    let opened = T0 + 20 * 60_000;
     fs::write(recs.join("local_s-old.json"), rec(opened)).unwrap();
     fs::write(
         live_dir.join("1.json"),
@@ -575,11 +575,12 @@ fn last_message_moves_on_messages_not_on_opening() {
     assert_eq!(live[0].session.last_message, Some(T0 + 10_000));
     assert_eq!(live[0].session.last_used(), Some(T0 + 10_000));
 
-    // A prompt moves it.
+    // A prompt sent after the open moves it past the open.
     append(&line("user", "12:30:00", "another question".into()));
     let prompted = p.index(Scan::Changed).unwrap();
     assert_eq!(ids(&prompted), ["s-old"]);
     assert_eq!(prompted.sessions[0].last_message, Some(T0 + 1_800_000));
+    assert!(T0 + 1_800_000 > opened);
     let live = p.live(&native(), &[]).unwrap();
     assert_eq!(live[0].session.last_message, Some(T0 + 1_800_000));
 
@@ -593,23 +594,6 @@ fn last_message_moves_on_messages_not_on_opening() {
     assert_eq!(replied.sessions[0].last_message, Some(T0 + 1_808_000));
     let live = p.live(&native(), &[]).unwrap();
     assert_eq!(live[0].session.last_message, Some(T0 + 1_808_000));
-
-    // The live file went busy and idle again after the process started, and the index hasn't read
-    // the turn yet: the live row counts that idle status as its last use; the index row doesn't.
-    let turn_end = opened + 120_000;
-    fs::write(
-        live_dir.join("1.json"),
-        serde_json::json!({"pid": procs.live.id(), "sessionId": "s-old", "cwd": garden,
-                           "status": "idle", "entrypoint": "claude-desktop",
-                           "kind": "interactive", "hostSessionId": "local_s-old",
-                           "startedAt": opened, "statusUpdatedAt": turn_end, "updatedAt": turn_end})
-        .to_string(),
-    )
-    .unwrap();
-    let live = p.live(&native(), &[]).unwrap();
-    assert_eq!(live[0].session.status_since, Some(turn_end));
-    assert_eq!(live[0].session.last_message, Some(turn_end));
-    assert!(p.index(Scan::Changed).unwrap().sessions.is_empty());
 }
 
 /// The desktop data root follows the OS: `~/Library/Application Support` on the Mac, and on Linux

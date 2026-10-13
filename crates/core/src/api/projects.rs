@@ -11,9 +11,9 @@
 //!   flip just set or cleared shows before the engine's next tick reclassifies the rows (the
 //!   engine's class when the flips can't be read).
 //! - A session's activity is its last use (`Session::last_used`: `last_message`, else `last`).
-//!   A live session with a message: an idle or unknown one's is its `last_message` (opening a
-//!   session restarts its process, and so its idle `status_since`), a busy, waiting or erroring
-//!   one's the later of that and `status_since`. A live session with none yet: the latest of its `last`,
+//!   A live session with a message: an idle one's is its `last_message` (opening a session
+//!   restarts its process, and so its idle `status_since`), one in any other status the later of
+//!   that and `status_since` (as the panel and `/api/live`, which count only idle by message). A live session with none yet: the latest of its `last`,
 //!   `status_since` and `started`, else the snapshot's time (a session that just started has no
 //!   `last` yet but is the newest there is).
 //! - `sessions`, `first` (earliest `created`, else activity), `last` (latest activity),
@@ -220,7 +220,7 @@ fn activity(r: &Row, at: i64) -> Option<i64> {
     };
     if let Some(msg) = s.last_message {
         return Some(match status {
-            LiveStatus::Idle | LiveStatus::Unknown => msg,
+            LiveStatus::Idle => msg,
             _ => s.status_since.map_or(msg, |t| t.max(msg)),
         });
     }
@@ -399,7 +399,7 @@ mod tests {
         assert_eq!(activity(&row(Some(LiveStatus::Idle), &keep), 100), Some(40));
         assert_eq!(
             activity(&row(Some(LiveStatus::Unknown), &keep), 100),
-            Some(40)
+            Some(90)
         );
         assert_eq!(activity(&row(Some(LiveStatus::Busy), &keep), 100), Some(90));
         let busy_since_older = |s: &mut Session| s.status_since = Some(20);
