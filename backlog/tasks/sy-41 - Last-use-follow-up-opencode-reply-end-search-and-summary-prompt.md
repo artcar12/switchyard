@@ -1,11 +1,11 @@
 ---
 id: SY-41
 title: 'Last use follow-up: opencode reply end, search and summary prompt'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-13 14:13'
-updated_date: '2026-10-13 14:17'
+updated_date: '2026-10-13 14:30'
 labels:
   - search
   - provider
@@ -22,10 +22,10 @@ SY-39 left two things on last (newest store activity) or on when a reply began, 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 opencode last_message is the newest message's completion time, else its creation time when it has none (a user message, or a reply still streaming)
-- [ ] #2 Search session and project hits carry last use, and equal-rank hits order by it
-- [ ] #3 The summary prompt's 'last active' is the session's last use
-- [ ] #4 Tests cover each: opencode fixture with a completed reply, search ordering by last use, summary prompt line
+- [x] #1 opencode last_message is the newest message's completion time, else its creation time when it has none (a user message, or a reply still streaming)
+- [x] #2 Search session and project hits carry last use, and equal-rank hits order by it
+- [x] #3 The summary prompt's 'last active' is the session's last use
+- [x] #4 Tests cover each: opencode fixture with a completed reply, search ordering by last use, summary prompt line
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -41,4 +41,12 @@ SY-39 left two things on last (newest store activity) or on when a reply began, 
 
 <!-- SECTION:NOTES:BEGIN -->
 Implemented: opencode last_message = max(completed else created); search store keeps last_used() in its last column (hits dated/ordered by it, projects' MAX too); summary prompt 'last active' from last_used(). Tests: opencode fixture check (user-shell-done: reply end, not start; mutation-checked against the old code), search hits_are_dated_and_ordered_by_last_use (order, project last, reopen writes nothing, stale stored rows healed), prompt last_active_is_the_last_use. Spec §12 entry added.
+
+Fresh-context review: no correctness bugs (opencode completion re-read via event_sequence, completed=0 -> None, stale search rows heal, hash stability unaffected, UI only displays hit.last). Fixed its findings: wording (latest message end; last use in search docs/SyncReport/facets), spec entry (providers' change detection, no SEARCH_VERSION bump, SY-39 long-reply caveat now agy only), added an incremental opencode test (completing the newest message moves last_message to its end; completion 0 falls back to creation). Known, unchanged: a last-use-only search sync doesn't emit changed(search), so an open Search view refreshes dates/tie order on its next query (as before with last). Gates green: npm ci, ui build, ui test, fmt, clippy, cargo test --workspace, bindings committed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+opencode last_message is the latest message end (a reply's time.completed, else a message's creation). The search index's last column holds Session::last_used(), so session and project hits are dated and tie-ordered by last use and opening a session no longer writes to it; rows stored earlier heal on the first sync without a SEARCH_VERSION bump. The summary prompt's 'last active' is the last use. Verified: opencode index test over every fixture against SQL (mutation-checked: fails on the old code) plus an incremental completion/zero-completion case; search test hits_are_dated_and_ordered_by_last_use (order with tied bm25, project last, reopen writes nothing, stale rows healed); prompt test last_active_is_the_last_use; all gates green. Spec §12 entry (defaults: agy keeps step start; project hit class from its last used session).
+<!-- SECTION:FINAL_SUMMARY:END -->
