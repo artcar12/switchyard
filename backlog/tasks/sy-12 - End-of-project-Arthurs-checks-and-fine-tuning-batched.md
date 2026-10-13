@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-12 19:53'
+updated_date: '2026-10-13 13:51'
 labels: []
 dependencies: []
 priority: low
@@ -118,4 +118,6 @@ SY-24 classes move (Arthur, on the Mac, after installing a build from main 57ff4
 Wave 3 skins (by eye, each from the skin menu; compare with session-tiles if it's still to hand): Cyberpunk (SY-31): neon halos at gap 8, rain repeat, SF condensed title, orange error vs pink waiting, header at 280 px keeps close and counters with waiting tiles (Starship's header got the same fix). Medieval Hall (SY-32): wall seams on a large panel, crisp gold trim on the diagonals, torch glow on a waiting banner, the drawn icons at 11 px, the fleur-de-lis as a gold glyph, dim banners readable, murrey error vs gules waiting. Reactor (SY-33): dial and needle with the red arc 40-60, lamp glow not clipped, screws and seams, header at 280 px, which instruments drop at S/M/L with tags and 150% text, error/warning banners readable on the green, dashboard tag chips readable for every skin in light and dark. Retro Arcade (SY-34): stepped corners and inner ring at 1x/2x, crisp starfield, title glow, 1UP and INSERT COIN blinks in step, the status row at S with tags and 150% text. All: animations off stops everything; S/M/L and 150% text don't overflow at 280 px; the legend chips look right.
 
 Skin CPU, visible: with the panel on screen and uncovered, run python3 -I scripts/measure-skin-cpu.py 'target/release/bundle/macos/Switchyard Dev.app' (build it first: npm run tauri -- build --bundles app --config app/tauri.dev.conf.json) and check each skin stays near DJ Deck's figure; the agent's background run (SY-30..34 notes) may have been throttled by occlusion.
+
+SY-39 last used (by eye, Mac, build from main after the SY-39 merge): (1) Panel at the default 1h standby, DORMANT on. In the Claude app, open a Code session last used days ago and type nothing: its tile doesn't appear (or, with standby ∞, appears with a clock of days, not 00:00) and doesn't jump to the top; the dashboard's live card says days ago. (2) Send it a short prompt: the tile shows (busy, then idle with a clock from the reply); record whether it vanished for a second right after the reply (known lag up to 2 s, spec §12 SY-39). (3) Same for a terminal session: `claude --resume` an old session without typing; then, in a running terminal session, `/resume` another old one: neither moves to the top. (4) opencode: open an old session in opencode's own UI (TUI) without sending anything; its row in Sessions keeps its old age. (5) agy: open an old conversation in agy without sending anything; same. Record per step: ok / what moved.
 <!-- SECTION:NOTES:END -->
