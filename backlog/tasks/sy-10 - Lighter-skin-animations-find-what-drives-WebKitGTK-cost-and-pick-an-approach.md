@@ -1,9 +1,10 @@
 ---
 id: SY-10
 title: 'Lighter skin animations: find what drives WebKitGTK cost and pick an approach'
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-10-08 03:41'
+updated_date: '2026-10-13 13:06'
 labels:
   - panel
   - linux
@@ -40,6 +41,18 @@ First step for whoever picks this up: a single-animation CPU run on the Latitude
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 A CPU run on the Latitude with a single running CSS animation (everything else still) is recorded, and the per-frame vs per-effect question is answered from it
-- [ ] #2 Arthur has picked an option (A, B, C, D or a mix) and the choice is recorded in this ticket and spec §12
-- [ ] #3 If an option other than D is picked, follow-up implementation work is filed with a CPU target for the Latitude and the Mac
+- [x] #2 Arthur has picked an option (A, B, C, D or a mix) and the choice is recorded in this ticket and spec §12
+- [x] #3 If an option other than D is picked, follow-up implementation work is filed with a CPU target for the Latitude and the Mac
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-10-13, Arthur picked A and D (not C): one JS ticker stepping the effects, Linux keeps animations off by default. Implementation filed as SY-40 with CPU targets (Mac <= 3% per skin, Latitude <= 5%, defaults). AC1 (the single-animation Latitude run) was not run: Arthur chose without it, and SY-40's Latitude CPU check in SY-12 measures the result directly.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Option chosen: A + D (Arthur, 2026-10-13), recorded here and in spec §12; implementation is SY-40. AC1 left unchecked on purpose: the per-frame question wasn't tested separately, SY-40's Latitude measurement replaces it.
+<!-- SECTION:FINAL_SUMMARY:END -->
