@@ -1,11 +1,11 @@
 ---
 id: SY-20
 title: 'CI: run the macOS leg by hand to fit GitHub Free minutes'
-status: In Progress
+status: To Do
 assignee:
   - '@claude'
 created_date: '2026-10-08 13:23'
-updated_date: '2026-10-08 13:27'
+updated_date: '2026-10-13 13:01'
 labels:
   - ci
 dependencies: []
@@ -52,4 +52,6 @@ Measured (last 30 days, 69 runs, all push): 35 of 69 head commits touched only d
 Review (fresh context): no AC defects. Applied: rust-cache save-if also on workflow_dispatch, since macOS runs only by hand and would otherwise always start cold (caches unused 7 days are evicted anyway). Noted, not changed: a branch cut before this merges has no workflow_dispatch trigger, so `gh workflow run CI --ref <old-branch>` returns 422 until rebased. If the repo goes public (free macOS minutes) or gets required status checks, revisit: a required macos-latest check would never report on PRs, and paths-ignore would leave docs-only PRs waiting on a required ubuntu check.
 
 PR artcar12/switchyard#1 run 37784476890 (pull_request): matrix produced only ubuntu-24.04 (no macOS job), but the job was not started: "recent account payments have failed or your spending limit needs to be increased". AC1 (Ubuntu checks pass), AC2 (macOS on dispatch) and AC4 (docs-only skip) stay open until minutes reset and this is on main; dispatch needs the trigger on the default branch. AC3 checked by reading the header; AC5 by actionlint 1.7.7 (clean).
+
+Parked 2026-10-13 (Arthur): the GitHub Actions quota/billing won't be fixed this cycle, so the Ubuntu leg stays red. When the quota rotates, spend it carefully: AC4's path filters first, cancel superseded runs (concurrency), and no Linux runs that duplicate the self-hosted Mac leg's work without reason.
 <!-- SECTION:NOTES:END -->
