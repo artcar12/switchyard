@@ -14,6 +14,8 @@
 //!   so is one whose set of those changed, so sessions removed while the app was off leave the
 //!   index even when that scan changed no row. The offer is a swap under a lock: the tick never
 //!   waits on it.
+//! - Session holds (SY-42) are cleared and the CLI's writes noticed on their own thread
+//!   (`holds`), from the latest snapshot, so the tick never waits on the DB for them either.
 //! - App Nap: opted out on macOS for the life of the process (`hold_off_app_nap`). App Nap
 //!   throttles the timers and CPU of an app with no visible window, so with the panel and
 //!   dashboard hidden the 0.5 s live poll could slip by seconds and the tray count, which the user
@@ -42,7 +44,7 @@ use switchyard_core::platform::native;
 use switchyard_core::providers::panic_message;
 use tauri::{AppHandle, Manager, Runtime};
 
-use crate::{emit_changed, log, search, tray};
+use crate::{emit_changed, holds, log, search, tray};
 
 /// How long an api call waits for the engine's first snapshot.
 pub const PRIME_WAIT: Duration = Duration::from_secs(3);
@@ -90,6 +92,7 @@ pub fn current<R: Runtime>(app: &AppHandle<R>) -> Arc<Snapshot> {
 pub fn start<R: Runtime>(app: &AppHandle<R>) {
     hold_off_app_nap();
     search::start(app);
+    holds::start(app);
     let handle = app.clone();
     let spawned = std::thread::Builder::new()
         .name("switchyard-engine".into())

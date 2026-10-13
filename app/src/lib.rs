@@ -9,7 +9,9 @@
 //! The engine runs on its own thread (`engine`) from `setup` on; the `api` command answers from
 //! its latest snapshot, and the thread emits `changed` when a snapshot's rows change. The `api`
 //! command emits it too, to every window, after a write the other windows show (a settings save,
-//! a pin, an archive), with the source "settings", "meta" or "archive".
+//! a pin, an archive), with the source "settings", "meta" or "archive". The holds thread (`holds`)
+//! emits "meta" too, when a session's hold clears itself or another process (`switchyard hold`)
+//! wrote to the store.
 //!
 //! The store (spec §3 Store: settings and pins) is `switchyard.db` in the app data dir, opened in
 //! `setup`. If it can't be opened the error is logged and the app runs without it: settings are
@@ -34,6 +36,7 @@
 
 mod autostart;
 pub mod engine;
+mod holds;
 pub mod log;
 mod overlay;
 mod search;
