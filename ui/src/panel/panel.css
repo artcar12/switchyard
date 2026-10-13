@@ -1,11 +1,11 @@
-/* The panel's shell, shared by every skin: layout, banners, the shared looping effects, the tile
+/* The panel's shell, shared by every skin: layout, banners, the shared effects' parts, the tile
    chrome every skin gets (open button, pin and archive badges, archived, stale and opening states)
    and the control strip's and skin menu's geometry, from spike S3 (spikes/s3-linux/ui/strip.css)
    made live. Each skin's own look is in skins/<id>.css (loaded after this file by main.tsx), its
    markup in skins/<id>.tsx, and the list of skins in skins/index.ts. DJ Deck and Starship are spike
    S1's CSS port of session-tiles (Skins/*.swift, spikes/s1-mac-overlay/ui/skins.css).
-   Rules kept from LayerEffects.swift for every skin: a looping effect animates only opacity or
-   transform, so the compositor runs it; glows, gradients and grids are static. Glow mapping: CSS
+   Rules kept from LayerEffects.swift for every skin: a looping effect steps only opacity or
+   transform (effects.ts); glows, gradients and grids are static. Glow mapping: CSS
    blur = 2 x the Swift shadow radius. 0.5 px background lines become 1 px at half the alpha on 1x
    screens (S3 saw uneven bands there). */
 
@@ -36,9 +36,14 @@
      The title is .<tile> .name, clamped to at most three lines.
    - Colours: the skin sets --hi (its accent as "r g b": focus rings, the menu's lit choice) and
      --muted (the empty panel's text) on its class, and draws its own background there.
-   - Animations: looping ones animate only opacity or transform. The animations-off switch (.still on
-     the shell, below) and the OS's reduce-motion setting stop them all without the skin doing anything;
-     a skin that shows a resting state in still mode (the chase's 0.3) adds a .still rule.
+   - Animations: no CSS animation loops (no @keyframes, no infinite animation). A looping effect is
+     a track on the shared effect layer (effects.ts: one JS ticker steps every effect a few times a
+     second, so WebKit paints only on a change, SY-40), stepping only opacity or transform: the skin
+     puts the element on it with fx() or blink() (data-fx) and gives it no transition on that
+     property. The animations-off switch (.still on the shell, below) and the OS's reduce-motion
+     setting stop the layer, which takes its values off, without the skin doing anything; the CSS
+     draws the resting look (a skin that shows one in still mode, as the chase's 0.3, adds a .still
+     rule).
    appearance.test.ts reads this file and every skin's CSS and checks these rules for every skin in
    skins/index.ts. */
 
@@ -69,37 +74,25 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .banner.err { color: #ff6b6b; background: rgb(255 59 48 / .14); cursor: pointer; }
 .banner.warn { color: #ffb347; background: rgb(255 149 0 / .14); }
 
-/* ---------- shared looping effects (LayerEffects.swift) ---------- */
-/* blink(low, period): opacity 1 -> low over `period`, autoreverse, easeInEaseOut, forever. */
-.blink { animation-duration: var(--p); animation-timing-function: ease-in-out;
-         animation-iteration-count: infinite; animation-direction: alternate; }
-.b15 { animation-name: b15; } @keyframes b15 { from { opacity: 1 } to { opacity: .15 } }
-.b20 { animation-name: b20; } @keyframes b20 { from { opacity: 1 } to { opacity: .2 } }
-.b25 { animation-name: b25; } @keyframes b25 { from { opacity: 1 } to { opacity: .25 } }
-.b30 { animation-name: b30; } @keyframes b30 { from { opacity: 1 } to { opacity: .3 } }
-.b55 { animation-name: b55; } @keyframes b55 { from { opacity: 1 } to { opacity: .55 } }
-
-/* LEDChase: 10 segments 5x4, spacing 2, step 0.1 s; lit segment then a 0.55 / 0.3 tail, rest 0.12.
-   One keyframe track, each segment delayed by i * step. Each value is held for one step with 1 ms
-   linear ramps between: looks discrete, and linear keyframes stay on the compositor (S1: step-end
-   ones ran on WebKit's main thread). */
+/* ---------- shared effect parts (LayerEffects.swift) ---------- */
+/* Their steps are the effect layer's (effects.ts): it writes each element's opacity or transform
+   inline, a few times a second. Here is only their geometry and resting look. */
+/* LEDChase: 10 segments 5x4, spacing 2; at rest 0.12 (stepping: lit, a 0.55 / 0.3 tail, the rest 0.12). */
 .chase { display: inline-flex; gap: 2px; height: 4px; }
-.chase i { width: 5px; height: 4px; background: rgb(var(--c)); opacity: .12; animation: chase 1s linear infinite; }
-@keyframes chase { 0%, 9.9% { opacity: 1 } 10%, 19.9% { opacity: .55 } 20%, 29.9% { opacity: .3 } 30%, 99.9% { opacity: .12 } 100% { opacity: 1 } }
+.chase i { width: 5px; height: 4px; background: rgb(var(--c)); opacity: .12; }
 
-/* LevelMeter: 4 bars 2 wide, 1.5 apart, 9 high, scaleY 0.25 <-> 1, periods .23/.31/.19/.27, autoreverse. */
+/* LevelMeter: 4 bars 2 wide, 1.5 apart, 9 high, scaleY .25 <-> 1 when stepping, --rest at rest. */
 .lm { display: inline-flex; align-items: flex-end; gap: 1.5px; height: 9px; }
 .lm i { width: 2px; height: 9px; border-radius: .5px; background: rgb(255 255 255 / .9);
-        transform-origin: 50% 100%; transform: scaleY(var(--rest));
-        animation: lvl var(--p) ease-in-out infinite alternate; }
-@keyframes lvl { from { transform: scaleY(.25) } to { transform: scaleY(1) } }
+        transform-origin: 50% 100%; transform: scaleY(var(--rest)); }
 
-/* Animations off (the ANIM switch; Linux default, SY-9) stops every animation in the panel: S1's
-   still mode, the 0.23% row in S3; hover and press transitions go too. The OS's reduce-motion setting does the same, as in session-tiles. */
+/* Animations off (the ANIM switch; Linux default, SY-9) stops the effect layer (Panel.tsx), which
+   takes its values off, so every effect shows its resting look: S1's still mode, the 0.23% row in
+   S3. Hover and press transitions go too. The OS's reduce-motion setting stops the effect layer as
+   well, as in session-tiles. */
 .still *, .still *::before, .still *::after { animation: none !important; transition: none !important; }
 .still .chase i { opacity: .3; } /* LEDChaseView without animation: every segment at 0.3 */
 @media (prefers-reduced-motion: reduce) {
-  .shell *, .shell *::before, .shell *::after { animation: none !important; }
   .shell .chase i { opacity: .3; }
 }
 

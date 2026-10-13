@@ -3,7 +3,9 @@ import type { Tile, TileStatus } from '../model';
 import { contrast } from '../legend';
 import css from './reactor.css?raw';
 import reactorSrc from './reactor.tsx?raw';
-import { channel, reactor, RX_NEEDLE, RX_SWING, rxLine, rxStamp } from './reactor';
+import { trackOf } from '../effects';
+import { channel, reactor, RX_NEEDLE, RX_STEP, RX_SWING, rxLine, rxStamp } from './reactor';
+import { onTracks } from './tree';
 
 const STATUSES: TileStatus[] = ['waiting', 'busy', 'idle', 'error', 'unknown', 'dormant', 'offline'];
 const tile = (over: Partial<Tile>): Tile => ({
@@ -22,19 +24,6 @@ function rule(sel: string): Record<string, string> {
   throw new Error(`reactor.css has no ${sel}`);
 }
 const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(' ');
-
-/** The body of a @keyframes block. */
-function keyframes(name: string): string {
-  const at = plain.indexOf(`@keyframes ${name} {`);
-  if (at < 0) throw new Error(`reactor.css has no @keyframes ${name}`);
-  let depth = 0, i = plain.indexOf('{', at);
-  const start = i + 1;
-  for (; i < plain.length; i++) {
-    depth += plain[i] === '{' ? 1 : plain[i] === '}' ? -1 : 0;
-    if (depth === 0) break;
-  }
-  return plain.slice(start, i);
-}
 
 describe('Reactor', () => {
   it('gives every status, and pinned idle, its own lamp and its own stamp', () => {
@@ -78,26 +67,37 @@ describe('Reactor', () => {
     for (const id2 of ['x', 'yy', 'a-much-longer-id', '😀']) expect(channel(id2)).toMatch(/^CH-\d\d$/);
   });
 
-  it('swings the waiting and busy needles from their first keyframe, and rests the others', () => {
-    expect(RX_SWING).toEqual({ waiting: 'swing-wait', busy: 'swing-run' });
-    const first = (name: string) => Number(keyframes(`rx-${name}`).match(/0%\s*\{\s*transform:\s*rotate\((-?[\d.]+)deg\)/)![1]);
-    expect(first('swing-wait')).toBe(RX_NEEDLE.waiting);
-    expect(first('swing-run')).toBe(RX_NEEDLE.busy);
+  it('swings the waiting and busy needles from their rest angle, and rests the others', () => {
+    expect(Object.keys(RX_SWING).sort()).toEqual(['busy', 'waiting']);
+    const deg = (v: string) => Number(v.match(/^rotate\((-?[\d.]+)deg\)$/)![1]);
     for (const [status, name] of Object.entries(RX_SWING)) {
-      const body = keyframes(`rx-${name}`);
-      // Loops back to where it started.
-      const all = [...body.matchAll(/rotate\((-?[\d.]+)deg\)/g)].map((m) => Number(m[1]));
-      expect(all.at(-1), status).toBe(all[0]);
-      expect(plain).toMatch(new RegExp(`\\.ndl\\.${name} \\{ animation: rx-${name} [\\d.]+s ease-in-out infinite; \\}`));
+      const t = trackOf(name!)!;
+      expect(t.prop, status).toBe('transform');
+      expect(t.step, status).toBe(RX_STEP);
+      expect(deg(t.values[0]), status).toBe(RX_NEEDLE[status as TileStatus]);
     }
+    // Trembling in the red: session-tiles' keyframes, each held one step.
+    expect(trackOf(RX_SWING.waiting!)!.values.map(deg)).toEqual([55, 59, 53, 58, 54]);
+    // Hunting: its keyframes every third step, eased between, 3.15 s a loop.
+    const run = trackOf(RX_SWING.busy!)!.values.map(deg);
+    expect(run).toHaveLength(21);
+    expect([0, 3, 6, 9, 12, 15, 18].map((i) => run[i])).toEqual([-25, 20, -5, 38, 5, 30, -15]);
     // Every needle stays on the scale (-60..60).
-    for (const a of Object.values(RX_NEEDLE)) expect(Math.abs(a)).toBeLessThanOrEqual(60);
+    for (const a of [...Object.values(RX_NEEDLE), ...run]) expect(Math.abs(a)).toBeLessThanOrEqual(60);
   });
 
-  it('loops only the lamp blink (shared) and the needles, so animations off stops everything', () => {
-    const anims = [...plain.matchAll(/animation(?:-name)?\s*:\s*([\w-]+)/g)].map((m) => m[1]);
-    expect(anims.sort()).toEqual(['rx-swing-run', 'rx-swing-wait']);
-    expect([...plain.matchAll(/@keyframes\s+([\w-]+)/g)].map((m) => m[1]).sort()).toEqual(['rx-swing-run', 'rx-swing-wait']);
+  it('steps only the SCRAM lamps and the needles, on one grid, so animations off stops everything', () => {
+    const fx = (s: TileStatus) => onTracks(reactor.Tile({ t: tile({ status: s }), now: 0, badges: null })).map((n) => `${n.cls}:${n.fx}`);
+    const lamp = 'fill:blink-0.15-450';
+    expect(fx('waiting')).toEqual([lamp, `ndl:${RX_SWING.waiting}`]);
+    expect(fx('busy')).toEqual([`ndl:${RX_SWING.busy}`]);
+    for (const s of ['idle', 'error', 'unknown', 'dormant', 'offline'] as const) expect(fx(s), s).toEqual([]);
+    expect(trackOf('blink-0.15-450')!.step % RX_STEP).toBe(0);
+    // The header's SCRAM lamp flashes only while a session waits.
+    const head = (s: TileStatus) => onTracks(reactor.Header({ tiles: [tile({ status: s })], close: null })).map((n) => n.fx);
+    expect(head('waiting')).toEqual(['blink-0.15-450']);
+    expect(head('busy')).toEqual([]);
+    expect(plain).not.toMatch(/animation|@keyframes/);
   });
 
   it('clamps the title to two lines', () => {

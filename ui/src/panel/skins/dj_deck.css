@@ -1,6 +1,7 @@
 /* DJ Deck: spike S1's CSS port of session-tiles Skins/DJDeckSkin.swift (and LayerEffects.swift),
-   spikes/s1-mac-overlay/ui/skins.css. Follows the skin contract at the top of panel.css; the shared
-   looping effects it uses (blink, level meter) are there too. Markup: dj_deck.tsx. */
+   spikes/s1-mac-overlay/ui/skins.css. Follows the skin contract at the top of panel.css; the level
+   meter's parts are there too. Its effects (the CUE strobe, the waiting pad's pulse and the meter)
+   are tracks on the shared effect layer, defined in dj_deck.tsx. */
 
 /* ---------- panel, header and tiles ---------- */
 .dj { --hi: 30 167 255; --muted: #8a8a95;

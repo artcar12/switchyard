@@ -1,10 +1,11 @@
 ---
 id: SY-40
 title: 'Panel: skin animations step on one JS ticker'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-13 13:05'
-updated_date: '2026-10-13 13:06'
+updated_date: '2026-10-13 13:12'
 labels:
   - panel
   - perf
@@ -29,3 +30,13 @@ SY-10: continuous CSS animations cost 17-22% of one core on the Latitude (WebKit
 - [ ] #4 Mac idle CPU with animations on, app plus WebKit helpers, is <= 3% of one core for every skin, measured with scripts/measure-skin-cpu.py and recorded in spikes/REPORT.md
 - [ ] #5 UI tests cover the ticker starting with the animation switch on and stopping when it's off or the panel unmounts; the Latitude CPU check (target <= 5% of one core per skin with animations on) is added to SY-12
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. ui/src/panel/effects.ts: the shared effect layer. A track is a discrete value table (opacity or transform) with a step in ms; values are read off the wall clock (step index = floor((now - k*step)/step)), so same-period effects stay in step without alignAnimations. One ticker per panel: one setTimeout set to the next step boundary of any effect on screen; writes the inline property only when its value changes; no timer when no effect element is mounted; stops and clears its inline values when the switch is off, reduce-motion is on, or the panel unmounts.
+2. Skins mark effect elements with data-fx=<track> (and data-fx-k for chase segments) through shared helpers; Panel scans the shell after each render. Tracks: blinks on/off at their half-period; chases at their own step; DJ meter bars sampled at 200 ms; Starship/arcade/cyberpunk/medieval/reactor tables kept, each skin's steps on one grid so its changes coincide (cyberpunk neon 160 ms = 2 chase steps, arcade attract 480 ms = 4 chase steps, reactor lamp and needles on 150 ms, medieval torch 140 ms). Values chosen in spec §12 as default (change if wrong).
+3. Remove every @keyframes/animation from panel.css and the skin CSS; keep .still (transitions) and the still/reduce-motion rest states; update the skin contract text.
+4. Tests: contract test (no keyframes or animation in any panel CSS, every data-fx name defined, values within opacity/transform), per-skin tests rewritten for tracks, ticker unit tests with fake clock, and a Panel render test (happy-dom, dev dependency) proving the ticker starts with the switch on and stops when it goes off or the panel unmounts.
+5. Gates, screenshots per skin from the mock transport (busy and waiting tiles), fresh-context review, Mac CPU for all seven skins with measure-skin-cpu.py (no other builds running), REPORT.md before/after, SY-12 checks (visible rerun, Latitude <= 5%, by-eye stepped look).
+<!-- SECTION:PLAN:END -->

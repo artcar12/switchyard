@@ -1,7 +1,8 @@
 /* Starship: spike S1's CSS port of session-tiles Skins/StarshipSkin.swift (and LayerEffects.swift),
-   spikes/s1-mac-overlay/ui/skins.css. Follows the skin contract at the top of panel.css; the shared
-   looping effects it uses (blink, LED chase) are there too. Markup: starship.tsx. Changes from S1:
-   the outline is a clip-path ring instead of an SVG path sized by script. */
+   spikes/s1-mac-overlay/ui/skins.css. Follows the skin contract at the top of panel.css; the LED
+   chase's parts are there too. Its effects (the red-alert blinks and the chase) are tracks on the
+   shared effect layer, defined in starship.tsx. Changes from S1: the outline is a clip-path ring
+   instead of an SVG path sized by script. */
 
 /* ---------- panel, header and tiles ---------- */
 .ss { --cy: 57 197 255; --hi: var(--cy); --muted: #5e8aa0; color: #bfefff;
@@ -47,7 +48,7 @@
       transition: transform .12s ease-out; }
 .st:active { transform: scale(.97); }
 .st > .l { position: absolute; inset: 0; pointer-events: none; }
-/* Glow on the static base only, never on a blinking layer (a filter over an animating child repaints every frame).
+/* Glow on the static base only, never on a blinking layer (a filter over a changing child repaints with it).
    shadow radius 4, 8 when hovering */
 .st > .glow { filter: drop-shadow(0 0 8px rgb(var(--c) / .3)); }
 .st:hover > .glow { filter: drop-shadow(0 0 16px rgb(var(--c) / .6)); }

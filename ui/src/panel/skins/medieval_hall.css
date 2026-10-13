@@ -11,9 +11,9 @@
    geometry (rod, cloth and glow insets, trim, point) scales with --tile-scale, as the content
    padding does, so the trim never runs into the text at S. Shadows follow the panel's rule, CSS
    blur = 2 x the Swift radius.
-   Looping effect: the torch Flicker (opacity 1, .72, .95, .6, .88, .78, 1, .66, .9, .82, 1 over 1.4 s,
-   linear) on a waiting banner's glow and its charge; animations off and reduce-motion stop it
-   (panel.css), leaving both lit, as session-tiles did with Reduce Motion. Hover and press are short
+   Looping effect: the torch Flicker on a waiting banner's glow and its charge, a track on the shared
+   effect layer (medieval_hall.tsx); animations off and reduce-motion stop it, leaving both lit, as
+   session-tiles did with Reduce Motion. Hover and press are short
    transitions, which animations off stops too.
    Controls: its ControlStyle (accent gold, track #3A332D, cap #5A4632 with a 22% top sheen, edge
    gold at 60%, label #A8957A, value parchment, serif, radius 3); the skin menu, a system menu in
@@ -103,13 +103,6 @@
            font-variant-numeric: tabular-nums; }
 .hb .tag { font-weight: 700; font-size: calc(8px * var(--text-scale)); line-height: 1.25; color: rgb(var(--tc)); padding: .5px 3px; border-radius: 2px;
            white-space: nowrap; background: rgb(0 0 0 / .3); box-shadow: inset 0 0 0 .8px rgb(var(--tc) / .8); }
-
-/* Flicker.torch, phase-aligned to the wall clock by the panel (Panel.tsx alignAnimations). */
-.hb .torch { animation: mh-torch 1.4s linear infinite; }
-@keyframes mh-torch {
-  0% { opacity: 1 } 10% { opacity: .72 } 20% { opacity: .95 } 30% { opacity: .6 } 40% { opacity: .88 }
-  50% { opacity: .78 } 60% { opacity: 1 } 70% { opacity: .66 } 80% { opacity: .9 } 90% { opacity: .82 } 100% { opacity: 1 }
-}
 
 /* ---------- control strip and skin menu: wood, iron and gold ---------- */
 /* A 1 px rule in the track colour over the strip, inset by the panel padding; 6 under it, 10 at the foot. */

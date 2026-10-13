@@ -7,7 +7,10 @@ import css from './panel.css?raw';
 import panelTsx from './Panel.tsx?raw';
 import sharedTsx from './skins/shared.tsx?raw';
 import stripTsx from './Strip.tsx?raw';
-import { SKIN_BY_ID, SKINS, skinDef } from './skins';
+import { nextChange, trackOf } from './effects';
+import type { Tile, TileStatus } from './model';
+import { SKIN_BY_ID, SKINS, skinDef, type SkinDef } from './skins';
+import { onTracks } from './skins/tree';
 
 // The skin contract (top of panel.css) is checked for every skin in the registry, against the shared
 // CSS and every skin's own file (skins/<id>.css).
@@ -353,6 +356,19 @@ describe('the look menu', () => {
   });
 });
 
+/** Every element on an effect track in a skin's header and tiles, a tile in every status (busy twice,
+ *  with and without tags) and a pinned idle one: everything the skin can step at once. */
+function skinTracks(d: SkinDef) {
+  const statuses: TileStatus[] = ['waiting', 'busy', 'idle', 'error', 'unknown', 'dormant', 'offline'];
+  const tile = (status: TileStatus, over: Partial<Tile> = {}): Tile => ({
+    id: status, status, title: 'A title', project: 'proj', since: 0, waitingFor: null, errorKind: null, resetsAt: null,
+    pinned: false, archived: false, archivable: false, stale: false, provider: 'claude_code', kind: 'cli', tags: [], ...over,
+  });
+  const tiles = [...statuses.map((s) => tile(s)), tile('idle', { pinned: true }),
+    tile('busy', { tags: [{ text: 'x', slot: 0, kind: 'provider', source: 'x', seenIn: [] }] })];
+  return [d.Header({ tiles, close: null }), ...tiles.map((t) => d.Tile({ t, now: 60_000, badges: null }))].flatMap(onTracks);
+}
+
 /** The @keyframes blocks in a stylesheet: name and the properties they animate. */
 function keyframes(text: string): { name: string; props: string[] }[] {
   const plain = text.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -451,14 +467,38 @@ describe('the skins', () => {
     }
   });
 
-  it('animate only opacity or transform in a loop, and every animation stops when animations are off', () => {
-    for (const [file, text] of [['panel.css', css], ...Object.entries(SKIN_CSS)]) {
-      for (const k of keyframes(text)) {
-        for (const p of k.props) expect(['opacity', 'transform'], `${file} @keyframes ${k.name}`).toContain(p);
+  it('run no CSS animation: every loop is a track on the shared effect layer, stepping opacity or transform', () => {
+    for (const [file, text] of [['panel.css', css], ['legend.css', legendCss], ...Object.entries(SKIN_CSS)]) {
+      const plain = text.replace(/\/\*[\s\S]*?\*\//g, '');
+      expect(keyframes(text), file).toEqual([]);
+      // The only animation rule left is the still mode's `none`.
+      expect(plain.match(/animation[\w-]*\s*:[^;}]*/g) ?? [], file)
+        .toEqual(file === 'panel.css' ? ['animation: none !important'] : []);
+    }
+    for (const d of SKINS) {
+      for (const n of skinTracks(d)) {
+        const t = trackOf(n.fx!);
+        expect(t, `${d.id}: ${n.fx}`).toBeDefined();
+        for (const v of t!.values) {
+          if (t!.prop === 'opacity') expect(Number(v), `${d.id}: ${n.fx}`).toSatisfy((x: number) => x >= 0 && x <= 1);
+          else expect(v, `${d.id}: ${n.fx}`).toMatch(/^(rotate|scaleY)\(-?[\d.]+(deg)?\)$/);
+        }
       }
     }
-    expect(decl('.still *, .still *::before, .still *::after', 'animation')).toBe('none !important');
     expect(decl('.still *, .still *::before, .still *::after', 'transition')).toBe('none !important');
+  });
+
+  it('change the page at most 12.5 times a second, every effect on screen at once', () => {
+    for (const d of SKINS) {
+      const els = skinTracks(d).map((n) => ({ t: trackOf(n.fx!)!, k: n.k }));
+      // Every moment in a minute at which some effect changes value.
+      const at = new Set<number>();
+      for (const { t, k } of els) {
+        for (let now = nextChange(t, 0, k); now < 60_000; now = nextChange(t, now, k)) at.add(now);
+      }
+      expect(at.size / 60, d.id).toBeLessThanOrEqual(12.5);
+      if (d.id !== 'classic') expect(at.size, `${d.id} has effects`).toBeGreaterThan(0);
+    }
   });
 
   it('fall back to the first skin for an id this build doesn’t know', () => {

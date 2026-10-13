@@ -3,6 +3,7 @@
 // are at work, idle ones hang dim. Serif type, gold trim. Its CSS is medieval_hall.css; the wall is
 // medieval_hall_wall.svg.
 import type { ComponentChildren, JSX } from 'preact';
+import { defineTrack, fx } from '../effects';
 import { summary, type Tile, type TileStatus } from '../model';
 import { shortDuration } from './classic';
 import { Tags, tileColor, type SkinDef } from './shared';
@@ -17,6 +18,12 @@ const MH: Record<TileStatus, string> = {
 const MH_PINNED_IDLE = '91 42 134';
 /** Source tags: gold, silver, verdigris, rose, copper. */
 const MH_TAGS = ['232 196 90', '216 221 228', '127 209 180', '242 160 180', '224 145 95'];
+
+/** Flicker.torch on a summoning banner's glow and charge: its 10 keyframes (1.4 s, linear), each held
+ *  for 140 ms. */
+export const MH_TORCH = defineTrack('mh-torch', {
+  prop: 'opacity', step: 140, values: ['1', '0.72', '0.95', '0.6', '0.88', '0.78', '1', '0.66', '0.9', '0.82'],
+});
 
 /** Idle (unpinned), dormant and offline banners hang dim: the cloth at 55%, the trim at 45%. */
 export const mhDim = (t: Tile) => (t.status === 'idle' && !t.pinned) || t.status === 'dormant' || t.status === 'offline';
@@ -69,14 +76,15 @@ function MhHeader({ tiles, close }: { tiles: Tile[]; close: ComponentChildren })
 function MhBanner({ t, now, badges }: { t: Tile; now: number; badges: ComponentChildren }) {
   const burning = t.status === 'waiting';
   const label = mhLabel(t);
+  const torch = burning ? fx(MH_TORCH) : {};
   return (
     <>
-      {burning && <div class="l glow torch" />}
+      {burning && <div class="l glow torch" {...torch} />}
       <div class="l rod" />
       <div class="l cloth"><div class="fab" /></div>
       <div class="l trim" />
       <div class="l hov" />
-      <div class={`t charge${burning ? ' torch' : ''}`} aria-hidden="true">
+      <div class={`t charge${burning ? ' torch' : ''}`} aria-hidden="true" {...torch}>
         <svg viewBox="0 0 16 16" fill="currentColor">{CHARGE[t.status]}</svg>
       </div>
       <div class="t name">{t.title}</div>

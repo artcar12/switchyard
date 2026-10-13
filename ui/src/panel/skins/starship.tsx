@@ -1,6 +1,7 @@
 // Starship, ported from session-tiles (Skins/StarshipSkin.swift) by spike S1 (spikes/s1-mac-overlay/ui)
 // and fed by real tiles here. Its CSS is starship.css.
 import type { ComponentChildren } from 'preact';
+import { chaseTrack, fx } from '../effects';
 import { clock, summary, type Tile, type TileStatus } from '../model';
 import { blink, Tags, tileColor, upper, type SkinDef } from './shared';
 
@@ -12,18 +13,18 @@ const SS: Record<TileStatus, string> = {
 };
 const SS_PINNED_IDLE = '199 125 255';
 const SS_TAGS = ['95 227 255', '255 106 213', '107 240 154', '255 224 102', '255 255 255'];
+/** The ENGAGED chase: 10 segments, one step every 100 ms (LEDChase). Its blinks (400 and 500 ms) fall
+ *  on the same 100 ms grid, so the panel changes at most 10 times a second. */
+export const SS_CHASE = chaseTrack(10, 100);
 
 function ssStatus(t: Tile) {
   switch (t.status) {
-    case 'waiting': {
-      const b = blink(true, 25, .5);
-      return <span class={`status${b.cls}`} style={b.style}>⚠ {upper(t.waitingFor || 'awaiting orders')}</span>;
-    }
+    case 'waiting': return <span class="status" {...blink(true, .25, 500)}>⚠ {upper(t.waitingFor || 'awaiting orders')}</span>;
     case 'busy':
       return (
         <span class="eng">
           <span class="status">ENGAGED</span>
-          <span class="chase">{Array.from({ length: 10 }, (_, k) => <i key={k} style={{ animationDelay: `${k * .1}s` }} />)}</span>
+          <span class="chase">{Array.from({ length: 10 }, (_, k) => <i key={k} {...fx(SS_CHASE, k)} />)}</span>
         </span>
       );
     case 'idle': return <span class="status dim">STANDBY</span>;
@@ -36,7 +37,6 @@ function ssStatus(t: Tile) {
 
 function SsHeader({ tiles, close }: { tiles: Tile[]; close: ComponentChildren }) {
   const s = summary(tiles);
-  const b = blink(true, 20, .5);
   return (
     <div class="hdr" data-tauri-drag-region="deep">
       <div class="hrow">
@@ -44,7 +44,7 @@ function SsHeader({ tiles, close }: { tiles: Tile[]; close: ComponentChildren })
         <span class="b">// {s.online} ONLINE</span>
         <span class="sp" />
         {s.waiting
-          ? <span class={`alert${b.cls}`} style={b.style}>▲ RED ALERT · {s.waiting} WAITING</span>
+          ? <span class="alert" {...blink(true, .2, 500)}>▲ RED ALERT · {s.waiting} WAITING</span>
           : <span class="ok">● ALL SYSTEMS NOMINAL</span>}
         {close}
       </div>
@@ -55,13 +55,12 @@ function SsHeader({ tiles, close }: { tiles: Tile[]; close: ComponentChildren })
 
 function SsStation({ t, now, badges }: { t: Tile; now: number; badges: ComponentChildren }) {
   const alarm = t.status === 'waiting';
-  const ring = blink(alarm, 30, .4), led = blink(alarm, 15, .4);
   return (
     <>
       <div class="l glow"><div class="base" /></div>
-      <div class={`l ring${ring.cls}`} style={ring.style} />
+      <div class="l ring" {...blink(alarm, .3, 400)} />
       <div class="l inner" />
-      <div class="t r1"><span class={`led${led.cls}`} style={led.style} /><span class="name">{t.title}</span></div>
+      <div class="t r1"><span class="led" {...blink(alarm, .15, 400)} /><span class="name">{t.title}</span></div>
       <div class="t r2">
         <span class="sector">SECTOR {t.project.toUpperCase() || '—'}</span>
         <span class="sp" />
