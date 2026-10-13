@@ -189,6 +189,15 @@ impl fmt::Display for StoreError {
 }
 
 impl StoreError {
+    /// Another connection holds the lock past `BUSY_TIMEOUT` (SQLite's busy or locked).
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self,
+            StoreError::Sqlite(rusqlite::Error::SqliteFailure(e, _))
+                if matches!(e.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        )
+    }
+
     /// What failed, without SQLite's message (which may quote the statement's text): for logs
     /// next to requests that carry session text.
     pub fn kind(&self) -> String {
@@ -447,7 +456,10 @@ impl Store {
         change: impl FnOnce(&mut UserMeta),
     ) -> Result<UserMeta, StoreError> {
         let mut conn = self.conn();
-        let tx = conn.transaction()?;
+        // Immediate: the write lock is taken (waiting up to `BUSY_TIMEOUT`) before the read, so
+        // another process's commit in between (the app's, under the CLI's `hold`) can't fail the
+        // write as a stale read.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut meta = tx
             .query_row(
                 &format!("SELECT {META_COLUMNS} FROM user_meta WHERE kind = ?1 AND ref = ?2"),

@@ -24,6 +24,17 @@
 //!   (`classify::CLASSES_MIGRATED_FILE`). It refuses (exit 1, nothing written) when the store
 //!   can't be read, `config.json` or the shared file has problems, there is no shared file, or
 //!   the run is recorded already (unless `--again`; the dry run says it ran).
+//! - `switchyard hold (<id> | --self) [--note TEXT] [--clear] [--data-dir DIR]`: holds a session
+//!   (SY-42: parked on something Switchyard can't see) in the app's store (the release build's
+//!   data dir unless `--data-dir`), or clears its hold with `--clear`; the running app shows it
+//!   within about 2 s (it watches the store's `data_version`). `--self` is the Claude Code session
+//!   this command runs in, found through its parent processes and their live files
+//!   (`claude_code::session_of_ancestor`, under `claude_dir` from that data dir's `config.json`);
+//!   an id must be one the store knows (indexed, or with meta). It prints `held <id>` or
+//!   `cleared <id>` and exits 0; 2 for an id the store doesn't know, 3 when the store is busy or
+//!   locked, 4 for `--self` with no Claude Code session among the parents, 1 for other store
+//!   problems (no store there, one that can't be opened or is newer). Opening the store brings
+//!   it up to this build's schema, as the app does.
 //!
 //! `--once` reads with the default config (spec §3 Config file; `~/.claude`, `~/Projects`, the
 //! Claude desktop data dirs): it is the oracle diff harness, which compares with ccsessiond.
@@ -45,10 +56,10 @@ use switchyard_core::model::{
 };
 use switchyard_core::platform::{Platform, native};
 use switchyard_core::providers::agy::Agy;
-use switchyard_core::providers::claude_code::ClaudeCode;
+use switchyard_core::providers::claude_code::{ClaudeCode, session_of_ancestor};
 use switchyard_core::providers::opencode::Opencode;
 use switchyard_core::providers::{Scan, SessionProvider};
-use switchyard_core::store::{DB_FILE, read_class_overrides};
+use switchyard_core::store::{DB_FILE, Store, StoreError, read_class_overrides};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -89,7 +100,34 @@ enum Command {
         #[command(subcommand)]
         command: ClassesCommand,
     },
+    /// Hold a session that waits on something Switchyard can't see, or clear its hold. The hold
+    /// clears itself when the session next starts work.
+    Hold(HoldArgs),
 }
+
+#[derive(Debug, clap::Args)]
+struct HoldArgs {
+    /// The session's id.
+    #[arg(required_unless_present = "self_", conflicts_with = "self_")]
+    id: Option<String>,
+    /// The Claude Code session this command runs in (found through its parent processes).
+    #[arg(long = "self", id = "self_")]
+    self_: bool,
+    /// What the session waits on, shown on its tile (replaces the hold's note).
+    #[arg(long, value_name = "TEXT", conflicts_with = "clear")]
+    note: Option<String>,
+    /// Clear the hold instead.
+    #[arg(long)]
+    clear: bool,
+    /// The app data dir whose store to write (default: the release app's).
+    #[arg(long, value_name = "DIR")]
+    data_dir: Option<PathBuf>,
+}
+
+/// `hold`'s exit codes besides 0 and 1.
+const HOLD_UNKNOWN: u8 = 2;
+const HOLD_BUSY: u8 = 3;
+const HOLD_NO_CLAUDE: u8 = 4;
 
 #[derive(Debug, Subcommand)]
 enum ClassesCommand {
@@ -116,9 +154,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let mut out = io::stdout().lock();
-    match run(&cli, &paths, &mut out).and_then(|ok| out.flush().map(|()| ok)) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+    match run(&cli, &paths, &mut out).and_then(|code| out.flush().map(|()| code)) {
+        Ok(0) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err(e) => exit_code(Err(e)),
     }
 }
@@ -136,8 +174,10 @@ fn exit_code(result: io::Result<()>) -> ExitCode {
     }
 }
 
-/// Run the command. Ok(false): it ran, and found problems (doctor).
-fn run(cli: &Cli, paths: &Paths, out: &mut impl Write) -> io::Result<bool> {
+/// Run the command; Ok is its exit code: 1 when it ran and found problems (doctor), `hold`'s own
+/// codes.
+fn run(cli: &Cli, paths: &Paths, out: &mut impl Write) -> io::Result<u8> {
+    let code = |ok: bool| u8::from(!ok);
     match &cli.command {
         Some(Command::Doctor { config }) => {
             let files = match config {
@@ -151,7 +191,7 @@ fn run(cli: &Cli, paths: &Paths, out: &mut impl Write) -> io::Result<bool> {
                         .collect()
                 }
             };
-            doctor(&files, paths, out)
+            doctor(&files, paths, out).map(code)
         }
         Some(Command::Classes {
             command:
@@ -162,8 +202,15 @@ fn run(cli: &Cli, paths: &Paths, out: &mut impl Write) -> io::Result<bool> {
                 },
         }) => {
             let dir = data_dir.clone().unwrap_or_else(|| app_data_dir(paths));
-            migrate(&dir, *apply, *again, paths, out)
+            migrate(&dir, *apply, *again, paths, out).map(code)
         }
+        Some(Command::Hold(args)) => hold(
+            args,
+            paths,
+            &native(),
+            std::os::unix::process::parent_id(),
+            out,
+        ),
         None if cli.once => {
             let cfg = &Config::defaults(paths);
             let mut engine = Engine::new(cfg, native());
@@ -191,11 +238,103 @@ fn run(cli: &Cli, paths: &Paths, out: &mut impl Write) -> io::Result<bool> {
             } else {
                 engine.snapshot()
             };
-            once(&snapshot, cli.json, out).map(|()| true)
+            once(&snapshot, cli.json, out).map(|()| 0)
         }
         // Unreachable through the parser (arg_required_else_help), kept for completeness.
-        None => Ok(true),
+        None => Ok(0),
     }
+}
+
+/// `switchyard hold` (see the module docs): `ppid` is where `--self` starts looking, the
+/// command's parent. Returns the exit code.
+fn hold(
+    args: &HoldArgs,
+    paths: &Paths,
+    platform: &dyn Platform,
+    ppid: u32,
+    out: &mut impl Write,
+) -> io::Result<u8> {
+    let dir = args.data_dir.clone().unwrap_or_else(|| app_data_dir(paths));
+    let id = match &args.id {
+        Some(id) => id.clone(),
+        None => {
+            // config.json's claude_dir; the defaults when it has problems (doctor names them).
+            let cfg = read_config(&dir.join(CONFIG_FILE), paths)
+                .unwrap_or_else(|_| Config::defaults(paths));
+            let sessions = cfg.claude_dir.join("sessions");
+            let Some(id) = session_of_ancestor(&sessions, platform, ppid) else {
+                writeln!(
+                    out,
+                    "switchyard hold: no running Claude Code session among this command's parent \
+                     processes (no live file for them in {}); pass the session id instead",
+                    sessions.display()
+                )?;
+                return Ok(HOLD_NO_CLAUDE);
+            };
+            id
+        }
+    };
+    let db = dir.join(DB_FILE);
+    if !db.is_file() {
+        writeln!(
+            out,
+            "switchyard hold: no Switchyard store at {} (the app makes it on its first start; \
+             --data-dir picks another build's)",
+            db.display()
+        )?;
+        return Ok(1);
+    }
+    let store = match Store::open(&db) {
+        Ok(store) => store,
+        Err(e) => return hold_failed(out, &db, &e),
+    };
+    // An id from a live file is the session's own; one typed in must be known.
+    if args.id.is_some() {
+        match store.knows_session(&id) {
+            Ok(true) => {}
+            Ok(false) => {
+                writeln!(
+                    out,
+                    "switchyard hold: the store at {} knows no session {id} (the app indexes a \
+                     session once it sees it)",
+                    db.display()
+                )?;
+                return Ok(HOLD_UNKNOWN);
+            }
+            Err(e) => return hold_failed(out, &db, &e),
+        }
+    }
+    let now = now_ms();
+    let written = if args.clear {
+        store.clear_hold(&id, now)
+    } else {
+        store.set_hold(&id, args.note.clone(), now)
+    };
+    match written {
+        Ok(_) => {
+            writeln!(out, "{} {id}", if args.clear { "cleared" } else { "held" })?;
+            Ok(0)
+        }
+        Err(e) => hold_failed(out, &db, &e),
+    }
+}
+
+/// A store error in `hold`, printed: 3 when the store is busy or locked, else 1.
+fn hold_failed(out: &mut impl Write, db: &Path, e: &StoreError) -> io::Result<u8> {
+    if e.is_busy() {
+        writeln!(
+            out,
+            "switchyard hold: the store at {} is busy (locked by another process); try again",
+            db.display()
+        )?;
+        return Ok(HOLD_BUSY);
+    }
+    writeln!(
+        out,
+        "switchyard hold: the store at {} can't be used: {e}",
+        db.display()
+    )?;
+    Ok(1)
 }
 
 fn once(snapshot: &Snapshot, json: bool, out: &mut impl Write) -> io::Result<()> {
@@ -589,8 +728,7 @@ mod tests {
     use clap::error::ErrorKind;
 
     use super::*;
-    use switchyard_core::model::Class;
-    use switchyard_core::store::Store;
+    use switchyard_core::model::{Class, MetaKind};
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once("switchyard").chain(args.iter().copied()))
@@ -621,7 +759,7 @@ mod tests {
     /// The output, and whether the command found no problems.
     fn run_with(args: &[&str], paths: &Paths) -> (String, bool) {
         let mut buf = Vec::new();
-        let ok = run(&parse(args).unwrap(), paths, &mut buf).unwrap();
+        let ok = run(&parse(args).unwrap(), paths, &mut buf).unwrap() == 0;
         (String::from_utf8(buf).unwrap(), ok)
     }
 
@@ -669,6 +807,202 @@ mod tests {
             parse(&["doctor", "--config", "/x/c.json"]).unwrap().command,
             Some(Command::Doctor { config: Some(p) }) if p == Path::new("/x/c.json")
         ));
+    }
+
+    #[test]
+    fn parses_hold() {
+        let hold = |args: &[&str]| match parse(args).map(|c| c.command) {
+            Ok(Some(Command::Hold(h))) => Some(h),
+            _ => None,
+        };
+        let h = hold(&["hold", "s1"]).unwrap();
+        assert_eq!(h.id.as_deref(), Some("s1"));
+        assert!(!h.self_ && !h.clear && h.note.is_none() && h.data_dir.is_none());
+        let h = hold(&["hold", "--self", "--note", "a reply", "--data-dir", "/d"]).unwrap();
+        assert!(h.self_ && h.id.is_none());
+        assert_eq!(h.note.as_deref(), Some("a reply"));
+        assert_eq!(h.data_dir.as_deref(), Some(Path::new("/d")));
+        assert!(hold(&["hold", "--self", "--clear"]).unwrap().clear);
+        // An id or --self, not both; no note with --clear.
+        for bad in [
+            &["hold"][..],
+            &["hold", "s1", "--self"],
+            &["hold", "s1", "--clear", "--note", "x"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// `hold` in `paths`'s home with `args`, the parents in `procs` from `ppid`: the output and
+    /// the exit code.
+    fn hold_with(args: &[&str], paths: &Paths, procs: &Procs, ppid: u32) -> (String, u8) {
+        let Some(Command::Hold(h)) = parse(args).unwrap().command else {
+            panic!("not hold: {args:?}")
+        };
+        let mut buf = Vec::new();
+        let code = hold(&h, paths, procs, ppid, &mut buf).unwrap();
+        (String::from_utf8(buf).unwrap(), code)
+    }
+
+    /// A process table: each running pid's parent.
+    struct Procs(std::collections::HashMap<u32, u32>);
+
+    impl Platform for Procs {
+        fn is_alive(&self, pid: u32) -> bool {
+            self.0.contains_key(&pid)
+        }
+        fn start_time(&self, _pid: u32) -> Option<switchyard_core::platform::ProcStart> {
+            None
+        }
+        fn process_table(&self) -> Option<Vec<switchyard_core::platform::ProcInfo>> {
+            None
+        }
+        fn parent_pid(&self, pid: u32) -> Option<u32> {
+            self.0.get(&pid).copied()
+        }
+        fn arguments(&self, _pid: u32) -> Option<Vec<String>> {
+            None
+        }
+        fn exe(&self, _pid: u32) -> Option<switchyard_core::platform::ProcPath> {
+            None
+        }
+        fn cwd(&self, _pid: u32) -> Option<switchyard_core::platform::ProcPath> {
+            None
+        }
+        fn open_files(&self, _pid: u32) -> Option<Vec<PathBuf>> {
+            None
+        }
+    }
+
+    #[test]
+    fn hold_sets_and_clears_a_known_sessions_hold() {
+        let home = home_with_a_transcript("hold");
+        let paths = paths_at(&home.0);
+        let data = home.0.join("data");
+        let dir = data.to_str().unwrap();
+        let none = Procs(Default::default());
+        // No store there: refused, none made.
+        let (text, code) = hold_with(&["hold", "s1", "--data-dir", dir], &paths, &none, 9);
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("no Switchyard store at"), "{text}");
+        assert!(!data.join(DB_FILE).exists());
+        let store = Store::open(&data.join(DB_FILE)).unwrap();
+        // An id the store doesn't know.
+        let (text, code) = hold_with(&["hold", "s-nope", "--data-dir", dir], &paths, &none, 9);
+        assert_eq!(code, HOLD_UNKNOWN, "{text}");
+        assert!(text.contains("knows no session s-nope"), "{text}");
+        assert_eq!(
+            store.meta(MetaKind::Session, "s-nope").unwrap(),
+            None,
+            "nothing written"
+        );
+        // A known one (it has meta): held with a note, then cleared.
+        store
+            .update_meta(MetaKind::Session, "s1", 1, |m| m.pinned = true)
+            .unwrap();
+        let args = ["hold", "s1", "--note", "the review", "--data-dir", dir];
+        assert_eq!(
+            hold_with(&args, &paths, &none, 9),
+            ("held s1\n".to_owned(), 0)
+        );
+        let m = store.meta(MetaKind::Session, "s1").unwrap().unwrap();
+        assert!(m.held_at.is_some() && m.pinned);
+        assert_eq!(m.hold_note.as_deref(), Some("the review"));
+        let clear = ["hold", "s1", "--clear", "--data-dir", dir];
+        assert_eq!(
+            hold_with(&clear, &paths, &none, 9),
+            ("cleared s1\n".to_owned(), 0)
+        );
+        let m = store.meta(MetaKind::Session, "s1").unwrap().unwrap();
+        assert_eq!((m.held_at, m.hold_note), (None, None));
+        // Through `run`, as main calls it.
+        let (text, ok) = run_with(&["hold", "s1", "--data-dir", dir], &paths);
+        assert!(ok && text == "held s1\n", "{text}");
+    }
+
+    #[test]
+    fn hold_self_finds_the_claude_session_among_the_parents() {
+        let home = home_with_a_transcript("hold-self");
+        let paths = paths_at(&home.0);
+        let data = home.0.join("data");
+        let dir = data.to_str().unwrap();
+        let store = Store::open(&data.join(DB_FILE)).unwrap();
+        // switchyard (ppid 300) <- zsh (300) <- claude (200) <- terminal (100) <- launchd (1).
+        let procs = Procs([(300, 200), (200, 100), (100, 1), (1, 0)].into());
+        let args = [
+            "hold",
+            "--self",
+            "--note",
+            "waiting on a person",
+            "--data-dir",
+            dir,
+        ];
+        let (text, code) = hold_with(&args, &paths, &procs, 300);
+        assert_eq!(code, HOLD_NO_CLAUDE, "{text}");
+        assert!(
+            text.contains("no running Claude Code session among"),
+            "{text}"
+        );
+        let sessions = home.0.join(".claude/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(
+            sessions.join("200.json"),
+            r#"{"pid": 200, "sessionId": "s-live-new", "status": "busy"}"#,
+        )
+        .unwrap();
+        // The live file's id, though the index doesn't have it yet.
+        assert_eq!(
+            hold_with(&args, &paths, &procs, 300),
+            ("held s-live-new\n".to_owned(), 0)
+        );
+        let m = store
+            .meta(MetaKind::Session, "s-live-new")
+            .unwrap()
+            .unwrap();
+        assert_eq!(m.hold_note.as_deref(), Some("waiting on a person"));
+        // Its process gone: no Claude ancestor any more.
+        let gone = Procs([(300, 200), (100, 1)].into());
+        let clear = ["hold", "--self", "--clear", "--data-dir", dir];
+        assert_eq!(hold_with(&clear, &paths, &gone, 300).1, HOLD_NO_CLAUDE);
+        assert_eq!(
+            hold_with(&clear, &paths, &procs, 300),
+            ("cleared s-live-new\n".to_owned(), 0)
+        );
+        // claude_dir comes from the data dir's config.json.
+        let other = home.0.join("other-claude");
+        std::fs::create_dir_all(other.join("sessions")).unwrap();
+        std::fs::rename(sessions.join("200.json"), other.join("sessions/200.json")).unwrap();
+        assert_eq!(hold_with(&args, &paths, &procs, 300).1, HOLD_NO_CLAUDE);
+        let config = serde_json::json!({ "claude_dir": other }).to_string();
+        std::fs::write(data.join(CONFIG_FILE), config).unwrap();
+        assert_eq!(hold_with(&args, &paths, &procs, 300).1, 0);
+    }
+
+    #[test]
+    fn hold_reports_a_locked_store() {
+        let home = home_with_a_transcript("hold-busy");
+        let paths = paths_at(&home.0);
+        let data = home.0.join("data");
+        let db = data.join(DB_FILE);
+        let store = Store::open(&db).unwrap();
+        store
+            .update_meta(MetaKind::Session, "s1", 1, |m| m.done = true)
+            .unwrap();
+        let lock = rusqlite::Connection::open(&db).unwrap();
+        lock.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let args = ["hold", "s1", "--data-dir", data.to_str().unwrap()];
+        let (text, code) = hold_with(&args, &paths, &Procs(Default::default()), 9);
+        assert_eq!(code, HOLD_BUSY, "{text}");
+        assert!(text.contains("is busy"), "{text}");
+        lock.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(
+            store
+                .meta(MetaKind::Session, "s1")
+                .unwrap()
+                .unwrap()
+                .held_at,
+            None
+        );
     }
 
     #[test]

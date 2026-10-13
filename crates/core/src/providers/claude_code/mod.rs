@@ -78,6 +78,7 @@ mod transcript;
 pub use archive::{ArchiveError, Refused, set_archived};
 use desktop::{Cache, DesktopIndex};
 use live::LiveCache;
+pub use live::session_of_ancestor;
 use rows::{Files, Row};
 use transcript::TranscriptScan;
 // Shared with the other providers: ccsession's project rule and clip.

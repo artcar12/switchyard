@@ -198,6 +198,47 @@ pub(crate) fn read_live(
     out
 }
 
+/// The most parents `session_of_ancestor` walks through (a cycle in a broken process table can't
+/// loop it).
+const ANCESTORS_MAX: usize = 64;
+
+/// The Claude Code session that process `pid` runs under (SY-42, `switchyard hold --self`): from
+/// `pid` up through its parents, the first process with a live file (`<sessions_dir>/<pid>.json`)
+/// that names it and is live (`is_live`), as that file's `sessionId`, which is the session row's
+/// id. `None` when no ancestor has one (the walk stops at pid 1, or at a pid whose parent can't
+/// be read).
+pub fn session_of_ancestor(
+    sessions_dir: &Path,
+    platform: &dyn Platform,
+    pid: u32,
+) -> Option<String> {
+    let mut at = pid;
+    for _ in 0..ANCESTORS_MAX {
+        if at <= 1 {
+            return None;
+        }
+        if let Some(id) = live_session_of(sessions_dir, platform, at) {
+            return Some(id);
+        }
+        at = platform.parent_pid(at)?;
+    }
+    None
+}
+
+/// The `sessionId` of `pid`'s live file, when it has one that names it and is live.
+fn live_session_of(sessions_dir: &Path, platform: &dyn Platform, pid: u32) -> Option<String> {
+    let path = sessions_dir.join(format!("{pid}.json"));
+    let bytes = crate::providers::read_regular(&path).ok()?;
+    let d = pyjson::loads(&String::from_utf8(bytes).ok()?).ok()?;
+    let d = Some(&d);
+    if pid_of(get(d, "pid")) != Some(pid) || !is_live(platform, pid, get(d, "procStart")) {
+        return None;
+    }
+    get_str(d, "sessionId")
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +278,96 @@ mod tests {
         assert!(!same_start_linux(&j(r#"" 4242424""#), real));
         assert!(!same_start_linux(&j(r#""Thu Oct  1 12:00:00 2026""#), real));
         assert!(!same_start_linux(&j(r#""4242424""#), start(0, None)));
+    }
+
+    /// A process table: each pid's parent, and which pids run.
+    struct Procs(HashMap<u32, u32>);
+
+    impl Platform for Procs {
+        fn is_alive(&self, pid: u32) -> bool {
+            self.0.contains_key(&pid)
+        }
+        fn start_time(&self, _pid: u32) -> Option<ProcStart> {
+            None
+        }
+        fn process_table(&self) -> Option<Vec<crate::platform::ProcInfo>> {
+            None
+        }
+        fn parent_pid(&self, pid: u32) -> Option<u32> {
+            self.0.get(&pid).copied()
+        }
+        fn arguments(&self, _pid: u32) -> Option<Vec<String>> {
+            None
+        }
+        fn exe(&self, _pid: u32) -> Option<crate::platform::ProcPath> {
+            None
+        }
+        fn cwd(&self, _pid: u32) -> Option<crate::platform::ProcPath> {
+            None
+        }
+        fn open_files(&self, _pid: u32) -> Option<Vec<PathBuf>> {
+            None
+        }
+    }
+
+    #[test]
+    fn the_session_is_found_through_the_parent_processes() {
+        let dir = std::env::temp_dir().join(format!("switchyard-ancestor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file =
+            |pid: u32, body: &str| std::fs::write(dir.join(format!("{pid}.json")), body).unwrap();
+        // hold (50) <- shell (40) <- claude (30) <- terminal (20) <- launchd (1); 60 is gone.
+        let procs = Procs(HashMap::from([
+            (50, 40),
+            (40, 30),
+            (30, 20),
+            (20, 1),
+            (1, 0),
+        ]));
+        assert_eq!(session_of_ancestor(&dir, &procs, 50), None, "no live file");
+        file(
+            30,
+            r#"{"pid": 30, "sessionId": "s-held", "status": "busy"}"#,
+        );
+        assert_eq!(
+            session_of_ancestor(&dir, &procs, 50).as_deref(),
+            Some("s-held")
+        );
+        // The nearest one wins (a Claude session inside another's shell).
+        file(40, r#"{"pid": 40, "sessionId": "s-inner"}"#);
+        assert_eq!(
+            session_of_ancestor(&dir, &procs, 50).as_deref(),
+            Some("s-inner")
+        );
+        // A file for another pid, an empty id, a dead pid or a reused one (procStart doesn't
+        // match) don't count.
+        file(40, r#"{"pid": 41, "sessionId": "s-inner"}"#);
+        assert_eq!(
+            session_of_ancestor(&dir, &procs, 50).as_deref(),
+            Some("s-held")
+        );
+        file(40, r#"{"pid": 40, "sessionId": ""}"#);
+        assert_eq!(
+            session_of_ancestor(&dir, &procs, 50).as_deref(),
+            Some("s-held")
+        );
+        file(
+            40,
+            r#"{"pid": 40, "sessionId": "s-inner", "procStart": "Thu Oct  1 12:00:00 2026"}"#,
+        );
+        assert_eq!(
+            session_of_ancestor(&dir, &procs, 50).as_deref(),
+            Some("s-held")
+        );
+        file(30, "not json");
+        assert_eq!(session_of_ancestor(&dir, &procs, 50), None);
+        file(60, r#"{"pid": 60, "sessionId": "s-gone"}"#);
+        assert_eq!(session_of_ancestor(&dir, &procs, 60), None, "not running");
+        // A parent loop ends.
+        let looped = Procs(HashMap::from([(7, 8), (8, 7)]));
+        assert_eq!(session_of_ancestor(&dir, &looped, 7), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
