@@ -295,7 +295,14 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
                 return error(400, "only a session can be held");
             }
             let now = now_ms();
+            // An unhold alone of a session that isn't held writes nothing.
+            let unhold_only = req.held == Some(false)
+                && req.pinned.is_none()
+                && req.done.is_none()
+                && req.tags.is_none()
+                && req.note.is_none();
             let change = |m: &mut UserMeta| {
+                let was_held = m.held_at.is_some();
                 if let Some(v) = req.pinned {
                     m.pinned = v;
                 }
@@ -319,12 +326,21 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
                         }
                     }
                 }
+                was_held || !unhold_only
             };
             let meta = match ctx.store {
-                Some(store) => match store.update_meta(req.kind, &req.reference, now, change) {
-                    Ok(m) => m,
-                    Err(e) => return store_failed(store, "meta", &e),
-                },
+                Some(store) => {
+                    let written = store
+                        .update_meta_if(req.kind, &req.reference, now, change)
+                        .and_then(|m| match m {
+                            Some(m) => Ok(m),
+                            None => Ok(store.meta(req.kind, &req.reference)?.unwrap_or_default()),
+                        });
+                    match written {
+                        Ok(m) => m,
+                        Err(e) => return store_failed(store, "meta", &e),
+                    }
+                }
                 // No store: the request over empty meta, not kept.
                 None => {
                     let mut m = UserMeta::default();
@@ -2129,8 +2145,20 @@ mod tests {
         assert_eq!(only("held=0").len(), 2);
         // Unheld: the note goes too.
         let un = post(json!({ "kind": "session", "ref": "a", "held": false, "hold_note": "y" }));
-        assert_eq!((un.held_at, un.hold_note), (None, None));
+        assert_eq!((un.held_at, un.hold_note.as_deref()), (None, None));
         assert!(only("held=1").is_empty());
+        // Unheld again: nothing written (the meta as it was, its `updated` kept); unknown, none
+        // made. With another change it is written.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        assert_eq!(
+            post(json!({ "kind": "session", "ref": "a", "held": false })),
+            un
+        );
+        let none = post(json!({ "kind": "session", "ref": "zz", "held": false }));
+        assert_eq!((none.held_at, none.updated), (None, None));
+        assert_eq!(store.meta(MetaKind::Session, "zz").unwrap(), None);
+        let done = post(json!({ "kind": "session", "ref": "a", "held": false, "done": true }));
+        assert!(done.done && done.updated > un.updated);
         // Projects can't be held; unknown keys are still refused.
         let project = json!({ "kind": "project", "ref": "garden", "held": true });
         assert_eq!(api(&ctx, "POST", "/api/meta", Some(&project)).status, 400);

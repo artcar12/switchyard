@@ -560,9 +560,14 @@ impl Store {
         self.update_meta(MetaKind::Session, id, now, |m| m.hold(now, note))
     }
 
-    /// Clear session `id`'s hold. Returns the new meta.
-    pub fn clear_hold(&self, id: &str, now: i64) -> Result<UserMeta, StoreError> {
-        self.update_meta(MetaKind::Session, id, now, UserMeta::unhold)
+    /// Clear session `id`'s hold. Returns the new meta, or `None` (nothing written: no `updated`
+    /// stamp, no search update) when it wasn't held.
+    pub fn clear_hold(&self, id: &str, now: i64) -> Result<Option<UserMeta>, StoreError> {
+        self.update_meta_if(MetaKind::Session, id, now, |m| {
+            let held = m.held_at.is_some();
+            m.unhold();
+            held
+        })
     }
 
     /// Clear the hold of every session in `sessions` (the snapshot's indexed sessions, live and
@@ -1125,12 +1130,18 @@ mod tests {
             .update_meta(MetaKind::Session, "s", 50, |m| m.pinned = true)
             .unwrap();
         assert_eq!(m.held_at, Some(40));
-        let m = store.clear_hold("s", 60).unwrap();
+        let m = store.clear_hold("s", 60).unwrap().expect("held");
         assert_eq!((m.held_at, m.hold_note, m.pinned), (None, None, true));
+        let m = store.meta(MetaKind::Session, "s").unwrap().unwrap();
+        assert_eq!((m.held_at, m.updated), (None, Some(60)));
+        // Not held: nothing written.
+        assert_eq!(store.clear_hold("s", 70).unwrap(), None);
+        assert_eq!(store.clear_hold("never", 70).unwrap(), None);
         assert_eq!(
-            store.meta(MetaKind::Session, "s").unwrap().unwrap().held_at,
-            None
+            store.meta(MetaKind::Session, "s").unwrap().unwrap().updated,
+            Some(60)
         );
+        assert_eq!(store.meta(MetaKind::Session, "never").unwrap(), None);
     }
 
     #[test]

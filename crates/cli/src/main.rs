@@ -32,8 +32,8 @@
 //!   (`claude_code::session_of_ancestor`, under `claude_dir` from that data dir's `config.json`);
 //!   an id must be one the store knows (indexed, or with meta). Holding is a fresh hold (it
 //!   clears once the session gets a prompt after it); a note is cut to 200 characters, and
-//!   without `--note` a held session keeps its note. It prints `held <id>` or `cleared <id>` and
-//!   exits 0; errors go to stderr: 3 when the store is busy or locked, 4 for `--self` with no
+//!   without `--note` a held session keeps its note. It prints `held <id>`, `cleared <id>` or
+//!   `not held <id>` (a clear with no hold, which writes nothing) and exits 0; errors go to stderr: 3 when the store is busy or locked, 4 for `--self` with no
 //!   Claude Code session among the parents, 5 for an id the store doesn't know (2 is clap's,
 //!   for a usage error), 1 for a config file `--self` can't use and other store problems (no
 //!   store there, one that can't be opened or is newer; one it can't open or write for want of
@@ -325,7 +325,7 @@ fn hold(
     }
     let now = now_ms();
     let written = if args.clear {
-        store.clear_hold(&id, now)
+        store.clear_hold(&id, now).map(|m| m.is_some())
     } else {
         if let Some(n) = &args.note
             && n.trim().chars().count() > HOLD_NOTE_MAX
@@ -335,11 +335,17 @@ fn hold(
                 "switchyard hold: the note is cut to its first {HOLD_NOTE_MAX} characters"
             )?;
         }
-        store.set_hold(&id, args.note.as_deref(), now)
+        store.set_hold(&id, args.note.as_deref(), now).map(|_| true)
     };
     match written {
-        Ok(_) => {
-            writeln!(out, "{} {id}", if args.clear { "cleared" } else { "held" })?;
+        Ok(written) => {
+            let done = match (args.clear, written) {
+                (false, _) => "held",
+                (true, true) => "cleared",
+                // Not held: nothing written.
+                (true, false) => "not held",
+            };
+            writeln!(out, "{done} {id}")?;
             Ok(0)
         }
         Err(e) => hold_failed(err, &db, &e),
@@ -952,7 +958,10 @@ mod tests {
         let clear = ["hold", "s1", "--clear", "--data-dir", dir];
         assert_eq!(hold_with(&clear, &paths, &none, 9), done("cleared s1"));
         let m = store.meta(MetaKind::Session, "s1").unwrap().unwrap();
-        assert_eq!((m.held_at, m.hold_note), (None, None));
+        assert_eq!((m.held_at, m.hold_note.as_deref()), (None, None));
+        // Cleared again: not held, nothing written.
+        assert_eq!(hold_with(&clear, &paths, &none, 9), done("not held s1"));
+        assert_eq!(store.meta(MetaKind::Session, "s1").unwrap().unwrap(), m);
         // A note past its maximum is cut, and says so.
         let long = "n".repeat(HOLD_NOTE_MAX + 1);
         let args = ["hold", "s1", "--note", long.as_str(), "--data-dir", dir];
