@@ -45,7 +45,13 @@ const BLOCK: Want = Want::Keys(&[
     ("is_error", ALL),
 ]);
 /// Who an entry (or a queued command) came from: what `prompt_origin` reads.
-const ORIGIN: Want = Want::Keys(&[("kind", ALL), ("fromSession", ALL), ("handback", ALL)]);
+const ORIGIN: Want = Want::Keys(&[
+    ("kind", ALL),
+    ("fromSession", ALL),
+    ("from", ALL),
+    ("hostInjected", ALL),
+    ("handback", ALL),
+]);
 /// The parts of a transcript entry this module and `ClaudeCode::prose` read. Every line is still
 /// parsed and validated whole (a line `json.loads` refuses is skipped); the rest (tool result
 /// content, `toolUseResult` file contents, usage) isn't built. **A key read from an entry must be
@@ -94,16 +100,51 @@ pub(crate) const ENTRY: Want = Want::Keys(&[
     ),
 ]);
 
-/// Whether `d`'s `origin` makes it a prompt for `last_prompt_at`: `None` with no origin kind;
-/// true from the user (`human`) or another session (`peer` with `fromSession`, not a subagent's
-/// `handback`); false from anything else (a task notification, a handback).
+/// Whether `d`'s `origin` makes it a prompt for `last_prompt_at`: true from the user (`human`) or
+/// another session (`peer` with `fromSession`, or with `from` and `hostInjected`: one the desktop
+/// host delivered); false from a known non-prompt (`task-notification`, `coordinator`, a `peer`
+/// that is a subagent's `handback` or names no sender session); `None` with no origin kind or
+/// one this doesn't know, which leaves it to the text rule (`is_text_prompt`).
 fn prompt_origin(d: Option<&Json>) -> Option<bool> {
     let origin = get(d, "origin");
-    Some(match get_str(origin, "kind")? {
-        "human" => true,
-        "peer" => get_truthy(origin, "fromSession") && !get_truthy(origin, "handback"),
+    match get_str(origin, "kind")? {
+        "human" => Some(true),
+        "task-notification" | "coordinator" => Some(false),
+        "peer" => Some(
+            !get_truthy(origin, "handback")
+                && (get_truthy(origin, "fromSession")
+                    || (get_truthy(origin, "from") && get_truthy(origin, "hostInjected"))),
+        ),
+        _ => None,
+    }
+}
+
+/// Whether `d` has an `origin` kind at all.
+fn has_origin(d: Option<&Json>) -> bool {
+    get_str(get(d, "origin"), "kind").is_some()
+}
+
+/// An image block with no tool result beside it: an image-only prompt.
+fn image_only(content: Option<&Json>) -> bool {
+    match content {
+        Some(Json::Arr(blocks)) => {
+            let kind = |k: &str| {
+                blocks
+                    .iter()
+                    .any(|b| b.is_obj() && get_str(Some(b), "type") == Some(k))
+            };
+            kind("image") && !kind("tool_result")
+        }
         _ => false,
-    })
+    }
+}
+
+/// The text rule for a prompt with no origin that says (`prompt_origin`): text of its own that
+/// doesn't start with `<` (a wrapper: a notification, an event), or an image-only prompt.
+fn is_text_prompt(content: Option<&Json>) -> bool {
+    let txt = text_of(content);
+    let txt = strip(&txt);
+    (!txt.is_empty() && !txt.starts_with('<')) || image_only(content)
 }
 
 /// ccsession `_text`: string content as is, else the text blocks joined by newlines.
@@ -425,8 +466,9 @@ impl TranscriptScan {
     /// - so does one stamped `origin.kind: "human"` whatever its text starts with (the desktop
     ///   app's prompts can lead with a `<system-reminder>`, `<pasted_content>` or
     ///   `<artifact-view-context>` block), and one from another session (`prompt_origin`); an
-    ///   entry with another origin (a task notification) never does, and one with no `origin`
-    ///   (older transcripts, SDK prompts) keeps the text rule;
+    ///   entry with a known non-prompt origin (a task notification) never does, and one with no
+    ///   `origin` (older transcripts, SDK prompts) or a kind `prompt_origin` doesn't know keeps
+    ///   the text rule;
     /// - an image-only prompt (an image block, no text, no tool result) counts;
     /// - a slash command or skill (`<command-name>`, typed ones are `human` too) counts once a
     ///   reply follows it; its local output entries (`<local-command-…>`) keep it waiting, any
@@ -439,7 +481,7 @@ impl TranscriptScan {
                 return;
             }
             if origin != Some(true) {
-                if origin.is_some() || !txt.starts_with("<local-command-") {
+                if has_origin(Some(e)) || !txt.starts_with("<local-command-") {
                     self.command_at = None;
                 }
                 return;
@@ -452,50 +494,42 @@ impl TranscriptScan {
         {
             return;
         }
-        let image_only = || match content {
-            Some(Json::Arr(blocks)) => {
-                let kind = |k: &str| {
-                    blocks
-                        .iter()
-                        .any(|b| b.is_obj() && get_str(Some(b), "type") == Some(k))
-                };
-                kind("image") && !kind("tool_result")
-            }
-            _ => false,
-        };
-        if !txt.is_empty() || image_only() {
+        if !txt.is_empty() || image_only(content) {
             self.last_prompt_at = self.last_prompt_at.max(at);
         }
     }
 
-    /// `last_prompt_at` for one main-thread meta user entry: a message from another session (a
-    /// peer `fromSession`, not a subagent's handback) is a prompt; any entry with another origin
-    /// (a handback, a peer note) drops a slash command waiting for its reply, so a local command
-    /// a later meta-triggered reply follows isn't counted. One with no origin (a skill's body,
-    /// which comes before the skill's reply; a caveat) leaves it.
+    /// `last_prompt_at` for one main-thread meta user entry: a message from another session
+    /// (`prompt_origin`) is a prompt; any entry with another origin (a handback, a peer note, an
+    /// unknown kind) drops a slash command waiting for its reply, so a local command a later
+    /// meta-triggered reply follows isn't counted. One with no origin (a skill's body, which comes
+    /// before the skill's reply; a caveat) leaves it.
     fn meta_prompted(&mut self, e: &Json, at: Option<i64>) {
-        let Some(prompt) = prompt_origin(Some(e)) else {
+        if !has_origin(Some(e)) {
             return;
-        };
+        }
         self.command_at = None;
-        if prompt {
+        if prompt_origin(Some(e)) == Some(true) {
             self.last_prompt_at = self.last_prompt_at.max(at);
         }
     }
 
     /// `last_prompt_at` for one main-thread, non-meta attachment entry: a queued command (one
-    /// sent while the session was busy) in `prompt` mode is a prompt, at the entry's time, from
-    /// the user (`human`, or no origin unless meta) or another session (as `meta_prompted`);
-    /// not a subagent's handback or a task notification (`commandMode` `task-notification`).
-    /// Either way a slash command waiting for its reply is dropped.
+    /// sent while the session was busy) in `prompt` mode is a prompt, at the entry's time, when
+    /// its origin says so (`prompt_origin`: the user or another session, not a subagent's
+    /// handback), or, with no origin that says, by the text rule (`is_text_prompt`) unless it is
+    /// meta. A prompt-mode one drops a slash command waiting for its reply; another mode (a
+    /// task notification) leaves it.
     fn queued(&mut self, e: &Json, at: Option<i64>) {
         let att = get(Some(e), "attachment");
-        if get_str(att, "type") != Some("queued_command") {
+        if get_str(att, "type") != Some("queued_command")
+            || get_str(att, "commandMode") != Some("prompt")
+        {
             return;
         }
         self.command_at = None;
-        let prompt = get_str(att, "commandMode") == Some("prompt")
-            && prompt_origin(att).unwrap_or_else(|| !get_truthy(att, "isMeta"));
+        let prompt = prompt_origin(att)
+            .unwrap_or_else(|| !get_truthy(att, "isMeta") && is_text_prompt(get(att, "prompt")));
         if prompt {
             self.last_prompt_at = self.last_prompt_at.max(at);
         }
@@ -879,6 +913,14 @@ mod tests {
         );
     }
 
+    /// A main-thread queued command (`attachment`) at `at`: `top` the entry's own extra keys,
+    /// `prompt` its prompt (JSON), `extra` the attachment's other keys.
+    fn queued_entry(at: &str, top: &str, prompt: &str, extra: &str) -> String {
+        format!(
+            r#"{{"type":"attachment","timestamp":"2026-10-01T{at}Z"{top},"attachment":{{"type":"queued_command","prompt":{prompt}{extra}}}}}"#
+        )
+    }
+
     fn scan(lines: &[String]) -> Facts {
         let mut s = TranscriptScan::new(Path::new("/x/s.jsonl"), "/r/P");
         for l in lines {
@@ -1252,6 +1294,33 @@ mod tests {
             reply("12:07:05"),
         ]);
         assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 420_000));
+        // A task notification queued before the reply leaves a skill waiting; a prompt queued
+        // then drops it (and counts itself).
+        let notification = || {
+            queued_entry(
+                "12:08:01",
+                "",
+                r#""<task-notification>x</task-notification>""#,
+                r#","commandMode":"task-notification","origin":{"kind":"task-notification"}"#,
+            )
+        };
+        lines.extend([
+            command("12:08:00", "review"),
+            notification(),
+            reply("12:08:05"),
+        ]);
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 480_000));
+        lines.extend([
+            command("12:09:00", "review"),
+            queued_entry(
+                "12:09:01",
+                "",
+                r#""more""#,
+                r#","commandMode":"prompt","origin":{"kind":"human"}"#,
+            ),
+            reply("12:09:05"),
+        ]);
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 541_000));
     }
 
     /// A prompt sent while the session was busy (a queued command in `prompt` mode) is one at
@@ -1259,12 +1328,8 @@ mod tests {
     /// handback isn't. A message from another session is one; a handback isn't (SY-42).
     #[test]
     fn last_prompt_at_counts_queued_prompts_and_session_messages() {
-        // `top`: the entry's own extra keys; `extra`: the attachment's.
-        let queued_with = |at: &str, top: &str, extra: &str| {
-            format!(
-                r#"{{"type":"attachment","timestamp":"2026-10-01T{at}Z"{top},"attachment":{{"type":"queued_command","prompt":"queued"{extra}}}}}"#
-            )
-        };
+        let queued_with =
+            |at: &str, top: &str, extra: &str| queued_entry(at, top, r#""queued""#, extra);
         let queued = |at: &str, extra: &str| queued_with(at, "", extra);
         let held_at = T0 + 30_000;
         let mut lines = vec![
@@ -1331,6 +1396,67 @@ mod tests {
             queued_with("12:08:00", r#","isMeta":true"#, human),
         ]);
         assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 300_000));
+        // With no origin, the text rule: a wrapper (an event) isn't a prompt; text of its own or
+        // an image is.
+        let mode = r#","commandMode":"prompt""#;
+        lines.push(queued_entry(
+            "12:09:00",
+            "",
+            r#""<ci-monitor-event id=\"1\">passed</ci-monitor-event>""#,
+            mode,
+        ));
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 300_000));
+        lines.push(queued_entry(
+            "12:10:00",
+            "",
+            r#"[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]"#,
+            mode,
+        ));
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 600_000));
+        lines.push(queued_entry(
+            "12:11:00",
+            "",
+            r#"[{"type":"text","text":"a question"}]"#,
+            mode,
+        ));
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 660_000));
+        // A peer the desktop host delivered (`from`, `hostInjected`) is another session's
+        // message; one naming no sender session isn't.
+        lines.push(entry(
+            "user",
+            "12:12:00",
+            r#","isMeta":true,"origin":{"kind":"peer","from":"s3","senderTaskId":"t1"}"#,
+            r#""<message>note</message>""#,
+        ));
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 660_000));
+        lines.push(entry(
+            "user",
+            "12:13:00",
+            r#","isMeta":true,"origin":{"kind":"peer","from":"s3","hostInjected":true}"#,
+            r#""<message>hi</message>""#,
+        ));
+        assert_eq!(scan(&lines).last_prompt_at, Some(T0 + 780_000));
+    }
+
+    /// An origin kind this doesn't know leaves a user entry to the text rule; the known
+    /// non-prompt kinds never count.
+    #[test]
+    fn last_prompt_at_reads_unknown_origins_by_their_text() {
+        let mut lines = vec![entry("user", "12:00:00", "", r#""first question""#)];
+        for (at, origin, content, want) in [
+            ("12:01:00", "coordinator", r#""a plain note""#, 0),
+            ("12:02:00", "task-notification", r#""a plain note""#, 0),
+            ("12:03:00", "something-new", r#""<wrapped>x</wrapped>""#, 0),
+            ("12:04:00", "something-new", r#""a plain prompt""#, 240_000),
+        ] {
+            let extra = format!(r#","origin":{{"kind":"{origin}"}}"#);
+            lines.push(entry("user", at, &extra, content));
+            assert_eq!(
+                scan(&lines).last_prompt_at,
+                Some(T0 + want),
+                "{origin} {content}"
+            );
+        }
     }
 
     #[test]
