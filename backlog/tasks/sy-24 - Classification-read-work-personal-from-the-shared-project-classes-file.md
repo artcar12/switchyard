@@ -1,11 +1,11 @@
 ---
 id: SY-24
 title: 'Classification: read work/personal from the shared project-classes file'
-status: In Progress
+status: To Do
 assignee:
   - '@claude'
 created_date: '2026-10-08 15:45'
-updated_date: '2026-10-12 19:34'
+updated_date: '2026-10-13 13:06'
 labels: []
 dependencies: []
 type: feature
@@ -44,4 +44,8 @@ The file also has an optional "tooling" list: work projects that are internal to
 Implemented on wave1/project-classes 11a2a5e (SY-25: 3950fbf). Defaults are in spec §12 entries marked default (change if wrong). First launch of the new build on the Mac: if config.json checks out, the one-time move appends stored work flips and work_repos entries the file doesn't already make work to its work list; nothing is removed; a store flag stops it running again. Not covered (out of scope): switchyard --once (CLI) ignores the shared file; the move runs only at launch.
 
 Merged 57ff491 (11a2a5e, 3950fbf, 14cd4bd, feeea67, 7fbd285, 60131ea, 36199be). Four review rounds (Claude + opencode each of rounds 1 and 3, Claude rounds 2 and 4). The automatic one-off move was replaced by an explicit command, `switchyard classes migrate` (dry run counts; --apply adds; a record in the app data dir makes a later --apply refuse unless --again). Under the shared file, a UI flip writes the file and mirrors in the store (personal kept as a stored personal flip, work drops it, null leaves it), so the move can't undo a later UI choice. The store is read read-only (mode=ro, readonly_shm or immutable with a -shm re-check). Store migration 5 drops the interim app_flag table. Full gates on main: ui 171, workspace 402 tests. AC3 stays open until Arthur runs the move on his Mac (SY-12): the code is merged, his 2 stored flips are not in the file yet.
+
+Parked 2026-10-13 (Arthur): AC3's one-time migration (switchyard classes migrate, then --apply) won't be run now. The code is on main; the real ~/.config/project-classes.json is unchanged and the class_override rows stay in the store.
+
+Correction 2026-10-13 (Arthur): AC3's migration will be run, after SY-39 lands and a build from main is installed. Not parked.
 <!-- SECTION:NOTES:END -->
