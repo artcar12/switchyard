@@ -62,7 +62,7 @@
 .hb > .glow { inset: calc(var(--rod) + var(--side)) calc(2 * var(--side)) var(--side); border-radius: 4px; background: rgb(var(--torch) / .35);
              box-shadow: 0 0 24px rgb(var(--torch) / .35); }
 /* Its own layer while it flickers, so the 24 px shadow is painted once, not on every step. */
-.shell[data-anim="on"] .hb > .glow[data-fx] { will-change: opacity; }
+.shell[data-steps="on"] .hb > .glow[data-fx] { will-change: opacity; }
 /* The cloth: status colour (55% when dim), folds across, darker towards the point; shadow radius 3, y 2. */
 .hb > .cloth { inset: var(--rod) var(--side) 0; filter: drop-shadow(0 2px 6px rgb(0 0 0 / .6)); }
 .hb > .cloth > .fab { position: absolute; inset: 0; clip-path: var(--shape);

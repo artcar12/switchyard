@@ -29,9 +29,12 @@ const TRACKS = new Map<string, Track>();
 export function defineTrack(name: string, t: Track): string {
   if (!(t.step > 0) || t.values.length === 0) throw new Error(`effect track ${name}: needs a step and values`);
   // The shared shapes (blinkTrack, chaseTrack) define the same name again with the same track; a
-  // different track under a taken name would step one skin's elements on another's values.
+  // different track under a taken name would step one skin's elements on another's values. Under
+  // vite dev a hot-updated skin redefines its edited tracks, so there the new one wins.
   const was = TRACKS.get(name);
-  if (was && (was.prop !== t.prop || was.step !== t.step || was.values.join() !== t.values.join())) {
+  const same = was && was.prop === t.prop && was.step === t.step && was.values.length === t.values.length
+    && was.values.every((v, i) => v === t.values[i]);
+  if (was && !same && !import.meta.hot) {
     throw new Error(`effect track ${name}: already defined differently`);
   }
   TRACKS.set(name, t);
@@ -203,8 +206,9 @@ function useReducedMotion(): boolean {
 }
 
 /** Runs the skins' effects inside `root` while `on` (the animation switch) is, and the OS doesn't
- *  ask for reduced motion: after every render of the calling component, and stopped on unmount. */
-export function useEffectTicker(root: { current: HTMLElement | null }, on: boolean) {
+ *  ask for reduced motion: after every render of the calling component, and stopped on unmount.
+ *  Returns whether they run (the shell's data-steps, which scopes the skins' will-change). */
+export function useEffectTicker(root: { current: HTMLElement | null }, on: boolean): boolean {
   const [own] = useState(() => new Ticker());
   const reduce = useReducedMotion(); // called on every render: hooks keep their order
   const run = on && !reduce;
@@ -213,4 +217,5 @@ export function useEffectTicker(root: { current: HTMLElement | null }, on: boole
     else own.stop();
   });
   useEffect(() => () => own.stop(), [own]);
+  return run;
 }

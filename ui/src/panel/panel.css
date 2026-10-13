@@ -44,8 +44,8 @@
      setting stop the layer, which takes its values off, without the skin doing anything; the CSS
      draws the resting look (a skin that shows one in still mode, as the chase's 0.3, adds a .still
      rule). A stepped element that carries a blur or glow gets will-change on its property while
-     the effects run (.shell[data-anim="on"] ...[data-fx]), so the glow is painted once and each
-     step only recomposites it.
+     the effects step (.shell[data-steps="on"] ...[data-fx]: the switch on and no reduce-motion),
+     so the glow is painted once and each step only recomposites it.
    appearance.test.ts reads this file and every skin's CSS and checks these rules for every skin in
    skins/index.ts. */
 

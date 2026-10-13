@@ -22,7 +22,7 @@
 .dj .ctr .led { width: 6px; height: 6px; border-radius: 3px; background: rgb(var(--c) / .2); }
 .dj .ctr.on .led { background: rgb(var(--c)); box-shadow: 0 0 6px rgb(var(--c)); } /* glow 3 */
 /* Its own layer while it blinks, so the glow is painted once, not on every step. */
-.shell[data-anim="on"] .dj .ctr .led[data-fx] { will-change: opacity; }
+.shell.dj[data-steps="on"] .ctr .led[data-fx] { will-change: opacity; }
 .dj .grid { grid-template-columns: repeat(auto-fill, minmax(calc(112px * var(--tile-scale)), 1fr)); gap: calc(8px * var(--tile-scale)); }
 
 /* level: waiting .95, busy .85, idle .72, unknown .4, asleep .3; +0.15 hovering, +0.2 pressed (DJPad.level). */

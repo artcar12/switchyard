@@ -55,10 +55,10 @@
 .cyt.s-dormant > .tube, .cyt.s-offline > .tube { opacity: .5; }
 /* Halo: stroke(lineWidth 4) at 50%, blurred 4, so a 4 px ring centred on the edge (the layer is 2 px
    larger than the tile; cut 10 + 2(2 - sqrt 2) outside, 4 px in). The halo sits inside the buzzing
-   .neon, so while the effects run .neon gets its own layer (will-change): the blur is painted once and
+   .neon, so while the effects step .neon gets its own layer (will-change): the blur is painted once and
    each step only changes the layer's opacity. Evenodd polygons trace the outside, then the hole. */
 .cyt .halo { inset: -2px; filter: blur(4px); }
-.shell[data-anim="on"] .cyt .neon[data-fx] { will-change: opacity; }
+.shell[data-steps="on"] .cyt .neon[data-fx] { will-change: opacity; }
 .cyt .halo i { position: absolute; inset: 0; background: rgb(var(--c) / .5);
                clip-path: polygon(evenodd, 0 0, calc(100% - 11.17px) 0, 100% 11.17px, 100% 100%, 11.17px 100%, 0 calc(100% - 11.17px), 0 0,
                                   4px 4px, calc(100% - 12.83px) 4px, calc(100% - 4px) 12.83px, calc(100% - 4px) calc(100% - 4px),

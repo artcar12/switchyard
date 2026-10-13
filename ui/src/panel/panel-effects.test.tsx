@@ -79,9 +79,13 @@ describe('the panel’s effect ticker', () => {
       reduce = true;
       listeners.forEach((f) => f());
       await vi.waitFor(() => expect(shown(fxEls()).every((v) => v === '')).toBe(true));
+      await new Promise((r) => setTimeout(r, 600));
+      expect(shown(fxEls()).every((v) => v === '')).toBe(true);
+      expect(root.querySelector('.shell')!.getAttribute('data-steps')).toBe('off');
     } finally {
       render(null, root);
       vi.unstubAllGlobals();
     }
+    expect(listeners.size).toBe(0); // the panel stopped following the query
   });
 });

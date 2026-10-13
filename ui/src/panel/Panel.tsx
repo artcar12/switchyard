@@ -132,7 +132,7 @@ export function Panel() {
 
   // The skins' effects (effects.ts): read off the wall clock, so effects with the same step stay in
   // step however late their tile appeared (S1's alignment, LayerClock.alignedBeginTime).
-  useEffectTicker(shell, animations);
+  const stepping = useEffectTicker(shell, animations);
 
   const close: ComponentChildren = (
     <button class="close" aria-label="Close panel" title="Close (the tray's Show panel brings it back)" onClick={() => hidePanel()}>
@@ -143,7 +143,7 @@ export function Panel() {
   const empty = result.tiles.length === 0;
 
   return (
-    <div ref={shell} class={`shell ${def.shell}${animations ? '' : ' still'}`} data-skin={skin} data-anim={animations ? 'on' : 'off'}
+    <div ref={shell} class={`shell ${def.shell}${animations ? '' : ' still'}`} data-skin={skin} data-anim={animations ? 'on' : 'off'} data-steps={stepping ? 'on' : 'off'}
       {...shellProps(look)}>
       <section class="panel" data-tauri-drag-region>
         <def.Header tiles={result.tiles} close={close} />

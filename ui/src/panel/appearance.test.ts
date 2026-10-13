@@ -57,6 +57,19 @@ function px(value: string, vars: Record<string, number>): number {
   return Number(new Function(`return ${expr}`)());
 }
 
+/** A selector's compounds, split at its combinators outside parentheses and brackets. */
+function compounds(sel: string): string[] {
+  const out: string[] = [];
+  let depth = 0, cur = '';
+  for (const ch of sel.trim()) {
+    if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth--;
+    if (depth === 0 && /[\s>+~]/.test(ch)) { if (cur) out.push(cur); cur = ''; } else cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
 /** Splits a value at `sep` outside parentheses. */
 function split(value: string, sep: RegExp): string[] {
   const out: string[] = [];
@@ -458,6 +471,20 @@ describe('the skins', () => {
     }
   });
 
+  it('name their shell class only on the .shell element itself, never below it', () => {
+    // The shell class sits on .shell (Panel), so `.shell .dj x` matches nothing: it's `.shell.dj x`.
+    for (const d of SKINS) {
+      for (const sel of rules(SKIN_CSS[d.id]).keys()) {
+        for (const part of split(sel, /,/)) {
+          const cs = compounds(part);
+          const at = cs.findIndex((c) => /\.shell(?![\w-])/.test(c));
+          const below = at < 0 ? [] : cs.slice(at + 1);
+          expect(below.filter((c) => new RegExp(`\\.${d.shell}(?![\\w-])`).test(c)), `${d.id}.css: ${part}`).toEqual([]);
+        }
+      }
+    }
+  });
+
   it('set their accent and muted colours and draw their own background', () => {
     for (const d of SKINS) {
       const k = CSS.get(`.${d.shell}`) ?? {};
@@ -490,27 +517,42 @@ describe('the skins', () => {
 
   it('give no stepped element a transition on the property it steps (it would animate every step)', () => {
     // A rule reaches a node when its selector's last compound names only the node's tag and classes
-    // (attributes and pseudo-classes aside). Broad on purpose: a rule from another skin counts too.
+    // (attributes and pseudo-classes aside); one naming neither (`*`, `[x]`, `:where(...)`) reaches
+    // every node. Broad on purpose: a rule from another skin counts too.
     const reaches = (compound: string, n: { tag: string; cls: string }) => {
-      const bare = compound.replace(/\[[^\]]*\]|::?[\w-]+(\([^)]*\))?/g, '');
+      const bare = compound.replace(/\[[^\]]*\]|::?[\w-]+(\((?:[^()]|\([^()]*\))*\))?/g, '');
       const tag = bare.match(/^[a-z][\w-]*/)?.[0];
       const classes = [...bare.matchAll(/\.([\w-]+)/g)].map((m) => m[1]);
-      return (!!tag || classes.length > 0) && (!tag || tag === n.tag) && classes.every((c) => n.cls.split(' ').includes(c));
+      return (!tag || tag === n.tag) && classes.every((c) => n.cls.split(' ').includes(c));
     };
-    // The matcher itself: it reaches a stepped element through its last compound, and only then.
-    expect(reaches('.neon[data-fx]', { tag: 'div', cls: 'l neon' })).toBe(true);
-    expect(reaches('i', { tag: 'i', cls: '' })).toBe(true);
-    expect(reaches('.tube:hover', { tag: 'div', cls: 'l neon' })).toBe(false);
-    expect(reaches('*', { tag: 'i', cls: '' })).toBe(false); // .still * sets none anyway
+    // The properties a rule transitions: transition-property, else each shorthand item's property
+    // (none named, or only a duration set, is `all`).
+    const timing = /^(-?[\d.]+m?s|ease(-in|-out|-in-out)?|linear(\(.*\))?|step-(start|end)|steps\(.*\)|cubic-bezier\(.*\)|allow-discrete|normal)$/;
+    const transitioned = (decls: Record<string, string>): string[] => {
+      if (decls['transition-property']) return split(decls['transition-property'], /,/).map((p) => p.trim());
+      if (decls.transition) {
+        return split(decls.transition, /,/).map((item) => split(item.trim(), /\s+/).find((w) => !timing.test(w)) ?? 'all');
+      }
+      return decls['transition-duration'] ? ['all'] : [];
+    };
+    // The matcher itself.
+    expect(reaches(compounds('.cyt .neon[data-fx]').pop()!, { tag: 'div', cls: 'l neon' })).toBe(true);
+    expect(reaches(compounds('.chase i').pop()!, { tag: 'i', cls: '' })).toBe(true);
+    expect(reaches(compounds('.cyt:hover > .tube').pop()!, { tag: 'div', cls: 'l neon' })).toBe(false);
+    expect(reaches(compounds('.st > *').pop()!, { tag: 'i', cls: '' })).toBe(true);
+    expect(reaches(compounds('.a :where(.b .c)').pop()!, { tag: 'i', cls: '' })).toBe(true);
+    expect(transitioned({ transition: 'transform .12s ease-out, opacity .15s' })).toEqual(['transform', 'opacity']);
+    expect(transitioned({ transition: '.15s ease-out' })).toEqual(['all']);
+    expect(transitioned({ 'transition-duration': '.2s' })).toEqual(['all']);
+    expect(transitioned({ transition: 'none !important' })).toEqual(['none']);
     for (const d of SKINS) {
       for (const n of skinTracks(d)) {
         const prop = trackOf(n.fx!)!.prop;
         for (const [sel, decls] of CSS) {
-          const t = [decls.transition, decls['transition-property']].filter(Boolean).join(' ');
-          if (!t || t.startsWith('none')) continue;
+          const props = transitioned(decls).filter((p) => p === prop || p === 'all');
+          if (props.length === 0) continue;
           for (const part of split(sel, /,/)) {
-            if (!reaches(part.trim().split(/[\s>+~]+/).pop()!, n)) continue;
-            expect(t, `${d.id}: ${part.trim()} on a ${prop} track`).not.toMatch(new RegExp(`\\b(${prop}|all)\\b`));
+            expect(reaches(compounds(part).pop()!, n), `${d.id}: ${part.trim()} transitions ${props} on a ${prop} track`).toBe(false);
           }
         }
       }
