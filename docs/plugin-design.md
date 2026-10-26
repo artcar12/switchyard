@@ -1,0 +1,295 @@
+# Switchyard provider plugins: design (PROPOSAL)
+
+Status: **proposal, awaiting Arthur's approval** (2026-10-26). Nothing here is built. The spec's §2 and §3 stay as they are until this is approved; spec §12 records the decisions that shaped it. Reviews of the first draft of the plan: `.agent-runs/REVIEW-plugin-design-*.md` (local only).
+
+## 1. Why
+
+Switchyard's agent support is the most owner-specific part of the app. Claude Code, opencode and agy are compiled into the core as Rust modules (`crates/core/src/providers/`), and about 24 non-test sites name them directly. For a public open-source release, people should be able to turn agents on and off and add their own without recompiling.
+
+Decided by Arthur, 2026-10-26:
+
+- Plugins are written in TypeScript only.
+- Every provider is a plugin, Claude Code included. They all work the same way; none stays special in Rust.
+- Claude-desktop-only behaviour (routing Open to the owning instance, archive, cowork sessions, instance and account tags) becomes optional capabilities any plugin can declare.
+- First-party plugins live in the main repo as the examples others copy, often with AI help.
+- First-party plugins ship readers only, no hooks (§4).
+
+Goals: the core knows no agent; plugins are enabled per machine; a third party ships a plugin as a folder; nothing regresses during the move. Non-goals: a marketplace, remote install, auto-update, plugins that add UI.
+
+## 2. Where providers are hard-coded today
+
+| Site | Today | Becomes |
+|---|---|---|
+| `model/session.rs:10` `Provider` enum, `Provider::ALL` | closed enum: Rust, ts-rs union (`ui/src/types/generated/Provider.ts`), schema enum (`crates/core/schema/snapshot.v1.json`), DB key | string `ProviderId` (§6) |
+| `providers/mod.rs:385` `all()` | hard-coded list of three | registry built from enabled plugins |
+| `providers/mod.rs:107` `ProseSource::read_tail` | matches on the enum | the plugin's `prose(id)`, served on its own request channel so the drawer and summaries never wait behind `index` (§5, §13) |
+| `platform/mod.rs:117` `AGENT_NAMES`, `platform/mod.rs:133-145` `argv_names_agent` | static process-name list, plus a Claude rule matching title-rewritten Electron argv | union of enabled manifests' `processes`, each a name or an argv pattern (§5) |
+| `summaries/template.rs:36-58` default templates and program names | per variant | manifest `summary.args` and `cli.program` (§5) |
+| `summaries/mod.rs:408` `PREFERRED = Agy` | hard-coded owner choice | config `summary_provider` |
+| `api/mod.rs:458-500` archive, `ui/src/panel/model.ts:171` `hasRecord` | calls `claude_code::set_archived`; the UI offers Archive by kind | `archive` capability plus each row's `archivable` (§6, §7) |
+| `open/mod.rs:179-225` `route`, `open/mod.rs:86-104` deep-link format and `claude-open` exit codes, `ui/src/panel/skins/shared.tsx:62` | branch per session on Claude's `SessionKind`; Claude's link and exit-code table | each row's `open_via` (§6); link format and exit-code table move into the Claude plugin's `native_open` (§7) |
+| `model/config.rs:76-119` `claude_dir`, `agy_dir`, `opencode_dir`, `claude_data_dirs`, `claude_data_root`, `provider_paths`, `summary_templates`; `model/config_file.rs:332-342` doctor's per-key checks | per-agent fields under `deny_unknown_fields` | `plugins.<id>.settings`, validated by each manifest's schema (§8) |
+| `model/config.rs:100-105` `instance_accounts`, `cli_account`, `account_class` | read inside each provider to set `account` and class | stay host config; the host applies them after ingest (§8) |
+| `model/session.rs:10` `Provider` derives `Ord` in enum order | drives the row tie-break (`engine/mod.rs:1971`), map order and summary fallback | explicit registry order (§6) |
+| `api/mod.rs:476, 505-517` archive and Open, `store/mod.rs:63` `user_meta` `(kind, ref)`, `ui/src/panel/data.ts:259-262, 280` pins, holds and the localStorage pin cache, `cli/src/main.rs:27, 317-338` `hold <id>` | look sessions up by bare id | `(provider, id)` everywhere (§6) |
+| `ui/src/panel/data.ts:107` dormant query `kind: 'code'` | Claude's kind | each row's `dormant_eligible` (§6) |
+| `providers/claude_code/rows.rs:72-76` `project_of` (used by all three providers), `ui/src/panel/model.ts:155` | the project rule folds `.claude/worktrees` paths, for every agent | host config `worktree_dirs`, default `[".claude/worktrees"]`, applied to every session (§8) |
+| `ui/src/panel/model.ts:203, 222, 563` | `claude_code` never gets an agent tag, and is the fallback provider | generic tag rule (§9) |
+| `ui/src/panel/model.ts:173-180, 280-288, 321-329` instance tag | strips "Claude" from data folder names | plugin-supplied instance labels (§7) |
+| `ui/src/actions.ts:35-36`, `ui/src/panel/Panel.tsx:57` | Claude-specific copy | plugin metadata and capability wording |
+| `ui/src/actions.ts:63` (instance in the Open toast), `ui/src/views/SessionDrawer.tsx:102` ("Desktop ID"), `summaries/mod.rs:592` `other_hint` | Claude fields and wording | capability fields and labelled `ext` keys (§6) |
+| `ui/src/panel/model.ts:342, 504, 569, 675` | pins, holds and live ids keyed by bare id | `(provider, id)` keys (§6) |
+| `ui/src/transport/mock.ts:296, 320` | test mock branching on `kind === 'cli'` with fixed providers | mock data from a test registry |
+| `api/mod.rs:79` | imports `claude_code::set_archived` | archive capability (§7) |
+| `app/src/search.rs:104` `Provider::ALL.len()`, `app/src/lib.rs:213` locates `claude-open` | app crate | registry; helper declared by the plugin's `native_open` (§7) |
+| `store/search.rs:443` facets, `model/config.rs:233` `default_templates`; `api/types.rs:131, 222, 249`, `api/projects.rs:247-251` | loop `Provider::ALL`; typed by the enum | registry; string id |
+| `model/config.rs:26, 39, 54, 190` `$CLAUDE_CONFIG_DIR` | read by the host's `Paths` | the Claude plugin's `claude_dir` default (§5) |
+| `app/tauri.sidecar.conf.json:4` | bundles `binaries/claude-open` | a first-party asset the Claude plugin's `native_open` names (§7) |
+| `ui/src/panel/model.ts:186` `PROVIDER_TAG`, `PROVIDER_NAME`; `views/model.ts:222`; `Dashboard.tsx:211` copy | exhaustive tables, "Claude Code, opencode and agy" | plugin metadata from the API (§9) |
+| `cli/src/main.rs` doctor, `hold --self` | special-cases Claude, loops a hand-built list; `--self` uses `claude_code::session_of_ancestor` | per-plugin `doctor`; `--self` decided in P2 (§13) |
+
+## 3. Shape: one contract, two inputs
+
+A plugin declares one or both inputs. Both become the same session delta, keyed by `(provider, id)`, and the panel, dashboard and store never know which input a session came from. That pair is the session's identity everywhere, not only in the engine (§6): two plugins may use the same id.
+
+- **Reader**: index, live, prose, resume, run in the TS runtime. It sees history, sessions from before setup, and everything the agent writes to disk. Every first-party plugin is a reader.
+- **Events**: the plugin ships a hook snippet (or a `switchyard run <agent>` wrapper for agents without hooks) that calls `switchyard emit` with already-normalized events. An events-only plugin needs no runtime. It sees only sessions started after setup.
+
+The runtime starts only if an enabled plugin has a reader.
+
+### Rejected extremes
+
+Reader-only would be this design without the events input; it is what phases P0 to P6 build. It stays the default for first-party plugins. Events-only was considered as the whole design and rejected:
+
+| | Reader | Events |
+|---|---|---|
+| Status | inferred from agent files and the process table | pushed by hooks, exact |
+| History, pre-setup sessions | yes | only through separate importers |
+| Claude desktop extras | kept as capabilities | lost unless hooks expose them |
+| Breaks when | private file formats change | hook APIs change (about as often, at current release rates) |
+| Runtime cost | TS runtime, per-tick work | near zero |
+| Touches the user's machine | nothing outside Switchyard | installs hooks into other tools' config |
+| Failure mode | a crash, restarted and visible | a hook fails silently and the session never appears |
+
+Writing a new plugin is cheap either way, because people will copy the first-party ones. The hard part of a reader is the status semantics (busy with a background task, agy's lock file, opencode's waiting state), which comes from watching real sessions, not from copying code.
+
+## 4. Hooks: facts checked 2026-10-26
+
+- **Claude Code 2.1.310**: 33 hook events, including `SessionStart`, `UserPromptSubmit`, `Notification`, `PermissionRequest`, `Stop`, `StopFailure`, `SessionEnd`. The docs say the same events fire wherever Claude Code runs, the Desktop app included (code.claude.com/docs/en/hooks). Not tested against desktop Code sessions on the Mac.
+- **opencode 1.19.4**: TS/JS plugins under Bun, from `~/.config/opencode/plugins/` or `.opencode/plugins/`; session events `session.created`, `session.status`, `session.idle`, `session.updated`, `session.error`, `session.deleted` (opencode.ai/docs/plugins). Payloads are not documented there.
+- **agy 1.4.7**: plugins carry a `hooks.json`; hook commands get JSON on stdin (including `lastUserInput`); `PreToolUse`, `PostToolUse` and stop hooks exist (`agy changelog`). Event names beyond those and the trust file (`~/.gemini/trusted_hooks.json`) come from third-party guides, unverified.
+
+So all three could feed the events input later. First-party plugins still ship no hooks: their readers already see live state without editing the agents' config (Claude writes exact status to `sessions/<pid>.json`), and a second source for the same session only adds races. The events input is for third-party agents with no readable live state.
+
+## 5. Reader input
+
+### Runtime
+
+A bundled **Deno** sidecar. TS runs with no build step, users need no Node, and authors test with plain `deno test`. P0 decides between two shapes:
+
+- one long-lived process per plugin (the VS Code and Grafana/go-plugin model: clear crash and permission boundary, runtime cost repeated per plugin);
+- one shared host process with each plugin in its own permission-scoped Worker (Raycast's and VS Code's shared-host model: one runtime, a runaway plugin can stall others unless isolated). Per-Worker permissions may still need Deno's `--unstable-worker-options`; P0 checks.
+
+Either way, a plugin gets no direct file access (`--allow-read` covers only its own folder), no `--allow-run` and no network. It reads agent data only through the host services (below), which check its effective read roots on every call, so a root that appears while the app runs (a new `Claude*` folder) is readable at once without restarting the plugin. P0 measures what that indirection costs. Deno permissions are a crash and permission boundary, not a full sandbox: same-thread code shares privileges, and permissions are not a quota.
+
+Alternatives considered: embedded `deno_core` (one process, but our own ops and transpile step and a heavier Rust build); QuickJS (about 1 MB, no JIT, needs a TS strip step); the user's own Node or Bun (no bundle cost, but no sandbox, version skew, and macOS GUI apps don't inherit the shell PATH); WASM via Extism (TS has to be compiled with QuickJS inside each plugin, which breaks the no-build goal).
+
+### Package
+
+A plugin is a folder with `switchyard-plugin.json` and a TS entry:
+
+An illustrative manifest (the agent and its flags are made up):
+
+```json
+{
+  "id": "example",
+  "name": "Example Agent",
+  "tag": "EX",
+  "color": "#10a37f",
+  "version": "0.1.0",
+  "protocol": 1,
+  "entry": "plugin.ts",
+  "inputs": ["reader"],
+  "capabilities": ["resume", "summaries"],
+  "read": [],
+  "processes": ["example-agent"],
+  "cli": { "program": "example-agent" },
+  "summary": { "args": "run --quiet --prompt-file {prompt_file} --workdir {dir}" },
+  "settings": {
+    "data_dir": { "type": "path", "grants_read": true,
+                  "default": { "macos": "~/Library/Application Support/ExampleAgent",
+                               "linux": "${XDG_DATA_HOME:-~/.local/share}/example-agent" } }
+  }
+}
+```
+
+- **Read roots.** A plugin's effective read roots are its fixed `read` entries plus the expanded value of every `path` setting marked `grants_read`. Defaults can differ per OS and use `${VAR:-fallback}` and `~`, which covers today's `$CLAUDE_CONFIG_DIR`, the per-OS desktop data root and `$XDG_DATA_HOME`. A setting may also be a glob over a root (Claude's `Claude*` data folders); each match counts as a root, and the approval covers the pattern, not its current matches, so a new matching folder doesn't need re-approval. The host services read nothing outside the effective roots. Path settings are the user's own choices, so they are shown on the approval screen but are not part of the approved hash (§10).
+- `open_files: true` asks the host to pass each matched process's open files to `live` (agy's lock check needs it).
+- `processes` replaces `AGENT_NAMES`. Each entry is a process name, or an argv pattern for agents whose process title is rewritten (Claude desktop's Electron argv today). The host reads argv and cwd only for matching processes, as now.
+- **Programs.** A plugin never spawns anything itself, and it can name only one program: `cli.program`, which the host runs for resume and for default summaries. The only other programs the host runs for a plugin are ones the user wrote (a summary template, below) and, for first-party plugins, a helper bundled with the app (`claude-open`, §7). A summary template is the argument list only (`summary.args`, with today's template rules from `summaries/template.rs`: no shell, no pipes or redirections, placeholders as whole words), and the host always puts the program first. Where the program lives is a user setting, `program_path`, in the plugin's settings; it replaces `provider_paths`, and Open's write-back of a resolved path (`open/mod.rs:472-491`) goes there.
+- **User summary templates.** The manifest's `summary.args` (arguments only) is only the default; `summary_template` is a whole command line, a different format on purpose. A user can still set a whole template in the plugin's settings (`summary_template`), with today's rules, including a wrapper as its first word (`open/tests.rs:596`); the migration moves each `summary_templates` entry there unchanged. An empty template turns summaries off for that plugin, as today. Like other settings, a user template is the user's choice and outside the plugin's approval.
+- This stops a plugin from naming another program. It does not stop it from passing that agent arguments with their own effects (a config file, a hook), so approving a plugin means trusting it with its agent's flags; the approval screen says so.
+
+### API
+
+```ts
+export default definePlugin({
+  index(scan, cursor) { /* → { upserts, removals, cursor } */ },
+  live(procs)         { /* → LiveSession[] */ },
+  prose(id)           { /* → ProseEntry[] */ },
+  resume(session)     { /* → { cwd, args }: arguments only */ },
+  // optional, per capability:
+  owner, archive, openNative, doctor,
+});
+```
+
+These mirror today's `SessionProvider` trait (`providers/mod.rs:294-382`). `resume` returns arguments only; the host runs them with the plugin's program, resolved by the existing `open/find.rs`.
+
+### Protocol
+
+**JSON-RPC 2.0 over newline-delimited stdio**, as MCP does (LSP uses the same JSON-RPC with Content-Length framing). Plugins call host services mid-request, so the channel is two-way; JSON-RPC already defines ids, errors and notifications, which plain JSON-lines would have to reinvent.
+
+- `initialize` first: protocol version, host version, the plugin's settings, and the capabilities and inputs it actually provides. An incompatible version marks the plugin incompatible in Settings; it is not restarted in a loop.
+- Within a major version, changes are additive only; unknown optional fields are ignored in production and rejected only by `switchyard plugin test`. Precedent: LSP 3.x and Terraform's plugin protocol v5/v6.
+- Every request has a deadline and can be cancelled; payloads are bounded; errors are structured.
+- The engine's per-provider isolation (backoff, panic catching, keeping the last good rows while a scan fails) carries over: a crashed or hung plugin is restarted with backoff and its last good rows stay.
+- stdout carries the protocol only; stderr goes to the app log, capped.
+
+### Host services
+
+The host owns all OS work so plugins never reimplement it per OS:
+
+- bounded, FIFO-safe file reads, directory listing and stat, checked against the effective roots, on a request channel separate from `index`;
+- the process table, read once per tick: pid, ppid and start time for every process (an owner walk like Claude's needs the whole parent chain), plus argv, cwd and, with `open_files`, open files for the processes its `processes` match (keeping today's cost: about 1 ms against about 20 ms reading argv for everything), passed into `live`;
+- read-only SQLite, including the stat, copy, stat-again copy agy needs (`providers/agy/copy.rs`);
+- JSONL tail (`providers/prose_tail.rs`), with the same FIFO-safe opening (`providers/mod.rs:237 open_regular`);
+- change notifications for the effective read roots, glob matches included;
+- the plugin's settings.
+
+Every service canonicalizes paths and refuses anything outside the plugin's effective read roots, symlinks included.
+
+## 6. Data model
+
+`Provider` becomes `ProviderId`, a string matching `^[a-z][a-z0-9_]{1,31}$`. Existing values (`claude_code`, `opencode`, `agy`) keep their spelling.
+
+**Identity is `(provider, id)` everywhere.** API routes that act on a session (open, archive, meta, hold) take the provider as well as the id; `user_meta` refs for sessions become `provider:id`; UI state keys on the pair. The store migration rewrites each bare session ref to `provider:id` by joining on the indexed sessions. A ref that matches no session is kept and resolved on first lookup; a ref that matches sessions of several providers is copied to each, and `doctor` reports how many. The panel's localStorage pin cache is rekeyed the same way on first load. Pins, holds, tags and notes survive the move.
+
+`switchyard hold` takes `<provider>:<id>`; a bare id still works when exactly one session has it, and is refused with its own exit code when several do.
+
+**Order.** The enum's derived order (Claude, opencode, agy) drives the row tie-break, map order and summary fallback today. The registry has an explicit order (first-party plugins first, in today's order, then the rest by id), used wherever the enum order was, so P1 changes no ordering.
+
+**Per-session routing.** Capabilities say what a plugin can do; each row says what applies to that session, because today's behaviour differs per session within one plugin (a Claude CLI session resumes in a terminal, a desktop one opens natively, a cowork one can't be opened; only desktop sessions can be archived or go dormant). Each row carries `open_via` (`native`, `terminal` or `none`), `archivable` and `dormant_eligible`, set by the plugin and checked against its capabilities by the host. Open, Archive, the dormant query and the panel's Archive button branch on these, never on `kind`.
+
+`Session` keeps its generic fields. The Claude-only fields become capability-gated generic fields: `instance` (capability `instances`), `account_id` (`accounts`), `kind` as a plugin-defined string, `archived` (`archive`), `dormant` (`dormant`), `needs_action_text`, `needs_user` and the desktop `summary` (`needs_action`), and `owner` as an opaque value the host hands back to the plugin's `openNative`. Anything else plugin-specific (`host_session_id`, `entrypoint`) goes in an `ext` map. The UI doesn't interpret it, but the manifest can label `ext` keys for the session drawer, so Claude's "Desktop ID" (`ui/src/views/SessionDrawer.tsx:102`) keeps showing. This is a new `snapshot.v2.json` and a ts-rs regeneration.
+
+## 7. Capabilities
+
+| Capability | Meaning | Today |
+|---|---|---|
+| `resume` | session resumes in a terminal with `cli.program` | all three |
+| `native_open` | session opens in its own app: a deep link with a manifest-declared scheme, or a helper bundled with the app that the manifest names and the host spawns (keeps macOS TCC attributing Apple Events to Switchyard, so `claude-open` keeps working); third-party plugins get deep links only | Claude desktop |
+| `archive` | session can be archived. The plugin names the record file and the key; Rust performs the write, only inside the plugin's write roots: the manifest's `write` entries plus path settings marked `grants_write` (Claude's data folders), the same way read roots work (§5) | Claude desktop |
+| `instances`, `accounts` | rows carry instance and account, and the plugin supplies each instance's short label (today the panel derives it by stripping "Claude" from the folder name) | Claude desktop |
+| `dormant` | idle sessions without a process still count as present | Claude desktop |
+| `needs_action` | rows carry the agent's own "needs you" wording | Claude desktop |
+| `summaries` | the plugin's CLI can run a summary template | all three |
+
+The UI and API key off these flags and the per-row fields (§6), never off a plugin id. A mutating action starts from a validated session identity; any path a plugin supplies for it must fall inside its approved roots.
+
+## 8. Config
+
+```json
+{
+  "summary_provider": "agy",
+  "plugins": {
+    "claude_code": { "enabled": true, "settings": { "claude_dir": "~/.claude" } },
+    "agy":         { "enabled": true, "settings": {} }
+  }
+}
+```
+
+`deny_unknown_fields` stays on the top level; each plugin's `settings` is validated against its manifest's schema instead. The current fields (`claude_dir`, `agy_dir`, `opencode_dir`, `claude_data_dirs`, `claude_data_root`, `provider_paths`, `summary_templates`) migrate into plugin settings on first start, with the old file kept as `config.json.pre-plugins` and `doctor` reporting what moved.
+
+`summary_provider` replaces `PREFERRED`. The order stays today's: `summary_provider` first, then the session's own plugin, then registry order. The P1 migration of an existing config sets `summary_provider` to `agy`, today's hard-coded choice, so nothing changes until the user edits it. A fresh install has no `summary_provider`, so its summaries use each session's own agent; that is a deliberate change for new users. `worktree_dirs` is new host config, default `[".claude/worktrees"]`, replacing the rule hard-coded today (`rows.rs:75`, `ui/src/panel/model.ts:155`) and applied to every session's project as that rule is now.
+
+Account labelling and classification stay host config: `instance_accounts`, `cli_account`, `account_class` and the project-classes file. Plugins report raw `instance` and `account_id`; the host sets `account` and the class after ingest, the same for every plugin.
+
+## 9. UI and store
+
+Tags, names and colours come from plugin metadata through the API; `PROVIDER_TAG`, `PROVIDER_NAMES`, the generated `Provider` union and the Dashboard copy stop being hard-coded. Wording that names Claude today (open hints, archive refusals, the drawer) comes from the plugin's name and its capabilities. The dormant query asks for rows that are `dormant_eligible` (§6) instead of `kind: 'code'`. Search facets and project counts come from the registry.
+
+**Agent tag rule.** Today Claude tiles never get an agent tag. With no built-in agent, the rule becomes: when the counted sessions span more than one agent, every tile gets its agent's tag, Claude's (`CC`) included. This is a visible change, so P1 lists it for Arthur's check.
+
+**Disabled plugins.** Disabling a plugin stops its reads and process matching and hides its sessions from the panel, the dashboard and search. Its stored rows and user meta are kept, never erased, and come back when it is enabled again; the Plugins tab shows how many sessions are hidden. Rows whose provider no installed plugin claims are treated the same way.
+
+A new Settings tab, **Plugins**: each plugin with an enable toggle, its inputs and capabilities, and for a third-party plugin its exact read paths, processes and CLI program.
+
+## 10. Trust
+
+- First-party plugins are bundled with the app and labelled as reviewed.
+- Third-party plugins live in `<config dir>/plugins/` and are off until enabled. Enabling one shows what it can read and run, and says plainly that it can read your session transcripts.
+- The approval is stored in the store, not the hand-edited config, with a hash of the approved permissions: the manifest's fixed `read` and `write` roots and its `grants_read` and `grants_write` setting names, `processes`, `cli.program`, `summary.args`, URL schemes, and every file in the plugin's folder. Values the user sets (paths, `program_path`, a summary template) are not hashed, so Open writing back a resolved program path never unloads a plugin. Plugins run with remote imports off and can't import from outside their folder, so the folder is the whole of their code. A plugin whose hash changes is not loaded until approved again. Precedent: Obsidian's Restricted Mode.
+- `doctor` output and plugin logs never include session text.
+
+## 11. Testing
+
+`switchyard plugin test <dir>` is a conformance runner. It feeds the existing language-neutral fixtures to any plugin and compares its output: Claude `crates/core/tests/fixtures/claude/reader/*.json`, opencode `<case>.sql` / `<case>.expected.json`, agy's scenario directories. For the events input it replays recorded event streams and the merge cases (§12). The TS Claude port is also diffed against the ccsession oracle (`scripts/diff-ccsessiond.sh`). Strings shared with today's Python-parity code (`pyjson`, `pytext`: key order, `NaN`/`Infinity`, what counts as whitespace) get SDK helpers with their own tests.
+
+## 12. Events input
+
+### Event
+
+```json
+{ "v": 1, "provider": "example", "id": "…", "at": 1793030893000,
+  "status": "busy", "waiting_for": null, "proc": { "pid": 4242, "start": "…" },
+  "title": "…", "cwd": "/…", "prompt_at": 1793030890000, "resume_args": ["resume", "…"],
+  "ttl_s": 600 }
+```
+
+`status` is one of `busy`, `waiting`, `idle`, `error`, `ended` (Claude's `StopFailure` hook maps to `error`). `v`, `provider`, `id` and `at` are required. `proc` is never written by hand: `switchyard emit --agent-parent` walks up from its own parent to the nearest process matching the plugin's `processes` and records its pid with the platform's own start identity (boot-relative ticks on Linux, start seconds on macOS, compared with the existing same-start rule, `platform/mod.rs:45-60`), so a clock step never breaks the match and a reused pid is caught (on macOS only outside the rule's 2 s tolerance, as for readers today).
+
+### Transport
+
+`switchyard emit` writes the event into an `events` table in the store, the way `switchyard hold` writes holds today: no socket, it works with the app closed, and the app picks events up on its existing `data_version` poll. The same limit applies as for `hold`: a hook running inside an agent's sandbox can't write the app's data dir, so the plugin's setup notes say to allow it. The app drops events whose `provider` is not an enabled events-input plugin, and prunes applied events.
+
+### Sessions from events
+
+- The first event for a `(provider, id)` creates the session. It shows as a tile once it has a `status` and a `cwd`; until then it is held back. The title defaults to the cwd's last segment.
+- `ended` ends it, as an ended CLI session ends today. `ended` is terminal: it never expires. A later event (newer `at`) for the same session, or a reader observing activity newer than the `ended` event (for a plugin with both inputs), brings it back.
+- Without a reader, the host fills `created` (first event), `last` (latest event), `last_prompt_at` (from `prompt_at`) and the project (from `cwd`, with the usual project rule). Per-row routing defaults to `open_via: terminal` when the plugin has `resume` and the session has `resume_args`, else `none`; `archivable` and `dormant_eligible` are false.
+- `switchyard run <plugin> -- <agent argv>` is the wrapper for agents without hooks: it starts the agent as its child, emits `busy` with the child's `proc` at start and `ended` when it exits, and passes the exit status through. Status in between is unknown unless hooks add it.
+
+### Merge
+
+- Field by field: an event overrides only the live fields it carries; a reader owns history and static fields.
+- Precedence uses a watermark: an event's status holds until a newer event arrives (by `at`; equal `at` applies in arrival order), the reader observes a change newer than `at` (`last_message` or `status_since` later), or the event's process exits (`proc` no longer matches a running process).
+- Every event-sourced live status (`busy`, `waiting`, `idle`, `error`) also expires: after `ttl_s` (default 600 s for `busy`, 30 minutes for `waiting`, `idle` and `error`) with no newer event, the status becomes `unknown` and the reader's status takes over if there is one. A hook that wants to hold a status longer sends it again with a new `at` (a heartbeat). So a missed `ended` never leaves a tile stuck, with or without a pid.
+- Ending: a session whose row is `dormant_eligible` is never ended by a missing process or by silence; it only loses the event's live status. Any other events session with a `proc` ends as soon as that process exits, as a CLI session does today. One with no `proc` can't be checked, so it ends after 24 hours with no event.
+- An event equal to one already applied in every field, `at` included, is applied once (a retried hook). An event older than the session's watermark is dropped.
+- `resume_args` from an event are used only for an events-input plugin with the `resume` capability, and run with that plugin's program like any other resume.
+- Each row keeps its provenance (reader, events or both) for `doctor` and debugging.
+
+## 13. Open questions
+
+Raised in review and not yet decided:
+
+- Whether heavy I/O stays in Rust as generic host services, notably a JSONL scan with field projection (`pyjson::loads_wanted`), so the Claude reader in TS doesn't `JSON.parse` 300 MB of tool output (`tests/claude_index_speed.rs`).
+- A single JS thread can block `live()` while `index()` runs; today indexing runs detached on its own thread (`index_job`).
+- Seams the API must carry: the live id set for `Scan::Live` (fast `prime()`), `last_prompt_at` (`#[serde(skip)]` today; SY-42 needs it), `same_session`, non-blocking prose for the drawer and summaries, `live_since` across restarts, and shared rules (`summary_dir` filtering, `project_of`, clipping) moving into the engine.
+- `switchyard hold --self` for non-Claude agents (it walks to the nearest Claude session file today). This must be decided in P2, because P6 removes every provider-specific branch from the CLI.
+- Which runtime shape P0 picks, and the bundle size it costs.
+
+## 14. Phases
+
+Each phase ships on its own; nothing regresses.
+
+| Phase | Work | Exit |
+|---|---|---|
+| P0 | Runtime spike | Idle CPU and RSS of both shapes on macOS and Linux against the panel budget (engine idle today 1.0 to 1.4% of a core, target 3%), cold start, bundle size, the Claude speed corpus through a TS reader and whether `live()` stays on time during it, and whether per-Worker permissions need an unstable flag. A shape is picked and logged in spec §12. If neither shape fits the budget, the work stops and Arthur decides between another runtime (§5 alternatives) and keeping readers in Rust. |
+| P1 | Open the registry in Rust: `summary_provider`, string ids, `(provider, id)` identity, explicit registry order, capabilities, plugin metadata, enable/disable in config, UI and copy from metadata, Archive and Open routed by capability, config migration. Rust providers adapted behind it. | Old snapshots, stores and `config.json` load, and pins, holds and notes survive the identity migration; rows of a disabled or unknown provider are kept and hidden; disabling a provider stops its reads and process matching; no exhaustive provider tables left in the UI; Open, Archive and the dormant query branch on per-row fields, not `kind`; `hold` takes `provider:id`; row and summary-fallback order unchanged; all current tests pass. Visible changes: the agent tag rule (§9), and wording that now comes from plugin metadata (for Claude sessions it reads the same); both listed in SY-12 for Arthur's check. Rollback: the release before P1 runs on the `config.json.pre-plugins` backup and a store backup taken before the migration (`store.db.pre-plugins`). |
+| P2 | Plugin host, protocol, host services, TS SDK, `switchyard plugin test`, shadow mode (a plugin reader runs next to a Rust provider for the same agent; its output is never shown or stored, and `switchyard plugin shadow` reports differences by `(provider, id)` and field, as counts), Plugins tab, trust store; decide `hold --self` (§13) | A crashed or hung test plugin keeps live updates flowing and its last good rows; reads outside the effective roots, symlink escapes included, are refused; resume and default summaries run only `cli.program`, and a plugin can't make the host run anything else; a third-party plugin is off until approved and not loaded after its permission hash changes (folder contents included), and a written-back `program_path` doesn't unload it; shadow mode reports differences on a fixture pair built to differ; an incompatible protocol version marks the plugin incompatible with no restart loop; `plugin test` reports differences against a fixture directory; how `hold --self` finds a non-Claude session is decided and logged in spec §12. |
+| P3 | agy in TS, shadowing the Rust reader, which stays authoritative and the only store writer | Every agy fixture passes; the shadow diff is clean on a real machine (counts only reported); idle CPU within P0's budget. |
+| P4 | opencode in TS, same way | Same, for opencode. |
+| P5 | Claude Code in TS, shadowing Rust, which stays authoritative and the only writer | Parity on every oracle fixture, a clean `diff-ccsessiond.sh`, a clean shadow diff and a soak with no store writes from the TS reader, and speed and CPU within P0's budget. |
+| P6 | Delete the Rust providers | Every capability (archive, native open, prose, summaries, resume, instance and account routing, config migration) served by plugins; no provider-specific branches left in `crates/core`, `crates/cli`, `app` or `ui`, except the one-time legacy config migration from P1 (removed in a later release) and the build step that bundles first-party assets such as `claude-open`. P6 adds no store migration, so rollback is the P5 release, which has both readers, run against the P6 store and config with its Rust readers authoritative; tested once before P6 ships. |
+| P7 | Events input: `switchyard emit`, `switchyard run`, the events table, the merge | Events emitted while the app is closed apply when it starts; `switchyard run` reports an agent's start and exit; recorded event streams and the merge cases pass in `plugin test`; a missed `ended` never leaves a tile stuck, with or without a pid; a reader-backed `dormant_eligible` row survives its process exiting; a reused pid doesn't revive a session; an events-only plugin starts no TS runtime. |
