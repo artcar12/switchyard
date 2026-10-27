@@ -16,6 +16,21 @@ Decided by Arthur, 2026-10-26:
 
 Goals: the core knows no agent; plugins are enabled per machine; a third party ships a plugin as a folder; nothing regresses during the move. Non-goals: a marketplace, remote install, auto-update, plugins that add UI.
 
+### Prior art (checked 2026-10-27)
+
+The tools that track several agent sessions at once all launch the agents themselves, in their own tmux sessions, git worktrees or terminal, and learn status from that wrapper or from hooks:
+
+| Tool | Shape | Agents | Licence |
+|---|---|---|---|
+| Claude Squad (github.com/smtg-ai/claude-squad) | TUI; tmux plus a git worktree per session, diff review | Claude Code, Codex, Gemini, Aider | AGPL-3.0 |
+| Agent of Empires (github.com/agent-of-empires/agent-of-empires) | TUI and web; a tmux session per agent, optional worktree or container | Claude Code, OpenCode, Codex, Gemini CLI and others | MIT |
+| Nimbalyst (github.com/nimbalyst/nimbalyst) | Electron desktop and iOS; worktree per session, kanban, session search | Claude Code, Codex; OpenCode and Copilot in alpha | MIT |
+| amux (github.com/mixpeek/amux) | Rust daemon, web and phone UI; needs tmux | Claude Code, Codex, Gemini CLI, OpenCode | MIT per the repo, its README badge says Commons Clause |
+| cmux (cmux.com) | native macOS terminal on libghostty; CLI, Unix socket and hooks for status | CLI agents run in its panes | GPL |
+| Superset (cmux.com/compare/cmux-vs-superset) | Electron workspace around tasks and worktrees | any CLI agent in its workspaces | Elastic License 2.0 |
+
+None finds sessions started elsewhere: in the user's own terminal, an IDE, or the Claude desktop app. Switchyard's reader input does that from agent data and the process table, and the events input (§12) covers what wrapper tools get from hooks. What they have that Switchyard doesn't (worktree management, diff review, phone control, cost tracking) is out of scope here. A plugin system for adding agents to such a tool wasn't found: wrappers run any CLI in a pane, and Nimbalyst's extension SDK adds UI, not agents.
+
 ## 2. Where providers are hard-coded today
 
 | Site | Today | Becomes |
@@ -311,6 +326,7 @@ Raised in review and not yet decided:
 - Seams the API must carry: the live id set for `Scan::Live` (fast `prime()`), `last_prompt_at` (`#[serde(skip)]` today; SY-42 needs it), non-blocking prose for the drawer and summaries, `live_since` across restarts, and shared rules (`summary_dir` filtering, `project_of`, clipping) moving into the engine.
 - `switchyard hold --self` for non-Claude agents (it walks to the nearest Claude session file today). This must be decided in P2, because P6 removes every provider-specific branch from the CLI.
 - Which runtime shape P0 picks, and the bundle size it costs.
+- Whether `switchyard emit` also accepts a Claude Code hook payload on stdin as is (`session_id`, `hook_event_name`, `cwd`, `transcript_path`; §4), mapping hook events to statuses, for a plugin with the events input whose agent uses Claude's hook format. Hook setups people already have would then work without a translation script. It changes nothing for Claude itself, whose plugin is reader-only (§12 Transport). Decide in P7, with whether event status names line up with A2A's task states (`working`, `input-required`, `completed`, `failed`).
 
 ## 14. Phases
 
