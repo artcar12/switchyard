@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-30 16:59'
+updated_date: '2026-10-30 17:47'
 labels: []
 dependencies: []
 priority: low
@@ -155,5 +155,12 @@ SY-44.2 provider registry (P1), Mac, Switchyard.app built from main after the SY
 (4) Turning an agent off (plugins.<id>.enabled false in config.json) hides its tiles, sessions, search hits, facets and pins; turning it back on brings them back.
 (5) Pins, holds, notes and tags made before the upgrade are still there, on the same sessions. Run switchyard doctor: it lists the config keys that moved, both backups, and the counts line (moved, copied, kept bare). Only counts are printed.
 (6) Summaries: an upgraded install has summary_provider agy in config.json, so summaries still run on agy.
+Record per step: ok / what is wrong.
+
+SY-45 linked sessions (Mac, Switchyard.app built from main after the SY-45 merge). Setup: in the Claude app, session P starts a side session C (nested under P in Claude's sidebar); keep both open.
+(1) Panel, every skin: C's tile sits right after P's and shows ↳ in its tag row; hovering C says 'Started from: <P's title>'. While C works, P shows its own status (idle if P is idle) plus '1 running' in its tag row; when C asks for permission it reads '1 waiting'; when C is idle the count goes. Cycle the seven skins (SKIN menu) and check P's project name and status word stay readable at medium tile size; note any skin where the count crowds them out.
+(2) Archive P (archive badge): C's tile stays and shows as a normal tile (no ↳). Unarchive P.
+(3) Dashboard: C's live card says 'Started from' with P's title; click it: P's drawer opens and lists C under 'Sessions it started' with C's status; click C there: C's drawer opens with 'Started from' P. P's live card shows the same '1 running' count while C works.
+(4) Is the display right: grouping after the parent plus ↳, and the count wording? Keep or change.
 Record per step: ok / what is wrong.
 <!-- SECTION:NOTES:END -->

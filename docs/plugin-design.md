@@ -74,7 +74,7 @@ None finds sessions started elsewhere: in the user's own terminal, an IDE, or th
 A plugin declares one or both inputs. Both become the same session delta, keyed by `(provider, id)`, and the panel, dashboard and store never know which input a session came from. That pair is the session's identity everywhere, not only in the engine (§6): two plugins may use the same id.
 
 - **Reader**: index, live, prose, resume, run in the TS runtime. It sees history, sessions from before setup, and everything the agent writes to disk. Every first-party plugin is a reader.
-- **Events**: the plugin ships a hook snippet (or a `switchyard run <agent>` wrapper for agents without hooks) that calls `switchyard emit` with already-normalized events. An events-only plugin needs no runtime, so it may declare only the capabilities served from its manifest and events (`resume`, `summaries`); a capability backed by a plugin method (`native_open`, `archive`, `instances`, `accounts`, `dormant`, `needs_action`) needs the reader input, and the host rejects a manifest that declares one without it. It sees only sessions started after setup.
+- **Events**: the plugin ships a hook snippet (or a `switchyard run <agent>` wrapper for agents without hooks) that calls `switchyard emit` with already-normalized events. An events-only plugin needs no runtime, so it may declare only the capabilities served from its manifest and events (`resume`, `summaries`); a capability backed by a plugin method (`native_open`, `archive`, `instances`, `accounts`, `dormant`, `needs_action`, `linked`) needs the reader input, and the host rejects a manifest that declares one without it. It sees only sessions started after setup.
 
 The runtime starts only if an enabled plugin has a reader.
 
@@ -220,6 +220,7 @@ Every service canonicalizes paths and refuses anything outside the plugin's effe
 | `instances`, `accounts` | rows carry instance and account; the plugin supplies each instance's short tag and each account's short tag (today the panel strips "Claude" from the folder name, `instanceTag`, and takes the account id's first two characters, `accountTag`), and the manifest supplies the legend wording for both (today `describeTag` and `TAG_KINDS` call them Claude data) | Claude desktop |
 | `dormant` | idle sessions without a process still count as present | Claude desktop |
 | `needs_action` | rows carry the agent's own "needs you" wording | Claude desktop |
+| `linked` | rows carry the session that started them (`parent_id`: a side session, proposal or fork; not a subagent), SY-45 | Claude desktop |
 | `summaries` | the plugin's CLI can run a summary template | all three |
 
 The UI and API key off these flags and the per-row fields (§6), never off a plugin id. A mutating action starts from a validated session identity; any path a plugin supplies for it must fall inside its approved roots.
