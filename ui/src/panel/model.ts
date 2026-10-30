@@ -179,7 +179,8 @@ export function childText(c: ChildCount): string | null {
 
 /** Tiles with each child right after its parent's tile (and the children before it), recursively,
  *  and marked with it; every other tile keeps its place. `parents` maps a tile's ref to its
- *  parent's ref. A loop of parents (not expected) leaves its tiles where they were. */
+ *  parent's ref. A loop of parents (not expected) can't recurse: each tile is placed once, the loop's first tile
+ *  where it was and the rest after it. */
 export function groupChildren(tiles: Tile[], parents: Map<string, string>): Tile[] {
   const byRef = new Map(tiles.map((t) => [t.ref, t]));
   const kids = new Map<string, Tile[]>();

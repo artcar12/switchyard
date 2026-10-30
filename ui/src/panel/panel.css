@@ -106,8 +106,9 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .grid > .opening { outline: 1.5px dashed rgb(255 255 255 / .6); outline-offset: -2px; }
 .opening .hit { cursor: progress; }
 /* Linked sessions (SY-45, skins/shared.tsx Links), in each skin's tag row in the row's own colour:
-   the ↳ of a child tile under its parent, and a parent's count of busy and waiting children. The count gives
-   way first when the row is short (the tooltip has it whole), so the tile's own status and project stay. */
+   the ↳ of a child tile under its parent, and a parent's count of busy and waiting children. On a short row the
+   count gives way first where the row truncates or wraps out of sight (the tooltip has it whole), so the
+   tile's own status and project stay; where the row wraps visibly (classic, DJ deck, medieval hall) the tile grows. */
 .lnk { flex: none; font-weight: 700; font-size: calc(10px * var(--text-scale)); line-height: 1; opacity: .85; }
 .kids { flex: 0 100 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; font-size: calc(8.5px * var(--text-scale)); line-height: 1.2; padding: 0 3px;
   border: 1px solid currentColor; border-radius: 3px; opacity: .9; }
