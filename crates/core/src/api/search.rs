@@ -4,6 +4,7 @@
 //! (the CLI, or a DB that couldn't be opened) both answer empty lists.
 
 use super::{ApiResponse, Ctx, Facets, SearchResponse, error, ok, query_param};
+use crate::providers::registry;
 
 /// Sessions a search returns by default, and at most.
 const LIMIT: usize = 50;
@@ -27,7 +28,7 @@ pub(super) fn search(ctx: &Ctx, query: &str) -> ApiResponse {
             sessions: Vec::new(),
         });
     };
-    match store.search(&q, limit) {
+    match store.search(&q, limit, &registry::enabled_ids(&ctx.config())) {
         Ok(mut r) => {
             // The index keeps the class the engine gave; the shared file's rules, as the host has
             // them now, set the class and the tooling mark.
@@ -63,7 +64,7 @@ pub(super) fn facets(ctx: &Ctx) -> ApiResponse {
             tags: Vec::new(),
         });
     };
-    match store.facets() {
+    match store.facets(&registry::enabled_ids(&ctx.config())) {
         Ok(mut f) => {
             // As the hits: the shared file's rules, as the app has them now, over the index's.
             if let Some(shared) = ctx.host.project_classes().and_then(|h| h.rules()) {

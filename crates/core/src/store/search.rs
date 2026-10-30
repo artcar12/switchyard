@@ -327,8 +327,14 @@ impl Store {
 
     /// The sessions and projects matching `q` (see the module docs): at most `limit` sessions,
     /// best first. Words with nothing searchable in them (punctuation only) are ignored; a query
-    /// with none matches nothing.
-    pub fn search(&self, q: &str, limit: usize) -> Result<SearchResponse, StoreError> {
+    /// with none matches nothing. Only sessions of the `shown` providers (the enabled ones) are
+    /// found; the rest stay in the index, hidden, for when their provider is on again.
+    pub fn search(
+        &self,
+        q: &str,
+        limit: usize,
+        shown: &[ProviderId],
+    ) -> Result<SearchResponse, StoreError> {
         let mut found = SearchResponse {
             projects: Vec::new(),
             sessions: Vec::new(),
@@ -344,12 +350,13 @@ impl Store {
                 .collect::<Vec<_>>()
                 .join(" AND ")
         };
+        let shown = shown_json(shown);
         let conn = self.conn();
         let mut st = conn.prepare_cached(
             "SELECT s.provider, s.id, s.class, s.project, s.title, s.last,
                     snippet(search_fts, -1, char(2), char(3), '…', ?3)
              FROM search_fts JOIN search_session s ON s.n = search_fts.rowid
-             WHERE search_fts MATCH ?1
+             WHERE search_fts MATCH ?1 AND s.provider IN (SELECT value FROM json_each(?4))
              ORDER BY bm25(search_fts, 5.0, 1.0, 1.0, 4.0, 2.0, 2.0, 3.0, 1.0, 1.0, 1.0),
                       s.last DESC
              LIMIT ?2",
@@ -358,7 +365,8 @@ impl Store {
             params![
                 in_columns(SESSION_COLUMNS),
                 i64::try_from(limit).unwrap_or(i64::MAX),
-                SNIPPET_TOKENS
+                SNIPPET_TOKENS,
+                shown
             ],
             |r| {
                 Ok((
@@ -393,13 +401,14 @@ impl Store {
         let mut st = conn.prepare_cached(
             "SELECT project, class, MAX(last), COUNT(*) FROM search_session
              WHERE project IS NOT NULL AND project <> ''
+               AND provider IN (SELECT value FROM json_each(?3))
                AND n IN (SELECT rowid FROM search_fts WHERE search_fts MATCH ?1)
              GROUP BY project
              ORDER BY MAX(last) IS NULL, MAX(last) DESC, project
              LIMIT ?2",
         )?;
         let rows = st.query_map(
-            params![in_columns(PROJECT_COLUMNS), PROJECT_HITS as i64],
+            params![in_columns(PROJECT_COLUMNS), PROJECT_HITS as i64, shown],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -426,31 +435,43 @@ impl Store {
         Ok(found)
     }
 
-    /// The filter values (GET /api/facets): the indexed sessions' accounts, providers and
-    /// projects (each with its last used session's class), and every tag in the user meta.
-    pub fn facets(&self) -> Result<Facets, StoreError> {
+    /// The filter values (GET /api/facets): the `shown` providers' indexed sessions' accounts,
+    /// providers (in `shown` order) and projects (each with its last used session's class), and
+    /// every tag in the user meta.
+    pub fn facets(&self, shown: &[ProviderId]) -> Result<Facets, StoreError> {
+        let json = shown_json(shown);
         let conn = self.conn();
-        let accounts = strings(
-            &conn,
+        let column = |sql: &str| -> Result<Vec<String>, StoreError> {
+            let mut st = conn.prepare_cached(sql)?;
+            let rows = st.query_map([&json], |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        };
+        let accounts = column(
             "SELECT DISTINCT account FROM search_session WHERE account <> ''
+               AND provider IN (SELECT value FROM json_each(?1))
              ORDER BY account COLLATE NOCASE, account",
         )?;
-        let present: BTreeSet<ProviderId> =
-            strings(&conn, "SELECT DISTINCT provider FROM search_session")?
-                .iter()
-                .filter_map(|p| parse_name(p))
-                .collect();
-        let providers = crate::providers::FIRST_PARTY
-            .into_iter()
-            .filter(|p| present.contains(p))
+        let present: BTreeSet<String> = column(
+            "SELECT DISTINCT provider FROM search_session
+             WHERE provider IN (SELECT value FROM json_each(?1))",
+        )?
+        .into_iter()
+        .collect();
+        let providers = shown
+            .iter()
+            .copied()
+            .filter(|p| present.contains(p.as_str()))
             .collect();
         let mut st = conn.prepare_cached(
             "SELECT project, class, MAX(last) FROM search_session
              WHERE project IS NOT NULL AND project <> ''
+               AND provider IN (SELECT value FROM json_each(?1))
              GROUP BY project ORDER BY project COLLATE NOCASE, project",
         )?;
         let projects = st
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .query_map([&json], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .filter_map(|(project, class)| Some((parse_name::<Class>(&class)?, project)))
@@ -467,6 +488,11 @@ impl Store {
             tags: tags.into_iter().collect(),
         })
     }
+}
+
+/// `ids` as a JSON array, for `IN (SELECT value FROM json_each(?))`.
+fn shown_json(ids: &[ProviderId]) -> String {
+    serde_json::to_string(&ids.iter().map(|p| p.as_str()).collect::<Vec<_>>()).unwrap_or_default()
 }
 
 /// The user meta of `kind` `reference` changed to `meta` (in `Store::update_meta`'s
@@ -728,6 +754,7 @@ fn one_line(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::model::tests::sample_session;
+    use crate::providers::FIRST_PARTY;
 
     fn row(id: &str, f: impl FnOnce(&mut Session)) -> Arc<Row> {
         let mut s = Session {
@@ -760,7 +787,7 @@ mod tests {
 
     fn hit_ids(store: &Store, q: &str) -> Vec<String> {
         store
-            .search(q, 50)
+            .search(q, 50, &FIRST_PARTY)
             .unwrap()
             .sessions
             .into_iter()
@@ -856,7 +883,7 @@ mod tests {
         assert_eq!((r.added, r.changed, r.moved, r.removed), (0, 0, 1, 0));
         assert!(r.wrote() && !r.results_changed());
         assert_eq!(fts_data(&store), before, "the FTS index was written");
-        let hit = &store.search("bellows", 50).unwrap().sessions[0];
+        let hit = &store.search("bellows", 50, &FIRST_PARTY).unwrap().sessions[0];
         assert_eq!(
             (hit.last, hit.class),
             (Some(1_700_000_900_000), Class::Work)
@@ -895,7 +922,7 @@ mod tests {
         store
             .sync_search(&[opened, used.clone(), fresh], &all(), &mut sync)
             .unwrap();
-        let found = store.search("lantern", 50).unwrap();
+        let found = store.search("lantern", 50, &FIRST_PARTY).unwrap();
         let hits: Vec<(&str, Option<i64>)> = found
             .sessions
             .iter()
@@ -909,7 +936,7 @@ mod tests {
                 ("opened", Some(1_000))
             ]
         );
-        let found = store.search("harbour", 50).unwrap();
+        let found = store.search("harbour", 50, &FIRST_PARTY).unwrap();
         assert_eq!(found.projects[0].last, Some(5_000));
         // Opening a session again (`last` alone): nothing to write.
         let reopened = row("used", |s| {
@@ -929,7 +956,7 @@ mod tests {
         let r = store.sync_search(&[used], &none(), &mut sync).unwrap();
         assert_eq!(r.moved, 1);
         assert_eq!(
-            store.search("harbour", 50).unwrap().projects[0].last,
+            store.search("harbour", 50, &FIRST_PARTY).unwrap().projects[0].last,
             Some(5_000)
         );
     }
@@ -1156,7 +1183,7 @@ mod tests {
             ["a"],
             "the stored note is searched"
         );
-        assert_eq!(store.facets().unwrap().tags, ["beacon"]);
+        assert_eq!(store.facets(&FIRST_PARTY).unwrap().tags, ["beacon"]);
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1182,7 +1209,7 @@ mod tests {
         assert_eq!(hit_ids(&store, "release-blocker"), ["a"]);
         assert_eq!(hit_ids(&store, "tide"), ["a"]);
         // A project's note finds the project, not each of its sessions.
-        let found = store.search("signal", 50).unwrap();
+        let found = store.search("signal", 50, &FIRST_PARTY).unwrap();
         assert!(found.sessions.is_empty());
         assert_eq!(found.projects.len(), 1);
         assert_eq!(found.projects[0].sessions, 2);
@@ -1207,6 +1234,42 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_that_is_off_is_hidden_from_search_and_facets_but_kept() {
+        let store = Store::open_in_memory().unwrap();
+        let other = row("o", |s| {
+            s.provider = crate::providers::opencode::ID;
+            s.title = Some("Lantern wiring".into());
+            s.project = Some("garden".into());
+            s.account = "other".into();
+        });
+        let rows = [titled("c", "Lantern polish"), other];
+        store
+            .sync_search(&rows, &all(), &mut SearchSync::default())
+            .unwrap();
+        let claude = [crate::providers::claude_code::ID];
+        let ids = |shown: &[ProviderId]| -> Vec<String> {
+            let found = store.search("lantern", 50, shown).unwrap();
+            found.sessions.into_iter().map(|h| h.id).collect()
+        };
+        assert_eq!(ids(&claude), ["c"]);
+        let f = store.facets(&claude).unwrap();
+        assert_eq!(f.providers, claude);
+        assert!(!f.accounts.contains(&"other".to_string()));
+        assert!(f.projects.iter().all(|(_, p)| p != "garden"));
+        assert!(
+            store
+                .search("garden", 50, &claude)
+                .unwrap()
+                .projects
+                .is_empty()
+        );
+        // On again: the row was never dropped.
+        let mut both = ids(&FIRST_PARTY);
+        both.sort();
+        assert_eq!(both, ["c", "o"]);
+    }
+
+    #[test]
     fn control_characters_in_session_text_never_mark_a_snippet() {
         let store = Store::open_in_memory().unwrap();
         store
@@ -1218,9 +1281,9 @@ mod tests {
         store
             .sync_search(&[titled("a", title)], &all(), &mut SearchSync::default())
             .unwrap();
-        let hits = store.search("lantern", 50).unwrap().sessions;
+        let hits = store.search("lantern", 50, &FIRST_PARTY).unwrap().sessions;
         assert_eq!(hits[0].snippet, "Tune the \u{2}lantern\u{3} now");
-        let hits = store.search("fake", 50).unwrap().sessions;
+        let hits = store.search("fake", 50, &FIRST_PARTY).unwrap().sessions;
         assert_eq!(hits[0].snippet, "a \u{2}fake\u{3} mark");
         // The same after the meta changes.
         store
@@ -1228,7 +1291,7 @@ mod tests {
                 m.note = "\u{2}x\u{3} fake".into();
             })
             .unwrap();
-        let hits = store.search("fake", 50).unwrap().sessions;
+        let hits = store.search("fake", 50, &FIRST_PARTY).unwrap().sessions;
         assert_eq!(hits[0].snippet, "x \u{2}fake\u{3}");
     }
 
@@ -1279,7 +1342,7 @@ mod tests {
             "✓",
             "\" OR \"",
         ] {
-            assert!(store.search(q, 50).is_ok(), "{q:?}");
+            assert!(store.search(q, 50, &FIRST_PARTY).is_ok(), "{q:?}");
         }
         assert_eq!(hit_ids(&store, "switch-yard"), ["a"]);
         assert_eq!(hit_ids(&store, "parser_v"), ["a"], "prefix");

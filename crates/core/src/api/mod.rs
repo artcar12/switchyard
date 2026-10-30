@@ -663,13 +663,20 @@ fn session_meta(meta: &MetaMap, s: &Session) -> Option<UserMeta> {
 }
 
 /// The pinned projects and sessions; none without a store or when it can't be read (logged).
+/// A session of a provider that is off (or unknown) is left out, as its rows are: hidden, kept.
 fn pinned(ctx: &Ctx) -> Vec<Pinned> {
     let Some(store) = ctx.store else {
         return Vec::new();
     };
+    let cfg = ctx.config();
+    let shown = |kind: MetaKind, reference: &str| {
+        kind != MetaKind::Session
+            || parse_session_ref(reference).is_none_or(|(p, _)| registry::enabled(&cfg, p))
+    };
     match store.pinned() {
         Ok(p) => p
             .into_iter()
+            .filter(|(kind, reference, _)| shown(*kind, reference))
             .map(|(kind, reference, meta)| Pinned {
                 kind,
                 reference,
@@ -2012,6 +2019,39 @@ mod tests {
         fn class_config(&self) -> Option<Config> {
             Some(self.0.clone())
         }
+    }
+
+    #[test]
+    fn a_pinned_session_of_a_provider_that_is_off_is_left_out_of_live() {
+        let dir = Dir::new("pins-off");
+        let store = Store::open(&dir.0.join(crate::store::DB_FILE)).unwrap();
+        for reference in ["claude_code:a", "opencode:b", "nobody:c", "bare"] {
+            store
+                .update_meta(MetaKind::Session, reference, 1, |m| m.pinned = true)
+                .unwrap();
+        }
+        let snap = Snapshot::default();
+        let mut cfg = Config::defaults(&crate::model::Paths {
+            home: "/h".into(),
+            claude_config_dir: None,
+            xdg_config_home: None,
+            xdg_data_home: None,
+        });
+        let off = crate::model::PluginConfig {
+            enabled: Some(false),
+            ..Default::default()
+        };
+        cfg.plugins.insert(crate::providers::opencode::ID, off);
+        let host = ConfigHost(cfg);
+        let ctx = with_store(&snap, &store).with_host(&host);
+        let live: LiveResponse = typed(api(&ctx, "GET", "/api/live", None));
+        let mut refs: Vec<&str> = live.pinned.iter().map(|p| p.reference.as_str()).collect();
+        refs.sort();
+        assert_eq!(refs, ["bare", "claude_code:a"]);
+        // Kept: on again, it is back.
+        let ctx = with_store(&snap, &store).with_host(&NoHost);
+        let live: LiveResponse = typed(api(&ctx, "GET", "/api/live", None));
+        assert_eq!(live.pinned.len(), 3);
     }
 
     #[test]
