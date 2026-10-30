@@ -13,7 +13,9 @@ You are a Claude session on Arthur's Latitude (Ubuntu 24.04, GNOME 46, Wayland),
 - The repo may go public later: no employer names, work ticket IDs, internal URLs, hostnames, usernames, emails, or real prompts/session titles in anything committed. Before committing, review every file and image going into the branch, and redact or drop anything private. Screenshots: check what's visible in them.
 - Don't use the Backlog CLI here; the parent owns the tickets.
 
-## CURRENT STEP: 4, plugin runtime CPU (SY-44.1, P0)
+## CURRENT STEP: none. Step 4 below is ON HOLD (Arthur, 2026-10-30): don't run it until he says so; it is tracked in SY-44.9.
+
+## ON HOLD: 4, plugin runtime CPU (SY-44.1, P0)
 
 The Mac parent measured how much CPU a Deno plugin runtime costs at the engine's cadences; the same numbers are needed on Linux. Everything runs unattended in a terminal, about 30 minutes including a release build of the Rust test, no windows. Arthur only needs to start you and leave the machine idle (no builds, video or browser tabs working) while it runs. One possible sudo: `run-speed.sh` needs `/usr/bin/time`; if `command -v /usr/bin/time` finds nothing, ask Arthur to run `sudo apt install time` (he types the password) before step 4.
 
