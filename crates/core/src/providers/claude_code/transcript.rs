@@ -147,6 +147,35 @@ fn is_text_prompt(content: Option<&Json>) -> bool {
     (!txt.is_empty() && !txt.starts_with('<')) || image_only(content)
 }
 
+/// The context blocks the desktop app can put before a prompt's own text.
+const CONTEXT_TAGS: [&str; 2] = ["system-reminder", "artifact-view-context"];
+
+/// Stripped text without the closed context blocks it leads with (`CONTEXT_TAGS`), stripped
+/// again; as is when it leads with none (switchyard only, SY-43). A session started from another
+/// one gets its brief as a `<system-reminder>` block then the brief, often with no `origin`, which
+/// the prompt text rule (no leading `<`) would skip. Used for a session's prompts, turns and prose;
+/// `last_prompt_at` (SY-42's hold clear) keeps its own rules. An unclosed block stays, so the text
+/// rule skips it.
+pub(crate) fn unwrap_context(mut txt: &str) -> &str {
+    'next: loop {
+        for tag in CONTEXT_TAGS {
+            let Some(after) = txt.strip_prefix('<').and_then(|t| t.strip_prefix(tag)) else {
+                continue;
+            };
+            if !after.starts_with(['>', ' ', '\t', '\n']) {
+                continue;
+            }
+            let close = format!("</{tag}>");
+            let Some(end) = after.find(&close) else {
+                return txt;
+            };
+            txt = strip(&after[end + close.len()..]);
+            continue 'next;
+        }
+        return txt;
+    }
+}
+
 /// ccsession `_text`: string content as is, else the text blocks joined by newlines.
 pub(crate) fn text_of(content: Option<&Json>) -> String {
     match content {
@@ -629,7 +658,10 @@ impl TranscriptScan {
                 self.prompted(&e, content, txt, at);
                 if txt.starts_with(INTERRUPTED) {
                     self.interrupt_at = Some(n);
-                } else if !txt.is_empty() && !txt.starts_with('<') {
+                    return;
+                }
+                let txt = unwrap_context(txt);
+                if !txt.is_empty() && !txt.starts_with('<') {
                     self.turns = self.turns.saturating_add(1);
                     if self.first.is_none() {
                         self.first = Some(txt.to_owned());
@@ -1457,6 +1489,51 @@ mod tests {
                 "{origin} {content}"
             );
         }
+    }
+
+    /// Leading context blocks are read past for prompts and turns (SY-43), not for the hold
+    /// clear (`last_prompt_at`, unchanged).
+    #[test]
+    fn prompts_read_past_leading_context_blocks() {
+        for (txt, want) in [
+            ("<system-reminder>\nx\n</system-reminder>\n\nbrief", "brief"),
+            (
+                "<system-reminder>a</system-reminder><artifact-view-context id=\"1\">b</artifact-view-context> q",
+                "q",
+            ),
+            ("<system-reminder>open", "<system-reminder>open"),
+            (
+                "<system-reminderish>x</system-reminderish> q",
+                "<system-reminderish>x</system-reminderish> q",
+            ),
+            ("<system-reminder>x</system-reminder>", ""),
+            (
+                "<pasted_content>p</pasted_content> q",
+                "<pasted_content>p</pasted_content> q",
+            ),
+            ("plain", "plain"),
+        ] {
+            assert_eq!(unwrap_context(txt), want, "{txt}");
+        }
+        let lines = vec![
+            entry(
+                "user",
+                "12:00:00",
+                "",
+                r#""<system-reminder>x</system-reminder>\nbrief""#,
+            ),
+            entry(
+                "user",
+                "12:01:00",
+                "",
+                r#""<system-reminder>x</system-reminder>\n<task-notification>n</task-notification>""#,
+            ),
+        ];
+        let f = scan(&lines);
+        assert_eq!(f.first_prompt.as_deref(), Some("brief"));
+        assert_eq!(f.last_prompt.as_deref(), Some("brief"));
+        assert_eq!(f.turns, 1);
+        assert_eq!(f.last_prompt_at, None);
     }
 
     #[test]

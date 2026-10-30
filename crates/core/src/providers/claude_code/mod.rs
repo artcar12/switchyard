@@ -684,6 +684,10 @@ fn prose_entry(line: &str) -> Option<ProseEntry> {
     let msg = pyjson::get(d, "message").filter(|m| m.is_obj());
     let txt = transcript::text_of(pyjson::get(msg, "content"));
     let txt = pytext::strip(&txt);
+    let txt = match role {
+        ProseRole::User => transcript::unwrap_context(txt),
+        ProseRole::Assistant => txt,
+    };
     if txt.is_empty()
         || (role == ProseRole::User
             && (txt.starts_with('<') || txt.starts_with(transcript::INTERRUPTED)))

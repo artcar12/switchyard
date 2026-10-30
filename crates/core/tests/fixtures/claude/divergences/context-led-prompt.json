@@ -1,0 +1,151 @@
+{
+  "rule": "A user entry that leads with closed <system-reminder> or <artifact-view-context> blocks is read past them: the text after the blocks is the prompt (first_prompt, last_prompt, a turn) when it is non-empty and doesn't start with <. A session started from another one (a desktop record with spawnedFrom) gets its brief this way, often with no origin. An unclosed block, or a block followed by a wrapper (a task notification), is still not a prompt.",
+  "divergence": "Hand-written, not produced by ccsession. ccsession v0.5.1 skips every user entry whose text starts with <, so s-linked has no prompt and no turns (first_prompt and last_prompt empty, turns 0) and s-unclosed's prompts are the same as here. Found by SY-43: on the Mac, 126 of 133 linked sessions with a transcript had such prompts, and 27 had no other prompt.",
+  "config": {
+    "app_dirs": [
+      "{{HOME}}/Library/Application Support/Claude"
+    ]
+  },
+  "dirs": [
+    "Projects/garden"
+  ],
+  "files": {
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_parent.json": {
+      "sessionId": "local_parent",
+      "cliSessionId": "s-parent",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Plan the garden"
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_child.json": {
+      "sessionId": "local_child",
+      "cliSessionId": "s-linked",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Water the tomatoes",
+      "spawnedFrom": {
+        "sessionId": "local_parent",
+        "taskId": "task_1",
+        "title": "Water the tomatoes"
+      }
+    },
+    ".claude/projects/-garden/s-parent.jsonl": [
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T11:00:00.000Z",
+        "origin": {
+          "kind": "human"
+        },
+        "message": {
+          "role": "user",
+          "content": "plan the garden"
+        }
+      }
+    ],
+    ".claude/projects/-garden/s-linked.jsonl": [
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "<system-reminder>\nStarted from another session.\n</system-reminder>\n\nWater the tomatoes"
+        }
+      },
+      {
+        "type": "assistant",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:01:00.000Z",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Watered."
+            }
+          ]
+        }
+      },
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T12:02:00.000Z",
+        "origin": {
+          "kind": "human"
+        },
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "<system-reminder>Context.</system-reminder>"
+            },
+            {
+              "type": "text",
+              "text": "<artifact-view-context id=\"a1\">A page.</artifact-view-context>\nWeed the beds"
+            }
+          ]
+        }
+      }
+    ],
+    ".claude/projects/-garden/s-unclosed.jsonl": [
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T13:00:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "plant beans"
+        }
+      },
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T13:01:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "<system-reminder>never closed, water the beans"
+        }
+      },
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T13:02:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "<system-reminder>Context.</system-reminder>\n<task-notification>\n<task-id>b1</task-id>\n</task-notification>"
+        }
+      },
+      {
+        "type": "user",
+        "cwd": "{{HOME}}/Projects/garden",
+        "timestamp": "2026-10-01T13:03:00.000Z",
+        "message": {
+          "role": "user",
+          "content": "<system-reminderish>not a context block</system-reminderish> pick beans"
+        }
+      }
+    ]
+  },
+  "expect": {
+    "live": {},
+    "sessions": {
+      "s-parent": {
+        "first_prompt": "plan the garden",
+        "turns": 1
+      },
+      "s-linked": {
+        "host_session_id": "local_child",
+        "instance": "Claude",
+        "title": "Water the tomatoes",
+        "first_prompt": "Water the tomatoes",
+        "last_prompt": "Weed the beds",
+        "turns": 2
+      },
+      "s-unclosed": {
+        "first_prompt": "plant beans",
+        "last_prompt": "plant beans",
+        "turns": 1
+      }
+    }
+  }
+}

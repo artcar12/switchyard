@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-30 14:28'
+updated_date: '2026-10-30 14:53'
 labels: []
 dependencies: []
 priority: low
@@ -140,4 +140,11 @@ Record per step: ok / what is wrong.
 SY-44.1 P0 plugin runtime (2026-10-30):
 - Latitude: deferred to SY-44.9 (Arthur, 2026-10-30, Mac only for now); its step in spikes/LATITUDE-SESSION.md is on hold.
 - Mac, quiet rerun: with the machine idle (no builds or agents working, load < 2), run spikes/p0-runtime/run-all.sh > ~/p0-quiet.jsonl, then send the parent that file and the output of uptime. The agent's run was under load 4-13, and the app process alone measured over 2% then.
+
+SY-43 linked sessions, open and archive (Mac, Claude desktop 4.4212.0 or note yours; Switchyard.app built from main at or after the SY-43 commit). Setup: in the Claude app, have a session P start a side session C (it shows nested under P in Claude's sidebar). Both have tiles in the panel.
+(1) Open (AC3): click C's tile in the panel: Claude comes forward with C selected, not P. Click P's tile: P selected. Do the same once from the dashboard (Sessions, the session's drawer, Open). Then stop C's turn so it goes dormant (or use an older linked session with no live process) and click its tile: Claude opens C. Resume in a terminal is CLI-only, so there is nothing to check for it here.
+(2) Archive a child (AC4): on C's tile click the archive badge (box icon): C shows archived in Switchyard within about 2 s; P's tile is unchanged. Quit and reopen Claude: C is in Claude's archived list, P is still listed with its other children. Unarchive C with the same badge.
+(3) Archive a parent (AC4): archive P from its tile: P shows archived, C does not, in Switchyard. Quit and reopen Claude: record where Claude shows C (still nested under the archived P, at top level, or archived too). If Claude archived C too, Switchyard should show C archived after its next read; record whether it does. Unarchive P (and C if needed).
+(4) Same as (3), but archive P from Claude's own sidebar: record whether Claude also archives C, and whether Switchyard's tiles match Claude within about 2 s.
+Record per step: ok / what is wrong.
 <!-- SECTION:NOTES:END -->

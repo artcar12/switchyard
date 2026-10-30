@@ -40,8 +40,9 @@ const READER: [&str; 24] = [
     "proc-start-other",
 ];
 /// Hand-written: where switchyard deliberately differs from ccsession.
-const DIVERGENCES: [&str; 3] = [
+const DIVERGENCES: [&str; 4] = [
     "background-shell-transcript",
+    "context-led-prompt",
     "needs-action",
     "stale-row-removed",
 ];
