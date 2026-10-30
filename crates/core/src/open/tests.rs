@@ -9,7 +9,7 @@ use super::find::tests::{Dir, FakeSpawner};
 use super::*;
 use crate::engine::{Row, SessionOwner};
 use crate::model::tests::sample_session;
-use crate::model::{CONFIG_FILE, LiveStatus, Session};
+use crate::model::{CONFIG_FILE, LiveStatus, OpenTarget, Session, SessionKind};
 
 const HOST_ID: &str = "local_0f3c2a8e-1b2d-4c5e-9f00-123456789abc";
 
@@ -18,6 +18,7 @@ fn desktop(owner: Option<SessionOwner>) -> Row {
         session: Session {
             id: "cli-id".into(),
             kind: SessionKind::Code,
+            open_via: OpenTarget::Native,
             instance: Some("Claude-personal".into()),
             host_session_id: Some(HOST_ID.into()),
             ..sample_session()
@@ -169,7 +170,22 @@ fn routes_by_kind_and_os() {
     }
     let mut cowork = desktop(owner(Some(1)));
     cowork.session.kind = SessionKind::Cowork;
-    assert_eq!(route(&cowork, Os::Mac).unwrap_err().code, "not_openable");
+    cowork.session.open_via = OpenTarget::None;
+    let e = route(&cowork, Os::Mac).unwrap_err();
+    assert_eq!(
+        (e.code, e.detail.as_str()),
+        (
+            "not_openable",
+            "only Claude Code sessions in the desktop app can be opened"
+        )
+    );
+    // By the row's routing, not its kind.
+    let mut other = cowork.clone();
+    other.session.provider = crate::providers::opencode::ID;
+    assert_eq!(
+        route(&other, Os::Mac).unwrap_err().detail,
+        "this session can't be opened"
+    );
     // CLI: the resume command, on either OS; not while running, not without one.
     let c = cli(&["claude", "--resume", "x"], "/p");
     for os in [Os::Mac, Os::Linux] {
@@ -185,6 +201,15 @@ fn routes_by_kind_and_os() {
     running.status = Some(LiveStatus::Idle);
     let e = route(&running, Os::Mac).unwrap_err();
     assert_eq!((e.status, e.code), (409, "already_running"));
+    // An unknown status with a process is running too; with none to check it isn't refused.
+    running.status = Some(LiveStatus::Unknown);
+    running.session.pid = Some(7);
+    assert_eq!(
+        route(&running, Os::Mac).unwrap_err().code,
+        "already_running"
+    );
+    running.session.pid = None;
+    assert!(route(&running, Os::Mac).is_ok());
     let mut none = c;
     none.resume = None;
     assert_eq!(route(&none, Os::Linux).unwrap_err().code, "not_openable");

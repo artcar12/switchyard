@@ -14,7 +14,6 @@ use super::projects::Classes;
 use super::{Ctx, ProseTurn, SessionDetail, SessionRow, TurnRole};
 use super::{project_key, session_meta};
 use crate::engine::Row;
-use crate::model::ProviderId;
 use crate::providers::{ProseEntry, ProseRole, TailLimits};
 
 /// Characters kept from one turn.
@@ -35,15 +34,9 @@ const LIMITS: TailLimits = TailLimits {
     line_bytes: PROSE_MAX_LINE,
 };
 
-/// The session's detail; None when the snapshot has no row with that id (and provider, when
-/// given: ids are unique per provider). Without `with_prose` the turns aren't read.
-pub(super) fn session_detail(
-    ctx: &Ctx,
-    id: &str,
-    provider: Option<ProviderId>,
-    with_prose: bool,
-) -> Option<SessionDetail> {
-    let row = find(ctx, id, provider)?;
+/// The detail of the session `row` (`find_session`'s). Without `with_prose` the turns aren't
+/// read.
+pub(super) fn session_detail(ctx: &Ctx, row: &Row, with_prose: bool) -> SessionDetail {
     let key = project_key(row.session.project.as_deref());
     let meta = ctx.all_meta();
     let source = row.prose.as_ref().filter(|_| with_prose);
@@ -63,29 +56,18 @@ pub(super) fn session_detail(
     let class_override = key.as_deref().and_then(|k| classes.flip(k));
     // A flip just stored or cleared applies before the engine's next tick does.
     let session = classes.applied(&row.session);
-    Some(SessionDetail {
+    SessionDetail {
         class_override,
         session: SessionRow {
             session,
             status: row.status,
             project_key: key,
-            meta: session_meta(&meta, id),
+            meta: session_meta(&meta, &row.session),
         },
         prose,
         prose_omitted,
         prose_error,
-    })
-}
-
-/// The session's live row, else its index row.
-fn find<'a>(ctx: &Ctx<'a>, id: &str, provider: Option<ProviderId>) -> Option<&'a Row> {
-    let snapshot = ctx.snapshot;
-    let this = |r: &&Row| r.session.id == id && provider.is_none_or(|p| r.session.provider == p);
-    snapshot
-        .live
-        .iter()
-        .find(this)
-        .or_else(|| snapshot.sessions.iter().map(|r| &**r).find(this))
+    }
 }
 
 /// The newest of `entries` within the bounds, oldest first, each clipped; and how many of

@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::{FIRST_PARTY, SessionProvider, agy, claude_code, opencode};
-use crate::model::{Config, ProviderId};
+use std::path::Path;
+
+use crate::model::{Config, OpenTarget, ProviderId, Session};
 
 /// What a provider can do beyond listing sessions (plugin design §7). The UI and the api key off
 /// these and each row's routing fields, never off a provider id.
@@ -69,7 +71,7 @@ pub struct SettingDef {
 
 /// How a kind of source tag (instance or account) is worded (§7 `instances`, `accounts`).
 /// `{source}` in `name` and `detail` stands for the tag's value.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TagWording {
     /// The legend's heading for the kind ("Desktop instance: one character").
     pub title: String,
@@ -81,6 +83,17 @@ pub struct TagWording {
     pub detail: String,
     /// `detail` for particular values, by value.
     pub details: Vec<(String, String)>,
+}
+
+/// Archives (true) or unarchives the session a record file names.
+pub type ArchiveFn = fn(&Path, bool) -> Result<(), ArchiveFailure>;
+
+/// An archive that was refused or failed: the api's status, code and detail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveFailure {
+    pub status: u16,
+    pub code: &'static str,
+    pub detail: String,
 }
 
 /// A provider's manifest (plugin design §5 Package): its metadata, capabilities and defaults.
@@ -115,6 +128,8 @@ pub struct Manifest {
     pub account_tag: Option<fn(&str) -> String>,
     pub instance_wording: Option<fn() -> TagWording>,
     pub account_wording: Option<fn() -> TagWording>,
+    /// Archives (true) or unarchives a session through its record file (§7 `archive`).
+    pub archive: Option<ArchiveFn>,
     /// Builds the provider from the resolved config.
     pub build: fn(&Config) -> Box<dyn SessionProvider>,
 }
@@ -180,6 +195,37 @@ pub fn default_worktree_dirs(cfg: &Config) -> Vec<String> {
         }
     }
     out
+}
+
+/// The host's part of a row (plugin design §6): its routing checked against its provider's
+/// capabilities (a provider no manifest claims has none), and its instance and account tags made
+/// by its provider. The engine calls it on every row it takes in.
+pub fn finish(s: &mut Session) {
+    let m = manifest(s.provider);
+    let has = |c: Capability| m.is_some_and(|m| m.has(c));
+    let allowed = match s.open_via {
+        OpenTarget::Native => has(Capability::NativeOpen),
+        OpenTarget::Terminal => has(Capability::Resume),
+        OpenTarget::None => true,
+    };
+    if !allowed {
+        s.open_via = OpenTarget::None;
+    }
+    s.archivable &= has(Capability::Archive) && m.is_some_and(|m| m.archive.is_some());
+    s.dormant_eligible &= has(Capability::Dormant);
+    let tag = |cap: Capability, f: Option<fn(&str) -> String>, value: Option<&str>| {
+        f.filter(|_| has(cap)).zip(value).map(|(f, v)| f(v))
+    };
+    s.instance_tag = tag(
+        Capability::Instances,
+        m.and_then(|m| m.instance_tag),
+        s.instance.as_deref(),
+    );
+    s.account_tag = tag(
+        Capability::Accounts,
+        m.and_then(|m| m.account_tag),
+        s.account_id.as_deref(),
+    );
 }
 
 /// A provider's name for the UI and messages: its manifest's, else its id.

@@ -996,25 +996,35 @@ fn schema_errors(v: &jsonschema::Validator, instance: &Value, what: &str, errs: 
 }
 
 /// A snapshot row in Session v1's shape: `account` is the account-id folder there, and the keys
-/// Switchyard adds are dropped (the schema's documented differences 2 and 3).
+/// Switchyard adds are dropped (the schema's documented differences 2, 3 and 7).
 fn as_session_v1(row: &Value) -> Value {
     let mut v = row.clone();
     let o = v.as_object_mut().unwrap();
     let account_id = o.remove("account_id").unwrap();
     o.insert("account".into(), account_id);
-    for k in ["provider", "machine", "class", "needs_action_text"] {
+    for k in [
+        "provider",
+        "machine",
+        "class",
+        "needs_action_text",
+        "open_via",
+        "archivable",
+        "dormant_eligible",
+        "instance_tag",
+        "account_tag",
+    ] {
         o.remove(k);
     }
     v
 }
 
 /// `switchyard --once --json` and `--once --full` over every reader and divergence case: the
-/// snapshot validates against the successor schema (crates/core/schema/snapshot.v1.json), and each
+/// snapshot validates against the successor schema (crates/core/schema/snapshot.v2.json), and each
 /// row, mapped back per its documented differences, against ccsession's Session v1.
 #[test]
 fn snapshot_rows_match_the_successor_schema() {
     let core = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let snapshot_schema = validator(&core.join("schema/snapshot.v1.json"), None);
+    let snapshot_schema = validator(&core.join("schema/snapshot.v2.json"), None);
     let v1 = fixtures().join("schema/session.v1.json");
     let v1_session = validator(&v1, None);
     let v1_live = validator(&v1, Some("live"));
@@ -1080,10 +1090,23 @@ fn snapshot_rows_match_the_successor_schema() {
         "resets_at": null, "prs": [], "pr_finished": null, "host_session_id": null, "entrypoint": null, "pid": null,
         "started": null, "status_since": null, "waiting_for": null, "status": null, "owner": null
     });
+    // v2's keys (one json! call can't hold them all).
+    let mut row = row;
+    for (k, v) in [
+        ("open_via", Value::from("terminal")),
+        ("archivable", Value::from(false)),
+        ("dormant_eligible", Value::from(false)),
+        ("instance_tag", Value::Null),
+        ("account_tag", Value::Null),
+    ] {
+        row.as_object_mut().unwrap().insert(k.into(), v);
+    }
     let snap = |r: Value| serde_json::json!({ "at": 1, "live": [], "sessions": [r] });
     assert!(snapshot_schema.is_valid(&snap(row.clone())));
     for (key, bad) in [
         ("extra", Value::from(1)),
+        ("open_via", Value::from("desktop")),
+        ("provider", Value::from("Not-An-Id")),
         ("kind", Value::from("code")),
         ("pid", Value::from(7)),
         ("account", Value::Null),

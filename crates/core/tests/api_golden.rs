@@ -43,6 +43,11 @@ fn session(id: &str, project: Option<&str>, last_min_ago: i64) -> Session {
         instance: None,
         account_id: None,
         kind: SessionKind::Cli,
+        open_via: switchyard_core::model::OpenTarget::Terminal,
+        archivable: false,
+        dormant_eligible: false,
+        instance_tag: None,
+        account_tag: None,
         class: Class::Personal,
         tooling: false,
         project: project.map(str::to_owned),
@@ -121,6 +126,9 @@ fn snapshot(now: i64) -> Snapshot {
     );
     wait.title = Some("Add frost dates to the planting calendar".into());
     wait.kind = SessionKind::Code;
+    wait.open_via = switchyard_core::model::OpenTarget::Native;
+    wait.archivable = true;
+    wait.dormant_eligible = true;
     wait.account = "main".into();
     wait.first_prompt = Some("Add frost dates to the planting calendar.".into());
     wait.last_prompt = Some("Yes, and keep the old dates as a fallback.".into());

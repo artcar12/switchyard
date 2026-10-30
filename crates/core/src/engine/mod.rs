@@ -1676,6 +1676,7 @@ impl Engine {
         let rules = self.rules();
         for s in &mut sessions {
             s.machine.clone_from(&self.machine);
+            registry::finish(s);
             rules.apply(s);
         }
         let resolved = self.owners_of(i, &sessions.iter().collect::<Vec<_>>());
@@ -1754,6 +1755,7 @@ impl Engine {
                     self.clear(key);
                     for l in &mut rows {
                         l.session.machine.clone_from(&self.machine);
+                        registry::finish(&mut l.session);
                         Rules {
                             config: &self.config,
                             shared: self.shared.as_deref(),

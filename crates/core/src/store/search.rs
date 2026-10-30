@@ -44,7 +44,7 @@ use serde_json::Value;
 use super::{Store, StoreError, tags_of};
 use crate::api::{Facets, ProjectHit, SearchResponse, SessionHit};
 use crate::engine::Row;
-use crate::model::{Class, MetaKind, ProviderId, Session, UserMeta};
+use crate::model::{Class, MetaKind, ProviderId, Session, UserMeta, parse_session_ref};
 
 /// The search tables' version: what `SEARCH_DDL` builds and how rows are hashed (`hashes`).
 pub const SEARCH_VERSION: i64 = 1;
@@ -476,13 +476,21 @@ impl Store {
 pub(super) fn meta_changed(tx: &Transaction<'_>, kind: MetaKind, reference: &str, meta: &UserMeta) {
     let tags = clean(&meta.tags.join(" "));
     let note = clean(&meta.note);
-    let sql = match kind {
-        MetaKind::Session => "UPDATE search_session SET tags = ?2, note = ?3 WHERE id = ?1",
-        MetaKind::Project => {
-            "UPDATE search_session SET project_tags = ?2, project_note = ?3 WHERE project = ?1"
-        }
+    let _ = match (kind, parse_session_ref(reference)) {
+        (MetaKind::Session, Some((provider, id))) => tx.execute(
+            "UPDATE search_session SET tags = ?3, note = ?4 WHERE provider = ?1 AND id = ?2",
+            params![provider.as_str(), id, tags, note],
+        ),
+        // A bare ref (not placed yet): every provider's session of that id.
+        (MetaKind::Session, None) => tx.execute(
+            "UPDATE search_session SET tags = ?2, note = ?3 WHERE id = ?1",
+            params![reference, tags, note],
+        ),
+        (MetaKind::Project, _) => tx.execute(
+            "UPDATE search_session SET project_tags = ?2, project_note = ?3 WHERE project = ?1",
+            params![reference, tags, note],
+        ),
     };
-    let _ = tx.execute(sql, params![reference, tags, note]);
 }
 
 /// Whether every search table is there at this build's version.
@@ -533,8 +541,9 @@ fn rebuild_tables(conn: &mut Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// The stored rows' hashes, by provider and id. Rows of a provider this build doesn't know are
-/// deleted.
+/// The stored rows' hashes, by provider and id. Rows of a provider that is off or that no manifest
+/// claims are kept (plugin design §9): a sync deletes rows only for the providers its snapshot
+/// holds in full. A row whose provider isn't a valid id is skipped (and kept).
 fn stored_hashes(
     conn: &Connection,
 ) -> rusqlite::Result<HashMap<ProviderId, HashMap<String, Known>>> {
@@ -552,26 +561,18 @@ fn stored_hashes(
             },
         ))
     })?;
-    let mut unknown = Vec::new();
     for row in rows {
         let (provider, id, hash) = row?;
-        match parse_name::<ProviderId>(&provider) {
-            Some(p) => {
-                known.entry(p).or_default().insert(
-                    id,
-                    Known {
-                        hash,
-                        row: None,
-                        pass: 0,
-                    },
-                );
-            }
-            None => unknown.push(provider),
+        if let Some(p) = ProviderId::new(&provider) {
+            known.entry(p).or_default().insert(
+                id,
+                Known {
+                    hash,
+                    row: None,
+                    pass: 0,
+                },
+            );
         }
-    }
-    drop(st);
-    for provider in unknown {
-        conn.execute("DELETE FROM search_session WHERE provider = ?1", [provider])?;
     }
     Ok(known)
 }
@@ -582,7 +583,8 @@ fn upsert(tx: &Transaction<'_>, s: &Session, hash: Hashes) -> rusqlite::Result<(
         let at = |sql: &str| sql.replace("?1", kind).replace("?2", of);
         (at(META_TAGS), at(META_NOTE))
     };
-    let (tags, note) = meta("'session'", "?2");
+    // A session's meta is keyed `provider:id`.
+    let (tags, note) = meta("'session'", "(?1 || ':' || ?2)");
     let (project_tags, project_note) = meta("'project'", "?11");
     let sql = format!(
         "INSERT INTO search_session (provider, id, meta_hash, text_hash, account, class, last,
@@ -598,6 +600,12 @@ fn upsert(tx: &Transaction<'_>, s: &Session, hash: Hashes) -> rusqlite::Result<(
              tags = excluded.tags, note = excluded.note, project_tags = excluded.project_tags,
              project_note = excluded.project_note"
     );
+    // A bare ref the plugins migration couldn't place (its session wasn't indexed then) is this
+    // session's from the first sync that sees it.
+    tx.prepare_cached(
+        "UPDATE OR IGNORE user_meta SET ref = ?1 || ':' || ?2 WHERE kind = 'session' AND ref = ?2",
+    )?
+    .execute(params![s.provider.as_str(), s.id])?;
     let text = |t: &Option<String>| t.as_deref().and_then(clean);
     tx.prepare_cached(&sql)?.execute(params![
         s.provider.as_str(),

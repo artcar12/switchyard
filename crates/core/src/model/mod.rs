@@ -27,7 +27,7 @@ pub use provider::{
     PROVIDER_ID_MAX, ProviderId, parse_session_ref, session_ref, valid_provider_id,
 };
 pub use session::{
-    Class, LiveSession, LiveStatus, Outcome, Pr, ProjectSource, Session, SessionKind,
+    Class, LiveSession, LiveStatus, OpenTarget, Outcome, Pr, ProjectSource, Session, SessionKind,
 };
 pub use settings::{PanelFont, Settings, Skin, TileSize};
 pub use topic::{ItemSession, OpenItemKind, Topic, TopicItem};
@@ -45,6 +45,11 @@ pub(crate) mod tests {
             instance: None,
             account_id: None,
             kind: SessionKind::Cli,
+            open_via: OpenTarget::Terminal,
+            archivable: false,
+            dormant_eligible: false,
+            instance_tag: None,
+            account_tag: None,
             class: Class::Personal,
             tooling: false,
             project: Some("switchyard".into()),

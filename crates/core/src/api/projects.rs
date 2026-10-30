@@ -69,7 +69,7 @@ pub(super) fn project(ctx: &Ctx, key: &str) -> Option<ProjectDetail> {
             session: classes.applied(&r.session),
             status: r.status,
             project_key: Some(key.to_owned()),
-            meta: session_meta(&meta, &r.session.id),
+            meta: session_meta(&meta, &r.session),
         })
         .collect();
     Some(ProjectDetail {

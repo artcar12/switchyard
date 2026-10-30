@@ -37,6 +37,17 @@ pub enum SessionKind {
     Cli,
 }
 
+/// How Open reaches a session (plugin design §6): in its agent's own app (`native`, a provider
+/// with `native_open`), by resuming it in a terminal (`terminal`, one with `resume`), or not at all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenTarget {
+    Native,
+    Terminal,
+    #[default]
+    None,
+}
+
 /// error: the last assistant entry is an API error with no successful turn after it.
 /// interrupted: the last user entry is a user interrupt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -99,6 +110,26 @@ pub struct Session {
     /// (ccsession `account`).
     pub account_id: Option<String>,
     pub kind: SessionKind,
+    /// How Open reaches it; with `archivable` and `dormant_eligible`, the per-row routing its
+    /// provider sets and the engine checks against the provider's capabilities (plugin design §6).
+    /// Open, Archive and the dormant query go by these, never by `kind`. Not in Session v1; an
+    /// older snapshot reads as `none`, false, false.
+    #[serde(default)]
+    pub open_via: OpenTarget,
+    /// It can be archived (Claude Code: it has a desktop record).
+    #[serde(default)]
+    pub archivable: bool,
+    /// Idle without a process, it still counts as present (Claude Code: a desktop Code session).
+    #[serde(default)]
+    pub dormant_eligible: bool,
+    /// The tag of its `instance`, as its provider makes it (with `instances`); set by the engine.
+    /// Not in Session v1.
+    #[serde(default)]
+    pub instance_tag: Option<String>,
+    /// The tag of its `account_id`, as its provider makes it (with `accounts`); set by the
+    /// engine. Not in Session v1.
+    #[serde(default)]
+    pub account_tag: Option<String>,
     pub class: Class,
     /// The project is internal tooling (the shared project-classes file's `tooling` list, spec §2
     /// Classification), and so work. False without the file.

@@ -11,6 +11,7 @@ use ts_rs::TS;
 use crate::model::{
     Class, LiveStatus, MetaKind, Pr, ProviderId, Session, Topic, TopicItem, UserMeta,
 };
+use crate::providers::registry::{Capability, Manifest, TagWording};
 
 /// What `api(method, path, body)` returns: an HTTP-style status and a JSON body. Error bodies are
 /// `ApiErrorBody`.
@@ -87,6 +88,64 @@ pub struct LiveResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub classes_error: Option<String>,
+    /// The providers that are on, in registry order: how the UI names, tags and colours their
+    /// sessions, and what they can do (plugin design §9).
+    #[serde(default)]
+    pub providers: Vec<ProviderInfo>,
+    /// The worktree folders folded into their repo (`Config::worktree_dirs`), for the UI's folder
+    /// names.
+    #[serde(default)]
+    pub worktree_dirs: Vec<String>,
+}
+
+/// A provider as the UI sees it, from its manifest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct ProviderInfo {
+    pub id: ProviderId,
+    pub name: String,
+    /// The agent tag on tiles ("CC").
+    pub tag: String,
+    /// `#rrggbb`.
+    pub color: String,
+    pub capabilities: Vec<Capability>,
+    /// The app its `native` sessions open in ("Claude"); null without `native_open`.
+    pub app_name: Option<String>,
+    /// Labels for row fields the UI shows as they are (`host_session_id`: "Desktop ID"), by field.
+    pub ext_labels: Vec<(String, String)>,
+    /// How its instance tags (`Session::instance_tag`) are worded; null without `instances`.
+    pub instance_wording: Option<TagWording>,
+    /// How its account tags are worded; null without `accounts`.
+    pub account_wording: Option<TagWording>,
+}
+
+impl ProviderInfo {
+    pub fn of(m: &Manifest) -> ProviderInfo {
+        let owned = |l: &[(&str, &str)]| {
+            l.iter()
+                .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+                .collect()
+        };
+        ProviderInfo {
+            id: m.id,
+            name: m.name.to_owned(),
+            tag: m.tag.to_owned(),
+            color: m.color.to_owned(),
+            capabilities: m.capabilities.to_vec(),
+            app_name: m
+                .app_name
+                .filter(|_| m.has(Capability::NativeOpen))
+                .map(str::to_owned),
+            ext_labels: owned(m.ext_labels),
+            instance_wording: m
+                .instance_wording
+                .filter(|_| m.has(Capability::Instances))
+                .map(|w| w()),
+            account_wording: m
+                .account_wording
+                .filter(|_| m.has(Capability::Accounts))
+                .map(|w| w()),
+        }
+    }
 }
 
 /// A session in a list (project page, session list, drawer).

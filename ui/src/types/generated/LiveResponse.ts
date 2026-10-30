@@ -2,6 +2,7 @@
 import type { LiveRow } from "./LiveRow";
 import type { OpenItem } from "./OpenItem";
 import type { Pinned } from "./Pinned";
+import type { ProviderInfo } from "./ProviderInfo";
 
 /**
  * GET /api/live
@@ -20,4 +21,14 @@ config_error?: string,
  * The shared project-classes file's problems, while it has any: the last rules that checked
  * out stay in use. Absent when it has none (or there is no file).
  */
-classes_error?: string, };
+classes_error?: string, 
+/**
+ * The providers that are on, in registry order: how the UI names, tags and colours their
+ * sessions, and what they can do (plugin design §9).
+ */
+providers: Array<ProviderInfo>, 
+/**
+ * The worktree folders folded into their repo (`Config::worktree_dirs`), for the UI's folder
+ * names.
+ */
+worktree_dirs: Array<string>, };

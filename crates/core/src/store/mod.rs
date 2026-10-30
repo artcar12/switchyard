@@ -42,7 +42,9 @@ use serde_json::{Map, Value};
 
 use crate::classify::ClassFlips;
 use crate::engine::Row;
-use crate::model::{Class, MetaKind, Settings, Topic, UserMeta};
+use crate::model::{
+    Class, MetaKind, ProviderId, Settings, Topic, UserMeta, parse_session_ref, session_ref,
+};
 
 mod search;
 
@@ -153,7 +155,24 @@ const MIGRATIONS: &[&str] = &[
     // 6 (SY-42): a session's hold, when it was set (epoch ms) and its note.
     "ALTER TABLE user_meta ADD COLUMN held_at INTEGER;
      ALTER TABLE user_meta ADD COLUMN hold_note TEXT;",
+    // 7 (SY-44.2, plugins P1): session meta keyed `provider:id` (`plugins_migration` moves the
+    // bare refs), and one-time steps a migration leaves for the app (`migration_state`).
+    "CREATE TABLE migration_state (
+         key   TEXT PRIMARY KEY,
+         value TEXT NOT NULL
+     ) WITHOUT ROWID;",
 ];
+
+/// The version migration 7 (plugins P1) brings a DB to; a DB below it is backed up first
+/// (`PLUGINS_BACKUP`).
+const PLUGINS_VERSION: i64 = 7;
+
+/// The backup of a pre-plugins DB, next to it: `switchyard.db.pre-plugins` (plugin design §8).
+pub const PLUGINS_BACKUP: &str = "pre-plugins";
+
+/// The `migration_state` key the plugins migration sets on a store it moved (one from before
+/// it): the app sets `summary_provider` in the config file to its value, then deletes it.
+pub const SUMMARY_PROVIDER_MARKER: &str = "summary_provider";
 
 /// The schema version this build writes.
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -286,10 +305,26 @@ impl fmt::Debug for Store {
 impl Store {
     /// Open (or create) the DB at `path`, creating its directory, and bring the schema up to
     /// `SCHEMA_VERSION`.
+    ///
+    /// A DB from before the plugins migration is first copied to `<file>.pre-plugins` with
+    /// SQLite's online backup API (a consistent snapshot, WAL included), under an exclusive lock
+    /// file next to it (`<file>.lock`) that is held through the migration: a second opener (the
+    /// app and a hook's CLI starting together) waits, finds the DB migrated and takes no backup.
+    /// An existing backup is never overwritten.
     pub fn open(path: &Path) -> Result<Store, StoreError> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        let _lock = if needs_backup(path)? {
+            let lock = lock_file(path)?;
+            // Another opener may have migrated it while this one waited.
+            if needs_backup(path)? {
+                backup(path)?;
+            }
+            Some(lock)
+        } else {
+            None
+        };
         let store = Store::from_conn(Connection::open(path)?, Some(path.to_path_buf()))?;
         Ok(store)
     }
@@ -372,8 +407,11 @@ impl Store {
             });
         }
         let from = usize::try_from(found).unwrap_or(0);
-        for sql in &MIGRATIONS[from..] {
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(from) {
             tx.execute_batch(sql)?;
+            if i as i64 + 1 == PLUGINS_VERSION {
+                plugins_migration(&tx, found > 0)?;
+            }
         }
         if found != SCHEMA_VERSION {
             tx.execute("DELETE FROM schema_version", [])?;
@@ -554,16 +592,21 @@ impl Store {
         ))
     }
 
-    /// Hold session `id` as of `now` (`UserMeta::hold`: a fresh hold; a `note` replaces the old
-    /// one, `None` keeps it). Returns the new meta.
-    pub fn set_hold(&self, id: &str, note: Option<&str>, now: i64) -> Result<UserMeta, StoreError> {
-        self.update_meta(MetaKind::Session, id, now, |m| m.hold(now, note))
+    /// Hold the session `reference` (`provider:id`) names as of `now` (`UserMeta::hold`: a fresh
+    /// hold; a `note` replaces the old one, `None` keeps it). Returns the new meta.
+    pub fn set_hold(
+        &self,
+        reference: &str,
+        note: Option<&str>,
+        now: i64,
+    ) -> Result<UserMeta, StoreError> {
+        self.update_meta(MetaKind::Session, reference, now, |m| m.hold(now, note))
     }
 
-    /// Clear session `id`'s hold. Returns the new meta, or `None` (nothing written: no `updated`
-    /// stamp, no search update) when it wasn't held.
-    pub fn clear_hold(&self, id: &str, now: i64) -> Result<Option<UserMeta>, StoreError> {
-        self.update_meta_if(MetaKind::Session, id, now, |m| {
+    /// Clear the hold of the session `reference` names. Returns the new meta, or `None` (nothing
+    /// written: no `updated` stamp, no search update) when it wasn't held.
+    pub fn clear_hold(&self, reference: &str, now: i64) -> Result<Option<UserMeta>, StoreError> {
+        self.update_meta_if(MetaKind::Session, reference, now, |m| {
             let held = m.held_at.is_some();
             m.unhold();
             held
@@ -588,19 +631,23 @@ impl Store {
         if held.is_empty() {
             return Ok(false);
         }
-        let mut prompted: HashMap<&str, i64> = HashMap::new();
+        // By ref (`provider:id`), and by bare id for a ref not placed yet (any provider's).
+        let mut prompted: HashMap<String, i64> = HashMap::new();
         for r in sessions.iter() {
             if let Some(at) = r.session.last_prompt_at {
-                let e = prompted.entry(r.session.id.as_str()).or_insert(at);
-                *e = (*e).max(at);
+                let s = &r.session;
+                for key in [session_ref(s.provider, &s.id), s.id.clone()] {
+                    let e = prompted.entry(key).or_insert(at);
+                    *e = (*e).max(at);
+                }
             }
         }
         let mut cleared = false;
-        for (id, held_at) in held {
-            if prompted.get(id.as_str()).is_none_or(|&at| at <= held_at) {
+        for (reference, held_at) in held {
+            if prompted.get(&reference).is_none_or(|&at| at <= held_at) {
                 continue;
             }
-            let wrote = self.update_meta_if(MetaKind::Session, &id, now, |m| {
+            let wrote = self.update_meta_if(MetaKind::Session, &reference, now, |m| {
                 let same = m.held_at == Some(held_at);
                 if same {
                     m.unhold();
@@ -615,27 +662,107 @@ impl Store {
         Ok(cleared)
     }
 
-    /// Whether the store knows session `id`: the search index has it (any provider) or it has
-    /// meta. The CLI's check before it holds a session by id.
-    pub fn knows_session(&self, id: &str) -> Result<bool, StoreError> {
+    /// The providers the store knows a session `id` under: the search index's rows and the meta
+    /// refs (`provider:id`), in registry order; whether a bare ref (not placed yet) has it is the
+    /// flag. The CLI's check before it holds a session.
+    pub fn session_providers(&self, id: &str) -> Result<(Vec<ProviderId>, bool), StoreError> {
         let conn = self.conn();
-        let meta: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM user_meta WHERE kind = 'session' AND ref = ?1)",
-            [id],
-            |r| r.get(0),
-        )?;
-        if meta {
-            return Ok(true);
+        let mut found: std::collections::BTreeSet<ProviderId> = std::collections::BTreeSet::new();
+        let mut bare = false;
+        {
+            let mut st = conn.prepare(
+                "SELECT ref FROM user_meta WHERE kind = 'session' AND (ref = ?1 OR ref LIKE ?2 ESCAPE '\\')",
+            )?;
+            let like = format!("%:{}", like_escape(id));
+            let refs = st.query_map(params![id, like], |r| r.get::<_, String>(0))?;
+            for r in refs {
+                let r = r?;
+                match parse_session_ref(&r) {
+                    Some((p, rest)) if rest == id => {
+                        found.insert(p);
+                    }
+                    Some(_) => {}
+                    None => bare |= r == id,
+                }
+            }
         }
         // The search tables are rebuilt when missing (`search`): none yet knows nothing.
-        let indexed = conn
+        if let Ok(mut st) =
+            conn.prepare("SELECT DISTINCT provider FROM search_session WHERE id = ?1")
+        {
+            let providers = st.query_map([id], |r| r.get::<_, String>(0))?;
+            for p in providers.flatten() {
+                if let Some(p) = ProviderId::new(&p) {
+                    found.insert(p);
+                }
+            }
+        }
+        Ok((found.into_iter().collect(), bare))
+    }
+
+    /// The config file's side of the plugins migration (plugin design §8), which the app runs
+    /// when it opens the store: `file`'s legacy keys move into `plugins` (the file as it was kept
+    /// as `config.json.pre-plugins`), and on a store the migration moved (its marker)
+    /// `summary_provider` is set to the marker's provider unless the file sets one, creating the
+    /// file if need be. The marker goes once that is done, so a user who later deletes the key
+    /// never gets it back; a failure leaves it for the next start. The lines to log.
+    pub fn plugins_config_steps(&self, file: &Path) -> Vec<String> {
+        use crate::model::config_migrate::{ensure_summary_provider, migrate_config_file};
+        let mut log = Vec::new();
+        match migrate_config_file(file) {
+            Ok(moved) if moved.is_empty() => {}
+            Ok(moved) => log.push(format!("[config] moved {} into plugins", moved.join(", "))),
+            Err(e) => log.push(format!("[config] legacy keys not migrated: {e}")),
+        }
+        let marker = match self.migration_marker(SUMMARY_PROVIDER_MARKER) {
+            Ok(Some(m)) => m,
+            Ok(None) => return log,
+            Err(e) => {
+                log.push(format!("[store] migration marker: {e}"));
+                return log;
+            }
+        };
+        let done = match ProviderId::new(&marker) {
+            None => {
+                log.push("[store] migration marker: not a provider id; dropped".into());
+                true
+            }
+            Some(provider) => match ensure_summary_provider(file, provider) {
+                Ok(wrote) => {
+                    if wrote {
+                        log.push(format!("[config] summary_provider set to {provider}"));
+                    }
+                    true
+                }
+                Err(e) => {
+                    log.push(format!("[config] summary_provider not set: {e}"));
+                    false
+                }
+            },
+        };
+        if done && let Err(e) = self.clear_migration_marker(SUMMARY_PROVIDER_MARKER) {
+            log.push(format!("[store] migration marker: {e}"));
+        }
+        log
+    }
+
+    /// A one-time step a migration left for the app (`migration_state`), by key.
+    pub fn migration_marker(&self, key: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn()
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM search_session WHERE id = ?1)",
-                [id],
+                "SELECT value FROM migration_state WHERE key = ?1",
+                [key],
                 |r| r.get(0),
             )
-            .unwrap_or(false);
-        Ok(indexed)
+            .optional()?)
+    }
+
+    /// The step `key` is done: its marker goes.
+    pub fn clear_migration_marker(&self, key: &str) -> Result<(), StoreError> {
+        self.conn()
+            .execute("DELETE FROM migration_state WHERE key = ?1", [key])?;
+        Ok(())
     }
 
     /// SQLite's `data_version` for this connection: it changes when another connection (another
@@ -855,6 +982,101 @@ fn parse_class(name: &str) -> Option<Class> {
         "personal" => Some(Class::Personal),
         _ => None,
     }
+}
+
+/// The plugins migration's data step (plugin design §8): each bare session ref in `user_meta`
+/// becomes `provider:id` for every provider the search index has that id under (copied when
+/// several do); one the index doesn't know stays bare until a sync first sees its session
+/// (`search::upsert`). On a store from before it (`moved`), the marker that has the app set
+/// `summary_provider` to agy, today's choice, in the same transaction.
+fn plugins_migration(tx: &rusqlite::Transaction<'_>, moved: bool) -> rusqlite::Result<()> {
+    let indexed: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'search_session')",
+        [],
+        |r| r.get(0),
+    )?;
+    if indexed {
+        tx.execute_batch(
+            "INSERT OR IGNORE INTO user_meta (kind, ref, pinned, done, tags, note, updated,
+                                              pinned_at, held_at, hold_note)
+             SELECT m.kind, s.provider || ':' || m.ref, m.pinned, m.done, m.tags, m.note,
+                    m.updated, m.pinned_at, m.held_at, m.hold_note
+             FROM user_meta m JOIN (SELECT DISTINCT provider, id FROM search_session) s
+                  ON s.id = m.ref
+             WHERE m.kind = 'session' AND instr(m.ref, ':') = 0;
+             DELETE FROM user_meta
+             WHERE kind = 'session' AND instr(ref, ':') = 0
+                   AND ref IN (SELECT id FROM search_session);",
+        )?;
+    }
+    if moved {
+        tx.execute(
+            "INSERT OR REPLACE INTO migration_state (key, value) VALUES (?1, ?2)",
+            params![SUMMARY_PROVIDER_MARKER, crate::providers::agy::ID.as_str()],
+        )?;
+    }
+    Ok(())
+}
+
+/// `<file>.<suffix>`, next to `path`.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".");
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// Whether the DB at `path` is one from before the plugins migration with no backup yet. A
+/// missing or empty DB (created now, at the current version) needs none.
+fn needs_backup(path: &Path) -> Result<bool, StoreError> {
+    if !path.exists() || beside(path, PLUGINS_BACKUP).exists() {
+        return Ok(false);
+    }
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    let has: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'schema_version')",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(has && (1..PLUGINS_VERSION).contains(&version(&conn)?))
+}
+
+/// The exclusive lock next to `path` (`<file>.lock`), waited for; released when dropped.
+fn lock_file(path: &Path) -> Result<std::fs::File, StoreError> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(beside(path, "lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Copy the DB at `path` to its `PLUGINS_BACKUP` with the online backup API: to a temporary
+/// name, then renamed into place.
+fn backup(path: &Path) -> Result<(), StoreError> {
+    let to = beside(path, PLUGINS_BACKUP);
+    let tmp = beside(path, &format!("{PLUGINS_BACKUP}.tmp"));
+    let _ = std::fs::remove_file(&tmp);
+    let from = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    from.busy_timeout(BUSY_TIMEOUT)?;
+    from.backup(rusqlite::MAIN_DB, &tmp, None)?;
+    drop(from);
+    std::fs::rename(&tmp, &to)?;
+    Ok(())
+}
+
+/// `text` for a LIKE pattern with `\` as its escape.
+fn like_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn version(conn: &Connection) -> rusqlite::Result<i64> {
@@ -1273,9 +1495,11 @@ mod tests {
     }
 
     #[test]
-    fn known_sessions_are_the_indexed_ones_and_those_with_meta() {
+    fn a_session_is_known_under_its_indexed_providers_and_its_meta_refs() {
+        use crate::providers::{agy, claude_code, opencode};
         let store = Store::open_in_memory().unwrap();
-        assert!(!store.knows_session("s1").unwrap());
+        let none: (Vec<ProviderId>, bool) = (vec![], false);
+        assert_eq!(store.session_providers("s1").unwrap(), none);
         store
             .conn()
             .execute(
@@ -1284,23 +1508,44 @@ mod tests {
                 [],
             )
             .unwrap();
-        assert!(store.knows_session("s1").unwrap());
+        assert_eq!(
+            store.session_providers("s1").unwrap(),
+            (vec![opencode::ID], false)
+        );
+        store
+            .update_meta(MetaKind::Session, "agy:s1", 1, |m| m.done = true)
+            .unwrap();
+        store
+            .update_meta(MetaKind::Session, "claude_code:s1", 1, |m| m.done = true)
+            .unwrap();
+        // In registry order; another id that ends the same is not this one.
+        store
+            .update_meta(MetaKind::Session, "agy:xs1", 1, |m| m.done = true)
+            .unwrap();
+        assert_eq!(
+            store.session_providers("s1").unwrap(),
+            (vec![claude_code::ID, opencode::ID, agy::ID], false)
+        );
+        // A bare ref not placed yet.
         store
             .update_meta(MetaKind::Session, "s2", 1, |m| m.done = true)
             .unwrap();
-        assert!(store.knows_session("s2").unwrap());
-        // A project's meta isn't a session.
+        assert_eq!(store.session_providers("s2").unwrap(), (vec![], true));
+        // A project's meta isn't a session; LIKE's wildcards are only text.
         store
-            .update_meta(MetaKind::Project, "s3", 1, |m| m.done = true)
+            .update_meta(MetaKind::Project, "agy:s3", 1, |m| m.done = true)
             .unwrap();
-        assert!(!store.knows_session("s3").unwrap());
+        assert_eq!(store.session_providers("s3").unwrap(), none);
+        assert_eq!(store.session_providers("%").unwrap(), none);
         // Without the search tables (dropped for a rebuild): meta only, no error.
         store
             .conn()
             .execute_batch("DROP TABLE search_fts; DROP TABLE search_session;")
             .unwrap();
-        assert!(!store.knows_session("s1").unwrap());
-        assert!(store.knows_session("s2").unwrap());
+        assert_eq!(
+            store.session_providers("s1").unwrap(),
+            (vec![claude_code::ID, agy::ID], false)
+        );
     }
 
     #[test]
@@ -1608,6 +1853,195 @@ mod tests {
             .set_class_override("garden", Some(Class::Work), 1)
             .unwrap();
         assert_eq!(store.class_override("garden").unwrap(), Some(Class::Work));
+    }
+
+    /// A store as the release before plugins left it (version 6): s1 indexed under opencode, s2
+    /// under Claude Code and agy, s3 not indexed; each pinned.
+    fn pre_plugins_store(path: &Path) {
+        let conn = Connection::open(path).unwrap();
+        for sql in &MIGRATIONS[..6] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE schema_version (version INTEGER NOT NULL);
+             INSERT INTO schema_version (version) VALUES (6);
+             INSERT INTO user_meta (kind, ref, pinned, pinned_at, held_at, hold_note)
+                 VALUES ('session', 's1', 1, 5, 9, 'later'), ('session', 's2', 1, 6, NULL, NULL),
+                        ('session', 's3', 1, 7, NULL, NULL), ('project', 's1', 1, 8, NULL, NULL);
+             INSERT INTO search_session (provider, id, meta_hash, text_hash, account, class)
+                 VALUES ('opencode', 's1', 0, 0, 'a', 'personal'),
+                        ('claude_code', 's2', 0, 0, 'a', 'personal'),
+                        ('agy', 's2', 0, 0, 'a', 'personal');",
+        )
+        .unwrap();
+    }
+
+    fn session_refs(store: &Store) -> Vec<String> {
+        let mut refs: Vec<String> = store
+            .pinned()
+            .unwrap()
+            .into_iter()
+            .filter(|(k, ..)| *k == MetaKind::Session)
+            .map(|(_, r, _)| r)
+            .collect();
+        refs.sort();
+        refs
+    }
+
+    #[test]
+    fn the_plugins_migration_keys_session_meta_by_provider_and_backs_the_store_up_once() {
+        let dir = Dir::new("plugins");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join(DB_FILE);
+        pre_plugins_store(&path);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            session_refs(&store),
+            ["agy:s2", "claude_code:s2", "opencode:s1", "s3"]
+        );
+        let s1 = store
+            .meta(MetaKind::Session, "opencode:s1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (s1.held_at, s1.hold_note.as_deref()),
+            (Some(9), Some("later"))
+        );
+        assert!(store.meta(MetaKind::Project, "s1").unwrap().is_some());
+        assert_eq!(
+            store
+                .migration_marker(SUMMARY_PROVIDER_MARKER)
+                .unwrap()
+                .as_deref(),
+            Some("agy")
+        );
+        // The backup is the store as it was.
+        let backup = beside(&path, PLUGINS_BACKUP);
+        let old = Connection::open(&backup).unwrap();
+        assert_eq!(version(&old).unwrap(), 6);
+        let bare: i64 = old
+            .query_row("SELECT COUNT(*) FROM user_meta WHERE ref = 's1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(bare, 2);
+        drop(old);
+        // The step done: the marker goes; a reopen changes nothing and keeps the backup.
+        store
+            .clear_migration_marker(SUMMARY_PROVIDER_MARKER)
+            .unwrap();
+        let before = std::fs::read(&backup).unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.migration_marker(SUMMARY_PROVIDER_MARKER).unwrap(),
+            None
+        );
+        assert_eq!(std::fs::read(&backup).unwrap(), before);
+        // s3, seen by a sync for the first time, takes its ref.
+        let row = Arc::new(Row {
+            session: crate::model::Session {
+                id: "s3".into(),
+                provider: crate::providers::agy::ID,
+                ..crate::model::tests::sample_session()
+            },
+            status: None,
+            owner: None,
+            record: None,
+            resume: None,
+            prose: None,
+        });
+        store
+            .sync_search(&[row], &Default::default(), &mut SearchSync::default())
+            .unwrap();
+        assert_eq!(
+            session_refs(&store),
+            ["agy:s2", "agy:s3", "claude_code:s2", "opencode:s1"]
+        );
+    }
+
+    #[test]
+    fn an_upgraded_store_gives_the_config_file_summary_provider_agy_once() {
+        let dir = Dir::new("marker");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let (path, file) = (dir.0.join(DB_FILE), dir.0.join("config.json"));
+        pre_plugins_store(&path);
+        // As a CLI command left it: migrated, the config file not touched.
+        drop(Store::open(&path).unwrap());
+        assert!(!file.exists());
+        let store = Store::open(&path).unwrap();
+        let log = store.plugins_config_steps(&file);
+        assert_eq!(log, ["[config] summary_provider set to agy"]);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["summary_provider"], "agy");
+        // Deleted by the user: never given back.
+        std::fs::write(&file, "{}").unwrap();
+        assert!(store.plugins_config_steps(&file).is_empty());
+        drop(store);
+        assert!(
+            Store::open(&path)
+                .unwrap()
+                .plugins_config_steps(&file)
+                .is_empty()
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+        // A file that names another provider keeps it.
+        let other = dir.0.join("other.json");
+        std::fs::write(
+            &other,
+            r#"{"summary_provider": "opencode", "claude_dir": "/c"}"#,
+        )
+        .unwrap();
+        let path2 = dir.0.join("two.db");
+        pre_plugins_store(&path2);
+        let log = Store::open(&path2).unwrap().plugins_config_steps(&other);
+        assert_eq!(log.len(), 1, "{log:?}");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&other).unwrap()).unwrap();
+        assert_eq!(v["summary_provider"], "opencode");
+        assert_eq!(v["plugins"]["claude_code"]["settings"]["claude_dir"], "/c");
+        assert!(dir.0.join("other.json.pre-plugins").exists());
+    }
+
+    #[test]
+    fn a_new_store_gets_no_marker_and_no_backup() {
+        let dir = Dir::new("fresh");
+        let path = dir.0.join(DB_FILE);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.migration_marker(SUMMARY_PROVIDER_MARKER).unwrap(),
+            None
+        );
+        assert!(!beside(&path, PLUGINS_BACKUP).exists());
+    }
+
+    #[test]
+    fn two_openers_of_a_pre_plugins_store_at_once_leave_one_good_backup() {
+        for round in 0..5 {
+            let dir = Dir::new(&format!("race-{round}"));
+            std::fs::create_dir_all(&dir.0).unwrap();
+            let path = dir.0.join(DB_FILE);
+            pre_plugins_store(&path);
+            let go = Arc::new(std::sync::Barrier::new(2));
+            let openers: Vec<_> = (0..2)
+                .map(|_| {
+                    let (path, go) = (path.clone(), Arc::clone(&go));
+                    std::thread::spawn(move || {
+                        go.wait();
+                        Store::open(&path).map(|s| s.schema_version().unwrap())
+                    })
+                })
+                .collect();
+            for o in openers {
+                assert_eq!(o.join().unwrap().unwrap(), SCHEMA_VERSION);
+            }
+            let old = Connection::open(beside(&path, PLUGINS_BACKUP)).unwrap();
+            assert_eq!(version(&old).unwrap(), 6, "round {round}");
+            let names: Vec<String> = std::fs::read_dir(&dir.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
+        }
     }
 
     #[test]

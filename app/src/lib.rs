@@ -333,6 +333,9 @@ pub fn open_store(dir: &Path) -> Option<Store> {
         Ok(mut store) => {
             store.set_log(|line| log!("{line}"));
             log!("[store] opened {}", path.display());
+            for line in store.plugins_config_steps(&dir.join(CONFIG_FILE)) {
+                log!("{line}");
+            }
             Some(store)
         }
         Err(e) => {

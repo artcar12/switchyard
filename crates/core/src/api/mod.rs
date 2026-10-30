@@ -72,11 +72,11 @@ pub use types::*;
 use crate::classify::ClassFlips;
 use crate::engine::{Reindex, Row, SharedClasses, Snapshot};
 use crate::model::{
-    Class, ClassesWriteError, Config, LiveStatus, MetaKind, ProviderId, Settings, UserMeta,
-    key_problem, set_project_class,
+    Class, ClassesWriteError, Config, LiveStatus, MetaKind, ProviderId, Session, Settings,
+    UserMeta, key_problem, parse_session_ref, session_ref, set_project_class,
 };
 use crate::open::{OpenError, Opener};
-use crate::providers::claude_code::{ArchiveError, set_archived};
+use crate::providers::registry::{self, Capability};
 use crate::store::{MetaMap, Store};
 use crate::summaries::Summaries;
 
@@ -218,6 +218,19 @@ impl<'a> Ctx<'a> {
         Ctx { host, ..self }
     }
 
+    /// The engine's config, else the defaults (no home: only which providers are on and the
+    /// worktree folders are read from it).
+    fn config(&self) -> Config {
+        self.host.class_config().unwrap_or_else(|| {
+            Config::defaults(&crate::model::Paths {
+                home: std::path::PathBuf::new(),
+                claude_config_dir: None,
+                xdg_config_home: None,
+                xdg_data_home: None,
+            })
+        })
+    }
+
     /// The stored settings, else the defaults (a read error is logged by the store).
     fn settings(&self) -> Settings {
         self.store
@@ -253,12 +266,17 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
             let mut r = live(snapshot, now_ms(), &ctx.settings());
             let meta = ctx.all_meta();
             for row in &mut r.sessions {
-                row.meta = session_meta(&meta, &row.session.id);
+                row.meta = session_meta(&meta, &row.session);
             }
             r.pinned = pinned(ctx);
             r.open_items = summary::open_items(ctx);
             r.config_error = ctx.host.config_error();
             r.classes_error = ctx.host.project_classes().and_then(|h| h.error());
+            let cfg = ctx.config();
+            r.providers = registry::enabled_manifests(&cfg)
+                .map(ProviderInfo::of)
+                .collect();
+            r.worktree_dirs = cfg.worktree_dirs();
             ok(&r)
         }),
         "/api/projects" => only(&method, &["GET"], || {
@@ -445,9 +463,10 @@ fn dynamic(ctx: &Ctx, method: &str, route: &str, query: &str, body: Option<&Valu
                 },
             };
             let with_prose = query_param(query, "prose").as_deref() != Some("0");
-            match session::session_detail(ctx, &id, provider, with_prose) {
-                Some(d) => ok(&d),
-                None => coded(404, "not_found", format!("no such session: {id}")),
+            match find_session(ctx, &id, provider) {
+                Ok(Some(row)) => ok(&session::session_detail(ctx, row, with_prose)),
+                Ok(None) => coded(404, "not_found", format!("no such session: {id}")),
+                Err(e) => e,
             }
         });
     }
@@ -467,56 +486,103 @@ fn dynamic(ctx: &Ctx, method: &str, route: &str, query: &str, body: Option<&Valu
 /// | 409 | `unreadable_record` | the record, flag swapped, isn't valid JSON |
 /// | 404 | `record_gone` | the record no longer exists |
 /// | 500 | `archive_failed` | reading or writing the record failed otherwise (ccsessiond had no answer) |
-fn archive(ctx: &Ctx, id: &str, body: Option<&Value>) -> ApiResponse {
+fn archive(ctx: &Ctx, reference: &str, body: Option<&Value>) -> ApiResponse {
     let req: ArchiveRequest = match parse(body) {
         Ok(r) => r,
         Err(e) => return with_code(e, "bad_request"),
     };
-    let mut rows = ctx.snapshot.sessions.iter().filter(|r| r.session.id == id);
-    let Some(first) = rows.next() else {
-        return coded(404, "not_found", format!("no such session: {id}"));
+    let found = match find_session(ctx, reference, None) {
+        Ok(Some(row)) => row,
+        Ok(None) => return coded(404, "not_found", format!("no such session: {reference}")),
+        Err(e) => return e,
     };
-    let Some(record) = std::iter::once(first)
-        .chain(rows)
-        .find_map(|r| r.record.as_deref())
-    else {
+    let (provider, id) = (found.session.provider, found.session.id.as_str());
+    // As ccsession: only an indexed session can be archived; a live-only row is not found.
+    let indexed = |r: &Row| r.session.provider == provider && r.session.id == id;
+    if !ctx.snapshot.sessions.iter().any(|r| indexed(r)) {
+        return coded(404, "not_found", format!("no such session: {reference}"));
+    }
+    // The session's rows (live, index): the first with a record names it.
+    let mut rows = ctx
+        .snapshot
+        .live
+        .iter()
+        .chain(ctx.snapshot.sessions.iter().map(|r| &**r))
+        .filter(|r| r.session.provider == provider && r.session.id == id);
+    let archive = registry::manifest(provider)
+        .filter(|m| m.has(Capability::Archive))
+        .and_then(|m| m.archive);
+    let record = rows.find_map(|r| r.record.as_deref().filter(|_| r.session.archivable));
+    let (Some(archive), Some(record)) = (archive, record) else {
         return coded(409, "not_desktop", "only desktop sessions can be archived");
     };
-    match set_archived(record, req.archived) {
-        Ok(_) => {
+    match archive(record, req.archived) {
+        Ok(()) => {
             ctx.host.reindex();
             ok(&OkResponse { ok: true })
         }
-        Err(ArchiveError::Refused(r)) => coded(r.status, r.code, r.detail),
-        Err(ArchiveError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-            coded(404, "record_gone", "the desktop record no longer exists")
+        Err(f) => coded(f.status, f.code, f.detail),
+    }
+}
+
+/// The row a session path segment names (live first, then index): `provider:id`, or a bare id
+/// when one provider has a session of that id (`provider`, when given, picks among them).
+/// `Err`: a 409 `ambiguous` for a bare id several providers have.
+fn find_session<'a>(
+    ctx: &Ctx<'a>,
+    reference: &str,
+    provider: Option<ProviderId>,
+) -> Result<Option<&'a Row>, ApiResponse> {
+    let rows = || {
+        ctx.snapshot
+            .live
+            .iter()
+            .chain(ctx.snapshot.sessions.iter().map(|r| &**r))
+    };
+    if let Some((p, id)) = parse_session_ref(reference)
+        && provider.is_none_or(|q| q == p)
+        && let Some(row) = rows().find(|r| r.session.provider == p && r.session.id == id)
+    {
+        return Ok(Some(row));
+    }
+    let mut found: Vec<&Row> = Vec::new();
+    for r in rows()
+        .filter(|r| r.session.id == reference && provider.is_none_or(|p| r.session.provider == p))
+    {
+        if !found
+            .iter()
+            .any(|f| f.session.provider == r.session.provider)
+        {
+            found.push(r);
         }
-        Err(ArchiveError::Io(e)) => coded(
-            500,
-            "archive_failed",
-            format!("could not write the desktop record: {e}"),
-        ),
+    }
+    match found.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some(one)),
+        several => {
+            let mut refs: Vec<ProviderId> = several.iter().map(|r| r.session.provider).collect();
+            refs.sort();
+            let refs: Vec<String> = refs.iter().map(|p| session_ref(*p, reference)).collect();
+            Err(coded(
+                409,
+                "ambiguous",
+                format!(
+                    "several providers have a session {reference}; name one: {}",
+                    refs.join(", ")
+                ),
+            ))
+        }
     }
 }
 
 /// POST /api/sessions/{id}/open: the session's row (its live row when it has one, else its index
 /// row), opened by the host (`crate::open`: routing, claude-open, the terminal resume). 404
 /// `not_found` without a row; the host's refusals with their status and code.
-fn open(ctx: &Ctx, id: &str) -> ApiResponse {
-    let row = ctx
-        .snapshot
-        .live
-        .iter()
-        .find(|r| r.session.id == id)
-        .or_else(|| {
-            ctx.snapshot
-                .sessions
-                .iter()
-                .map(|r| &**r)
-                .find(|r| r.session.id == id)
-        });
-    let Some(row) = row else {
-        return coded(404, "not_found", format!("no such session: {id}"));
+fn open(ctx: &Ctx, reference: &str) -> ApiResponse {
+    let row = match find_session(ctx, reference, None) {
+        Ok(Some(row)) => row,
+        Ok(None) => return coded(404, "not_found", format!("no such session: {reference}")),
+        Err(e) => return e,
     };
     match ctx.host.open(row) {
         Ok(r) => ok(&r),
@@ -588,9 +654,12 @@ fn refused(e: &OpenError) -> ApiResponse {
     coded(e.status, e.code, e.detail.clone())
 }
 
-/// A session's meta, if any was set.
-fn session_meta(meta: &MetaMap, id: &str) -> Option<UserMeta> {
-    meta.get(&(MetaKind::Session, id.to_owned())).cloned()
+/// A session's meta, if any was set: by its ref (`provider:id`), else by a bare ref of its id that
+/// the store hasn't placed yet (`store::search::upsert`).
+fn session_meta(meta: &MetaMap, s: &Session) -> Option<UserMeta> {
+    meta.get(&(MetaKind::Session, session_ref(s.provider, &s.id)))
+        .or_else(|| meta.get(&(MetaKind::Session, s.id.clone())))
+        .cloned()
 }
 
 /// The pinned projects and sessions; none without a store or when it can't be read (logged).
@@ -674,6 +743,8 @@ fn live(snapshot: &Snapshot, now: i64, settings: &Settings) -> LiveResponse {
         pinned: Vec::new(),
         config_error: None,
         classes_error: None,
+        providers: Vec::new(),
+        worktree_dirs: Vec::new(),
     }
 }
 
@@ -756,7 +827,8 @@ fn sessions(ctx: &Ctx, query: &str) -> Result<SessionsResponse, ApiResponse> {
             .to_lowercase();
             words.iter().all(|w| hay.contains(w.as_str()))
         };
-        let m = meta.get(&(MetaKind::Session, s.id.clone()));
+        let m = session_meta(&meta, s);
+        let m = m.as_ref();
         (!pinned_only || m.is_some_and(|m| m.pinned))
             && (!held_only || m.is_some_and(|m| m.held_at.is_some()))
             && tag
@@ -828,7 +900,7 @@ fn sessions(ctx: &Ctx, query: &str) -> Result<SessionsResponse, ApiResponse> {
             session: r.session.clone(),
             status: r.status,
             project_key: project_key(r.session.project.as_deref()),
-            meta: session_meta(&meta, &r.session.id),
+            meta: session_meta(&meta, &r.session),
         })
         .collect();
     Ok(SessionsResponse { total, sessions })
@@ -2207,7 +2279,14 @@ mod tests {
     /// A snapshot with a desktop session "d" (its record at `record`), a CLI session "c" (no
     /// record), and a live session "z" with no index row.
     fn archive_snapshot(record: &std::path::Path) -> Snapshot {
-        let mut d = row("d", |s| s.kind = SessionKind::Code, None);
+        let mut d = row(
+            "d",
+            |s| {
+                s.kind = SessionKind::Code;
+                s.archivable = true;
+            },
+            None,
+        );
         d.record = Some(record.to_path_buf());
         Snapshot {
             at: 1,

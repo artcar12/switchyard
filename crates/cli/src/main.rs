@@ -24,17 +24,21 @@
 //!   (`classify::CLASSES_MIGRATED_FILE`). It refuses (exit 1, nothing written) when the store
 //!   can't be read, `config.json` or the shared file has problems, there is no shared file, or
 //!   the run is recorded already (unless `--again`; the dry run says it ran).
-//! - `switchyard hold (<id> | --self) [--note TEXT] [--clear] [--data-dir DIR]`: holds a session
+//! - `switchyard hold (<provider:id> | <id> | --self) [--note TEXT] [--clear] [--data-dir DIR]`:
+//!   holds a session
 //!   (SY-42: parked on something Switchyard can't see) in the app's store (the release build's
 //!   data dir unless `--data-dir`), or clears its hold with `--clear`; the running app shows it
 //!   within about 2 s (it watches the store's `data_version`). `--self` is the Claude Code session
 //!   this command runs in, found through its parent processes and their live files
 //!   (`claude_code::session_of_ancestor`, under `claude_dir` from that data dir's `config.json`);
-//!   an id must be one the store knows (indexed, or with meta). Holding is a fresh hold (it
+//!   (`config.json` as it is, legacy keys read as the app migrates them). A session is
+//!   `provider:id`; a bare id names the one session the store knows under it, and is refused
+//!   when several providers have it. It must be one the store knows (indexed, or with meta). Holding is a fresh hold (it
 //!   clears once the session gets a prompt after it); a note is cut to 200 characters, and
 //!   without `--note` a held session keeps its note. It prints `held <id>`, `cleared <id>` or
 //!   `not held <id>` (a clear with no hold, which writes nothing) and exits 0; errors go to stderr: 3 when the store is busy or locked, 4 for `--self` with no
-//!   Claude Code session among the parents, 5 for an id the store doesn't know (2 is clap's,
+//!   Claude Code session among the parents, 5 for an id the store doesn't know, 6 for a bare id
+//!   several providers have (2 is clap's,
 //!   for a usage error), 1 for a config file `--self` can't use and other store problems (no
 //!   store there, one that can't be opened or is newer; one it can't open or write for want of
 //!   access adds that the store is in the app's data dir, which a sandboxed command can't
@@ -56,12 +60,12 @@ use switchyard_core::classify::{
 use switchyard_core::constants::HOLD_NOTE_MAX;
 use switchyard_core::engine::{Engine, Snapshot};
 use switchyard_core::model::{
-    CONFIG_FILE, Config, Paths, app_data_dir, dev_app_data_dir, project_classes_file, read_config,
-    read_project_classes,
+    CONFIG_FILE, Config, Paths, app_data_dir, dev_app_data_dir, parse_session_ref,
+    project_classes_file, read_config, read_project_classes, session_ref,
 };
 use switchyard_core::platform::{Platform, native};
 use switchyard_core::providers::agy::Agy;
-use switchyard_core::providers::claude_code::{ClaudeCode, session_of_ancestor};
+use switchyard_core::providers::claude_code::{self, ClaudeCode, session_of_ancestor};
 use switchyard_core::providers::opencode::Opencode;
 use switchyard_core::providers::{Scan, SessionProvider};
 use switchyard_core::store::{DB_FILE, Store, StoreError, read_class_overrides};
@@ -112,7 +116,7 @@ enum Command {
 
 #[derive(Debug, clap::Args)]
 struct HoldArgs {
-    /// The session's id.
+    /// The session: `provider:id`, or its id alone when only one provider has it.
     #[arg(required_unless_present = "self_", conflicts_with = "self_")]
     id: Option<String>,
     /// The Claude Code session this command runs in (found through its parent processes).
@@ -133,6 +137,7 @@ struct HoldArgs {
 const HOLD_BUSY: u8 = 3;
 const HOLD_NO_CLAUDE: u8 = 4;
 const HOLD_UNKNOWN: u8 = 5;
+const HOLD_AMBIGUOUS: u8 = 6;
 
 #[derive(Debug, Subcommand)]
 enum ClassesCommand {
@@ -307,11 +312,32 @@ fn hold(
         Ok(store) => store,
         Err(e) => return hold_failed(err, &db, &e),
     };
-    // An id from a live file is the session's own; one typed in must be known.
-    if args.id.is_some() {
-        match store.knows_session(&id) {
-            Ok(true) => {}
-            Ok(false) => {
+    // An id from a live file is the session's own; one typed in must be known, and a bare one
+    // must name one provider's session.
+    let reference = if args.id.is_some() {
+        let (provider, bare) = match parse_session_ref(&id) {
+            Some((p, rest)) => (Some(p), rest),
+            None => (None, id.as_str()),
+        };
+        let (known, unplaced) = match store.session_providers(bare) {
+            Ok(k) => k,
+            Err(e) => return hold_failed(err, &db, &e),
+        };
+        match provider {
+            Some(p) if known.contains(&p) => id.clone(),
+            None if known.len() == 1 => session_ref(known[0], bare),
+            // A bare ref the app hasn't placed yet (its session not indexed since the upgrade).
+            None if known.is_empty() && unplaced => id.clone(),
+            None if known.len() > 1 => {
+                let refs: Vec<String> = known.iter().map(|p| session_ref(*p, bare)).collect();
+                writeln!(
+                    err,
+                    "switchyard hold: several providers have a session {bare}; name one: {}",
+                    refs.join(", ")
+                )?;
+                return Ok(HOLD_AMBIGUOUS);
+            }
+            _ => {
                 writeln!(
                     err,
                     "switchyard hold: the store at {} knows no session {id} (the app indexes a \
@@ -320,12 +346,14 @@ fn hold(
                 )?;
                 return Ok(HOLD_UNKNOWN);
             }
-            Err(e) => return hold_failed(err, &db, &e),
         }
-    }
+    } else {
+        // The Claude Code session's own.
+        session_ref(claude_code::ID, &id)
+    };
     let now = now_ms();
     let written = if args.clear {
-        store.clear_hold(&id, now).map(|m| m.is_some())
+        store.clear_hold(&reference, now).map(|m| m.is_some())
     } else {
         if let Some(n) = &args.note
             && n.trim().chars().count() > HOLD_NOTE_MAX
@@ -335,7 +363,9 @@ fn hold(
                 "switchyard hold: the note is cut to its first {HOLD_NOTE_MAX} characters"
             )?;
         }
-        store.set_hold(&id, args.note.as_deref(), now).map(|_| true)
+        store
+            .set_hold(&reference, args.note.as_deref(), now)
+            .map(|_| true)
     };
     match written {
         Ok(written) => {
@@ -1011,7 +1041,7 @@ mod tests {
             done("held s-live-new")
         );
         let m = store
-            .meta(MetaKind::Session, "s-live-new")
+            .meta(MetaKind::Session, "claude_code:s-live-new")
             .unwrap()
             .unwrap();
         assert_eq!(m.hold_note.as_deref(), Some("waiting on a person"));
@@ -1033,9 +1063,45 @@ mod tests {
         let (out, text, code) = hold_with(&args, &paths, &procs, 300);
         assert_eq!((out.as_str(), code), ("", 1), "{text}");
         assert!(text.contains("can't use the config file"), "{text}");
+        // A legacy config.json (from before plugins): read as migrated, never written.
         let config = serde_json::json!({ "claude_dir": other }).to_string();
-        std::fs::write(data.join(CONFIG_FILE), config).unwrap();
+        std::fs::write(data.join(CONFIG_FILE), &config).unwrap();
         assert_eq!(hold_with(&args, &paths, &procs, 300).2, 0);
+        assert_eq!(
+            std::fs::read_to_string(data.join(CONFIG_FILE)).unwrap(),
+            config
+        );
+        assert!(!data.join("config.json.pre-plugins").exists());
+    }
+
+    #[test]
+    fn hold_takes_provider_and_id_and_refuses_a_bare_id_several_providers_have() {
+        let home = home_with_a_transcript("hold-refs");
+        let paths = paths_at(&home.0);
+        let data = home.0.join("data");
+        let dir = data.to_str().unwrap();
+        let none = Procs(Default::default());
+        let store = Store::open(&data.join(DB_FILE)).unwrap();
+        for r in ["opencode:s2", "agy:s2", "agy:s3"] {
+            store
+                .update_meta(MetaKind::Session, r, 1, |m| m.pinned = true)
+                .unwrap();
+        }
+        let (out, text, code) = hold_with(&["hold", "s2", "--data-dir", dir], &paths, &none, 9);
+        assert_eq!((out.as_str(), code), ("", HOLD_AMBIGUOUS), "{text}");
+        assert!(text.contains("opencode:s2, agy:s2"), "{text}");
+        let args = ["hold", "agy:s2", "--data-dir", dir];
+        assert_eq!(hold_with(&args, &paths, &none, 9), done("held agy:s2"));
+        let held = |r: &str| store.meta(MetaKind::Session, r).unwrap().unwrap().held_at;
+        assert!(held("agy:s2").is_some());
+        assert_eq!(held("opencode:s2"), None);
+        // Bare, with one provider: that one's.
+        let args = ["hold", "s3", "--data-dir", dir];
+        assert_eq!(hold_with(&args, &paths, &none, 9), done("held s3"));
+        assert!(held("agy:s3").is_some());
+        // A provider that doesn't have it.
+        let args = ["hold", "claude_code:s3", "--data-dir", dir];
+        assert_eq!(hold_with(&args, &paths, &none, 9).2, HOLD_UNKNOWN);
     }
 
     #[test]

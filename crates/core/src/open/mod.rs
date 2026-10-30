@@ -57,9 +57,11 @@ use serde_json::Value;
 use crate::api::{OpenResponse, OpenState, OpenVia};
 use crate::engine::Row;
 use crate::model::{
-    ProviderId, SessionKind, ensure_config_file, store_provider_path, stored_provider_path,
+    LiveStatus, OpenTarget, ProviderId, ensure_config_file, store_provider_path,
+    stored_provider_path,
 };
 use crate::providers::ResumeCmd;
+use crate::providers::registry::{self, Capability};
 
 pub use find::{FindEnv, Source};
 pub use spawn::{Cmd, OUTPUT_CAP, OnTimeout, Ran, Spawner, SystemSpawner};
@@ -175,14 +177,18 @@ fn link_id(id: Option<&str>) -> Option<&str> {
     })
 }
 
-/// Decide where `row` opens on `os` (see the module docs).
+/// Decide where `row` opens on `os` (see the module docs), by its `open_via` (plugin design §6).
 pub fn route(row: &Row, os: Os) -> Result<Route<'_>, OpenError> {
     let s = &row.session;
-    match s.kind {
-        SessionKind::Cowork => Err(not_openable(
-            "only Claude Code sessions in the desktop app can be opened",
-        )),
-        SessionKind::Code => {
+    let manifest = registry::manifest(s.provider);
+    match s.open_via {
+        OpenTarget::None => Err(not_openable(match manifest {
+            Some(m) if m.has(Capability::NativeOpen) => {
+                format!("only {} sessions in the desktop app can be opened", m.name)
+            }
+            _ => "this session can't be opened".to_owned(),
+        })),
+        OpenTarget::Native => {
             let Some(id) = link_id(s.host_session_id.as_deref()) else {
                 return Err(not_openable("the desktop record has no usable session id"));
             };
@@ -205,8 +211,12 @@ pub fn route(row: &Row, os: Os) -> Result<Route<'_>, OpenError> {
                 }
             }
         }
-        SessionKind::Cli => {
-            if row.status.is_some() {
+        OpenTarget::Terminal => {
+            // Switchyard can't bring a running session's terminal forward, and a second resume
+            // would fork it; an `unknown` status with no process to check is let through (an
+            // events session's expired status, most likely a crash: spec §12).
+            let unchecked = row.status == Some(LiveStatus::Unknown) && s.pid.is_none();
+            if row.status.is_some() && !unchecked {
                 return Err(OpenError::new(
                     409,
                     "already_running",

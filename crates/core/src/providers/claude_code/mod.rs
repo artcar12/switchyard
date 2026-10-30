@@ -59,7 +59,7 @@ use super::{
 };
 use crate::classify::base_class;
 use crate::model::{
-    Config, LiveSession, LiveStatus, ProjectSource, ProviderId, Session, SessionKind,
+    Config, LiveSession, LiveStatus, OpenTarget, ProjectSource, ProviderId, Session, SessionKind,
 };
 use crate::platform::{Platform, ProcInfo};
 
@@ -83,7 +83,7 @@ use rows::{Files, Row};
 use transcript::TranscriptScan;
 
 use crate::providers::registry::{
-    Capability, Manifest, ReplyFormat, SettingDef, SettingKind, TagWording,
+    ArchiveFailure, Capability, Manifest, ReplyFormat, SettingDef, SettingKind, TagWording,
 };
 
 /// This provider's id.
@@ -133,8 +133,34 @@ pub const MANIFEST: Manifest = Manifest {
     account_tag: Some(account_tag),
     instance_wording: Some(instance_wording),
     account_wording: Some(account_wording),
+    archive: Some(archive_record),
     build: |cfg| Box::new(ClaudeCode::new(cfg)),
 };
+
+/// Archive (or unarchive) a session through its desktop record (`set_archived`), with
+/// ccsessiond's refusals.
+fn archive_record(record: &Path, archived: bool) -> Result<(), ArchiveFailure> {
+    match set_archived(record, archived) {
+        Ok(_) => Ok(()),
+        Err(ArchiveError::Refused(r)) => Err(ArchiveFailure {
+            status: r.status,
+            code: r.code,
+            detail: r.detail,
+        }),
+        Err(ArchiveError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(ArchiveFailure {
+                status: 404,
+                code: "record_gone",
+                detail: "the desktop record no longer exists".into(),
+            })
+        }
+        Err(ArchiveError::Io(e)) => Err(ArchiveFailure {
+            status: 500,
+            code: "archive_failed",
+            detail: format!("could not write the desktop record: {e}"),
+        }),
+    }
+}
 
 /// Instance tag: the data folder's name with a leading "Claude" and any "-", "_" or spaces after
 /// it taken off, then its first character, upper-cased ("Claude-personal" → "P", "Claude_2" →
@@ -378,6 +404,18 @@ impl ClaudeCode {
             id: r.id.clone(),
             provider: crate::providers::claude_code::ID,
             machine: String::new(),
+            // A desktop Code session opens in the app; a Cowork one can't be opened; the rest
+            // resume in a terminal. Only a desktop record can be archived.
+            open_via: match r.kind {
+                SessionKind::Code => OpenTarget::Native,
+                SessionKind::Cowork => OpenTarget::None,
+                SessionKind::Cli => OpenTarget::Terminal,
+            },
+            archivable: r.record.is_some(),
+            dormant_eligible: r.kind == SessionKind::Code,
+            // The engine sets them (`registry::finish`).
+            instance_tag: None,
+            account_tag: None,
             class: base_class(&self.cfg, r.project.as_deref(), &account),
             tooling: false,
             account,

@@ -34,7 +34,8 @@ use super::{
 use crate::classify::base_class;
 use crate::constants::{PROMPT_CLIP, TITLE_CLIP};
 use crate::model::{
-    Config, LiveSession, LiveStatus, Outcome, ProjectSource, ProviderId, Session, SessionKind,
+    Config, LiveSession, LiveStatus, OpenTarget, Outcome, ProjectSource, ProviderId, Session,
+    SessionKind,
 };
 use crate::platform::{Platform, ProcInfo, ProcStart};
 
@@ -75,6 +76,7 @@ pub const MANIFEST: Manifest = Manifest {
     account_tag: None,
     instance_wording: None,
     account_wording: None,
+    archive: None,
     build: |cfg| Box::new(Opencode::new(cfg)),
 };
 
@@ -484,6 +486,11 @@ fn read_session(
         id: h.id.clone(),
         provider: crate::providers::opencode::ID,
         machine: String::new(),
+        open_via: OpenTarget::Terminal,
+        archivable: false,
+        dormant_eligible: false,
+        instance_tag: None,
+        account_tag: None,
         class: base_class(cfg, project.as_deref(), &account),
         tooling: false,
         account,
