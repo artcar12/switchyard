@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-10-23 17:43'
-updated_date: '2026-10-30 14:56'
+updated_date: '2026-10-30 15:00'
 labels:
   - verification
 dependencies: []
@@ -52,4 +52,6 @@ AC2: every live linked child's status equals its live file's (2 busy, 2 idle, pi
 AC5/AC6: every record field the reader uses (cliSessionId, sessionId, originCwd, cwd, title, postTurnSummary.status_detail/needs_action/needs_user, prs, writtenBranches, isArchived, createdAt, lastActivityAt, completedTurns, initialMessage) has the same types in linked and other records; extra keys only in linked records (branch, btwLoweredFrom, gitAnchorsLookupOnly, lastTurnReport, lineageDetached, sourceBranch, spawnedFrom, spawnedFromEndNotified, transcriptUnavailable, worktreeName, worktreePath) aren't read. Every record has exactly one isArchived flag, as archive needs. The reader did mishandle one thing: a linked child's brief is a user entry that leads with a <system-reminder> block (16 of the 27 affected had no origin), and the prompt text rule skipped any entry starting with <. Before: 27 of 133 children with a transcript had no first/last prompt, and 99 more showed a later prompt as their first. Fixed in the Claude reader (transcript::unwrap_context reads past leading closed <system-reminder> and <artifact-view-context> blocks for prompt text, turns and prose; SY-42's hold clear unchanged), divergence fixture divergences/context-led-prompt.json, unit test, spec §12 line. After: 133 of 133 have a first prompt, none starting with <. No separate fix ticket, since the fix landed here. gen_claude_fixtures.py --check confirms the case differs from ccsession.
 
 AC3/AC4 from code: open routes by the session's own hostSessionId (claude://claude.ai/epitaxy/<id>) and its own owner; archive swaps the isArchived flag of that session's record only, so parent and child are independent in Switchyard. Whether Claude itself cascades an archive to children is the app's behaviour. Both need clicks in the running apps: Arthur check added to SY-12 (SY-43 section). AC3 and AC4 wait on it.
+
+Fresh-context review: no defects against the ACs; two low edge cases fixed (an interrupt after context blocks stays skipped; text that still holds a closing context tag after unwrapping, a block quoting its own closing tag, is left as is). Gates passed: fmt, clippy -D warnings, cargo test --workspace, generated types unchanged.
 <!-- SECTION:NOTES:END -->
