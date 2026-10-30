@@ -4,7 +4,7 @@ title: 'Linked sessions: show which session started another'
 status: To Do
 assignee: []
 created_date: '2026-10-30 14:14'
-updated_date: '2026-10-30 14:15'
+updated_date: '2026-10-30 14:18'
 labels:
   - panel
   - dashboard
@@ -31,4 +31,5 @@ Keep the field generic (a parent session id any provider can fill for its own li
 - [ ] #3 The dashboard's session drawer and live card name the parent and link to it; the parent lists its children
 - [ ] #4 A child whose parent is archived, missing or not shown still displays normally, with no error
 - [ ] #5 Spec §12 records the chosen display and the field, and an Arthur check for it is appended to SY-12
+- [ ] #6 The parent tile keeps its own status and adds a child count of its busy or waiting children (such as "1 running") in every skin; statuses are not combined, so an idle parent with a busy child still shows idle
 <!-- AC:END -->
