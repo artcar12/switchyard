@@ -12,7 +12,9 @@ Agents are now described by a registry, and everything the app keeps per session
 
 The release before this one refuses the moved config file (it rejects unknown keys) and the newer store. To go back, quit Switchyard and, in its data folder:
 
-1. Replace `switchyard.db` with `switchyard.db.pre-plugins` (delete `switchyard.db-wal` and `switchyard.db-shm` if present).
-2. Replace `config.json` with `config.json.pre-plugins`. If there is no `config.json.pre-plugins`, the install had no config file before this release: delete `config.json`.
+1. Rename `switchyard.db.pre-plugins` to `switchyard.db`, replacing it (delete `switchyard.db-wal` and `switchyard.db-shm` if present).
+2. Rename `config.json.pre-plugins` to `config.json`, replacing it. If there is no `config.json.pre-plugins`, the install had no config file before this release: delete `config.json`.
 
-Pins, holds, notes and tags made after the upgrade are lost.
+Rename, don't copy: a `.pre-plugins` file left behind is never overwritten, so upgrading again later would take no fresh backup.
+
+Pins, holds, notes and tags made after the upgrade are lost, and so is every change to the config file made since (work repos, class rules, agents turned on or off, program paths the app found).

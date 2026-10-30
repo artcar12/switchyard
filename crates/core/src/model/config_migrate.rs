@@ -11,9 +11,9 @@
 //! | `provider_paths.<id>` | `plugins.<id>.program_path` |
 //! | `summary_templates.<id>` | `plugins.<id>.summary_template` |
 //!
-//! A value already at its new place wins; the legacy one is dropped. Moving anything also sets
-//! `summary_provider` to `agy` when the file doesn't set it (the provider that ran every summary
-//! before), so an upgraded install's summaries don't change.
+//! A value already at its new place wins; the legacy one is dropped. Moving anything out of a file
+//! with no `plugins` key yet also sets `summary_provider` to `agy` when the file doesn't set it
+//! (the provider that ran every summary before), so an upgraded install's summaries don't change.
 //!
 //! - `Config::parse` (and so `check_config`, the CLI and every reader) applies the move in memory.
 //! - The app writes it to the file (`migrate_config_file`) whenever it loads one with legacy keys,
@@ -115,7 +115,9 @@ pub fn migrate_legacy(map: &mut Map<String, Value>) -> Vec<String> {
     if had_plugins || !moved.is_empty() {
         map.insert("plugins".into(), Value::Object(plugins));
     }
-    if !moved.is_empty() && map.get("summary_provider").is_none_or(Value::is_null) {
+    // Only a file from before plugins (no `plugins` yet): one the move already wrote has it, so a
+    // user who deletes `summary_provider` there and pastes a legacy key back doesn't get it again.
+    if !had_plugins && !moved.is_empty() && map.get("summary_provider").is_none_or(Value::is_null) {
         map.insert("summary_provider".into(), LEGACY_SUMMARY_PROVIDER.into());
         moved.push(format!("summary_provider set to {LEGACY_SUMMARY_PROVIDER}"));
     }
@@ -276,6 +278,26 @@ fn keep_pre_plugins(file: &Path, text: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
+/// Keep `text` in `config.json.pre-plugins` (unless that exists) when it is a file from before
+/// plugins: one with legacy keys, or a JSON object with neither `plugins` nor `summary_provider`.
+/// For a write that comes before the startup steps took the backup (a program path found while
+/// the file was being edited, or while the store couldn't be opened).
+pub(crate) fn keep_if_pre_plugins(file: &Path, text: &str) -> Result<(), ConfigError> {
+    let pre = has_legacy_keys(text)
+        || serde_json::from_str::<Value>(text)
+            .ok()
+            .and_then(|v| {
+                v.as_object()
+                    .map(|m| !m.contains_key("plugins") && !m.contains_key("summary_provider"))
+            })
+            .unwrap_or(false);
+    if pre {
+        keep_pre_plugins(file, text)
+    } else {
+        Ok(())
+    }
+}
+
 /// Move the config file's legacy keys into `plugins`, in the file (see the module docs). The
 /// file as it was is copied to `config.json.pre-plugins` first, unless that exists already.
 /// Returns what moved; empty (nothing written) when the file is missing or has no legacy key.
@@ -410,6 +432,14 @@ mod tests {
         );
         assert_eq!(c.summary_provider, ProviderId::new("agy"));
         assert!(crate::model::check_config(LEGACY, &paths()).is_ok());
+    }
+
+    #[test]
+    fn a_legacy_key_in_a_migrated_file_doesnt_bring_summary_provider_back() {
+        let text = r#"{"plugins": {}, "opencode_dir": "/oc"}"#;
+        let c = Config::parse(text, &paths()).unwrap();
+        assert_eq!(c.opencode_dir, PathBuf::from("/oc"));
+        assert_eq!(c.summary_provider, None);
     }
 
     #[test]

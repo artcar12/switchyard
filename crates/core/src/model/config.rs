@@ -490,6 +490,9 @@ pub fn store_provider_path(
         |what, e| ConfigError(format!("{what}: {e}")),
         || ConfigError("the file kept changing while the path was stored".into()),
         |text| {
+            if let Some(text) = text {
+                super::config_migrate::keep_if_pre_plugins(file, text)?;
+            }
             super::config_migrate::edit(text.unwrap_or(&Config::template()), |keys| {
                 super::config_migrate::set_plugin_key(keys, provider, "program_path", path.into())
             })
@@ -737,6 +740,17 @@ mod tests {
         }
     }
 
+    /// The files in `dir`, sorted, but for the backup kept for the release before plugins.
+    fn files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.ends_with(crate::model::config_migrate::PRE_PLUGINS_SUFFIX))
+            .collect();
+        names.sort();
+        names
+    }
+
     #[test]
     fn a_found_path_is_stored_and_the_rest_of_the_file_kept() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -776,6 +790,10 @@ mod tests {
         );
         let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+        // The file from before plugins is kept for the release before them, once; the one
+        // made from the template had nothing to keep.
+        let backup = crate::model::config_migrate::pre_plugins_file(&file);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), hand);
         assert_eq!(
             stored_provider_path(&text, crate::providers::agy::ID, Path::new("/h")),
             Some(PathBuf::from("/h/bin/agy"))
@@ -791,6 +809,7 @@ mod tests {
             std::fs::read_to_string(&file).unwrap(),
             "{\n  \"cli_account\": \"me\",\n  \"plugins\": {\n    \"agy\": {\n      \"program_path\": \"/y/agy\"\n    }\n  }\n}\n"
         );
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), hand);
         // Mid-edit (not JSON) or not an object: left alone.
         for broken in ["{\"cli_account\": ", "[1]"] {
             std::fs::write(&file, broken).unwrap();
@@ -799,8 +818,11 @@ mod tests {
             );
             assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
         }
-        let leftovers = std::fs::read_dir(file.parent().unwrap()).unwrap().count();
-        assert_eq!(leftovers, 1, "no temp files left");
+        assert_eq!(
+            files(file.parent().unwrap()),
+            [CONFIG_FILE],
+            "no temp files left"
+        );
     }
 
     /// Runs once the temp file is written, before it is put in place (`store_provider_path`'s
@@ -846,11 +868,7 @@ mod tests {
                 "{got}"
             );
         }
-        let names: Vec<_> = std::fs::read_dir(&dir.0)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, [CONFIG_FILE], "no temp files left");
+        assert_eq!(files(&dir.0), [CONFIG_FILE], "no temp files left");
     }
 
     #[test]
@@ -874,7 +892,7 @@ mod tests {
             std::fs::read_to_string(&file).unwrap(),
             "{\n  \"cli_account\": \"edited\",\n  \"plugins\": {\n    \"agy\": {\n      \"program_path\": \"/y/agy\"\n    }\n  }\n}\n"
         );
-        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+        assert_eq!(files(&dir.0), [CONFIG_FILE]);
     }
 
     #[test]
@@ -905,7 +923,7 @@ mod tests {
         // ensure leaves a link (even a dangling one) alone.
         ensure_config_file(&link).unwrap();
         assert!(!real.exists());
-        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 2);
+        assert_eq!(files(&dir.0).len(), 2);
     }
 
     #[test]
