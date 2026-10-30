@@ -155,8 +155,21 @@ const CONTEXT_TAGS: [&str; 2] = ["system-reminder", "artifact-view-context"];
 /// one gets its brief as a `<system-reminder>` block then the brief, often with no `origin`, which
 /// the prompt text rule (no leading `<`) would skip. Used for a session's prompts, turns and prose;
 /// `last_prompt_at` (SY-42's hold clear) keeps its own rules. An unclosed block stays, so the text
-/// rule skips it.
-pub(crate) fn unwrap_context(mut txt: &str) -> &str {
+/// rule skips it; so does text whose rest still holds a closing tag (a block quoting its own
+/// closing tag), which can't be split safely.
+pub(crate) fn unwrap_context(txt: &str) -> &str {
+    let rest = past_context(txt);
+    if rest.len() < txt.len()
+        && CONTEXT_TAGS
+            .iter()
+            .any(|t| rest.contains(&format!("</{t}>")))
+    {
+        return txt;
+    }
+    rest
+}
+
+fn past_context(mut txt: &str) -> &str {
     'next: loop {
         for tag in CONTEXT_TAGS {
             let Some(after) = txt.strip_prefix('<').and_then(|t| t.strip_prefix(tag)) else {
@@ -660,8 +673,9 @@ impl TranscriptScan {
                     self.interrupt_at = Some(n);
                     return;
                 }
+                // An interrupt after context blocks stays skipped, as it was.
                 let txt = unwrap_context(txt);
-                if !txt.is_empty() && !txt.starts_with('<') {
+                if !txt.is_empty() && !txt.starts_with('<') && !txt.starts_with(INTERRUPTED) {
                     self.turns = self.turns.saturating_add(1);
                     if self.first.is_none() {
                         self.first = Some(txt.to_owned());
@@ -1512,6 +1526,10 @@ mod tests {
                 "<pasted_content>p</pasted_content> q",
             ),
             ("plain", "plain"),
+            (
+                "<system-reminder>says </system-reminder> here</system-reminder>\nq",
+                "<system-reminder>says </system-reminder> here</system-reminder>\nq",
+            ),
         ] {
             assert_eq!(unwrap_context(txt), want, "{txt}");
         }
@@ -1527,6 +1545,12 @@ mod tests {
                 "12:01:00",
                 "",
                 r#""<system-reminder>x</system-reminder>\n<task-notification>n</task-notification>""#,
+            ),
+            entry(
+                "user",
+                "12:02:00",
+                "",
+                r#""<system-reminder>x</system-reminder>\n[Request interrupted by user]""#,
             ),
         ];
         let f = scan(&lines);
