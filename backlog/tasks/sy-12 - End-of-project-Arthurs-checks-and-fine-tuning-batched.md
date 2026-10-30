@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-30 17:47'
+updated_date: '2026-10-30 18:06'
 labels: []
 dependencies: []
 priority: low
@@ -163,4 +163,6 @@ SY-45 linked sessions (Mac, Switchyard.app built from main after the SY-45 merge
 (3) Dashboard: C's live card says 'Started from' with P's title; click it: P's drawer opens and lists C under 'Sessions it started' with C's status; click C there: C's drawer opens with 'Started from' P. P's live card shows the same '1 running' count while C works.
 (4) Is the display right: grouping after the parent plus ↳, and the count wording? Keep or change.
 Record per step: ok / what is wrong.
+
+SY-45 (1) addendum: in classic, DJ deck and medieval hall a crowded tag row wraps to a second visible line and the tile grows; note whether that's fine or the count should give way first there too.
 <!-- SECTION:NOTES:END -->

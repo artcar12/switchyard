@@ -1,11 +1,11 @@
 ---
 id: SY-45
 title: 'Linked sessions: show which session started another'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-30 14:14'
-updated_date: '2026-10-30 17:37'
+updated_date: '2026-10-30 18:06'
 labels:
   - panel
   - dashboard
@@ -29,12 +29,12 @@ Keep the field generic (a parent session id any provider can fill for its own li
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The Claude reader reads spawnedFrom.sessionId from desktop records into a generic parent-session field on Session (snapshot JSON and generated TS updated), covered by a fixture test with and without spawnedFrom
-- [ ] #2 The panel shows a child tile as belonging to its parent when both are shown (grouped under it or marked with the parent's title), in every skin
-- [ ] #3 The dashboard's session drawer and live card name the parent and link to it; the parent lists its children
-- [ ] #4 A child whose parent is archived, missing or not shown still displays normally, with no error
-- [ ] #5 Spec §12 records the chosen display and the field, and an Arthur check for it is appended to SY-12
-- [ ] #6 The parent tile keeps its own status and adds a child count of its busy or waiting children (such as "1 running") in every skin; statuses are not combined, so an idle parent with a busy child still shows idle
+- [x] #1 The Claude reader reads spawnedFrom.sessionId from desktop records into a generic parent-session field on Session (snapshot JSON and generated TS updated), covered by a fixture test with and without spawnedFrom
+- [x] #2 The panel shows a child tile as belonging to its parent when both are shown (grouped under it or marked with the parent's title), in every skin
+- [x] #3 The dashboard's session drawer and live card name the parent and link to it; the parent lists its children
+- [x] #4 A child whose parent is archived, missing or not shown still displays normally, with no error
+- [x] #5 Spec §12 records the chosen display and the field, and an Arthur check for it is appended to SY-12
+- [x] #6 The parent tile keeps its own status and adds a child count of its busy or waiting children (such as "1 running") in every skin; statuses are not combined, so an idle parent with a busy child still shows idle
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -52,4 +52,12 @@ Keep the field generic (a parent session id any provider can fill for its own li
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-10-30: after SY-43 (which verifies the current reader against linked sessions) and SY-44.2 (P1 makes Session's fields generic, so the parent link lands as a generic field in the new model).
+
+Review round 1 fixes: by_host lookup only with a host; incremental index re-emits a child whose parent resolves differently (fixture step); SessionLink carries cwd so links are named as tiles are; stale children not counted on panel or dashboard; reactor and retro arcade keep the link marks in their wrap order. Round 2: wording only (how each skin's row gives way), fixed. Gates: cargo fmt, clippy -D warnings, build, test, export_bindings clean; ui npm ci, build, vitest 227/227.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Linked sessions. Session gains parent_id (capability linked; Claude Code reads spawnedFrom.sessionId and resolves it to the parent's cliSessionId in any instance, re-resolved every index pass). The api adds SessionLink: parent on live rows and drawer detail, children on detail. Panel groups a child after its parent with ↳ and shows the parent's busy/waiting child count in every skin without changing its status; dashboard live card and drawer link parent and children; missing or archived parents fall back to a normal tile or a note. Verified by the linked-session divergence fixture (with a relink step), registry, api and panel/drawer unit tests, per-skin appearance tests, and a mock-preview run of the panel, live cards and drawer. Arthur's visual check is in SY-12.
+<!-- SECTION:FINAL_SUMMARY:END -->
