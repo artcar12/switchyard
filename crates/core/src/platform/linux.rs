@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use super::{
-    Glance, Platform, ProcInfo, ProcPath, ProcStart, argv_names_agent, c_pid, is_agent_name,
-    pid_alive, trim_trailing_empty, wanted,
+    AGENT_NAMES, Glance, Platform, ProcInfo, ProcPath, ProcStart, argv_names_agent, c_pid,
+    is_agent_name, pid_alive, trim_trailing_empty, wanted,
 };
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -36,6 +36,10 @@ impl Platform for LinuxPlatform {
     }
 
     fn process_table(&self) -> Option<Vec<ProcInfo>> {
+        self.process_table_for(AGENT_NAMES)
+    }
+
+    fn process_table_for(&self, names: &[&str]) -> Option<Vec<ProcInfo>> {
         let dir = fs::read_dir("/proc").ok()?;
         let boot = btime(); // once per table: every row uses the same estimate
         // /proc lists thread group leaders only, so no Tgid check is needed here.
@@ -59,18 +63,19 @@ impl Platform for LinuxPlatform {
             .collect();
         // `comm` is the name the process was run by (a symlink's, not its target's), so the
         // first look also checks the executable: the desktop main is matched by it (R2).
-        let wanted = wanted(glances, |i| {
+        let wanted = wanted(glances, names, |i| {
             let pid = all[i].0;
             let exe = link(&proc_path(pid, "exe")).is_some_and(|e| {
                 let e = strip_deleted(e).path;
-                e.file_name().is_some_and(|n| is_agent_name(n.as_bytes()))
+                e.file_name()
+                    .is_some_and(|n| is_agent_name(n.as_bytes(), names))
             });
             if exe {
                 return Some(true);
             }
             cmdline(pid)
                 .filter(|a| !a.is_empty())
-                .map(|a| argv_names_agent(&a))
+                .map(|a| argv_names_agent(&a, names))
         });
         let out: Vec<ProcInfo> = all
             .into_iter()

@@ -68,16 +68,34 @@ pub(crate) struct Row {
     pub record: Option<PathBuf>,
 }
 
-/// ccsession `project_of`: the first path segment under `projects_root`, with
-/// `.claude/worktrees/<x>` folded back into its repo. `None` for the root itself or outside it.
-pub(crate) fn project_of(cwd: Option<&str>, projects_root: &str) -> Option<String> {
-    let cwd = cwd.filter(|c| !c.is_empty())?;
-    let cwd = cwd
-        .split("/.claude/worktrees/")
-        .next()
-        .unwrap_or(cwd)
-        .trim_end_matches('/');
-    let root = format!("{}/", projects_root.trim_end_matches('/'));
+/// Where projects are: `Config::projects_root` as text, and the worktree folders folded back into
+/// their repo (`Config::worktree_dirs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Projects {
+    pub root: String,
+    pub worktree_dirs: Vec<String>,
+}
+
+impl Projects {
+    pub(crate) fn new(cfg: &crate::model::Config) -> Projects {
+        Projects {
+            root: super::pytext::text(&cfg.projects_root),
+            worktree_dirs: cfg.worktree_dirs(),
+        }
+    }
+}
+
+/// ccsession `project_of`: the first path segment under the projects root, with
+/// `<repo>/<worktree dir>/<x>` folded back into its repo, for each of `worktree_dirs`. `None` for
+/// the root itself or outside it.
+pub(crate) fn project_of(cwd: Option<&str>, projects: &Projects) -> Option<String> {
+    let mut cwd = cwd.filter(|c| !c.is_empty())?;
+    for d in &projects.worktree_dirs {
+        let d = format!("/{}/", d.trim_matches('/'));
+        cwd = cwd.split(d.as_str()).next().unwrap_or(cwd);
+    }
+    let cwd = cwd.trim_end_matches('/');
+    let root = format!("{}/", projects.root.trim_end_matches('/'));
     let rest = cwd.strip_prefix(&root)?;
     let first = rest.split('/').next().unwrap_or("");
     (!first.is_empty()).then(|| first.to_owned())
@@ -89,14 +107,14 @@ pub(crate) fn project_of(cwd: Option<&str>, projects_root: &str) -> Option<Strin
 fn attribute_project(
     scan: &Facts,
     cwd: Option<&str>,
-    projects_root: &str,
+    projects: &Projects,
 ) -> (Option<String>, ProjectSource) {
-    if let Some(p) = project_of(cwd, projects_root) {
+    if let Some(p) = project_of(cwd, projects) {
         return (Some(p), ProjectSource::Cwd);
     }
     let mut best: Option<&(String, u32)> = None;
     for m in &scan.mentions {
-        if Path::new(projects_root).join(&m.0).is_dir() && best.is_none_or(|b| m.1 > b.1) {
+        if Path::new(&projects.root).join(&m.0).is_dir() && best.is_none_or(|b| m.1 > b.1) {
             best = Some(m);
         }
     }
@@ -117,10 +135,10 @@ fn or_num(a: Option<i64>, b: Option<i64>) -> Option<i64> {
 }
 
 /// ccsession `build_session`: one index row from a transcript scan and its desktop record.
-pub(crate) fn build_session(scan: &Facts, meta: Option<&Meta>, projects_root: &str) -> Row {
+pub(crate) fn build_session(scan: &Facts, meta: Option<&Meta>, projects: &Projects) -> Row {
     let m = meta;
     let cwd = or_text(m.and_then(|m| m.cwd.as_deref()), scan.cwd.as_deref());
-    let (project, source) = attribute_project(scan, cwd.as_deref(), projects_root);
+    let (project, source) = attribute_project(scan, cwd.as_deref(), projects);
     let title = or_text(m.and_then(|m| m.title.as_deref()), scan.title.as_deref());
     let err = scan.error.as_ref();
     let turns = if scan.turns != 0 {
@@ -283,7 +301,7 @@ fn unreadable(e: &std::io::Error) -> bool {
 /// index had from it until its signature changes; the scan goes on with the others.
 pub(crate) fn scan_index(
     claude_dir: &Path,
-    projects_root: &str,
+    projects: &Projects,
     desktop: &DesktopIndex,
     files: &Files,
     scans: &mut HashMap<PathBuf, TranscriptScan>,
@@ -347,16 +365,15 @@ pub(crate) fn scan_index(
         let mut ts = if resume {
             scans
                 .remove(&p)
-                .unwrap_or_else(|| TranscriptScan::new(&p, projects_root))
+                .unwrap_or_else(|| TranscriptScan::new(&p, &projects.root))
         } else {
             // A replaced scan stays until the new one has read the file.
-            TranscriptScan::new(&p, projects_root)
+            TranscriptScan::new(&p, &projects.root)
         };
         let read = catch_unwind(AssertUnwindSafe(|| {
             ts.read(false)?;
             let facts = ts.facts();
-            Ok((facts.turns != 0 || meta.is_some())
-                .then(|| build_session(&facts, meta, projects_root)))
+            Ok((facts.turns != 0 || meta.is_some()).then(|| build_session(&facts, meta, projects)))
         }));
         let read: std::io::Result<Option<Row>> = match read {
             Ok(read) => read,
@@ -427,7 +444,7 @@ pub(crate) fn scan_index(
             .map_or(0, |t| u32::try_from(t.max(0)).unwrap_or(u32::MAX));
         out.rows.insert(
             cli.to_owned(),
-            build_session(&Facts::bare(cli, turns), Some(meta), projects_root),
+            build_session(&Facts::bare(cli, turns), Some(meta), projects),
         );
     }
     out
@@ -438,7 +455,7 @@ pub(crate) fn scan_index(
 pub(crate) fn join_live(
     live: &[LiveFile],
     desktop: &DesktopIndex,
-    projects_root: &str,
+    projects: &Projects,
 ) -> Vec<Row> {
     let by_host = desktop.by_host();
     live.iter()
@@ -455,7 +472,7 @@ pub(crate) fn join_live(
                 kind: m.map_or(SessionKind::Cli, |m| m.kind),
                 project: project_of(
                     or_text(m.and_then(|m| m.cwd.as_deref()), lv.cwd.as_deref()).as_deref(),
-                    projects_root,
+                    projects,
                 ),
                 project_source: None,
                 cwd: lv.cwd.clone(),
@@ -602,7 +619,11 @@ mod tests {
 
     #[test]
     fn project_of_folds_worktrees() {
-        let r = "/h/Projects";
+        let at = |root: &str| Projects {
+            root: root.into(),
+            worktree_dirs: vec![".claude/worktrees".into(), "wt".into()],
+        };
+        let r = &at("/h/Projects");
         assert_eq!(
             project_of(Some("/h/Projects/garden/src"), r).as_deref(),
             Some("garden")
@@ -620,9 +641,16 @@ mod tests {
         assert_eq!(project_of(Some("/h/Projects//x"), r), None);
         assert_eq!(project_of(Some("/h/elsewhere/garden"), r), None);
         assert_eq!(
-            project_of(Some("/h/Projects/garden"), "/h/Projects/").as_deref(),
+            project_of(Some("/h/Projects/garden"), &at("/h/Projects/")).as_deref(),
             Some("garden")
         );
         assert_eq!(project_of(None, r), None);
+        // Any worktree dir of the config's, at any depth.
+        let r = &at("/h/Projects/garden/wt");
+        assert_eq!(project_of(Some("/h/Projects/garden/wt/x/src"), r), None);
+        assert_eq!(
+            project_of(Some("/h/Projects/garden/wt/x/wt/y"), &at("/h/Projects")).as_deref(),
+            Some("garden")
+        );
     }
 }

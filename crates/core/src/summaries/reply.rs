@@ -3,8 +3,9 @@
 //! The prompt asks for one JSON object (`prompt::INSTRUCTIONS`). The reply is read as:
 //!
 //! 1. Text: not UTF-8, or blank, is `unparsable_reply`.
-//! 2. A JSON envelope (`claude -p --output-format json`: an object with `"type": "result"`) is
-//!    unwrapped to its string `result`; one with `is_error: true` or an `error…` subtype is
+//! 2. With the `json-envelope` format (`ReplyFormat::JsonEnvelope`, the manifest's
+//!    `summary_reply`), a JSON envelope (`claude -p --output-format json`: an object with
+//!    `"type": "result"`) is unwrapped to its string `result`; one with `is_error: true` or an `error…` subtype is
 //!    `provider_error`, with or without a `result`. The model is its `model`, else the
 //!    `modelUsage` entry with the most output tokens.
 //! 3. A Markdown code fence around the text is taken off.
@@ -23,6 +24,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::model::{ItemSession, OpenItemKind, TopicItem};
+use crate::providers::registry::ReplyFormat;
 
 use super::RunError;
 
@@ -86,15 +88,17 @@ fn unparsable(why: &str) -> RunError {
     RunError::new(502, "unparsable_reply", format!("the reply {why}"))
 }
 
-/// Read the provider's stdout (see the module docs); `sent` is the prompt's sessions in order.
-pub fn parse(stdout: &[u8], sent: &[ItemSession]) -> Result<Reply, RunError> {
+/// Read the provider's stdout (see the module docs); `sent` is the prompt's sessions in order,
+/// `format` the provider's reply format.
+pub fn parse(stdout: &[u8], sent: &[ItemSession], format: ReplyFormat) -> Result<Reply, RunError> {
     let text = std::str::from_utf8(stdout).map_err(|_| unparsable("isn't UTF-8 text"))?;
     let mut text = text.trim().to_owned();
     if text.is_empty() {
         return Err(unparsable("was empty"));
     }
     let mut model = None;
-    if text.starts_with('{')
+    if format == ReplyFormat::JsonEnvelope
+        && text.starts_with('{')
         && let Ok(Value::Object(env)) = serde_json::from_str::<Value>(&text)
         && env.get("type").and_then(Value::as_str) == Some("result")
     {
@@ -249,11 +253,11 @@ mod tests {
     use super::*;
 
     fn ok(s: &str) -> Reply {
-        parse(s.as_bytes(), &[]).unwrap()
+        parse(s.as_bytes(), &[], ReplyFormat::JsonEnvelope).unwrap()
     }
 
     fn code(s: &[u8]) -> &'static str {
-        parse(s, &[]).unwrap_err().code
+        parse(s, &[], ReplyFormat::JsonEnvelope).unwrap_err().code
     }
 
     #[test]
@@ -271,6 +275,7 @@ mod tests {
                 {"text": "y", "sessions": "2"},
                 {"text": "z"}]}"#,
             &sent,
+            ReplyFormat::JsonEnvelope,
         )
         .unwrap();
         let ids = |i: usize| -> Vec<&str> {
@@ -302,6 +307,15 @@ mod tests {
         assert_eq!(r.open_items[1].waiting_on.as_deref(), Some("rain"));
         assert_eq!(r.decisions, ["raised beds"]);
         assert_eq!(r.model, None);
+    }
+
+    #[test]
+    fn the_text_format_reads_an_envelope_as_text() {
+        let env = br#"{"type":"result","is_error":true,"result":"no credit"}"#;
+        assert_eq!(
+            parse(env, &[], ReplyFormat::Text).unwrap_err().code,
+            "unparsable_reply"
+        );
     }
 
     #[test]

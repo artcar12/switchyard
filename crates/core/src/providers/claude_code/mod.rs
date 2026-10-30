@@ -82,10 +82,108 @@ pub use live::session_of_ancestor;
 use rows::{Files, Row};
 use transcript::TranscriptScan;
 
+use crate::providers::registry::{
+    Capability, Manifest, ReplyFormat, SettingDef, SettingKind, TagWording,
+};
+
 /// This provider's id.
 pub const ID: ProviderId = ProviderId::from_static("claude_code");
+
+/// Claude Code's manifest (`registry`).
+pub const MANIFEST: Manifest = Manifest {
+    id: ID,
+    name: "Claude Code",
+    tag: "CC",
+    color: "#d97757",
+    capabilities: &[
+        Capability::Resume,
+        Capability::NativeOpen,
+        Capability::Archive,
+        Capability::Instances,
+        Capability::Accounts,
+        Capability::Dormant,
+        Capability::NeedsAction,
+        Capability::Summaries,
+    ],
+    cli_program: "claude",
+    app_name: Some("Claude"),
+    summary_template: r#"claude -p --output-format json --tools "" --no-session-persistence --strict-mcp-config"#,
+    summary_reply: ReplyFormat::JsonEnvelope,
+    worktree_dirs: &[".claude/worktrees"],
+    processes: &["Claude", "claude-desktop"],
+    settings: &[
+        SettingDef {
+            name: "claude_dir",
+            kind: SettingKind::Path,
+        },
+        SettingDef {
+            name: "data_dirs",
+            kind: SettingKind::Paths,
+        },
+        SettingDef {
+            name: "data_root",
+            kind: SettingKind::Path,
+        },
+    ],
+    ext_labels: &[
+        ("host_session_id", "Desktop ID"),
+        ("entrypoint", "Entrypoint"),
+    ],
+    instance_tag: Some(instance_tag),
+    account_tag: Some(account_tag),
+    instance_wording: Some(instance_wording),
+    account_wording: Some(account_wording),
+    build: |cfg| Box::new(ClaudeCode::new(cfg)),
+};
+
+/// Instance tag: the data folder's name with a leading "Claude" and any "-", "_" or spaces after
+/// it taken off, then its first character, upper-cased ("Claude-personal" → "P", "Claude_2" →
+/// "2"); the plain "Claude" folder is "D", and a configured folder whose name doesn't start with
+/// "Claude" gives its own first character ("work" → "W"). session-tiles SessionTags.instance,
+/// without its overrides.
+fn instance_tag(name: &str) -> String {
+    let suffix = name
+        .strip_prefix("Claude")
+        .unwrap_or(name)
+        .trim_start_matches(['-', '_', ' ']);
+    suffix
+        .chars()
+        .next()
+        .map_or_else(|| "D".to_owned(), |c| c.to_uppercase().collect())
+}
+
+/// Account tag: the account id's first two characters, upper-cased.
+fn account_tag(id: &str) -> String {
+    id.chars().take(2).collect::<String>().to_uppercase()
+}
+
+fn instance_wording() -> TagWording {
+    TagWording {
+        title: "Desktop instance: one character".into(),
+        rule: "Shown when the sessions the panel counts come from more than one Claude desktop data folder: the first character after “Claude” and any -, _ or space in the folder’s name, upper-cased (“Claude-personal” is P), D for the plain “Claude” folder, and the name’s own first character for a configured folder whose name doesn’t start with “Claude”.".into(),
+        name: "Claude desktop instance “{source}”".into(),
+        detail: "Sessions recorded in the Claude data folder “{source}”.".into(),
+        details: vec![(
+            "Claude".into(),
+            "Sessions recorded in the default Claude data folder, “Claude”.".into(),
+        )],
+    }
+}
+
+fn account_wording() -> TagWording {
+    TagWording {
+        title: "Account: two letters".into(),
+        rule: "Shown when the sessions the panel counts come from more than one Claude desktop account: the first two characters of the account id, as Claude’s data doesn’t name the account. The legend says which instances’ sessions use it.".into(),
+        name: "Claude account {source}".into(),
+        detail: "The tag is the first two characters of the account id: Claude’s data doesn’t name its accounts.".into(),
+        details: Vec::new(),
+    }
+}
 // Shared with the other providers: ccsession's project rule and clip.
-pub(crate) use {pytext::clip, rows::project_of};
+pub(crate) use {
+    pytext::clip,
+    rows::{Projects, project_of},
+};
 
 /// What the provider read and failed to read, for health reporting. Nothing here stops a read: a
 /// bad file or line is skipped, or read as it last was.
@@ -117,8 +215,8 @@ pub struct ReadStats {
 #[derive(Debug, Clone)]
 pub struct ClaudeCode {
     cfg: Config,
-    /// `projects_root` as ccsession holds it (text).
-    root: String,
+    /// `projects_root` as ccsession holds it (text), and the worktree dirs.
+    projects: Projects,
     files: Files,
     scans: HashMap<PathBuf, TranscriptScan>,
     desktop_cache: Cache,
@@ -149,7 +247,7 @@ struct IndexRun {
     full: bool,
     only: Option<HashSet<String>>,
     cfg: Config,
-    root: String,
+    projects: Projects,
     files: Files,
     scans: HashMap<PathBuf, TranscriptScan>,
     cache: Cache,
@@ -193,7 +291,7 @@ impl IndexRun {
             );
             let scan = rows::scan_index(
                 &self.cfg.claude_dir,
-                &self.root,
+                &self.projects,
                 &desk,
                 &self.files,
                 &mut self.scans,
@@ -222,7 +320,7 @@ impl ClaudeCode {
     pub fn new(cfg: &Config) -> Self {
         ClaudeCode {
             cfg: cfg.clone(),
-            root: pytext::text(&cfg.projects_root),
+            projects: Projects::new(cfg),
             files: Files::new(),
             scans: HashMap::new(),
             desktop_cache: Cache::new(),
@@ -401,7 +499,7 @@ impl SessionProvider for ClaudeCode {
         self.live_unreadable = failures.unreadable;
         self.set_unreadable();
         self.live_ids = raw.iter().map(|lv| lv.id.clone()).collect();
-        let mut joined = rows::join_live(&raw, &self.desktop, &self.root);
+        let mut joined = rows::join_live(&raw, &self.desktop, &self.projects);
         let roots = summary_roots(&self.cfg.summary_dir);
         joined.retain(|lv| !summary_run(lv.cwd.as_deref(), &roots));
         let mut copies: HashMap<String, Row> = joined
@@ -427,7 +525,7 @@ impl SessionProvider for ClaudeCode {
             full: scan == Scan::Full || !self.primed,
             only: (scan == Scan::Live).then(|| self.live_ids.clone()),
             cfg: self.cfg.clone(),
-            root: self.root.clone(),
+            projects: self.projects.clone(),
             files: std::mem::take(&mut self.files),
             scans: std::mem::take(&mut self.scans),
             cache: std::mem::take(&mut self.desktop_cache),

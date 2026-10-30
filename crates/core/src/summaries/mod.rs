@@ -33,10 +33,11 @@
 //! run that failed keeps it (`status`) until the next run starts. `Runner::done` is called after
 //! every run (the app emits `changed`).
 //!
-//! Which provider: [`PREFERRED`] (agy) whenever its template isn't empty; else the newest
-//! session's provider with a template, else the first provider (in `crate::providers::FIRST_PARTY` order) with
-//! one. `Config` fills in `template::default_template` for providers the config file doesn't list
-//! (every provider has one); an empty template turns a provider off.
+//! Which provider: `Config::summary_provider` when set; else the newest session's provider with a
+//! template, else the first provider (in registry order) with one. A provider that is off or that
+//! no manifest claims is skipped wherever it comes in that order, and its program never runs.
+//! `Config` fills in each manifest's default template for providers the config file doesn't set;
+//! an empty template turns a provider off for summaries.
 //!
 //! Runs work under `Config::summary_dir`; providers drop sessions and processes whose cwd is under
 //! it (compared as given and after `realpath`), so a run is never counted as a user session.
@@ -83,6 +84,7 @@ use crate::api::SummaryFailure;
 use crate::model::{Class, Config, Paths, ProviderId, Session, Topic};
 use crate::open::{Cmd, OUTPUT_CAP, OnTimeout, Ran, Spawner};
 use crate::providers::ProseSource;
+use crate::providers::registry::{self, ReplyFormat};
 
 pub use template::{PROMPT_FILE, Template, agent_program, default_template, example_template};
 
@@ -404,33 +406,36 @@ impl Summaries {
     }
 }
 
-/// The provider that runs every summary while its template is set (spec §12, Arthur's pick).
-pub const PREFERRED: ProviderId = crate::providers::agy::ID;
-
 /// The provider and its parsed template for a project's sessions (see the module docs).
 fn plan(cfg: &Config, sources: &[Source]) -> Result<(ProviderId, Template), RunError> {
     let usable = |p: ProviderId| {
+        if !registry::enabled(cfg, p) {
+            return None;
+        }
         cfg.summary_templates
             .get(&p)
             .filter(|t| !t.trim().is_empty())
             .map(|t| (p, t))
     };
-    let (provider, text) = std::iter::once(PREFERRED)
+    let (provider, text) = cfg
+        .summary_provider
+        .into_iter()
         .chain(sources.iter().map(|s| s.session.provider))
-        .chain(crate::providers::FIRST_PARTY)
+        .chain(registry::manifests().iter().map(|m| m.id))
         .find_map(usable)
         .ok_or_else(|| {
             RunError::new(
                 409,
                 "no_template",
-                "no provider has a summary template; set summary_templates in the config file",
+                "no provider has a summary template; set plugins.<id>.summary_template in the \
+                 config file",
             )
         })?;
     let template = Template::parse(text).map_err(|e| {
         RunError::new(
             500,
             "template_invalid",
-            format!("summary_templates.{}: {e}", provider.as_str()),
+            format!("plugins.{}.summary_template: {e}", provider.as_str()),
         )
     })?;
     Ok((provider, template))
@@ -474,7 +479,7 @@ fn run(
         RunError::new(
             503,
             "binary_missing",
-            format!("{e}{}", other_hint(provider)),
+            format!("{e}{}", other_hint(cfg, provider)),
         )
     })?;
     let name = program
@@ -513,7 +518,7 @@ fn run(
     in_program.store(true, Ordering::SeqCst);
     let ran = runner.spawner.run(&cmd, left, OnTimeout::Kill);
     in_program.store(false, Ordering::SeqCst);
-    let ran = ran.map_err(|e| start_failed(provider, &program, &e))?;
+    let ran = ran.map_err(|e| start_failed(cfg, provider, &program, &e))?;
     let stdout = match ran {
         Ran::TimedOut => return Err(timeout()),
         Ran::Exited {
@@ -548,7 +553,8 @@ fn run(
             ),
         ));
     }
-    let r = reply::parse(&stdout, &prompt.sent)?;
+    let format = registry::manifest(provider).map_or(ReplyFormat::Text, |m| m.summary_reply);
+    let r = reply::parse(&stdout, &prompt.sent, format)?;
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let decisions = r
         .open_items
@@ -573,9 +579,9 @@ fn run(
 
 /// The error for a program that couldn't be started: not there (`binary_missing`), not
 /// executable (`not_executable`), anything else (`start_failed`).
-fn start_failed(provider: ProviderId, program: &Path, e: &io::Error) -> RunError {
+fn start_failed(cfg: &Config, provider: ProviderId, program: &Path, e: &io::Error) -> RunError {
     let (status, code, hint) = match e.kind() {
-        io::ErrorKind::NotFound => (503, "binary_missing", other_hint(provider)),
+        io::ErrorKind::NotFound => (503, "binary_missing", other_hint(cfg, provider)),
         io::ErrorKind::PermissionDenied => (503, "not_executable", String::new()),
         _ => (500, "start_failed", String::new()),
     };
@@ -587,12 +593,12 @@ fn start_failed(provider: ProviderId, program: &Path, e: &io::Error) -> RunError
 }
 
 /// What to do when the preferred provider's program isn't found: it runs every summary while its
-/// template is set, so the way to another provider is to turn it off.
-fn other_hint(provider: ProviderId) -> String {
-    if provider == PREFERRED {
+/// template is set, so the way to another provider is to name another or clear its template.
+fn other_hint(cfg: &Config, provider: ProviderId) -> String {
+    if cfg.summary_provider == Some(provider) {
         format!(
-            "; to summarise with another provider, set summary_templates.{} to \"\" \
-             (and set that provider's template) in the config file",
+            "; to summarise with another provider, set summary_provider to another provider, or \
+             set plugins.{}.summary_template to \"\", in the config file",
             provider.as_str()
         )
     } else {

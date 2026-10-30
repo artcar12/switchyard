@@ -113,7 +113,10 @@ pub struct ProcInfo {
 ///   which `opencode` symlinks to; R1 opencode.md §4).
 /// - agy `live()`: argv[0] basename `agy` (R1 agy.md §4).
 ///
-/// A provider that matches another process must add its name here.
+/// A provider that matches another process lists its name in its manifest's `processes`
+/// (`providers::registry`); the engine asks for the enabled providers' names plus `HOST_NAMES`
+/// (`Platform::process_table_for`). This is that list for every first-party provider, which
+/// `process_table` uses.
 pub const AGENT_NAMES: &[&str] = &[
     "Claude",
     "claude-desktop",
@@ -124,23 +127,27 @@ pub const AGENT_NAMES: &[&str] = &[
     "bun",
 ];
 
-fn is_agent_name(name: &[u8]) -> bool {
-    AGENT_NAMES.iter().any(|n| n.as_bytes() == name)
+/// Names the host always looks at, owned by no provider (plugin design §2): a script that sets
+/// its `process.title` to an agent's name after the first look runs under one of these.
+pub const HOST_NAMES: &[&str] = &["node", "bun"];
+
+fn is_agent_name(name: &[u8], names: &[&str]) -> bool {
+    names.iter().any(|n| n.as_bytes() == name)
 }
 
 /// Whether argv names an agent the way the callers read it: argv[0]'s file name (opencode and
 /// agy, `Path::file_name`), or the file name ending the joined argv up to its first ` --` (the
 /// desktop main rules of `claude_code::owner`, which also take a title-rewritten one-string
 /// argv, and even `caffeinate …/Contents/MacOS/Claude`, as a main).
-fn argv_names_agent(args: &[String]) -> bool {
+fn argv_names_agent(args: &[String], names: &[&str]) -> bool {
     let argv0 = args
         .first()
         .and_then(|a| Path::new(a).file_name())
-        .is_some_and(|n| is_agent_name(n.as_encoded_bytes()));
+        .is_some_and(|n| is_agent_name(n.as_encoded_bytes(), names));
     argv0 || {
         let joined = args.join(" ");
         let head = joined.split(" --").next().unwrap_or_default();
-        is_agent_name(head.rsplit('/').next().unwrap_or(head).as_bytes())
+        is_agent_name(head.rsplit('/').next().unwrap_or(head).as_bytes(), names)
     }
 }
 
@@ -159,28 +166,54 @@ struct Glance {
 /// (another user's process, a zombie, or one caught mid-exec, whose argv reads empty for a
 /// moment), so the next table looks once more before taking that as "no". A new key comes with
 /// every new process and every exec (the name changes with the executable); processes gone
-/// from the latest table are dropped.
-static FIRST_LOOKS: Mutex<Looks> = Mutex::new(Vec::new());
+/// from the latest table are dropped. The looks hold for the names they were taken against: a
+/// table asked for other names (a provider enabled or disabled) starts them again, so a provider
+/// enabled while its agent runs matches it at the next table (plugin design §5).
+static FIRST_LOOKS: Mutex<(Vec<String>, Looks)> = Mutex::new((Vec::new(), Vec::new()));
 
 type Looks = Vec<(u32, u64, Vec<u8>, Option<bool>)>;
 
 /// Which of `glances` (sorted by pid) get argv, exe and cwd read (see [`AGENT_NAMES`]).
 /// `first_look(i)` reads whether `glances[i]` runs under an agent's name (`None`: unreadable);
 /// it is called only for a process not seen before, or seen once unreadable.
-fn wanted(glances: Vec<Glance>, first_look: impl FnMut(usize) -> Option<bool>) -> Vec<bool> {
-    let mut looks = FIRST_LOOKS.lock().unwrap_or_else(PoisonError::into_inner);
-    wanted_in(&mut looks, glances, first_look)
+fn wanted(
+    glances: Vec<Glance>,
+    names: &[&str],
+    first_look: impl FnMut(usize) -> Option<bool>,
+) -> Vec<bool> {
+    let mut guard = FIRST_LOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+    wanted_for(&mut guard, glances, names, first_look)
+}
+
+/// `wanted` over `state` (`FIRST_LOOKS`): the names the looks were taken against, and the looks.
+fn wanted_for(
+    state: &mut (Vec<String>, Looks),
+    glances: Vec<Glance>,
+    names: &[&str],
+    first_look: impl FnMut(usize) -> Option<bool>,
+) -> Vec<bool> {
+    let (seen_for, looks) = state;
+    if seen_for
+        .iter()
+        .map(String::as_str)
+        .ne(names.iter().copied())
+    {
+        *seen_for = names.iter().map(|n| (*n).to_owned()).collect();
+        looks.clear();
+    }
+    wanted_in(looks, glances, names, first_look)
 }
 
 fn wanted_in(
     looks: &mut Looks,
     glances: Vec<Glance>,
+    names: &[&str],
     mut first_look: impl FnMut(usize) -> Option<bool>,
 ) -> Vec<bool> {
     let mut before = std::mem::take(looks).into_iter().peekable();
     let mut out = Vec::with_capacity(glances.len());
     for (i, g) in glances.into_iter().enumerate() {
-        if is_agent_name(&g.name) {
+        if is_agent_name(&g.name, names) {
             out.push(true);
             continue;
         }
@@ -214,6 +247,13 @@ pub trait Platform: Send + Sync {
     /// argv, exe and cwd are read only for processes that may be agents ([`AGENT_NAMES`]); the
     /// other rows have empty `args` and no `exe` or `cwd`.
     fn process_table(&self) -> Option<Vec<ProcInfo>>;
+    /// `process_table`, reading argv, exe and cwd only for processes under one of `names` (the
+    /// enabled providers' `processes` and `HOST_NAMES`). A platform that doesn't filter (a test
+    /// fake) answers `process_table`.
+    fn process_table_for(&self, names: &[&str]) -> Option<Vec<ProcInfo>> {
+        let _ = names;
+        self.process_table()
+    }
     fn parent_pid(&self, pid: u32) -> Option<u32>;
     /// argv of `pid` (macOS: KERN_PROCARGS2; Linux: `/proc/<pid>/cmdline`). Trailing empty
     /// arguments are dropped on both OSes (Chromium-style title rewrites pad with NULs), so the
@@ -658,11 +698,11 @@ mod tests {
         assert_eq!(cheap.len(), full.len());
         let mut agents = 0;
         for (c, f) in cheap.iter().zip(&full) {
-            let agent = argv_names_agent(&f.args)
+            let agent = argv_names_agent(&f.args, AGENT_NAMES)
                 || f.exe
                     .as_ref()
                     .and_then(|e| e.path.file_name())
-                    .is_some_and(|n| is_agent_name(n.as_encoded_bytes()));
+                    .is_some_and(|n| is_agent_name(n.as_encoded_bytes(), AGENT_NAMES));
             if agent {
                 agents += 1;
                 assert_eq!(c, f, "an agent's row differs from the full read");
@@ -715,7 +755,7 @@ mod tests {
             ],
             &["sudo", "/usr/bin/claude-desktop", "--x"],
         ] {
-            assert!(argv_names_agent(&v(yes)), "{yes:?}");
+            assert!(argv_names_agent(&v(yes), AGENT_NAMES), "{yes:?}");
         }
         for no in [
             &[][..],
@@ -728,7 +768,7 @@ mod tests {
             &["claude"],
             &["sudo", "/usr/bin/claude-desktop", "x", "--y"],
         ] {
-            assert!(!argv_names_agent(&v(no)), "{no:?}");
+            assert!(!argv_names_agent(&v(no), AGENT_NAMES), "{no:?}");
         }
     }
 
@@ -742,7 +782,7 @@ mod tests {
         let mut looks = Looks::new();
         let mut run = |glances: &[Glance], answer: Option<bool>| {
             let mut looked = Vec::new();
-            let got = wanted_in(&mut looks, glances.to_vec(), |i| {
+            let got = wanted_in(&mut looks, glances.to_vec(), AGENT_NAMES, |i| {
                 looked.push(glances[i].pid);
                 answer
             });
@@ -766,6 +806,30 @@ mod tests {
         assert_eq!(run(&t4, None), (vec![true, false], vec![5]));
         assert_eq!(run(&t4, Some(true)), (vec![true, false], vec![]));
         assert_eq!(looks.len(), 2, "only the latest table's processes are kept");
+    }
+
+    #[test]
+    fn other_names_start_the_first_looks_again() {
+        let glances = || {
+            vec![Glance {
+                pid: 7,
+                start: 1,
+                name: b"x".to_vec(),
+            }]
+        };
+        let mut state = (Vec::new(), Looks::new());
+        let mut looked = 0;
+        let mut run = |names: &[&str], answer: bool| {
+            wanted_for(&mut state, glances(), names, |_| {
+                looked += 1;
+                Some(answer)
+            })
+        };
+        // Not an agent while opencode is off; looked at again once it is on.
+        assert_eq!(run(&["agy"], false), vec![false]);
+        assert_eq!(run(&["agy"], true), vec![false]);
+        assert_eq!(run(&["agy", "opencode"], true), vec![true]);
+        assert_eq!(looked, 2);
     }
 
     #[test]

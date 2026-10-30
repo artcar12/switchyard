@@ -24,6 +24,7 @@ pub mod agy;
 pub mod claude_code;
 pub mod opencode;
 pub mod prose_tail;
+pub mod registry;
 
 pub use prose_tail::{ProseTail, TailLimits};
 
@@ -389,11 +390,10 @@ pub const FIRST_PARTY: [ProviderId; 3] = [claude_code::ID, opencode::ID, agy::ID
 
 /// Every provider, in display order, built from the resolved config.
 pub fn all(cfg: &Config) -> Vec<Box<dyn SessionProvider>> {
-    vec![
-        Box::new(claude_code::ClaudeCode::new(cfg)),
-        Box::new(opencode::Opencode::new(cfg)),
-        Box::new(agy::Agy::new(cfg)),
-    ]
+    registry::manifests()
+        .iter()
+        .map(|m| (m.build)(cfg))
+        .collect()
 }
 
 /// argv[0] for `provider`: its configured path, else `default`.

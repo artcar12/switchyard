@@ -94,6 +94,8 @@ fn rig_with(
                 xdg_data_home: None,
             });
             cfg.summary_dir = home.join("summaries");
+            // As an install upgraded from before plugins has it (spec §12).
+            cfg.summary_provider = Some(crate::providers::agy::ID);
             cfg_edit(&mut cfg);
             Ok(cfg)
         }),
@@ -367,6 +369,33 @@ fn refusals_before_the_run_have_codes_and_are_kept() {
 }
 
 #[test]
+fn summary_provider_comes_first_and_a_provider_that_is_off_never_runs() {
+    let ran = |edit: fn(&mut Config)| {
+        let r = rig(edit, Box::new(|_| exited(r#"{"summary": "S"}"#)));
+        r.summaries
+            .start(job("garden", &[crate::providers::opencode::ID]))
+            .unwrap();
+        r.wait();
+        let saved = r.saved.lock().unwrap();
+        saved[0].1.provider
+    };
+    assert_eq!(ran(|_| {}), Some(crate::providers::agy::ID));
+    // None set: the session's own provider.
+    assert_eq!(
+        ran(|c| c.summary_provider = None),
+        Some(crate::providers::opencode::ID)
+    );
+    // The named one off: skipped, and so is the session's own when it is off.
+    assert_eq!(
+        ran(|c| {
+            c.plugin_mut(crate::providers::agy::ID).enabled = Some(false);
+            c.plugin_mut(crate::providers::opencode::ID).enabled = Some(false);
+        }),
+        Some(crate::providers::claude_code::ID)
+    );
+}
+
+#[test]
 fn failures_during_the_run_have_codes_and_leave_no_dir() {
     let cases: Vec<(&str, Answer, &str)> = vec![
         (
@@ -414,7 +443,8 @@ fn failures_during_the_run_have_codes_and_leave_no_dir() {
         ),
     ];
     for (tag, answer, code) in cases {
-        let r = rig(|_| {}, answer);
+        // No summary_provider: the session's own provider (Claude Code, with its JSON envelope).
+        let r = rig(|c| c.summary_provider = None, answer);
         assert_eq!(
             failed(&r, job("garden", &[crate::providers::claude_code::ID])),
             (0, code.into()),
@@ -458,7 +488,8 @@ fn failures_during_the_run_have_codes_and_leave_no_dir() {
     // agy runs every summary while its template is set: say how to use another.
     let f = r.summaries.status("g").1.unwrap();
     assert!(
-        f.error.contains(r#"set summary_templates.agy to """#),
+        f.error
+            .contains(r#"set plugins.agy.summary_template to """#),
         "{}",
         f.error
     );

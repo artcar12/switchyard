@@ -97,6 +97,7 @@ use crate::model::{
     ProviderId, Session,
 };
 use crate::platform::{Platform, ProcInfo, host_name};
+use crate::providers::registry;
 use crate::providers::{
     self, IndexJob, IndexResult, ProseSource, ProviderError, ResumeCmd, Scan, SessionProvider,
     panic_message,
@@ -512,6 +513,21 @@ struct Slot {
     kind: ProviderId,
 }
 
+impl Slot {
+    fn new(provider: Box<dyn SessionProvider>) -> Slot {
+        Slot {
+            name: provider.provider().as_str(),
+            kind: provider.provider(),
+            provider,
+            index: HashMap::new(),
+            live: Vec::new(),
+            live_ok: None,
+            backoff: None,
+            read_full: false,
+        }
+    }
+}
+
 /// The providers whose sessions the published snapshot holds in full (`Engine::full_index`):
 /// each has merged a scan other than the prime's (`Scan::Live`), so a session of theirs missing
 /// from the snapshot is gone. A provider whose scans fail or are paused keeps only what it had.
@@ -572,10 +588,6 @@ struct Pending {
 
 /// The slot a provider rebuild's job (`rebuild_providers`) goes under: none, it covers them all.
 const REBUILD: usize = usize::MAX;
-
-/// What a rebuild job hands back: each new provider with its first scan's result, or the panic
-/// of making or running that scan.
-type Rebuilt = Vec<(Box<dyn SessionProvider>, Result<IndexResult, String>)>;
 
 /// Where an error came from: a provider's name or `engine`, and the read.
 type ErrorKey = (&'static str, &'static str);
@@ -652,16 +664,33 @@ pub struct Engine {
     /// engine compares with.
     full: FullIndex,
     full_now: BTreeSet<ProviderId>,
+    /// The providers the next rebuild is for (`providers_due`).
+    rebuild_ids: BTreeSet<ProviderId>,
+    /// The providers the running rebuild is for: due again if it fails or is given up.
+    rebuilding: BTreeSet<ProviderId>,
+    /// The process names the table is read for: the enabled providers' and `HOST_NAMES`.
+    proc_names: Vec<&'static str>,
 }
 
-/// Builds the providers for a config.
-type ProviderFactory = Arc<dyn Fn(&Config) -> Vec<Box<dyn SessionProvider>> + Send + Sync>;
+/// Builds the providers for a config: those of the ids given that are on in it.
+type ProviderFactory =
+    Arc<dyn Fn(&Config, &BTreeSet<ProviderId>) -> Vec<Box<dyn SessionProvider>> + Send + Sync>;
+
+/// A rebuild job's result: the ids it was for, and each provider built with its first scan's
+/// result, or the panic of running that scan. An id with no provider built is off now: its slot
+/// goes.
+type Rebuilt = (
+    BTreeSet<ProviderId>,
+    Vec<(Box<dyn SessionProvider>, Result<IndexResult, String>)>,
+);
 
 impl Engine {
-    /// The engine over every provider (`providers::all`), on `platform`.
+    /// The engine over the providers on in `config` (`providers::registry`), on `platform`.
     pub fn new(config: &Config, platform: impl Platform + 'static) -> Engine {
-        let mut engine = Self::with_providers(platform, providers::all(&for_providers(config)));
+        let all = registry::manifests().iter().map(|m| m.id).collect();
+        let mut engine = Self::with_providers(platform, build_providers(config, &all));
         engine.config = config.clone();
+        engine.proc_names = proc_names(config);
         engine
     }
 
@@ -673,19 +702,7 @@ impl Engine {
         let fast = providers.iter().any(|p| p.live_needs_procs());
         Engine {
             platform: Box::new(platform),
-            slots: providers
-                .into_iter()
-                .map(|provider| Slot {
-                    name: provider.provider().as_str(),
-                    kind: provider.provider(),
-                    provider,
-                    index: HashMap::new(),
-                    live: Vec::new(),
-                    live_ok: None,
-                    backoff: None,
-                    read_full: false,
-                })
-                .collect(),
+            slots: providers.into_iter().map(Slot::new).collect(),
             machine: host_name(),
             procs: Vec::new(),
             procs_every: if fast { PROCS_POLL_FAST } else { PROCS_POLL },
@@ -726,14 +743,24 @@ impl Engine {
             watch: None,
             last_config: None,
             config_status: ConfigStatus::default(),
-            make_providers: Arc::new(|c| providers::all(&for_providers(c))),
+            make_providers: Arc::new(build_providers),
             rebuild_backoff: None,
             last_flips_try: None,
             stuck: None,
             full_due: false,
             full: FullIndex::default(),
             full_now: BTreeSet::new(),
+            rebuild_ids: BTreeSet::new(),
+            rebuilding: BTreeSet::new(),
+            proc_names: Vec::new(),
         }
+        .with_proc_names()
+    }
+
+    /// `proc_names` for the config as it stands.
+    fn with_proc_names(mut self) -> Engine {
+        self.proc_names = proc_names(&self.config);
+        self
     }
 
     /// Build providers with `make` when the config changes a key they read (tests).
@@ -742,23 +769,27 @@ impl Engine {
         &mut self,
         make: impl Fn(&Config) -> Vec<Box<dyn SessionProvider>> + Send + Sync + 'static,
     ) {
-        self.make_providers = Arc::new(make);
+        self.make_providers = Arc::new(move |c, _| make(c));
     }
 
-    /// Use `config` from the next tick on: rows are classified again, and the providers built
-    /// again when a key they read changed (see the module docs; on a `with_providers` engine
-    /// that replaces its providers with `providers::all`).
+    /// Use `config` from the next tick on: rows are classified again, and a provider built
+    /// again when a key it reads changed (see the module docs; on a `with_providers` engine
+    /// that replaces its providers with the registry's).
     pub fn set_config(&mut self, config: Config) {
         if self.config == config {
             return;
         }
-        if provider_inputs(&self.config) != provider_inputs(&config) {
+        let running = self.slots.iter().map(|s| s.kind);
+        let ids = changed_providers(&self.config, &config, running);
+        if !ids.is_empty() {
+            self.rebuild_ids.extend(ids);
             self.providers_due = true;
             // A new config gets its own try at once.
             self.rebuild_backoff = None;
         }
         self.reclassify_due = true;
         self.config = config;
+        self.proc_names = proc_names(&self.config);
         self.config_status.set_current(&self.config);
     }
 
@@ -1191,16 +1222,19 @@ impl Engine {
         self.providers_due = false;
         let make = Arc::clone(&self.make_providers);
         let cfg = self.config.clone();
+        let ids = std::mem::take(&mut self.rebuild_ids);
+        self.rebuilding.clone_from(&ids);
         let job: IndexJob = Box::new(move || {
-            let built: Rebuilt = make(&cfg)
+            let built = make(&cfg, &ids)
                 .into_iter()
+                .filter(|p| ids.contains(&p.provider()))
                 .map(|mut provider| {
                     let scan = caught(|| provider.index_job(Scan::Changed)())
                         .map_err(|p| panic_message(&*p));
                     (provider, scan)
                 })
                 .collect();
-            Box::new(built)
+            Box::new((ids, built) as Rebuilt)
         });
         self.say("[engine] providers rebuilt for the new config; indexing again");
         let jobs = vec![(REBUILD, job)];
@@ -1211,21 +1245,42 @@ impl Engine {
     }
 
     /// Merge a rebuild job: each new provider takes its slot (with the old one's live state,
-    /// `adopt_live_since`) and applies its first scan. A job that panicked (making the providers)
-    /// leaves the old ones in place and is tried again after a pause.
+    /// `adopt_live_since`), or a new slot in registry order, and applies its first scan; the slot
+    /// of an id the job built nothing for (a provider turned off) goes, with its rows (the
+    /// store keeps them). A job that panicked (making the providers) leaves the old ones in
+    /// place and is tried again after a pause.
     fn apply_rebuild(&mut self, result: Result<IndexResult, String>, now: Instant) -> bool {
-        let built = match result.map(|r| r.downcast::<Rebuilt>()) {
-            Ok(Ok(built)) => *built,
+        let (ids, built) = match result.map(|r| r.downcast::<Rebuilt>()) {
+            Ok(Ok(rebuilt)) => *rebuilt,
             Ok(Err(_)) => return self.rebuild_failed("not a rebuild's result".into(), now),
             Err(panic) => return self.rebuild_failed(panic, now),
         };
         self.rebuild_backoff = None;
+        self.rebuilding.clear();
         self.clear((ENGINE, "providers"));
         let mut changed = false;
+        for id in &ids {
+            if built.iter().any(|(p, _)| p.provider() == *id) {
+                continue;
+            }
+            if let Some(i) = self.slots.iter().position(|s| s.kind == *id) {
+                let gone = self.slots.remove(i);
+                changed |= !gone.index.is_empty() || !gone.live.is_empty();
+                self.errors.retain(|k, _| k.0 != gone.name);
+                self.panics.retain(|k, _| k.0 != gone.name);
+                self.say(&format!("[engine] {}: off; its rows are hidden", gone.name));
+            }
+        }
         for (mut provider, scan) in built {
             let kind = provider.provider();
-            let Some(i) = self.slots.iter().position(|s| s.kind == kind) else {
-                continue;
+            let i = match self.slots.iter().position(|s| s.kind == kind) {
+                Some(i) => i,
+                None => {
+                    let i = self.slots.partition_point(|s| s.kind < kind);
+                    self.slots.insert(i, Slot::new(provider));
+                    changed |= self.apply_one(i, scan, Scan::Changed, now);
+                    continue;
+                }
             };
             let slot = &mut self.slots[i];
             let since = guarded(|| Ok(slot.provider.live_since())).unwrap_or_default();
@@ -1251,6 +1306,8 @@ impl Engine {
             .map_or(INDEX_BACKOFF_MIN, |(_, p)| (p * 2).min(INDEX_BACKOFF_MAX));
         self.rebuild_backoff = Some((now + pause, pause));
         self.providers_due = true;
+        let ids = std::mem::take(&mut self.rebuilding);
+        self.rebuild_ids.extend(ids);
         self.say(&format!(
             "[engine] providers: {panic}; trying again in {} s",
             pause.as_secs()
@@ -1271,6 +1328,9 @@ impl Engine {
         };
         // Its jobs end dropped: the thread ends once the scan does and its results are read.
         self.stuck = self.worker.take().map(|w| w.results);
+        // A rebuild given up is due again, with the newer config's.
+        let ids = std::mem::take(&mut self.rebuilding);
+        self.rebuild_ids.extend(ids);
         // The scan took the providers' scan state with it: the next one reads everything, and
         // a session deleted meanwhile is dropped by that full scan.
         self.full_due = true;
@@ -1339,7 +1399,8 @@ impl Engine {
         self.last_procs = Some(now);
         let platform = self.platform.as_ref();
         let key = (ENGINE, "process table");
-        match guarded(|| Ok(platform.process_table())) {
+        let names = &self.proc_names;
+        match guarded(|| Ok(platform.process_table_for(names))) {
             Ok(Some(t)) if t != self.procs => {
                 self.clear(key);
                 self.procs = t;
@@ -1946,18 +2007,74 @@ fn for_providers(cfg: &Config) -> Config {
     c
 }
 
-/// The part of the config the providers read: a change there builds them again. The rest
-/// (classification, provider paths, summaries, tags) is blanked here.
-fn provider_inputs(cfg: &Config) -> Config {
+/// The providers of `ids` that are on in `cfg`, built (the engine's `ProviderFactory`).
+fn build_providers(cfg: &Config, ids: &BTreeSet<ProviderId>) -> Vec<Box<dyn SessionProvider>> {
+    let c = for_providers(cfg);
+    registry::enabled_manifests(&c)
+        .filter(|m| ids.contains(&m.id))
+        .map(|m| (m.build)(&c))
+        .collect()
+}
+
+/// The process names to read the table for under `cfg`: the enabled providers' and the host's.
+fn proc_names(cfg: &Config) -> Vec<&'static str> {
+    let mut names = registry::processes(cfg);
+    names.extend(crate::platform::HOST_NAMES);
+    names
+}
+
+/// The part of the config every provider reads: a change there builds them all again. The rest
+/// (classification, the plugins' own entries, summaries, tags) is blanked here.
+fn shared_inputs(cfg: &Config) -> Config {
     let mut c = cfg.clone();
     c.work_repos.clear();
     c.account_class.clear();
     c.default_class = Class::Personal;
+    c.summary_provider = None;
+    // In effect: the default follows the enabled providers.
+    c.worktree_dirs = Some(cfg.worktree_dirs());
+    // Per plugin (`plugin_inputs`); what the resolved fields come from.
+    c.plugins.clear();
+    c.claude_dir = PathBuf::new();
+    c.agy_dir = PathBuf::new();
+    c.claude_data_dirs = None;
+    c.claude_data_root = PathBuf::new();
+    c.opencode_dir = PathBuf::new();
     c.provider_paths.clear();
     c.summary_templates.clear();
     c.tags.clear();
     c.max_input_chars = 0;
     c
+}
+
+/// What one provider reads of its own plugin entry (plugin design §8): whether it is on, and its
+/// settings. Its `program_path` and `summary_template` restart nothing.
+fn plugin_inputs(
+    cfg: &Config,
+    id: ProviderId,
+) -> (bool, serde_json::Map<String, serde_json::Value>) {
+    let settings = cfg
+        .plugin(id)
+        .map(|p| p.settings.clone())
+        .unwrap_or_default();
+    (registry::enabled(cfg, id), settings)
+}
+
+/// The providers to build again for a config change from `old` to `new`: every one when a shared
+/// key changed, else those whose own entry did (turned on or off included). `running` are the
+/// engine's providers now.
+fn changed_providers(
+    old: &Config,
+    new: &Config,
+    running: impl Iterator<Item = ProviderId>,
+) -> BTreeSet<ProviderId> {
+    let mut ids: BTreeSet<ProviderId> = running.collect();
+    ids.extend(registry::manifests().iter().map(|m| m.id));
+    if shared_inputs(old) != shared_inputs(new) {
+        return ids;
+    }
+    ids.retain(|&id| plugin_inputs(old, id) != plugin_inputs(new, id));
+    ids
 }
 
 /// Most recently used first (`Session::last_used`; ccsessiond's `query` orders by `last`); ties by
@@ -3591,31 +3708,100 @@ mod tests {
     }
 
     #[test]
-    fn only_keys_the_providers_read_rebuild_them() {
+    fn only_keys_the_providers_read_rebuild_them_and_a_plugin_key_only_its_own() {
+        use crate::providers::{agy, claude_code, opencode};
         let base = Config::defaults(&crate::model::Paths {
             home: "/h".into(),
             claude_config_dir: None,
             xdg_config_home: None,
             xdg_data_home: None,
         });
+        let changed = |c: &Config| changed_providers(&base, c, std::iter::empty());
+        let all: BTreeSet<ProviderId> = crate::providers::FIRST_PARTY.into_iter().collect();
         let mut c = base.clone();
         c.work_repos = vec!["garden".into()];
         c.default_class = Class::Work;
-        c.provider_paths
-            .insert(crate::providers::agy::ID, "/x/agy".into());
+        c.summary_provider = Some(agy::ID);
+        c.plugin_mut(agy::ID).program_path = Some("/x/agy".into());
+        c.plugin_mut(opencode::ID).summary_template = Some("opencode run".into());
         c.max_input_chars = 5;
-        assert_eq!(provider_inputs(&c), provider_inputs(&base));
+        assert!(changed(&c).is_empty(), "{:?}", changed(&c));
         for change in [
             |c: &mut Config| c.projects_root = "/elsewhere".into(),
             |c: &mut Config| c.cli_account = "me".into(),
-            |c: &mut Config| c.claude_data_dirs = Some(vec![]),
             // The providers drop summary runs by it.
             |c: &mut Config| c.summary_dir = "/elsewhere/summaries".into(),
         ] {
             let mut c = base.clone();
             change(&mut c);
-            assert_ne!(provider_inputs(&c), provider_inputs(&base));
+            assert_eq!(changed(&c), all);
         }
+        let mut c = base.clone();
+        c.plugin_mut(claude_code::ID)
+            .settings
+            .insert("data_dirs".into(), serde_json::json!([]));
+        assert_eq!(changed(&c), BTreeSet::from([claude_code::ID]));
+        let mut c = base.clone();
+        c.plugin_mut(opencode::ID).enabled = Some(false);
+        assert_eq!(changed(&c), BTreeSet::from([opencode::ID]));
+        // Turned off: its process names go.
+        assert!(!proc_names(&c).contains(&"opencode"));
+        assert!(proc_names(&c).contains(&"node"));
+    }
+
+    #[test]
+    fn turning_a_provider_off_drops_its_slot_and_turning_it_on_builds_it_alone() {
+        let mut r = Rig::new();
+        r.tick(0);
+        r.tick(100);
+        assert_eq!(r.ids(), ["b", "c", "a"]);
+        let built = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&built);
+        r.engine.set_make_providers(move |c| {
+            let on = registry::enabled(c, crate::providers::opencode::ID);
+            seen.lock().unwrap().push(on);
+            if !on {
+                return Vec::new();
+            }
+            let st = ProvState {
+                next_delta: delta(true, vec![session("x", 5)], &[]),
+                ..ProvState::default()
+            };
+            vec![Box::new(FakeProvider(Arc::new(Mutex::new(st)))) as Box<dyn SessionProvider>]
+        });
+        let mut cfg = r.engine.config().clone();
+        cfg.plugin_mut(crate::providers::opencode::ID).enabled = Some(false);
+        r.engine.set_config(cfg.clone());
+        assert!(r.tick(200));
+        assert!(r.ids().is_empty(), "its rows are hidden");
+        assert!(r.engine.slots.is_empty());
+        // A key of another plugin's: nothing here is built again.
+        cfg.plugin_mut(crate::providers::agy::ID)
+            .settings
+            .insert("data_dir".into(), "/elsewhere".into());
+        r.engine.set_config(cfg.clone());
+        r.tick(300);
+        assert!(r.engine.slots.is_empty());
+        cfg.plugin_mut(crate::providers::opencode::ID).enabled = None;
+        r.engine.set_config(cfg);
+        assert!(r.tick(400));
+        assert_eq!(r.ids(), ["x"]);
+        assert_eq!(*built.lock().unwrap(), [false, false, true]);
+    }
+
+    #[test]
+    fn the_process_names_of_every_provider_and_the_host_are_agent_names() {
+        let base = Config::defaults(&crate::model::Paths {
+            home: "/h".into(),
+            claude_config_dir: None,
+            xdg_config_home: None,
+            xdg_data_home: None,
+        });
+        let mut names = proc_names(&base);
+        names.sort_unstable();
+        let mut agent = crate::platform::AGENT_NAMES.to_vec();
+        agent.sort_unstable();
+        assert_eq!(names, agent);
     }
 
     #[test]

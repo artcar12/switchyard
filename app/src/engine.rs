@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 
 use switchyard_core::api::Ctx;
 use switchyard_core::engine::{ConfigStatus, Engine, Flips, Reindex, SharedClasses, Snapshot};
-use switchyard_core::model::{CONFIG_FILE, Config, ConfigWatch, Paths};
+use switchyard_core::model::{CONFIG_FILE, Config, ConfigWatch, Paths, config_migrate};
 use switchyard_core::platform::native;
 use switchyard_core::providers::panic_message;
 use tauri::{AppHandle, Manager, Runtime};
@@ -137,17 +137,31 @@ enum Stop {
     Returned,
 }
 
+/// Move a config file's legacy keys into `plugins` (plugin design §8), keeping the file as it was
+/// beside it. Only logged when it fails: the file then reads as before, migrated in memory.
+fn migrate_config(file: &std::path::Path) {
+    match config_migrate::migrate_config_file(file) {
+        Ok(moved) if moved.is_empty() => {}
+        Ok(moved) => log!("[engine] config: moved {} into plugins", moved.join(", ")),
+        Err(e) => log!("[engine] config: legacy keys not migrated: {e}"),
+    }
+}
+
 fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
     let Some(paths) = Paths::from_env() else {
         log!("[engine] HOME is not set: no sessions");
         publish(Some(app), &Arc::default(), false);
         return Stop::Never;
     };
-    let watch = app
+    let file = app
         .path()
         .app_data_dir()
         .ok()
-        .map(|dir| ConfigWatch::new(dir.join(CONFIG_FILE), paths.clone()));
+        .map(|dir| dir.join(CONFIG_FILE));
+    if let Some(file) = &file {
+        migrate_config(file);
+    }
+    let watch = file.map(|f| ConfigWatch::new(f, paths.clone()));
     let status = app.try_state::<ConfigStatus>().map(|s| s.inner().clone());
     let (config, config_error, watch) = match watch {
         // After a restart over a file with problems: the last good config, not the defaults.

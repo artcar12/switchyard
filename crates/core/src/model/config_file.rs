@@ -40,13 +40,29 @@ const YOUNG: Duration = Duration::from_secs(1);
 /// Every problem in the config file's `text`, or the config it holds (paths resolved against
 /// `paths`) when there is none.
 pub fn check_config(text: &str, paths: &Paths) -> Result<Config, Vec<String>> {
+    // A file from before plugins is checked as it loads: legacy keys moved into `plugins`.
+    let migrated = super::config_migrate::has_legacy_keys(text)
+        .then(|| super::config_migrate::edit(text, |_| Ok(())).ok())
+        .flatten();
+    let mut problems = Vec::new();
+    if migrated.is_some()
+        && let Ok(Ordered(old)) = serde_json::from_str::<Ordered>(text)
+    {
+        // Keys set twice inside a legacy key: the move keeps one, so name them here.
+        for (key, raw) in old
+            .iter()
+            .filter(|(k, _)| super::config_migrate::is_legacy_key(k))
+        {
+            duplicates(key, raw, &mut problems);
+        }
+    }
+    let text = migrated.as_deref().unwrap_or(text);
     let Ordered(keys) = match serde_json::from_str::<Ordered>(text) {
         Ok(k) => k,
         Err(e) if e.is_syntax() || e.is_eof() => return Err(vec![format!("not valid JSON: {e}")]),
         Err(e) => return Err(vec![format!("not a JSON object: {}", no_position(&e))]),
     };
     let known = known_keys();
-    let mut problems = Vec::new();
     let mut seen = BTreeSet::new();
     for (key, raw) in &keys {
         if !seen.insert(key.as_str()) {
@@ -329,24 +345,26 @@ fn values(key: &str, c: &Config, out: &mut Vec<String>) {
     }
     match key {
         "projects_root" => path(out, key, &c.projects_root),
-        "claude_dir" => path(out, key, &c.claude_dir),
-        "agy_dir" => path(out, key, &c.agy_dir),
-        "claude_data_root" => path(out, key, &c.claude_data_root),
-        "opencode_dir" => path(out, key, &c.opencode_dir),
         "summary_dir" => path(out, key, &c.summary_dir),
-        "claude_data_dirs" => {
-            for (i, p) in c.claude_data_dirs.iter().flatten().enumerate() {
-                if p.as_os_str().is_empty() {
-                    out.push(format!("`claude_data_dirs[{i}]` is empty"));
-                } else {
-                    path(out, &format!("claude_data_dirs[{i}]"), p);
-                }
+        "plugins" => {
+            for (id, p) in &c.plugins {
+                plugin(out, *id, p, &path);
             }
         }
-        "provider_paths" => {
-            unknown_providers(key, c.provider_paths.keys(), out);
-            for (provider, p) in &c.provider_paths {
-                path(out, &format!("provider_paths.{}", provider.as_str()), p);
+        "worktree_dirs" => {
+            for (i, d) in c.worktree_dirs.iter().flatten().enumerate() {
+                let p = Path::new(d);
+                if d.trim().is_empty() {
+                    out.push(format!("`worktree_dirs[{i}]` is empty"));
+                } else if p.is_absolute()
+                    || p.starts_with("~")
+                    || p.components().any(|c| c == std::path::Component::ParentDir)
+                {
+                    out.push(format!(
+                        "`worktree_dirs[{i}]`: {d:?} must be a folder inside a repo, such as \
+                         .claude/worktrees"
+                    ));
+                }
             }
         }
         "work_repos" => {
@@ -382,18 +400,6 @@ fn values(key: &str, c: &Config, out: &mut Vec<String>) {
         "account_class" if c.account_class.keys().any(|a| a.trim().is_empty()) => {
             out.push("`account_class`: an account label is empty".into());
         }
-        // Empty is off; any other template must parse.
-        "summary_templates" => {
-            unknown_providers(key, c.summary_templates.keys(), out);
-            for (provider, t) in &c.summary_templates {
-                if t.trim().is_empty() {
-                    continue;
-                }
-                if let Err(e) = crate::summaries::Template::parse(t) {
-                    out.push(format!("`summary_templates.{}`: {e}", provider.as_str()));
-                }
-            }
-        }
         "tags" => {
             let mut seen = BTreeSet::new();
             for (i, tag) in c.tags.iter().enumerate() {
@@ -419,15 +425,56 @@ fn values(key: &str, c: &Config, out: &mut Vec<String>) {
     }
 }
 
-/// Ids in `ids` that name no provider this build has.
-fn unknown_providers<'a>(
-    key: &str,
-    ids: impl Iterator<Item = &'a super::ProviderId>,
+/// Problems in one provider's entry in `plugins` (`id`'s manifest says which settings it has; a
+/// provider no manifest claims is left alone: it may be a plugin that isn't installed).
+fn plugin(
     out: &mut Vec<String>,
+    id: super::ProviderId,
+    p: &super::PluginConfig,
+    path: &dyn Fn(&mut Vec<String>, &str, &Path),
 ) {
-    for id in ids {
-        if !crate::providers::FIRST_PARTY.contains(id) {
-            out.push(format!("`{key}`: unknown provider `{id}`"));
+    use crate::providers::registry::{self, SettingKind};
+    if let Some(prog) = &p.program_path {
+        path(out, &format!("plugins.{id}.program_path"), prog);
+    }
+    // Empty is off; any other template must parse.
+    if let Some(t) = p
+        .summary_template
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        && let Err(e) = crate::summaries::Template::parse(t)
+    {
+        out.push(format!("`plugins.{id}.summary_template`: {e}"));
+    }
+    let Some(m) = registry::manifest(id) else {
+        return;
+    };
+    let names: Vec<String> = m.settings.iter().map(|d| d.name.to_owned()).collect();
+    for (k, v) in &p.settings {
+        let at = format!("plugins.{id}.settings.{k}");
+        let Some(def) = m.settings.iter().find(|d| d.name == k) else {
+            out.push(format!(
+                "`plugins.{id}.settings`: {}",
+                unknown_key(k, &names).replacen("key", "setting", 1)
+            ));
+            continue;
+        };
+        match (def.kind, v) {
+            (SettingKind::Path, serde_json::Value::String(s)) => path(out, &at, Path::new(s)),
+            (SettingKind::Path, _) => out.push(format!("`{at}`: a path (a string) is expected")),
+            (SettingKind::Paths, serde_json::Value::Null) => {}
+            (SettingKind::Paths, serde_json::Value::Array(items)) => {
+                for (i, item) in items.iter().enumerate() {
+                    match item.as_str() {
+                        Some("") => out.push(format!("`{at}[{i}]` is empty")),
+                        Some(s) => path(out, &format!("{at}[{i}]"), Path::new(s)),
+                        None => out.push(format!("`{at}[{i}]`: a path (a string) is expected")),
+                    }
+                }
+            }
+            (SettingKind::Paths, _) => {
+                out.push(format!("`{at}`: a list of paths, or null, is expected"));
+            }
         }
     }
 }
@@ -486,7 +533,7 @@ mod tests {
             "max_input_chars": "lots",
             "work_repos": ["a/b", "", "c", "c"],
             "claude_dir": "relative/dir",
-            "provider_paths": {"claude": "/x"},
+            "plugins": {"agy": {"settings": {"dta_dir": "/x"}, "program_path": "rel"}},
             "tags": [{"name": "t", "colour": "red"}],
             "cli_account": "",
             "zzz_nothing_like_it": 1,
@@ -500,8 +547,9 @@ mod tests {
             "`work_repos[0]`: \"a/b\" has a slash",
             "`work_repos[1]` is empty",
             "`work_repos`: \"c\" is listed twice",
-            "`claude_dir`: \"relative/dir\" is a relative path",
-            "`provider_paths`: unknown provider `claude`",
+            "`plugins.claude_code.settings.claude_dir`: \"relative/dir\" is a relative path",
+            "`plugins.agy.program_path`: \"rel\" is a relative path",
+            "`plugins.agy.settings`: unknown setting `dta_dir` (did you mean `data_dir`?)",
             "`tags`: unknown field `colour`",
             "`cli_account` is empty",
             "unknown key `zzz_nothing_like_it`",
@@ -530,9 +578,9 @@ mod tests {
             "`tags`: \"a\" is defined twice",
             "`tags[2].name` is empty",
             "`max_input_chars` is 0",
-            "`claude_data_dirs[1]`: \"rel\" is a relative path",
-            "`claude_data_dirs[2]` is empty",
-            "`summary_templates.opencode`: a ' quote isn't closed",
+            "`plugins.claude_code.settings.data_dirs[1]`: \"rel\" is a relative path",
+            "`plugins.claude_code.settings.data_dirs[2]` is empty",
+            "`plugins.opencode.summary_template`: a ' quote isn't closed",
             "`instance_accounts.Claude`: the account label is empty",
             "`account_class`: an account label is empty",
         ] {
@@ -685,8 +733,8 @@ mod tests {
         assert_eq!(
             p,
             [
-                "`account_class.me` is set more than once",
                 "`provider_paths.agy` is set more than once",
+                "`account_class.me` is set more than once",
                 "`tags[0].name` is set more than once",
             ]
         );

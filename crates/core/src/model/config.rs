@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{Class, ProviderId};
+use crate::providers::registry;
 
 /// File name inside the app data dir.
 pub const CONFIG_FILE: &str = "config.json";
@@ -71,22 +72,6 @@ pub struct Config {
     /// Root of the user's repos; a session's project is the first path segment under it
     /// (ccsession `project_of`). Default `~/Projects`.
     pub projects_root: PathBuf,
-    /// Claude Code's config dir (live files, transcripts). Default `$CLAUDE_CONFIG_DIR`, else
-    /// `~/.claude`.
-    pub claude_dir: PathBuf,
-    /// agy's CLI store (phase 0 R1): `conversation_summaries.db`, `conversations/`, `presence/`,
-    /// `brain/`. Default `~/.gemini/antigravity-cli`.
-    pub agy_dir: PathBuf,
-    /// Claude desktop data dirs to read (ccsession `app_dirs`). Unset (null) reads every
-    /// `Claude*` dir under `claude_data_root` that has `claude-code-sessions`.
-    pub claude_data_dirs: Option<Vec<PathBuf>>,
-    /// Where the Claude desktop data dirs live: macOS `~/Library/Application Support`, Linux
-    /// `${XDG_CONFIG_HOME:-~/.config}` (phase 0 R2). A desktop main process without
-    /// `--user-data-dir` uses `<claude_data_root>/Claude`.
-    pub claude_data_root: PathBuf,
-    /// opencode's data dir (its `opencode.db` and `log/`, phase 0 R1). Default
-    /// `${XDG_DATA_HOME:-~/.local/share}/opencode` on both OSes, as opencode itself.
-    pub opencode_dir: PathBuf,
     /// The private cwd summary runs use (spec §2 Summaries): sessions there, and processes running
     /// there, are never user sessions. Default `summaries` in the release app's data dir (macOS
     /// `~/Library/Application Support/com.artcar12.switchyard`, Linux
@@ -105,21 +90,78 @@ pub struct Config {
     pub account_class: BTreeMap<String, Class>,
     /// Class for a session with no project and an unlisted account.
     pub default_class: Class,
-    /// Summary command template per provider (`crate::summaries::template`): one line, the
-    /// program and its arguments, `{prompt_file}` and `{dir}` as whole words; the prompt also goes
-    /// to stdin. A provider left out gets its built-in template
-    /// (`summaries::default_template`); an empty string turns it off. agy's (plan mode, sandboxed)
-    /// runs every summary while it is set (`summaries::PREFERRED`); the others are used only when
-    /// it is emptied. Claude Code's runs with no tools, no MCP and no transcript; opencode's and
-    /// agy's plan mode leaves them their read and web tools (spec §12). Summaries run only for projects they
-    /// are turned on for (the project page), so the defaults run nothing by themselves.
-    pub summary_templates: BTreeMap<ProviderId, String>,
-    /// Resolved path of each provider's CLI (spec §3 Finding `claude`). Resume commands use it as
-    /// argv[0]; until it is set they use the bare program name.
-    pub provider_paths: BTreeMap<ProviderId, PathBuf>,
+    /// The provider that runs every summary while it is on and has a template (plugin design §8;
+    /// it replaced the hard-coded agy). Null: each project's summaries run with the agent of its
+    /// newest session that has one, then the first in registry order. Installs upgraded from
+    /// before plugins get `agy`, so nothing changes for them.
+    pub summary_provider: Option<ProviderId>,
+    /// Folders inside a repo that hold its worktrees: a cwd under `<repo>/<dir>/<name>` belongs
+    /// to `<repo>`'s project. Null: the enabled providers' own (`.claude/worktrees`).
+    pub worktree_dirs: Option<Vec<String>>,
+    /// Per provider: whether it is on, its settings (each provider's own, `providers::registry`),
+    /// the path of its CLI and its summary template. A first-party provider left out is on with
+    /// its defaults.
+    pub plugins: BTreeMap<ProviderId, PluginConfig>,
     pub tags: Vec<TagDef>,
     /// Upper bound on the text one summary run sends.
     pub max_input_chars: u32,
+
+    // Resolved at load from `plugins` (each provider's settings and their defaults); not keys of
+    // the file. The Rust providers read them until they become plugins (SY-44 P6).
+    /// Claude Code's config dir (live files, transcripts): `plugins.claude_code.settings.claude_dir`,
+    /// default `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
+    #[serde(skip)]
+    pub claude_dir: PathBuf,
+    /// agy's CLI store (phase 0 R1): `plugins.agy.settings.data_dir`, default
+    /// `~/.gemini/antigravity-cli`.
+    #[serde(skip)]
+    pub agy_dir: PathBuf,
+    /// Claude desktop data dirs to read (ccsession `app_dirs`): `plugins.claude_code.settings.data_dirs`.
+    /// Unset (null) reads every `Claude*` dir under `claude_data_root` that has
+    /// `claude-code-sessions`.
+    #[serde(skip)]
+    pub claude_data_dirs: Option<Vec<PathBuf>>,
+    /// Where the Claude desktop data dirs live: `plugins.claude_code.settings.data_root`, default
+    /// macOS `~/Library/Application Support`, Linux `${XDG_CONFIG_HOME:-~/.config}` (phase 0 R2).
+    /// A desktop main process without `--user-data-dir` uses `<claude_data_root>/Claude`.
+    #[serde(skip)]
+    pub claude_data_root: PathBuf,
+    /// opencode's data dir (its `opencode.db` and `log/`, phase 0 R1):
+    /// `plugins.opencode.settings.data_dir`, default `${XDG_DATA_HOME:-~/.local/share}/opencode`.
+    #[serde(skip)]
+    pub opencode_dir: PathBuf,
+    /// Summary command template per provider (`crate::summaries::template`): one line, the
+    /// program and its arguments, `{prompt_file}` and `{dir}` as whole words; the prompt also goes
+    /// to stdin. `plugins.<id>.summary_template`, else the provider's built-in template
+    /// (`registry::Manifest::summary_template`); an empty string turns it off. Summaries run only
+    /// for projects they are turned on for (the project page), so the defaults run nothing by
+    /// themselves.
+    #[serde(skip)]
+    pub summary_templates: BTreeMap<ProviderId, String>,
+    /// Resolved path of each provider's CLI (spec §3 Finding `claude`): `plugins.<id>.program_path`.
+    /// Resume commands use it as argv[0]; until it is set they use the bare program name.
+    #[serde(skip)]
+    pub provider_paths: BTreeMap<ProviderId, PathBuf>,
+}
+
+/// One provider's entry in `Config::plugins` (plugin design §8).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PluginConfig {
+    /// Off when false. Missing: a first-party provider is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// The provider's own settings, checked against its manifest (`registry::SettingDef`).
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub settings: serde_json::Map<String, serde_json::Value>,
+    /// The path of the provider's CLI (Open stores the one it finds). Host-owned: changing it
+    /// rebuilds nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub program_path: Option<PathBuf>,
+    /// The provider's summary template, a whole command line; empty turns its summaries off.
+    /// Host-owned, as `program_path`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_template: Option<String>,
 }
 
 /// A tag the user can put on sessions and projects.
@@ -149,81 +191,144 @@ impl Config {
 
     /// Parse the config file's text and resolve its paths. Stops at the first problem;
     /// `config_file::check` names them all.
+    /// Legacy per-agent keys (from before plugins) are moved into `plugins` first, in memory
+    /// (`config_migrate`).
     pub fn parse(text: &str, paths: &Paths) -> Result<Config, ConfigError> {
-        let raw: Config = serde_json::from_str(text).map_err(|e| ConfigError(e.to_string()))?;
+        let mut value: serde_json::Value =
+            serde_json::from_str(text).map_err(|e| ConfigError(e.to_string()))?;
+        if let serde_json::Value::Object(map) = &mut value {
+            super::config_migrate::migrate_legacy(map);
+        }
+        let raw: Config = serde_json::from_value(value).map_err(|e| ConfigError(e.to_string()))?;
         Ok(raw.resolved(paths))
+    }
+
+    /// Provider `id`'s entry, if the file has one.
+    pub fn plugin(&self, id: ProviderId) -> Option<&PluginConfig> {
+        self.plugins.get(&id)
+    }
+
+    /// Provider `id`'s entry, made empty if missing.
+    pub fn plugin_mut(&mut self, id: ProviderId) -> &mut PluginConfig {
+        self.plugins.entry(id).or_default()
+    }
+
+    /// The worktree folders in effect: `worktree_dirs`, else the enabled providers' own.
+    pub fn worktree_dirs(&self) -> Vec<String> {
+        match &self.worktree_dirs {
+            Some(d) => d.clone(),
+            None => registry::default_worktree_dirs(self),
+        }
     }
 
     /// Serde's starting point for missing keys. Paths are empty here and filled by `resolved`.
     pub(super) fn unresolved() -> Config {
         Config {
             projects_root: PathBuf::new(),
-            claude_dir: PathBuf::new(),
-            agy_dir: PathBuf::new(),
-            claude_data_dirs: None,
-            claude_data_root: PathBuf::new(),
-            opencode_dir: PathBuf::new(),
             summary_dir: PathBuf::new(),
             work_repos: Vec::new(),
             instance_accounts: BTreeMap::new(),
             cli_account: "cli".to_owned(),
             account_class: BTreeMap::new(),
             default_class: Class::Personal,
-            summary_templates: default_templates(),
-            provider_paths: BTreeMap::new(),
+            summary_provider: None,
+            worktree_dirs: None,
+            plugins: BTreeMap::new(),
             tags: Vec::new(),
             max_input_chars: 30_000,
+            claude_dir: PathBuf::new(),
+            agy_dir: PathBuf::new(),
+            claude_data_dirs: None,
+            claude_data_root: PathBuf::new(),
+            opencode_dir: PathBuf::new(),
+            summary_templates: BTreeMap::new(),
+            provider_paths: BTreeMap::new(),
         }
     }
 
     pub(super) fn resolved(mut self, paths: &Paths) -> Config {
+        use crate::providers::{agy, claude_code, opencode};
         let expand = |p: &Path| match p.strip_prefix("~") {
             Ok(rest) => paths.home.join(rest),
             Err(_) => p.to_path_buf(),
         };
+        // A path setting as written; empty or missing (or not a string: `check_config` names it)
+        // is the default.
+        let setting = |c: &Config, id: ProviderId, key: &str| -> Option<PathBuf> {
+            c.plugin(id)?
+                .settings
+                .get(key)?
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        };
+        // A setting left empty (or a list left null) is its default: drop it, and an entry left
+        // with nothing set, so a file and the defaults it spells out compare equal.
+        // A summary template equal to the built-in one is the default too.
+        for (id, p) in self.plugins.iter_mut() {
+            p.settings
+                .retain(|_, v| !(v.is_null() || v.as_str().is_some_and(str::is_empty)));
+            if p.summary_template.as_deref() == registry::manifest(*id).map(|m| m.summary_template)
+            {
+                p.summary_template = None;
+            }
+        }
+        self.plugins.retain(|_, p| *p != PluginConfig::default());
         self.projects_root = if self.projects_root.as_os_str().is_empty() {
             paths.home.join("Projects")
         } else {
             expand(&self.projects_root)
         };
-        self.claude_dir = if self.claude_dir.as_os_str().is_empty() {
-            match &paths.claude_config_dir {
+        self.claude_dir = match setting(&self, claude_code::ID, "claude_dir") {
+            Some(p) => expand(&p),
+            None => match &paths.claude_config_dir {
                 Some(dir) => expand(dir),
                 None => paths.home.join(".claude"),
-            }
-        } else {
-            expand(&self.claude_dir)
+            },
         };
-        self.agy_dir = if self.agy_dir.as_os_str().is_empty() {
-            paths.home.join(".gemini").join("antigravity-cli")
-        } else {
-            expand(&self.agy_dir)
+        self.agy_dir = match setting(&self, agy::ID, "data_dir") {
+            Some(p) => expand(&p),
+            None => paths.home.join(".gemini").join("antigravity-cli"),
         };
-        self.claude_data_root = if self.claude_data_root.as_os_str().is_empty() {
-            default_claude_data_root(paths, cfg!(target_os = "linux"))
-        } else {
-            expand(&self.claude_data_root)
+        self.claude_data_root = match setting(&self, claude_code::ID, "data_root") {
+            Some(p) => expand(&p),
+            None => default_claude_data_root(paths, cfg!(target_os = "linux")),
         };
-        self.opencode_dir = if self.opencode_dir.as_os_str().is_empty() {
-            paths.xdg_data().join("opencode")
-        } else {
-            expand(&self.opencode_dir)
+        self.opencode_dir = match setting(&self, opencode::ID, "data_dir") {
+            Some(p) => expand(&p),
+            None => paths.xdg_data().join("opencode"),
         };
         self.summary_dir = if self.summary_dir.as_os_str().is_empty() {
             default_summary_dir(paths, cfg!(target_os = "linux"))
         } else {
             expand(&self.summary_dir)
         };
-        if let Some(dirs) = self.claude_data_dirs.as_mut() {
-            for d in dirs {
-                *d = expand(d);
+        self.claude_data_dirs = self
+            .plugin(claude_code::ID)
+            .and_then(|p| p.settings.get("data_dirs"))
+            .and_then(|v| v.as_array())
+            .map(|dirs| {
+                dirs.iter()
+                    .filter_map(|d| d.as_str())
+                    .map(|d| expand(Path::new(d)))
+                    .collect()
+            });
+        self.provider_paths = self
+            .plugins
+            .iter()
+            .filter_map(|(id, p)| {
+                let path = p
+                    .program_path
+                    .as_ref()
+                    .filter(|p| !p.as_os_str().is_empty())?;
+                Some((*id, expand(path)))
+            })
+            .collect();
+        self.summary_templates = default_templates();
+        for (id, p) in &self.plugins {
+            if let Some(t) = &p.summary_template {
+                self.summary_templates.insert(*id, t.clone());
             }
-        }
-        for p in self.provider_paths.values_mut() {
-            *p = expand(p);
-        }
-        for (p, t) in default_templates() {
-            self.summary_templates.entry(p).or_insert(t);
         }
         self
     }
@@ -231,9 +336,9 @@ impl Config {
 
 /// Every provider's built-in summary template.
 fn default_templates() -> BTreeMap<ProviderId, String> {
-    crate::providers::FIRST_PARTY
-        .into_iter()
-        .map(|p| (p, crate::summaries::default_template(p).to_owned()))
+    registry::manifests()
+        .iter()
+        .map(|m| (m.id, m.summary_template.to_owned()))
         .collect()
 }
 
@@ -241,8 +346,25 @@ impl Config {
     /// The text a new config file starts with: every key at its default, paths empty (= their
     /// defaults, resolved at load), so the user sees what can be set.
     pub fn template() -> String {
-        let mut text =
-            serde_json::to_string_pretty(&Self::unresolved()).unwrap_or_else(|_| "{}".to_owned());
+        let mut c = Self::unresolved();
+        // Each provider's settings at their defaults (empty: the default; null for a list).
+        for m in registry::manifests() {
+            let settings = m
+                .settings
+                .iter()
+                .map(|d| {
+                    let v = match d.kind {
+                        registry::SettingKind::Path => serde_json::Value::from(""),
+                        registry::SettingKind::Paths => serde_json::Value::Null,
+                    };
+                    (d.name.to_owned(), v)
+                })
+                .collect();
+            let p = c.plugin_mut(m.id);
+            p.settings = settings;
+            p.summary_template = Some(m.summary_template.to_owned());
+        }
+        let mut text = serde_json::to_string_pretty(&c).unwrap_or_else(|_| "{}".to_owned());
         text.push('\n');
         text
     }
@@ -295,11 +417,19 @@ fn write_target(file: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-/// `provider_paths[provider]` in the config file's text, `~/` expanded against `home`. `None`
-/// when the text isn't JSON or doesn't set it.
+/// `plugins.<provider>.program_path` in the config file's text (or, in a file from before
+/// plugins, `provider_paths.<provider>`), `~/` expanded against `home`. `None` when the text isn't
+/// JSON or doesn't set it.
 pub fn stored_provider_path(text: &str, provider: ProviderId, home: &Path) -> Option<PathBuf> {
-    let v: serde_json::Value = serde_json::from_str(text).ok()?;
-    let p = v.get("provider_paths")?.get(provider.as_str())?.as_str()?;
+    let mut v: serde_json::Value = serde_json::from_str(text).ok()?;
+    if let serde_json::Value::Object(map) = &mut v {
+        super::config_migrate::migrate_legacy(map);
+    }
+    let p = v
+        .get("plugins")?
+        .get(provider.as_str())?
+        .get("program_path")?
+        .as_str()?;
     if p.is_empty() {
         return None;
     }
@@ -311,7 +441,7 @@ pub fn stored_provider_path(text: &str, provider: ProviderId, home: &Path) -> Op
 
 /// The config file's top-level keys in the order the file has them, each value as written (a key
 /// set twice is there twice).
-pub(super) struct Ordered(pub(super) Vec<(String, Box<serde_json::value::RawValue>)>);
+pub(crate) struct Ordered(pub(crate) Vec<(String, Box<serde_json::value::RawValue>)>);
 
 impl<'de> Deserialize<'de> for Ordered {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -336,12 +466,13 @@ impl<'de> Deserialize<'de> for Ordered {
     }
 }
 
-/// Set `provider_paths[provider]` to `path` in the config file (spec §3 Finding `claude`: the
-/// found path is stored there), creating the file from the template if it is missing. The other
-/// keys keep their order and their values as written; only the top level is re-indented. The
-/// file is replaced atomically and keeps its mode; a symlink is written through (`write_target`).
-/// A file that isn't a JSON object is left alone (an error): the user may be in the middle of an
-/// edit.
+/// Set `plugins.<provider>.program_path` to `path` in the config file (spec §3 Finding `claude`:
+/// the found path is stored there), creating the file from the template if it is missing. The
+/// other keys keep their order and their values as written; only the top level is re-indented
+/// (and `plugins`, which is written again). Legacy keys still in the file are moved into
+/// `plugins` in the same write (`config_migrate`). The file is replaced atomically and keeps its
+/// mode; a symlink is written through (`write_target`). A file that isn't a JSON object is left
+/// alone (an error): the user may be in the middle of an edit.
 ///
 /// Writes in this process are serialised (`WRITE_LOCK`), and the file is read again just before
 /// the rename: if it changed since it was read (a save in the editor), the change is made again
@@ -358,7 +489,12 @@ pub fn store_provider_path(
         file,
         |what, e| ConfigError(format!("{what}: {e}")),
         || ConfigError("the file kept changing while the path was stored".into()),
-        |text| with_provider_path(text.unwrap_or(&Config::template()), provider, path).map(Some),
+        |text| {
+            super::config_migrate::edit(text.unwrap_or(&Config::template()), |keys| {
+                super::config_migrate::set_plugin_key(keys, provider, "program_path", path.into())
+            })
+            .map(Some)
+        },
     )
     .map(|_| ())
 }
@@ -369,7 +505,7 @@ pub fn store_provider_path(
 /// at a time in this process, and again on the new text when the file changed while the new one
 /// was written. True when the file was written. `err` makes an i/o error (what failed, why);
 /// `busy` the error for a file that kept changing.
-pub(super) fn rewrite<E>(
+pub(crate) fn rewrite<E>(
     file: &Path,
     err: impl Fn(&str, &dyn fmt::Display) -> E,
     busy: impl Fn() -> E,
@@ -412,37 +548,6 @@ pub(super) fn rewrite<E>(
         });
     }
     Err(busy())
-}
-
-/// `text` (a JSON object) with `provider_paths[provider]` set to `path`; see
-/// `store_provider_path`.
-fn with_provider_path(text: &str, provider: ProviderId, path: &str) -> Result<String, ConfigError> {
-    let err = |what: &str, e: &dyn fmt::Display| ConfigError(format!("{what}: {e}"));
-    let Ordered(mut keys) = serde_json::from_str(text).map_err(|e| err("not a JSON object", &e))?;
-    let mut paths = serde_json::Map::new();
-    let slot = keys.iter().position(|(k, _)| k == "provider_paths");
-    if let Some(i) = slot {
-        match serde_json::from_str::<serde_json::Value>(keys[i].1.get()) {
-            Ok(serde_json::Value::Object(m)) => paths = m,
-            Ok(serde_json::Value::Null) => {}
-            Ok(_) => return Err(ConfigError("provider_paths isn't an object".into())),
-            Err(e) => return Err(err("provider_paths", &e)),
-        }
-    }
-    paths.insert(provider.as_str().to_owned(), path.into());
-    let raw = serde_json::value::to_raw_value(&paths).map_err(|e| err("provider_paths", &e))?;
-    match slot {
-        Some(i) => keys[i].1 = raw,
-        None => keys.push(("provider_paths".to_owned(), raw)),
-    }
-    let mut out = String::from("{\n");
-    for (i, (k, v)) in keys.iter().enumerate() {
-        let key = serde_json::to_string(k).map_err(|e| err("key", &e))?;
-        out.push_str(&format!("  {key}: {}", v.get()));
-        out.push_str(if i + 1 < keys.len() { ",\n" } else { "\n" });
-    }
-    out.push_str("}\n");
-    Ok(out)
 }
 
 /// Write `bytes` to a new temp file beside `file` (its dir made if missing) and return its path.
@@ -602,11 +707,11 @@ mod tests {
         let p = paths(None);
         let c = Config::parse(&Config::template(), &p).unwrap();
         assert_eq!(c, Config::defaults(&p));
-        assert!(Config::template().contains("\"provider_paths\": {}"));
+        assert!(Config::template().contains("\"plugins\": {"));
         // The built-in summary templates are written out, so the user sees what runs.
         assert!(
             Config::template().contains(
-                r#""claude_code": "claude -p --output-format json --tools \"\" --no-session-persistence --strict-mcp-config""#
+                r#""summary_template": "claude -p --output-format json --tools \"\" --no-session-persistence --strict-mcp-config""#
             ),
             "{}",
             Config::template()
@@ -667,7 +772,7 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert_eq!(
             text,
-            "{\n  \"work_repos\": [\"b\",\n        \"a\"],\n  \"provider_paths\": {\"agy\":\"~/bin/agy\",\"opencode\":\"/x/opencode\"},\n  \"cli_account\": \"me\"\n}\n"
+            "{\n  \"work_repos\": [\"b\",\n        \"a\"],\n  \"summary_provider\": \"agy\",\n  \"plugins\": {\n    \"agy\": {\n      \"program_path\": \"~/bin/agy\"\n    },\n    \"opencode\": {\n      \"program_path\": \"/x/opencode\"\n    }\n  },\n  \"cli_account\": \"me\"\n}\n"
         );
         let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
@@ -679,12 +784,12 @@ mod tests {
             stored_provider_path(&text, crate::providers::claude_code::ID, Path::new("/h")),
             None
         );
-        // No provider_paths yet: added at the end.
+        // No plugins yet: added at the end.
         std::fs::write(&file, "{\"cli_account\": \"me\"}").unwrap();
         store_provider_path(&file, crate::providers::agy::ID, Path::new("/y/agy")).unwrap();
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
-            "{\n  \"cli_account\": \"me\",\n  \"provider_paths\": {\"agy\":\"/y/agy\"}\n}\n"
+            "{\n  \"cli_account\": \"me\",\n  \"plugins\": {\n    \"agy\": {\n      \"program_path\": \"/y/agy\"\n    }\n  }\n}\n"
         );
         // Mid-edit (not JSON) or not an object: left alone.
         for broken in ["{\"cli_account\": ", "[1]"] {
@@ -767,7 +872,7 @@ mod tests {
         r.unwrap();
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
-            "{\n  \"cli_account\": \"edited\",\n  \"provider_paths\": {\"agy\":\"/y/agy\"}\n}\n"
+            "{\n  \"cli_account\": \"edited\",\n  \"plugins\": {\n    \"agy\": {\n      \"program_path\": \"/y/agy\"\n    }\n  }\n}\n"
         );
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
     }

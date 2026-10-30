@@ -66,7 +66,7 @@ impl ProviderId {
     }
 
     /// The id as written (`claude_code`, `opencode`, `agy`, ...).
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         self.0
     }
 

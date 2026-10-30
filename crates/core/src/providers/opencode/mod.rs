@@ -25,7 +25,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
 
-use super::claude_code::{project_of, pytext};
+use super::claude_code::{Projects, project_of, pytext};
 use super::{
     IndexDelta, IndexJob, IndexResult, LiveSince, Owner, ProseEntry, ProseRole, ProseSource,
     ProseTail, ProviderError, ResumeCmd, Scan, SessionProvider, TailLimits, program, prose_tail,
@@ -48,8 +48,35 @@ pub use procs::NON_SESSION_SUBCOMMANDS;
 pub use status::{Detail, State, Verdict, status};
 use store::{DbSlot, Head, sql_error};
 
+use crate::providers::registry::{Capability, Manifest, ReplyFormat, SettingDef, SettingKind};
+
 /// This provider's id.
 pub const ID: ProviderId = ProviderId::from_static("opencode");
+
+/// opencode's manifest (`registry`).
+pub const MANIFEST: Manifest = Manifest {
+    id: ID,
+    name: "opencode",
+    tag: "OC",
+    color: "#4a90d9",
+    capabilities: &[Capability::Resume, Capability::Summaries],
+    cli_program: "opencode",
+    app_name: None,
+    summary_template: "opencode run --pure --agent plan",
+    summary_reply: ReplyFormat::Text,
+    worktree_dirs: &[],
+    processes: &["opencode", "opencode.exe"],
+    settings: &[SettingDef {
+        name: "data_dir",
+        kind: SettingKind::Path,
+    }],
+    ext_labels: &[],
+    instance_tag: None,
+    account_tag: None,
+    instance_wording: None,
+    account_wording: None,
+    build: |cfg| Box::new(Opencode::new(cfg)),
+};
 
 /// The DB file inside `Config::opencode_dir`.
 pub const DB_FILE: &str = "opencode.db";
@@ -62,8 +89,8 @@ const UNTITLED: &str = "New session - ";
 #[derive(Debug)]
 pub struct Opencode {
     cfg: Config,
-    /// `projects_root` as text, for `project_of`.
-    root: String,
+    /// Where projects are, for `project_of`.
+    projects: Projects,
     db_path: PathBuf,
     /// Whether the DB existed when the provider was built.
     installed: bool,
@@ -97,7 +124,7 @@ struct IndexState {
 struct IndexRun {
     full: bool,
     cfg: Config,
-    root: String,
+    projects: Projects,
     db_path: PathBuf,
     state: IndexState,
 }
@@ -169,7 +196,7 @@ impl IndexRun {
                 continue;
             }
             known.insert(h.id.clone());
-            match read_session(conn, h, &self.cfg, &self.root) {
+            match read_session(conn, h, &self.cfg, &self.projects) {
                 Ok(s) => {
                     faults.remove(&h.id);
                     sessions.push(s);
@@ -202,7 +229,7 @@ impl Opencode {
         let db_path = cfg.opencode_dir.join(DB_FILE);
         Opencode {
             cfg: cfg.clone(),
-            root: pytext::text(&cfg.projects_root),
+            projects: Projects::new(cfg),
             installed: db_path.is_file(),
             log: LogTail::file(cfg.opencode_dir.join(LOG_FILE)),
             db_path,
@@ -267,7 +294,9 @@ impl Opencode {
                 Some(s) => s.clone(),
                 // Not indexed yet (a new session): read it now.
                 None => match by_id.get(owned.session.as_str()) {
-                    Some(h) => read_session(conn, h, &self.cfg, &self.root).map_err(sql_error)?,
+                    Some(h) => {
+                        read_session(conn, h, &self.cfg, &self.projects).map_err(sql_error)?
+                    }
                     None => continue,
                 },
             };
@@ -427,7 +456,7 @@ fn read_session(
     conn: &Connection,
     h: &Head,
     cfg: &Config,
-    root: &str,
+    projects: &Projects,
 ) -> rusqlite::Result<Session> {
     let msgs = store::messages(conn, &h.id)?;
     let verdict = status(conn, &h.id, None, 0, &mut LogTail::default())?;
@@ -446,7 +475,7 @@ fn read_session(
         Some((Some("interrupted"), _)) => (Outcome::Interrupted, None, None),
         _ => (Outcome::Ok, None, None),
     };
-    let project = project_of(Some(&h.directory), root);
+    let project = project_of(Some(&h.directory), projects);
     let account = cfg.cli_account.clone();
     let title = Some(h.title.as_str())
         .filter(|t| !t.trim().is_empty() && !t.starts_with(UNTITLED))
@@ -544,7 +573,7 @@ impl SessionProvider for Opencode {
         let job = IndexRun {
             full,
             cfg: self.cfg.clone(),
-            root: self.root.clone(),
+            projects: self.projects.clone(),
             db_path: self.db_path.clone(),
             state,
         };

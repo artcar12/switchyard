@@ -1,0 +1,245 @@
+//! The provider registry (plugin design §5 to §9): one manifest per provider, saying what the
+//! rest of the app may know about it. Nothing outside `providers` names an agent; it asks the
+//! registry for the manifest of a session's provider and goes by its metadata and capabilities.
+//!
+//! P1 (SY-44.2) has only the first-party Rust providers, each with a static manifest shaped like
+//! a plugin's `switchyard-plugin.json`; P2 adds manifests read from plugin folders. Registry order
+//! is `FIRST_PARTY` order, then the rest by id (`ProviderId`'s `Ord`).
+//!
+//! A provider is on unless the config turns it off (`plugins.<id>.enabled`); a first-party one
+//! with no `enabled` key is on (§8). Rows of a provider that is off, or that no manifest claims,
+//! are kept in the store and hidden (§9).
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use super::{FIRST_PARTY, SessionProvider, agy, claude_code, opencode};
+use crate::model::{Config, ProviderId};
+
+/// What a provider can do beyond listing sessions (plugin design §7). The UI and the api key off
+/// these and each row's routing fields, never off a provider id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Capability {
+    /// Sessions resume in a terminal with the provider's CLI.
+    Resume,
+    /// Sessions open in the agent's own app.
+    NativeOpen,
+    /// Sessions can be archived.
+    Archive,
+    /// Rows carry the app instance holding the session.
+    Instances,
+    /// Rows carry the account the session belongs to.
+    Accounts,
+    /// Idle sessions without a process still count as present.
+    Dormant,
+    /// Rows carry the agent's own "needs you" wording.
+    NeedsAction,
+    /// The provider's CLI can run a summary template.
+    Summaries,
+}
+
+/// How a summary run's reply (the program's stdout) is read (plugin design §2,
+/// `summaries::reply`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReplyFormat {
+    /// The reply is the text.
+    Text,
+    /// A JSON result envelope (`{"type": "result", "result": …}`, as `claude -p --output-format
+    /// json` prints) around the text; an error envelope is the provider's error.
+    JsonEnvelope,
+}
+
+/// The kind of value a provider setting holds (§5 Package).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingKind {
+    /// One path; `~/` expands to the home dir.
+    Path,
+    /// A list of paths, or null for the provider's own discovery.
+    Paths,
+}
+
+/// One entry of a manifest's `settings`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingDef {
+    pub name: &'static str,
+    pub kind: SettingKind,
+}
+
+/// How a kind of source tag (instance or account) is worded (§7 `instances`, `accounts`).
+/// `{source}` in `name` and `detail` stands for the tag's value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+pub struct TagWording {
+    /// The legend's heading for the kind ("Desktop instance: one character").
+    pub title: String,
+    /// When the kind shows and how its tag is made.
+    pub rule: String,
+    /// What one tag stands for.
+    pub name: String,
+    /// A sentence about one tag's sessions.
+    pub detail: String,
+    /// `detail` for particular values, by value.
+    pub details: Vec<(String, String)>,
+}
+
+/// A provider's manifest (plugin design §5 Package): its metadata, capabilities and defaults.
+#[derive(Debug)]
+pub struct Manifest {
+    pub id: ProviderId,
+    /// Shown wherever the agent is named ("Claude Code").
+    pub name: &'static str,
+    /// The agent tag on tiles ("CC").
+    pub tag: &'static str,
+    /// The agent's colour, `#rrggbb`.
+    pub color: &'static str,
+    pub capabilities: &'static [Capability],
+    /// The program `resume` and default summaries run (`cli.program`).
+    pub cli_program: &'static str,
+    /// The app sessions open in, with `native_open` ("Claude"), for the UI's wording.
+    pub app_name: Option<&'static str>,
+    /// The summary template used while the config sets none (a whole command line); empty: none.
+    pub summary_template: &'static str,
+    pub summary_reply: ReplyFormat,
+    /// Folders under a repo that hold worktrees of it, folded into the repo for the project rule
+    /// (§8 `worktree_dirs`).
+    pub worktree_dirs: &'static [&'static str],
+    /// Process names the provider matches in the process table (§5 `processes`).
+    pub processes: &'static [&'static str],
+    pub settings: &'static [SettingDef],
+    /// Labels for row fields the UI shows without interpreting (§6 `ext`), by field.
+    pub ext_labels: &'static [(&'static str, &'static str)],
+    /// The instance tag for an instance name (§7 `instances`).
+    pub instance_tag: Option<fn(&str) -> String>,
+    /// The account tag for an account id (§7 `accounts`).
+    pub account_tag: Option<fn(&str) -> String>,
+    pub instance_wording: Option<fn() -> TagWording>,
+    pub account_wording: Option<fn() -> TagWording>,
+    /// Builds the provider from the resolved config.
+    pub build: fn(&Config) -> Box<dyn SessionProvider>,
+}
+
+impl Manifest {
+    pub fn has(&self, c: Capability) -> bool {
+        self.capabilities.contains(&c)
+    }
+}
+
+/// Every manifest the registry has, in registry order.
+pub fn manifests() -> &'static [Manifest] {
+    &MANIFESTS
+}
+
+/// The manifest of provider `id`; `None` when no provider claims it.
+pub fn manifest(id: ProviderId) -> Option<&'static Manifest> {
+    MANIFESTS.iter().find(|m| m.id == id)
+}
+
+/// Whether provider `id` is on in `cfg`: a provider no manifest claims is off; a first-party one
+/// is on unless `plugins.<id>.enabled` is false.
+pub fn enabled(cfg: &Config, id: ProviderId) -> bool {
+    manifest(id).is_some() && cfg.plugin(id).and_then(|p| p.enabled).unwrap_or(true)
+}
+
+/// The manifests of the providers on in `cfg`, in registry order.
+pub fn enabled_manifests(cfg: &Config) -> impl Iterator<Item = &'static Manifest> + '_ {
+    MANIFESTS.iter().filter(|m| enabled(cfg, m.id))
+}
+
+/// The ids of the providers on in `cfg`, in registry order.
+pub fn enabled_ids(cfg: &Config) -> Vec<ProviderId> {
+    enabled_manifests(cfg).map(|m| m.id).collect()
+}
+
+/// The providers on in `cfg`, built, in registry order.
+pub fn build_enabled(cfg: &Config) -> Vec<Box<dyn SessionProvider>> {
+    enabled_manifests(cfg).map(|m| (m.build)(cfg)).collect()
+}
+
+/// The process names of the providers on in `cfg` (§5 `processes`), each once.
+pub fn processes(cfg: &Config) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for m in enabled_manifests(cfg) {
+        for p in m.processes {
+            if !out.contains(p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// The default `worktree_dirs` (§8): the union of the enabled manifests', each once.
+pub fn default_worktree_dirs(cfg: &Config) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for m in enabled_manifests(cfg) {
+        for d in m.worktree_dirs {
+            if !out.iter().any(|o| o == d) {
+                out.push((*d).to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// A provider's name for the UI and messages: its manifest's, else its id.
+pub fn name_of(id: ProviderId) -> &'static str {
+    manifest(id).map_or(id.as_str(), |m| m.name)
+}
+
+static MANIFESTS: [Manifest; 3] = [claude_code::MANIFEST, opencode::MANIFEST, agy::MANIFEST];
+
+const _: () = {
+    // The manifests are in `FIRST_PARTY` order.
+    let mut i = 0;
+    while i < FIRST_PARTY.len() {
+        let (a, b) = (
+            MANIFESTS[i].id.as_str().as_bytes(),
+            FIRST_PARTY[i].as_str().as_bytes(),
+        );
+        assert!(a.len() == b.len());
+        let mut j = 0;
+        while j < a.len() {
+            assert!(a[j] == b[j]);
+            j += 1;
+        }
+        i += 1;
+    }
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Paths;
+
+    fn config() -> Config {
+        Config::defaults(&Paths {
+            home: "/home/u".into(),
+            claude_config_dir: None,
+            xdg_config_home: None,
+            xdg_data_home: None,
+        })
+    }
+
+    #[test]
+    fn manifests_are_in_registry_order_and_build_their_own_provider() {
+        let ids: Vec<ProviderId> = manifests().iter().map(|m| m.id).collect();
+        assert_eq!(ids, FIRST_PARTY.to_vec());
+        let cfg = config();
+        for m in manifests() {
+            assert_eq!((m.build)(&cfg).provider(), m.id);
+            assert!(!m.name.is_empty() && !m.tag.is_empty() && m.color.starts_with('#'));
+        }
+    }
+
+    #[test]
+    fn first_party_providers_are_on_without_an_enabled_key_and_off_when_set_false() {
+        let mut cfg = config();
+        assert_eq!(enabled_ids(&cfg), FIRST_PARTY.to_vec());
+        cfg.plugin_mut(opencode::ID).enabled = Some(false);
+        assert_eq!(enabled_ids(&cfg), vec![claude_code::ID, agy::ID]);
+        assert!(!enabled(&cfg, ProviderId::new("nobody").unwrap()));
+        assert!(!processes(&cfg).contains(&"opencode"));
+        assert!(processes(&config()).contains(&"opencode"));
+    }
+}

@@ -18,8 +18,8 @@ use std::ptr;
 use std::sync::OnceLock;
 
 use super::{
-    Glance, Platform, ProcInfo, ProcPath, ProcStart, argv_names_agent, c_pid, pid_alive,
-    trim_trailing_empty, wanted,
+    AGENT_NAMES, Glance, Platform, ProcInfo, ProcPath, ProcStart, argv_names_agent, c_pid,
+    pid_alive, trim_trailing_empty, wanted,
 };
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -35,6 +35,10 @@ impl Platform for MacPlatform {
     }
 
     fn process_table(&self) -> Option<Vec<ProcInfo>> {
+        self.process_table_for(AGENT_NAMES)
+    }
+
+    fn process_table_for(&self, names: &[&str]) -> Option<Vec<ProcInfo>> {
         let mut all = all_kinfo()?;
         all.retain(|k| k.pid != 0); // kernel_task: no argv, exe or cwd, and never a session
         all.sort_unstable_by_key(|k| k.pid);
@@ -47,10 +51,10 @@ impl Platform for MacPlatform {
                 name: k.name().to_vec(),
             })
             .collect();
-        let wanted = wanted(glances, |i| {
+        let wanted = wanted(glances, names, |i| {
             arguments(all[i])
                 .filter(|a| !a.is_empty())
-                .map(|a| argv_names_agent(&a))
+                .map(|a| argv_names_agent(&a, names))
         });
         let rows = all
             .iter()

@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::claude_code::{clip, project_of};
+use super::claude_code::{Projects, clip, project_of};
 use super::{
     IndexDelta, IndexJob, IndexResult, LiveSince, Owner, ProseEntry, ProseRole, ProseSource,
     ProviderError, ResumeCmd, Scan, SessionProvider, program, resume_in_cwd,
@@ -54,8 +54,35 @@ mod store;
 use copy::{CopyError, CopyFs, PairSig, RealFs, pair_sig, read_copy};
 use store::{Step, SummaryRow, TranscriptScan, read_steps, read_summaries, valid_id};
 
+use crate::providers::registry::{Capability, Manifest, ReplyFormat, SettingDef, SettingKind};
+
 /// This provider's id.
 pub const ID: ProviderId = ProviderId::from_static("agy");
+
+/// agy's manifest (`registry`).
+pub const MANIFEST: Manifest = Manifest {
+    id: ID,
+    name: "agy",
+    tag: "AGY",
+    color: "#34a853",
+    capabilities: &[Capability::Resume, Capability::Summaries],
+    cli_program: "agy",
+    app_name: None,
+    summary_template: crate::summaries::template::AGY_DEFAULT,
+    summary_reply: ReplyFormat::Text,
+    worktree_dirs: &[],
+    processes: &["agy"],
+    settings: &[SettingDef {
+        name: "data_dir",
+        kind: SettingKind::Path,
+    }],
+    ext_labels: &[],
+    instance_tag: None,
+    account_tag: None,
+    instance_wording: None,
+    account_wording: None,
+    build: |cfg| Box::new(Agy::new(cfg)),
+};
 
 /// `agy` subcommands that are not sessions; process matching skips them (R1 agy.md §4 item 1a).
 pub const NON_SESSION_SUBCOMMANDS: &[&str] = &[
@@ -122,8 +149,7 @@ impl Ctx {
     }
 
     fn session(&self, row: &SummaryRow, facts: Option<&store::Facts>) -> Session {
-        let root = self.cfg.projects_root.to_string_lossy();
-        let project = project_of(row.workspace.as_deref(), &root);
+        let project = project_of(row.workspace.as_deref(), &Projects::new(&self.cfg));
         let account = self.cfg.cli_account.clone();
         let clipped = |t: Option<&String>, n| {
             let c = clip(t.map(String::as_str), n);
