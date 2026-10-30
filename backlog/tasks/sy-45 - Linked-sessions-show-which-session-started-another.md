@@ -1,0 +1,29 @@
+---
+id: SY-45
+title: 'Linked sessions: show which session started another'
+status: To Do
+assignee: []
+created_date: '2026-10-30 14:14'
+labels:
+  - panel
+  - dashboard
+  - claude
+dependencies: []
+priority: medium
+ordinal: 77000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+The Claude desktop app nests a session started from another (start_session, side sessions, forks) under its parent in its sidebar. Switchyard shows them as unrelated tiles. The link is in the child's desktop record (`claude-code-sessions/<acct>/<org>/local_<id>.json`): a `spawnedFrom` object whose `sessionId` is the parent's `local_<uuid>`, plus `taskId`, `title` and sometimes `name`, `sideSession`, `sharedFolder`, `userFork`, `btw`. Seen 2026-10-30 on the Mac: 136 of 455 records have it. The Claude reader (`crates/core/src/providers/claude_code/desktop.rs`, `Meta`) never reads it, and nothing else in the code or spec models a parent session. opencode records `parentSessionId` for its subagents, which Switchyard already treats separately. Keep the field generic (a parent session id any provider can fill), since SY-44 turns Claude-only fields into generic, capability-gated ones.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 The Claude reader reads spawnedFrom.sessionId from desktop records into a generic parent-session field on Session (snapshot JSON and generated TS updated), covered by a fixture test with and without spawnedFrom
+- [ ] #2 The panel shows a child tile as belonging to its parent when both are shown (grouped under it or marked with the parent's title), in every skin
+- [ ] #3 The dashboard's session drawer and live card name the parent and link to it; the parent lists its children
+- [ ] #4 A child whose parent is archived, missing or not shown still displays normally, with no error
+- [ ] #5 Spec §12 records the chosen display and the field, and an Arthur check for it is appended to SY-12
+<!-- AC:END -->
