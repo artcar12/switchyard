@@ -5,6 +5,7 @@ import type {
   AnySession, ItemSession, LiveResponse, LiveRow, OpenItem, Project, ProseTurn, RowStatus, SessionDetail, SessionRow, SummaryStatus, Topic,
 } from '../api';
 import { ago, dayLabel, toMs } from '../format';
+import { providerName } from '../registry';
 
 // ---- Needs you: live sessions waiting or in error, and each summarised project's open items.
 
@@ -219,15 +220,13 @@ export interface SummaryView {
   failure: string | null;
 }
 
-const PROVIDER_NAMES: Record<string, string> = { claude_code: 'Claude Code', opencode: 'opencode', agy: 'agy' };
-
 export function summaryView(s: SummaryStatus, topic: Topic | null, now = Date.now()): SummaryView {
   let line: string;
   if (s.running) {
     const secs = s.started ? Math.max(0, Math.round((now - s.started) / 1000)) : 0;
     line = `running for ${secs} s`;
   } else if (topic) {
-    const by = [topic.provider ? PROVIDER_NAMES[topic.provider] ?? topic.provider : null, topic.model].filter(Boolean);
+    const by = [topic.provider ? providerName(topic.provider) : null, topic.model].filter(Boolean);
     line = `summarised ${ago(topic.updated, now)}${by.length ? ' · ' + by.join(' · ') : ''}`;
   } else {
     line = s.enabled ? 'no summary yet' : 'summaries off';

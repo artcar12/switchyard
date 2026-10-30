@@ -70,7 +70,8 @@ pub struct SettingDef {
 }
 
 /// How a kind of source tag (instance or account) is worded (§7 `instances`, `accounts`).
-/// `{source}` in `name` and `detail` stands for the tag's value.
+/// `{source}` in `name`, `hint` and `detail` stands for the tag's value (the UI shows an account id
+/// by its first 8 characters).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct TagWording {
     /// The legend's heading for the kind ("Desktop instance: one character").
@@ -79,6 +80,8 @@ pub struct TagWording {
     pub rule: String,
     /// What one tag stands for.
     pub name: String,
+    /// The same in a few words, for a tile's tooltip ("desktop instance {source}").
+    pub hint: String,
     /// A sentence about one tag's sessions.
     pub detail: String,
     /// `detail` for particular values, by value.

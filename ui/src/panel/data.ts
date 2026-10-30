@@ -5,6 +5,7 @@
 // about what to show are in model.ts.
 import { OPEN_STALLED, openErrorText, openWatcher } from '../actions';
 import { api, type LiveResponse, type SessionRow, type Settings } from '../api';
+import { refOf } from '../registry';
 import { createStore } from '../state';
 import { inTauri, transport } from '../transport';
 import {
@@ -21,9 +22,10 @@ export interface PanelData {
   ended: SessionRow[];
   /** The stored settings with the panel's unsaved changes on top (sync.ts). */
   settings: Settings | null;
-  /** Pins the user changed that the backend doesn't report yet: id → pinned. */
+  /** Pins the user changed that the backend doesn't report yet: ref → pinned. Every per-session
+   *  map here is keyed by the session's ref (`provider:id`). */
   pinOverrides: Map<string, boolean>;
-  /** Archive flags the user set that the backend doesn't report yet: id → archived. */
+  /** Archive flags the user set that the backend doesn't report yet: ref → archived. */
   archiveOverrides: Map<string, boolean>;
   /** Holds the user set (a Hold) or cleared (null) that the backend doesn't report yet. */
   holdOverrides: Map<string, Hold | null>;
@@ -32,7 +34,7 @@ export interface PanelData {
   error: string | null;
   /** The last failed action, shown as a banner until clicked or a few seconds pass. */
   notice: { id: number; text: string } | null;
-  /** Sessions resumed in a terminal that hasn't run the resume yet: id → the latest resume's
+  /** Sessions resumed in a terminal that hasn't run the resume yet: ref → the latest resume's
    *  token (opening.ts). */
   opening: ReadonlyMap<string, string>;
 }
@@ -70,7 +72,7 @@ export function setFilter(patch: Partial<Filter>) {
   if (next.standbyStop !== prev.standbyStop || next.showAll !== prev.showAll) refreshEnded();
 }
 
-/** Pinned ids as shown: the backend's pins with the user's pending changes on top. */
+/** Pinned refs as shown: the backend's pins with the user's pending changes on top. */
 export const effectivePins = (d: PanelData) => applyOverrides(serverPins(d.live), d.pinOverrides);
 
 /** Holds as shown: the backend's holds with the user's pending changes on top. */
@@ -90,7 +92,7 @@ export async function refreshLive() {
       const next = {
         ...d, live, error: null, pinOverrides, holdOverrides, archiveOverrides: settleArchive(d.archiveOverrides, live, d.ended),
       };
-      return withPinCache(next, d.live?.sessions.map((r) => r.id));
+      return withPinCache(next, d.live?.sessions.map(refOf));
     });
   } catch (e) {
     if (liveSeq.current(mine)) panelStore.set((d) => ({ ...d, error: (e as Error).message || 'unreachable' }));
@@ -99,24 +101,24 @@ export async function refreshLive() {
 
 const endedSeq = sequence();
 /** Sessions with no live process, within the standby window: dormant tiles and offline pins.
- *  Claude desktop Code sessions only (session-tiles' dormant tiles are the Claude app's sidebar);
- *  a pinned CLI session that ended shows from the pin cache. Held ones (`held=1`) whatever their
- *  age, for held tiles. */
+ *  Rows that can be dormant (`dormant_eligible`: Claude desktop Code sessions, as session-tiles'
+ *  dormant tiles are the Claude app's sidebar); a pinned CLI session that ended shows from the pin
+ *  cache. Held ones (`held=1`) whatever their age, for held tiles. */
 export async function refreshEnded() {
   const mine = endedSeq.next();
-  const q: Record<string, string> = { status: 'ended', kind: 'code', sort: '-last', limit: '1000' };
+  const q: Record<string, string> = { status: 'ended', dormant_eligible: '1', sort: '-last', limit: '1000' };
   const from = endedFrom(filterStore.get(), Date.now());
   if (from !== null) q.from = String(from);
   try {
     const r = await api.sessions(q);
     if (!endedSeq.current(mine)) return;
-    const seen = new Set(r.sessions.map((s) => s.id));
-    // Pinned sessions that ended before the standby window (or aren't Code sessions) still need
-    // their row (title, archive flag) for an offline tile; `pinned=1` asks for them, only when
-    // one is missing.
+    const seen = new Set(r.sessions.map(refOf));
+    // Pinned sessions that ended before the standby window (or can't be dormant) still need their
+    // row (title, archive flag) for an offline tile; `pinned=1` asks for them, only when one is
+    // missing.
     const d0 = panelStore.get();
-    const liveIds = new Set(d0.live?.sessions.map((s) => s.id));
-    const missing = [...effectivePins(d0)].some((id) => !liveIds.has(id) && !seen.has(id));
+    const liveRefs = new Set(d0.live?.sessions.map(refOf));
+    const missing = [...effectivePins(d0)].some((ref) => !liveRefs.has(ref) && !seen.has(ref));
     const [p, h] = await Promise.all([
       missing ? api.sessions({ status: 'ended', pinned: '1', limit: '1000' }).catch(() => null) : null,
       api.sessions({ status: 'ended', held: '1', limit: '1000' }).catch(() => null),
@@ -124,7 +126,7 @@ export async function refreshEnded() {
     if (!endedSeq.current(mine)) return;
     const ended = [...r.sessions];
     for (const s of [...(p?.sessions ?? []), ...(h?.sessions ?? [])]) {
-      if (!seen.has(s.id)) { seen.add(s.id); ended.push(s); }
+      if (!seen.has(refOf(s))) { seen.add(refOf(s)); ended.push(s); }
     }
     panelStore.set((d) => ({
       ...d, ended, archiveOverrides: settleArchive(d.archiveOverrides, d.live, ended),
@@ -160,8 +162,8 @@ export async function refreshSettings() {
 function settleArchive(o: Map<string, boolean>, live: LiveResponse | null, ended: SessionRow[]): Map<string, boolean> {
   if (o.size === 0) return o;
   const flag = new Map<string, boolean>();
-  for (const r of ended) flag.set(r.id, r.archived);
-  for (const r of live?.sessions ?? []) flag.set(r.id, r.archived);
+  for (const r of ended) flag.set(refOf(r), r.archived);
+  for (const r of live?.sessions ?? []) flag.set(refOf(r), r.archived);
   let out: Map<string, boolean> | null = null;
   for (const [id, a] of o) {
     if (flag.get(id) === a) {
@@ -172,6 +174,7 @@ function settleArchive(o: Map<string, boolean>, live: LiveResponse | null, ended
   return out ?? o;
 }
 
+/** `wasLive`: the refs live in the previous snapshot. */
 function withPinCache(d: PanelData, wasLive: string[] = []): PanelData {
   const cache = updatePinCache(d.pinCache, effectivePins(d), d.live?.sessions ?? [], Date.now(), wasLive);
   if (cache === d.pinCache) return d;
@@ -244,23 +247,24 @@ const perSession = keyedQueue();
  *  pending change). Shows at once; reverts if the backend refuses. */
 export async function togglePin(t: Tile) {
   const d = panelStore.get();
-  const pinned = !effectivePins(d).has(t.id);
-  const before = d.pinOverrides.get(t.id);
+  const pinned = !effectivePins(d).has(t.ref);
+  const before = d.pinOverrides.get(t.ref);
   panelStore.set((p) => {
-    const next = { ...p, pinOverrides: withOverride(p.pinOverrides, t.id, pinned) };
+    const next = { ...p, pinOverrides: withOverride(p.pinOverrides, t.ref, pinned) };
     if (!pinned) return withPinCache(next);
     // Remember the tile so it can stay up as an offline tile after its process ends.
     const lastSeen = t.status === 'offline' || t.status === 'dormant' ? t.since : Date.now();
-    const pinCache = { ...p.pinCache, [t.id]: { title: t.title, project: t.project, lastSeen } };
+    const info = { title: t.title, project: t.project, lastSeen, ...(t.provider ? { provider: t.provider, openVia: t.openVia } : {}) };
+    const pinCache = { ...p.pinCache, [t.ref]: info };
     write(PINS_KEY, JSON.stringify(pinCache));
     return { ...next, pinCache };
   });
   try {
-    await perSession(`pin:${t.id}`, () => api.setMeta({ kind: 'session', ref: t.id, pinned }));
+    await perSession(`pin:${t.ref}`, () => api.setMeta({ kind: 'session', ref: t.ref, pinned }));
   } catch (e) {
     // Only undo this click's change: a later click on the same tile stands.
     panelStore.set((p) => {
-      const pinOverrides = revertOverride(p.pinOverrides, t.id, pinned, before);
+      const pinOverrides = revertOverride(p.pinOverrides, t.ref, pinned, before);
       return pinOverrides === p.pinOverrides ? p : { ...p, pinOverrides };
     });
     notify(`Couldn't ${pinned ? 'pin' : 'unpin'} “${t.title}”: ${(e as Error).message}`);
@@ -273,64 +277,70 @@ export async function togglePin(t: Tile) {
 export async function setHold(t: Tile, held: boolean, note: string | null = null) {
   const clean = note?.trim() || null;
   const want: Hold | null = held ? { at: Date.now(), note: clean } : null;
-  const before = panelStore.get().holdOverrides.get(t.id);
-  panelStore.set((p) => ({ ...p, holdOverrides: withOverride(p.holdOverrides, t.id, want) }));
+  const before = panelStore.get().holdOverrides.get(t.ref);
+  panelStore.set((p) => ({ ...p, holdOverrides: withOverride(p.holdOverrides, t.ref, want) }));
   try {
     const body = held && clean ? { held, hold_note: clean } : { held };
-    await perSession(`hold:${t.id}`, () => api.setMeta({ kind: 'session', ref: t.id, ...body }));
+    await perSession(`hold:${t.ref}`, () => api.setMeta({ kind: 'session', ref: t.ref, ...body }));
   } catch (e) {
     // Only undo this click's change: a later click on the same tile stands.
     panelStore.set((p) => {
-      const holdOverrides = revertOverride(p.holdOverrides, t.id, want, before);
+      const holdOverrides = revertOverride(p.holdOverrides, t.ref, want, before);
       return holdOverrides === p.holdOverrides ? p : { ...p, holdOverrides };
     });
     notify(`Couldn't ${held ? 'hold' : 'unhold'} “${t.title}”: ${(e as Error).message}`);
   }
 }
 
-/** Archive or unarchive a Claude desktop session. The tile leaves (or returns) at once. */
+/** Archive or unarchive a session (one whose row is `archivable`). The tile leaves (or returns)
+ *  at once. */
 export async function setArchived(t: Tile, archived: boolean) {
-  const before = panelStore.get().archiveOverrides.get(t.id);
-  panelStore.set((p) => ({ ...p, archiveOverrides: withOverride(p.archiveOverrides, t.id, archived) }));
+  const before = panelStore.get().archiveOverrides.get(t.ref);
+  panelStore.set((p) => ({ ...p, archiveOverrides: withOverride(p.archiveOverrides, t.ref, archived) }));
   try {
-    const r = await perSession(`archive:${t.id}`, () => api.archive(t.id, archived));
+    const r = await perSession(`archive:${t.ref}`, () => api.archive(t.ref, archived));
     if (!r.ok) throw new Error('refused');
   } catch (e) {
     panelStore.set((p) => {
-      const archiveOverrides = revertOverride(p.archiveOverrides, t.id, archived, before);
+      const archiveOverrides = revertOverride(p.archiveOverrides, t.ref, archived, before);
       return archiveOverrides === p.archiveOverrides ? p : { ...p, archiveOverrides };
     });
     notify(`Couldn't ${archived ? 'archive' : 'unarchive'} “${t.title}”: ${(e as Error).message}`);
   }
 }
 
-/** Open the session where it lives (its Claude instance, or a terminal for CLI sessions). A
+/** Open the session where it lives (its desktop app, or a terminal: its `open_via`). A
  *  terminal resume shows the tile as opening until the terminal ran it; if it hasn't after about
  *  2 minutes, a notice says the terminal didn't start (SY-15.3). */
 export async function openTile(t: Tile) {
   dismissNotice();
+  // A pin with no provider (a bare ref) can't be opened as any one agent's session.
+  if (!t.provider) {
+    notify(`“${t.title}” can't be opened: Switchyard doesn't know which agent it belongs to.`);
+    return;
+  }
   try {
-    const r = await api.open(t.id);
+    const r = await api.open(t.ref);
     const token = r.pending;
     if (r.via !== 'terminal' || !token) return;
-    setOpening(t.id, token);
+    setOpening(t.ref, token);
     openWatcher.watch(token, (end) => {
       // A newer resume of the same session (allowed once this one waited 2 minutes) owns the
       // tile now: this one's end changes nothing.
-      if (panelStore.get().opening.get(t.id) !== token) return;
-      setOpening(t.id, null);
+      if (panelStore.get().opening.get(t.ref) !== token) return;
+      setOpening(t.ref, null);
       if (end === 'stalled') notify(`“${t.title}”: ${OPEN_STALLED}`);
     });
   } catch (e) {
-    notify(`Couldn't open “${t.title}”: ${openErrorText(e)}`);
+    notify(`Couldn't open “${t.title}”: ${openErrorText(e, t.provider)}`);
   }
 }
 
-function setOpening(id: string, token: string | null) {
+function setOpening(ref: string, token: string | null) {
   panelStore.set((d) => {
     const opening = new Map(d.opening);
-    if (token) opening.set(id, token);
-    else opening.delete(id);
+    if (token) opening.set(ref, token);
+    else opening.delete(ref);
     return { ...d, opening };
   });
 }

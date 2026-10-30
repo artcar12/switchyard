@@ -1,3 +1,4 @@
+import { Fragment } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, HOLD_NOTE_MAX, type AnySession, type Meta, type ProseTurn, type SessionDetail } from '../api';
 import { saveMeta } from '../actions';
@@ -6,6 +7,7 @@ import { ClsToggle, OpenBtn, ProjectLink, errorLine } from '../components/sessio
 import { clock, dateTime, ago } from '../format';
 import { dataVersion, drawerStore, liveStore, toast, useStore } from '../state';
 import { detailKey, drawerView, isFor, lastUsed, omittedNote, showsLiveError, turnRuns, withRowOf } from './model';
+import { providerInfo, providerName, refOf } from '../registry';
 
 const EMPTY_META: Meta = { pinned: false, done: false, tags: [], note: '', updated: null };
 
@@ -68,6 +70,12 @@ export function SessionDrawer() {
   const override = mine?.override ?? null;
   const meta = s.meta || EMPTY_META;
   const pkey = s.project_key ?? null;
+  // The meta key: `provider:id` (a search hit or a row always has its provider).
+  const ref = s.provider ? refOf({ provider: s.provider, id: s.id }) : s.id;
+  // Fields the provider labels for showing as they are (ProviderInfo.ext_labels).
+  const ext = (providerInfo(s.provider)?.ext_labels ?? [])
+    .map(([field, label]) => [label, (s as Record<string, unknown>)[field]] as const)
+    .filter(([, v]) => typeof v === 'string' && v !== '');
   const branches = [...new Set([s.branch, ...(s.prs || []).map((p) => p.branch)].filter(Boolean))] as string[];
 
   return (
@@ -91,7 +99,7 @@ export function SessionDrawer() {
           </div>
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
             <OpenBtn s={s} sm={false} />
-            <Star on={meta.pinned} onToggle={() => saveMeta('session', s.id, { pinned: !meta.pinned }, true)} />
+            <Star on={meta.pinned} onToggle={() => saveMeta('session', ref, { pinned: !meta.pinned }, true)} />
             <span style="flex:1" />
             {pkey && <ClsToggle pkey={pkey} cls={s.class} override={override} big />}
           </div>
@@ -99,8 +107,8 @@ export function SessionDrawer() {
         <div class="dr-body">
           <dl class="kv">
             <dt>Session ID</dt><dd><Mv v={s.id} /></dd>
-            {s.host_session_id && <><dt>Desktop ID</dt><dd><Mv v={s.host_session_id} /></dd></>}
-            {s.provider && <><dt>Agent</dt><dd>{s.provider}</dd></>}
+            {ext.map(([label, v]) => <Fragment key={label}><dt>{label}</dt><dd><Mv v={v as string} /></dd></Fragment>)}
+            {s.provider && <><dt>Agent</dt><dd>{providerName(s.provider)}</dd></>}
             <dt>Account</dt><dd class="mono">{s.account || '—'}</dd>
             {s.kind && <><dt>Kind</dt><dd>{s.kind}</dd></>}
             <dt>Created</dt><dd>{dateTime(s.created)}</dd>
@@ -111,10 +119,10 @@ export function SessionDrawer() {
             <dt>Branches</dt><dd>{branches.length ? branches.map((b) => <span key={b} class="badge sm">{b}</span>) : '—'}</dd>
             <dt>PRs</dt><dd>{s.prs?.length ? <>{s.prs.map((p, i) => <PrChip key={i} pr={p} />)} <PrVerdict finished={s.pr_finished} /></> : '—'}</dd>
             <dt>Tags</dt>
-            <dd><TagEditor tags={meta.tags} onChange={(tags) => saveMeta('session', s.id, { tags }, true)} /></dd>
+            <dd><TagEditor tags={meta.tags} onChange={(tags) => saveMeta('session', ref, { tags }, true)} /></dd>
           </dl>
 
-          <HoldEditor id={s.id} meta={meta} />
+          <HoldEditor id={ref} meta={meta} />
 
           <div style="display:flex;flex-direction:column;gap:6px">
             <span class="eyebrow">Note</span>
@@ -124,7 +132,7 @@ export function SessionDrawer() {
               value={note}
               placeholder="A note for yourself"
               onInput={(e) => setNote((e.target as HTMLTextAreaElement).value)}
-              onBlur={() => { if (note !== meta.note) saveMeta('session', s.id, { note }); }}
+              onBlur={() => { if (note !== meta.note) saveMeta('session', ref, { note }); }}
             />
           </div>
 

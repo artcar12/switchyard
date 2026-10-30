@@ -2,7 +2,8 @@
 
 /**
  * How a kind of source tag (instance or account) is worded (§7 `instances`, `accounts`).
- * `{source}` in `name` and `detail` stands for the tag's value.
+ * `{source}` in `name`, `hint` and `detail` stands for the tag's value (the UI shows an account id
+ * by its first 8 characters).
  */
 export type TagWording = { 
 /**
@@ -17,6 +18,10 @@ rule: string,
  * What one tag stands for.
  */
 name: string, 
+/**
+ * The same in a few words, for a tile's tooltip ("desktop instance {source}").
+ */
+hint: string, 
 /**
  * A sentence about one tag's sessions.
  */

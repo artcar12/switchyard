@@ -2,7 +2,8 @@
 // get a tile and in what order, the control strip's filters, pins, holds, dormant and offline
 // tiles, source tags, and when the clocks next need a redraw. The rules follow session-tiles'
 // VisibilityRules.swift, TileFilter and PinStore; differences are noted where they occur.
-import type { LiveResponse, LiveRow, LiveStatus, ProviderId, SessionKind, SessionRow } from '../api';
+import type { LiveResponse, LiveRow, LiveStatus, OpenTarget, ProviderId, ProviderInfo, SessionRow } from '../api';
+import { parseRef, providerInfo, refOf, registry, type Registry } from '../registry';
 
 /** A tile's status: a live status, held, or one of session-tiles' two "asleep" states.
  *  held (SY-42): an idle or dormant session the user marked as waiting on something Switchyard
@@ -87,8 +88,8 @@ export const standbyLive = (f: Filter) => !f.showAll && (f.status === 'any' || f
 
 // ---- tiles
 
-/** What a source tag stands for: the Claude desktop instance (data folder), the Claude account, or
- *  the agent. */
+/** What a source tag stands for: the agent's instance (Claude's desktop data folder), its account,
+ *  or the agent. */
 export type TagKind = 'instance' | 'account' | 'provider';
 
 /** A source tag: which desktop instance, account or agent a tile belongs to. `slot` picks the
@@ -97,13 +98,18 @@ export interface SourceTag {
   text: string;
   slot: number;
   kind: TagKind;
-  /** The value behind the tag: the data folder's name, the whole account id, or the provider. */
+  /** The value behind the tag: the instance's name, the whole account id, or the provider. */
   source: string;
+  /** The provider whose wording describes it (for a provider tag, `source` again). */
+  provider: ProviderId;
   /** Account tags: the desktop instances whose sessions use the account, sorted; else empty. */
   seenIn: string[];
 }
 
 export interface Tile {
+  /** The session's ref (`provider:id`, refOf), or a bare id for a pin the migration couldn't
+   *  place: the key of its pin, hold and archive flag. */
+  ref: string;
   id: string;
   status: TileStatus;
   title: string;
@@ -127,12 +133,14 @@ export interface Tile {
   holdable: boolean;
   /** The desktop record's archive flag; archived tiles only show under SHOW ALL. */
   archived: boolean;
-  /** Has a Claude desktop record, so it can be archived (spec §3 Archive). */
+  /** The row says it can be archived (`archivable`, its provider's archive capability). */
   archivable: boolean;
   /** The engine stopped refreshing live rows (LiveRow.stale). */
   stale: boolean;
-  provider: ProviderId;
-  kind: SessionKind;
+  /** null for a pin with no provider (a bare ref): no agent tag, no Open. */
+  provider: ProviderId | null;
+  /** Where a click opens it (the row's `open_via`). */
+  openVia: OpenTarget;
   tags: SourceTag[];
 }
 
@@ -141,6 +149,10 @@ export interface Tile {
 export interface PinInfo {
   title: string;
   project: string;
+  /** Its provider and where it opens, so an ended pinned tile keeps its agent tag and Open. Missing
+   *  in an entry from before provider refs (keyed by the bare id) until updatePinCache rekeys it. */
+  provider?: ProviderId;
+  openVia?: OpenTarget;
   /** When its process was last seen; null when it was pinned asleep with no known time (no clock). */
   lastSeen: number | null;
 }
@@ -150,9 +162,15 @@ export interface PinInfo {
  *  after idle. */
 const RANK: Record<TileStatus, number> = { waiting: 0, idle: 1, held: 2, busy: 3, error: 4, unknown: 5, dormant: 6, offline: 7 };
 
-const lastSegment = (p: string | null | undefined) => {
+/** A folder's last segment, with a worktree folded into its project (`<project>/<dir>/<name>`
+ *  for each of the registry's worktree dirs). */
+const lastSegment = (p: string | null | undefined, dirs = registry().worktreeDirs) => {
   if (!p) return '';
-  const cut = p.replace(/\/\.claude\/worktrees\/.*$/, '').replace(/\/+$/, '');
+  let cut = p.replace(/\/+$/, '');
+  for (const d of dirs) {
+    const at = cut.indexOf(`/${d.replace(/^\/+|\/+$/g, '')}/`);
+    if (at >= 0) cut = cut.slice(0, at);
+  }
   return cut.slice(cut.lastIndexOf('/') + 1);
 };
 
@@ -166,41 +184,21 @@ export function projectOf(r: Pick<SessionRow, 'project' | 'cwd'>): string {
   return r.project || lastSegment(r.cwd) || '';
 }
 
-/** A desktop record exists (Code or Cowork session), so archive applies. */
-export const hasRecord = (r: Pick<SessionRow, 'kind' | 'host_session_id' | 'instance'>) =>
-  r.kind !== 'cli' || !!r.host_session_id || !!r.instance;
+type TagSource = Pick<SessionRow, 'id' | 'instance' | 'account_id' | 'provider' | 'instance_tag' | 'account_tag'>;
 
-/** Instance tag: the data folder's name with a leading "Claude" and any "-", "_" or spaces after it
- *  taken off, then its first character, upper-cased ("Claude-personal" → "P", "Claude_2" → "2"); the
- *  plain "Claude" folder is "D", and a configured folder whose name doesn't start with "Claude"
- *  gives its own first character ("work" → "W"). session-tiles SessionTags.instance, without its
- *  overrides. */
-export function instanceTag(name: string): string {
-  const suffix = name.replace(/^Claude/, '').replace(/^[-_ ]+/, '');
-  return suffix ? suffix[0].toUpperCase() : 'D';
-}
-
-/** Account tag: the account id's first two characters. */
-export const accountTag = (id: string) => id.slice(0, 2).toUpperCase();
-
-const PROVIDER_TAG: Record<ProviderId, string> = { claude_code: 'CC', opencode: 'OC', agy: 'AGY' };
-const PROVIDER_NAME: Record<ProviderId, string> = { claude_code: 'Claude Code', opencode: 'opencode', agy: 'agy' };
-
-type TagSource = Pick<SessionRow, 'id' | 'instance' | 'account_id' | 'provider'>;
-
-/** Source tags per session id. As in session-tiles, a kind of tag only appears when there is more
- *  than one of it: instances when sessions come from two desktop instances, accounts when from two
- *  accounts. Switchyard adds a provider tag when more than one agent has sessions. Every distinct
- *  value gets its own colour slot, the same on every tile. */
-export function sourceTags(rows: TagSource[]): Map<string, SourceTag[]> {
+/** Source tags per session ref. As in session-tiles, a kind of tag only appears when there is more
+ *  than one of it: instances when sessions come from two instances, accounts when from two
+ *  accounts; the provider makes each tag's letters (`instance_tag`, `account_tag`). Switchyard adds
+ *  an agent tag when more than one agent has sessions, then on every tile (plugin design §9).
+ *  Every distinct value gets its own colour slot, the same on every tile. */
+export function sourceTags(rows: TagSource[], reg: Registry = registry()): Map<string, SourceTag[]> {
   const distinct = (xs: (string | null)[]) => [...new Set(xs.filter((x): x is string => !!x))].sort();
   const instances = distinct(rows.map((r) => r.instance));
   const accounts = distinct(rows.map((r) => r.account_id));
   const providers = distinct(rows.map((r) => r.provider));
   const byInstance = instances.length > 1, byAccount = accounts.length > 1, byProvider = providers.length > 1;
   // Colour slots run over the tags actually drawn, so N tags take N slots and the colours only repeat
-  // once a skin's run out: no slots for a kind that isn't shown, or for Claude Code (no agent tag).
-  const tagged = providers.filter((p) => p !== 'claude_code');
+  // once a skin's run out: no slots for a kind that isn't shown.
   const accountBase = byInstance ? instances.length : 0;
   const providerBase = accountBase + (byAccount ? accounts.length : 0);
   // Where each account was seen, so its tag can say which instances' sessions use it.
@@ -208,51 +206,59 @@ export function sourceTags(rows: TagSource[]): Map<string, SourceTag[]> {
   if (byAccount) for (const a of accounts) seenIn.set(a, distinct(rows.filter((r) => r.account_id === a).map((r) => r.instance)));
   const out = new Map<string, SourceTag[]>();
   for (const r of rows) {
-    if (out.has(r.id)) continue;
+    const ref = refOf(r);
+    if (out.has(ref)) continue;
     const t: SourceTag[] = [];
-    if (byInstance && r.instance) {
-      t.push({ text: instanceTag(r.instance), slot: instances.indexOf(r.instance), kind: 'instance', source: r.instance, seenIn: [] });
-    }
-    if (byAccount && r.account_id) {
+    if (byInstance && r.instance && r.instance_tag) {
       t.push({
-        text: accountTag(r.account_id), slot: accountBase + accounts.indexOf(r.account_id), kind: 'account',
-        source: r.account_id, seenIn: seenIn.get(r.account_id) ?? [],
+        text: r.instance_tag, slot: instances.indexOf(r.instance), kind: 'instance', source: r.instance, provider: r.provider, seenIn: [],
       });
     }
-    if (byProvider && r.provider !== 'claude_code') {
+    if (byAccount && r.account_id && r.account_tag) {
       t.push({
-        text: PROVIDER_TAG[r.provider], slot: providerBase + tagged.indexOf(r.provider),
-        kind: 'provider', source: r.provider, seenIn: [],
+        text: r.account_tag, slot: accountBase + accounts.indexOf(r.account_id), kind: 'account',
+        source: r.account_id, provider: r.provider, seenIn: seenIn.get(r.account_id) ?? [],
       });
     }
-    out.set(r.id, t);
+    if (byProvider) {
+      t.push({
+        text: providerInfo(r.provider, reg)?.tag ?? r.provider.toUpperCase(), slot: providerBase + providers.indexOf(r.provider),
+        kind: 'provider', source: r.provider, provider: r.provider, seenIn: [],
+      });
+    }
+    out.set(ref, t);
   }
   return out;
 }
 
 // ---- what the tags mean (SY-23)
 
-/** Claude's desktop data names no account beside a Code session (no email or name), so an account
- *  is shown by the start of its id: enough to find its folder under `claude-code-sessions`. */
+/** An account is shown by the start of its id (an agent's data may name no account). */
 const shortId = (id: string) => (id.length > 8 ? `${id.slice(0, 8)}…` : id);
 
-const providerName = (p: string) => PROVIDER_NAME[p as ProviderId] ?? p;
+/** The value a tag's wording puts for `{source}`: an account id shortened. */
+const shown = (g: SourceTag) => (g.kind === 'account' ? shortId(g.source) : g.source);
+
+const wordingOf = (g: SourceTag, reg: Registry) => {
+  const info = providerInfo(g.provider, reg);
+  return g.kind === 'instance' ? info?.instance_wording : g.kind === 'account' ? info?.account_wording : null;
+};
+
+const fill = (text: string, g: SourceTag) => text.split('{source}').join(shown(g));
 
 /** A tag in a few words, as a tile's tooltip lists it: "P = desktop instance Claude-personal". */
-export function tagHint(g: SourceTag): string {
-  switch (g.kind) {
-    case 'instance': return `${g.text} = desktop instance ${g.source}`;
-    case 'account': return `${g.text} = account ${shortId(g.source)}`;
-    case 'provider': return `${g.text} = ${providerName(g.source)}`;
-  }
+export function tagHint(g: SourceTag, reg: Registry = registry()): string {
+  const w = wordingOf(g, reg);
+  const agent = providerInfo(g.provider, reg)?.name ?? g.provider;
+  return `${g.text} = ${g.kind === 'provider' ? agent : w ? fill(w.hint, g) : `${agent} ${g.kind} ${shown(g)}`}`;
 }
 
 /** A tile's tooltip with a line naming what each of its tags stands for, put before the last line
  *  (what a click does). Unchanged for a tile with no tags. */
-export function withTagLine(tip: string, tags: SourceTag[]): string {
+export function withTagLine(tip: string, tags: SourceTag[], reg: Registry = registry()): string {
   if (!tags.length) return tip;
   const lines = tip.split('\n');
-  const line = `Tags: ${tags.map(tagHint).join(' · ')}`;
+  const line = `Tags: ${tags.map((g) => tagHint(g, reg)).join(' · ')}`;
   return lines.length > 1 ? [...lines.slice(0, -1), line, lines[lines.length - 1]].join('\n') : `${tip}\n${line}`;
 }
 
@@ -272,40 +278,32 @@ const quoted = (xs: string[]) => {
   return q.length > 1 ? `${q.slice(0, -1).join(', ')} and ${q[q.length - 1]}` : q[0];
 };
 
-/** What a tag means, in words a person can check against their own setup. */
-export function describeTag(g: SourceTag): Pick<LegendEntry, 'name' | 'detail'> {
-  switch (g.kind) {
-    case 'instance':
-      return {
-        name: `Claude desktop instance “${g.source}”`,
-        detail: g.source === 'Claude'
-          ? 'Sessions recorded in the default Claude data folder, “Claude”.'
-          : `Sessions recorded in the Claude data folder “${g.source}”.`,
-      };
-    case 'account':
-      return {
-        name: `Claude account ${shortId(g.source)}`,
-        detail: 'The tag is the first two characters of the account id: Claude’s data doesn’t name its accounts.'
-          + (g.seenIn.length ? ` Sessions found in the ${quoted(g.seenIn)} instance${g.seenIn.length > 1 ? 's' : ''}.` : ''),
-      };
-    case 'provider':
-      return { name: providerName(g.source), detail: `Sessions run by ${providerName(g.source)}. Claude Code sessions have no agent tag.` };
-  }
+/** What a tag means, in words a person can check against their own setup: the provider's wording
+ *  for its instances and accounts (`{source}` the tag's value), its name for an agent tag. */
+export function describeTag(g: SourceTag, reg: Registry = registry()): Pick<LegendEntry, 'name' | 'detail'> {
+  const info = providerInfo(g.provider, reg);
+  const agent = info?.name ?? g.provider;
+  if (g.kind === 'provider') return { name: agent, detail: `Sessions run by ${agent}.` };
+  const w = wordingOf(g, reg);
+  const seen = g.seenIn.length ? ` Sessions found in the ${quoted(g.seenIn)} instance${g.seenIn.length > 1 ? 's' : ''}.` : '';
+  if (!w) return { name: `${agent} ${g.kind} ${shown(g)}`, detail: seen.trim() };
+  const own = w.details.find(([v]) => v === g.source)?.[1];
+  return { name: fill(w.name, g), detail: (own ?? fill(w.detail, g)) + seen };
 }
 
-const tagKey = (g: SourceTag) => `${g.kind}:${g.source}`;
+const tagKey = (g: SourceTag) => `${g.kind}:${g.provider}:${g.source}`;
 
 /** The legend: every tag the panel gives out (`all`: each counted session's tags, sourceTags'
  *  values), each once, in colour-slot order (instances, then accounts, then agents), marked by
  *  whether one of the `shown` tiles carries it. Listing the hidden ones too explains a tag whose
  *  counterpart is only on hidden sessions (every tile shows D because the P sessions are filtered
  *  out). */
-export function tagLegend(all: Iterable<SourceTag[]>, shown: { tags: SourceTag[] }[]): LegendEntry[] {
+export function tagLegend(all: Iterable<SourceTag[]>, onScreen: { tags: SourceTag[] }[], reg: Registry = registry()): LegendEntry[] {
   const seen = new Map<string, SourceTag>();
   for (const tags of all) for (const g of tags) if (!seen.has(tagKey(g))) seen.set(tagKey(g), g);
-  const onTile = new Set(shown.flatMap((t) => t.tags.map(tagKey)));
+  const onTile = new Set(onScreen.flatMap((t) => t.tags.map(tagKey)));
   return [...seen.values()].sort((a, b) => a.slot - b.slot)
-    .map((tag) => ({ tag, ...describeTag(tag), onTile: onTile.has(tagKey(tag)) }));
+    .map((tag) => ({ tag, ...describeTag(tag, reg), onTile: onTile.has(tagKey(tag)) }));
 }
 
 /** Which sessions the panel counts when it decides whether a kind of tag shows. */
@@ -313,41 +311,44 @@ export const TAG_COUNTED = 'The panel counts every session it could show as a ti
   + 'running session, hidden by a filter or not; desktop sessions dormant within the STANDBY window (any age under SHOW '
   + 'ALL or ∞), whether DORMANT is on or off; and pinned sessions that ended. An archived session counts only while it runs.';
 
-/** The kinds of tag and when each shows: the fixed text of the panel's legend and the dashboard's
- *  help (the README says the same). */
-export const TAG_KINDS: { kind: TagKind; title: string; text: string }[] = [
-  {
-    kind: 'instance', title: 'Desktop instance: one character',
-    text: 'Shown when the sessions the panel counts come from more than one Claude desktop data folder: the first character after “Claude” and any -, _ or space in the folder’s name, upper-cased (“Claude-personal” is P), D for the plain “Claude” folder, and the name’s own first character for a configured folder whose name doesn’t start with “Claude”.',
-  },
-  {
-    kind: 'account', title: 'Account: two letters',
-    text: 'Shown when the sessions the panel counts come from more than one Claude desktop account: the first two characters of the account id, as Claude’s data doesn’t name the account. The legend says which instances’ sessions use it.',
-  },
-  {
-    kind: 'provider', title: 'Agent: OC, AGY',
-    text: 'Shown when the sessions the panel counts come from more than one agent: OC for opencode, AGY for agy. Claude Code sessions get none.',
-  },
-];
+/** The kinds of tag and when each shows: the text of the panel's legend and the dashboard's help,
+ *  from the enabled providers' wording (their instance and account rules, then the agent tags). */
+export function tagKinds(reg: Registry = registry()): { kind: TagKind; title: string; text: string }[] {
+  const out: { kind: TagKind; title: string; text: string }[] = [];
+  for (const kind of ['instance', 'account'] as const) {
+    for (const p of reg.providers) {
+      const w = kind === 'instance' ? p.instance_wording : p.account_wording;
+      if (w && !out.some((k) => k.kind === kind && k.title === w.title)) out.push({ kind, title: w.title, text: w.rule });
+    }
+  }
+  const agents = (xs: ProviderInfo[]) => xs.map((p) => `${p.tag} for ${p.name}`);
+  const named = agents(reg.providers);
+  const list = named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}` : named[0];
+  out.push({
+    kind: 'provider', title: `Agent: ${reg.providers.map((p) => p.tag).join(', ') || 'none'}`,
+    text: `Shown when the sessions the panel counts come from more than one agent, then on every tile${list ? `: ${list}` : ''}.`,
+  });
+  return out;
+}
 
 /** How tag colours work, under the kinds. */
 export const TAG_COLOURS_NOTE = 'Every value has its own colour, the same on every tile; the colours repeat only once the skin’s run out (each skin has five).';
 
 // ---- pins and archive: the backend's state with the user's pending changes on top
 
-/** Pinned session ids as the backend reports them: a live row's meta, or the pinned list. */
+/** Pinned session refs as the backend reports them: a live row's meta, or the pinned list. */
 export function serverPins(live: Pick<LiveResponse, 'sessions' | 'pinned'> | null): Set<string> {
   const s = new Set<string>();
   if (!live) return s;
   for (const p of live.pinned) if (p.kind === 'session' && p.pinned) s.add(p.ref);
   for (const r of live.sessions) {
-    if (r.meta?.pinned) s.add(r.id);
-    else if (r.meta && !r.meta.pinned) s.delete(r.id);
+    if (r.meta?.pinned) s.add(refOf(r));
+    else if (r.meta && !r.meta.pinned) s.delete(refOf(r));
   }
   return s;
 }
 
-/** A set with per-id overrides applied (true adds, false removes). */
+/** A set with per-ref overrides applied (true adds, false removes). */
 export function applyOverrides(base: Set<string>, overrides: Map<string, boolean>): Set<string> {
   const s = new Set(base);
   for (const [id, on] of overrides) {
@@ -375,13 +376,14 @@ export function settleOverrides(overrides: Map<string, boolean>, server: Set<str
 /** A session's hold: since when (epoch ms) and its note. */
 export interface Hold { at: number; note: string | null }
 
-/** Held sessions as the backend reports them: each live and ended row's meta (a live row's wins). */
+/** Held sessions by ref as the backend reports them: each live and ended row's meta (a live row's
+ *  wins). */
 export function serverHolds(live: Pick<LiveResponse, 'sessions'> | null, ended: SessionRow[]): Map<string, Hold> {
   const m = new Map<string, Hold>();
   for (const r of [...ended, ...(live?.sessions ?? [])]) {
     const at = r.meta?.held_at;
-    if (at != null) m.set(r.id, { at, note: r.meta?.hold_note ?? null });
-    else m.delete(r.id);
+    if (at != null) m.set(refOf(r), { at, note: r.meta?.hold_note ?? null });
+    else m.delete(refOf(r));
   }
   return m;
 }
@@ -420,14 +422,16 @@ export interface PanelInput {
   /** Sessions with no live process (GET /api/sessions?status=ended): dormant tiles come from the
    *  ones with a desktop record (`dormant`), and offline pinned tiles take their title from here. */
   ended: SessionRow[];
-  /** Pinned session ids, overrides applied. */
+  /** Pinned session refs, overrides applied. */
   pins: Set<string>;
-  /** Held sessions, overrides applied (applyHoldOverrides). */
+  /** Held sessions by ref, overrides applied (applyHoldOverrides). */
   holds: Map<string, Hold>;
-  /** Archive flags the user just set, ahead of the backend: id → archived. */
+  /** Archive flags the user just set, ahead of the backend: ref → archived. */
   archived: Map<string, boolean>;
-  /** Last-known title and project of pinned sessions, for offline tiles not in `ended`. */
+  /** Last-known title and project of pinned sessions by ref, for offline tiles not in `ended`. */
   pinCache: Record<string, PinInfo>;
+  /** The providers' names and tags (default: the last live answer's). */
+  registry?: Registry;
   filter: Filter;
   now: number;
 }
@@ -442,7 +446,7 @@ export interface PanelResult {
   legend: LegendEntry[];
 }
 
-const isArchived = (r: { id: string; archived: boolean }, local: Map<string, boolean>) => local.get(r.id) ?? r.archived;
+const isArchived = (r: SessionRow, local: Map<string, boolean>) => local.get(refOf(r)) ?? r.archived;
 
 /** A held tile shows at the ANY and IDLE knob positions (held is a kind of idle), whatever the
  *  standby slider says; SHOW ALL shows it too. */
@@ -475,7 +479,7 @@ const endedSince = (r: SessionRow): number | null => r.last_message ?? r.last ??
 
 /** A live row's tile status: held when it is idle and held; busy, waiting and error keep theirs. */
 const liveStatus = (r: LiveRow, holds: Map<string, Hold>): TileStatus =>
-  r.status === 'idle' && holds.has(r.id) ? 'held' : r.status;
+  r.status === 'idle' && holds.has(refOf(r)) ? 'held' : r.status;
 
 /** Which sessions get a tile and in what order (session-tiles VisibilityRules.ordered):
  *
@@ -492,31 +496,35 @@ const liveStatus = (r: LiveRow, holds: Map<string, Hold>): TileStatus =>
  *   with SHOW ALL every one shows. */
 export function buildPanel(inp: PanelInput): PanelResult {
   const { live, ended, filter: f, now } = inp;
+  const reg = inp.registry ?? registry();
   // Pins that group and keep tiles: none with PINNED off. A tile's `pinned` is the stored pin.
   const pinned = f.showPinned ? inp.pins : new Set<string>();
-  const liveIds = new Set(live.map((r) => r.id));
-  const endedById = new Map(ended.map((r) => [r.id, r]));
+  const liveRefs = new Set(live.map(refOf));
+  const endedByRef = new Map(ended.map((r) => [refOf(r), r]));
   // Tags count the sessions that could have a tile, whatever the filters hide (TAG_COUNTED): every
   // live row, pinned ended ones, and dormant ones inside the standby window; never an archived
   // ended one.
   const cutoff = standbyCutoffMs(f);
   const holds = inp.holds;
-  const heldDormant = (r: SessionRow) => r.dormant && holds.has(r.id);
-  const counted = ended.filter((r) => !liveIds.has(r.id) && !isArchived(r, inp.archived) && (inp.pins.has(r.id) || heldDormant(r)
+  const heldDormant = (r: SessionRow) => r.dormant && holds.has(refOf(r));
+  const counted = ended.filter((r) => !liveRefs.has(refOf(r)) && !isArchived(r, inp.archived) && (inp.pins.has(refOf(r)) || heldDormant(r)
     || (r.dormant && (f.showAll || cutoff === null || (endedSince(r) !== null && now - endedSince(r)! <= cutoff)))));
-  const tags = sourceTags([...live, ...counted]);
-  const hold = (id: string) => ({ held: holds.has(id), holdNote: holds.get(id)?.note ?? null });
-  const liveTileSince = (r: LiveRow, status: TileStatus) => (status === 'held' ? holds.get(r.id)!.at : liveSince(r));
+  const tags = sourceTags([...live, ...counted], reg);
+  const hold = (ref: string) => ({ held: holds.has(ref), holdNote: holds.get(ref)?.note ?? null });
+  const liveTileSince = (r: LiveRow, status: TileStatus) => (status === 'held' ? holds.get(refOf(r))!.at : liveSince(r));
 
   const shown = live.filter((r) => {
-    if (isArchived(r, inp.archived) || (!f.showPinned && inp.pins.has(r.id))) return f.showAll;
+    const ref = refOf(r);
+    if (isArchived(r, inp.archived) || (!f.showPinned && inp.pins.has(ref))) return f.showAll;
     const status = liveStatus(r, holds);
-    return pinned.has(r.id) || liveVisible(status, liveTileSince(r, status), f, now);
+    return pinned.has(ref) || liveVisible(status, liveTileSince(r, status), f, now);
   });
 
   const tiles: Tile[] = shown.map((r) => {
+    const ref = refOf(r);
     const status = liveStatus(r, holds);
     return {
+      ref,
       id: r.id,
       status,
       title: titleOf(r),
@@ -525,53 +533,59 @@ export function buildPanel(inp: PanelInput): PanelResult {
       waitingFor: r.waiting_for,
       errorKind: r.error_kind,
       resetsAt: r.resets_at,
-      pinned: inp.pins.has(r.id),
-      ...hold(r.id),
+      pinned: inp.pins.has(ref),
+      ...hold(ref),
       archived: isArchived(r, inp.archived),
       holdable: true,
-      archivable: hasRecord(r),
+      archivable: r.archivable,
       stale: r.stale,
       provider: r.provider,
-      kind: r.kind,
-      tags: tags.get(r.id) ?? [],
+      openVia: r.open_via,
+      tags: tags.get(ref) ?? [],
     };
   });
 
-  for (const id of pinned) {
-    if (liveIds.has(id)) continue;
-    const row = endedById.get(id);
+  for (const ref of pinned) {
+    if (liveRefs.has(ref)) continue;
+    const row = endedByRef.get(ref);
     if (row && isArchived(row, inp.archived)) continue;
-    if (!row && inp.archived.get(id)) continue;
-    const cached = inp.pinCache[id];
+    if (!row && inp.archived.get(ref)) continue;
+    const cached = inp.pinCache[ref];
     const held = !!row && heldDormant(row);
+    // A pin with no row: its provider and id from the ref; a bare ref (one the migration couldn't
+    // place) has no provider, so no agent tag and no Open, and is never taken for any one agent's.
+    const { provider, id } = row ?? parseRef(ref);
     tiles.push({
+      ref,
       id,
       status: held ? 'held' : 'offline',
       title: row ? titleOf(row) : cached?.title || id,
       project: row ? projectOf(row) : cached?.project || '',
       // session-tiles counts an offline tile's time from when it was last seen running.
-      since: held ? holds.get(id)!.at : cached?.lastSeen ?? (row ? endedSince(row) : null),
+      since: held ? holds.get(ref)!.at : cached?.lastSeen ?? (row ? endedSince(row) : null),
       waitingFor: null,
       errorKind: null,
       resetsAt: null,
       pinned: true,
-      ...hold(id),
+      ...hold(ref),
       archived: false,
       holdable: !!row,
-      archivable: row ? hasRecord(row) : false,
+      archivable: row?.archivable ?? false,
       stale: false,
-      provider: row?.provider ?? 'claude_code',
-      kind: row?.kind ?? 'code',
-      tags: tags.get(id) ?? [],
+      provider,
+      openVia: row?.open_via ?? (provider ? cached?.openVia ?? 'none' : 'none'),
+      tags: tags.get(ref) ?? [],
     });
   }
 
-  const asleep = ended.filter((r) => r.dormant && !liveIds.has(r.id) && !inp.pins.has(r.id) && !isArchived(r, inp.archived));
-  const eligible = asleep.filter((r) => !holds.has(r.id) && dormantVisible(endedSince(r), f, now));
-  const held = heldVisible(f) ? asleep.filter((r) => holds.has(r.id)) : [];
+  const asleep = ended.filter((r) => r.dormant && !liveRefs.has(refOf(r)) && !inp.pins.has(refOf(r)) && !isArchived(r, inp.archived));
+  const eligible = asleep.filter((r) => !holds.has(refOf(r)) && dormantVisible(endedSince(r), f, now));
+  const held = heldVisible(f) ? asleep.filter((r) => holds.has(refOf(r))) : [];
   for (const r of [...held, ...(f.showDormant ? eligible : [])]) {
-    const h = holds.get(r.id);
+    const ref = refOf(r);
+    const h = holds.get(ref);
     tiles.push({
+      ref,
       id: r.id,
       status: h ? 'held' : 'dormant',
       title: titleOf(r),
@@ -581,19 +595,19 @@ export function buildPanel(inp: PanelInput): PanelResult {
       errorKind: null,
       resetsAt: null,
       pinned: false,
-      ...hold(r.id),
+      ...hold(ref),
       archived: false,
       holdable: true,
-      archivable: true,
+      archivable: r.archivable,
       stale: false,
       provider: r.provider,
-      kind: r.kind,
-      tags: tags.get(r.id) ?? [],
+      openVia: r.open_via,
+      tags: tags.get(ref) ?? [],
     });
   }
 
   tiles.sort((a, b) => {
-    const ap = pinned.has(a.id), bp = pinned.has(b.id);
+    const ap = pinned.has(a.ref), bp = pinned.has(b.ref);
     if (ap !== bp) return ap ? -1 : 1;
     if (a.status !== b.status) return RANK[a.status] - RANK[b.status];
     if (a.since !== b.since) {
@@ -601,34 +615,52 @@ export function buildPanel(inp: PanelInput): PanelResult {
       if (a.since === null || b.since === null) return a.since === null ? 1 : -1;
       return a.status === 'dormant' ? b.since - a.since : a.since - b.since;
     }
-    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    return a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0;
   });
-  return { tiles, hidden: live.length - shown.length, dormant: eligible.length, legend: tagLegend(tags.values(), tiles) };
+  return { tiles, hidden: live.length - shown.length, dormant: eligible.length, legend: tagLegend(tags.values(), tiles, reg) };
 }
 
 /** The pin cache brought up to date: pinned sessions seen live are stamped now, and so are pinned
- *  sessions that were live in the previous snapshot (`wasLive`) and aren't any more, so an offline
- *  tile counts from when its process went (session-tiles PinStore.update); unpinned ones are
- *  dropped. Returns the same object when nothing changed, so the caller only writes on a change. */
+ *  sessions that were live in the previous snapshot (`wasLive`, refs) and aren't any more, so an
+ *  offline tile counts from when its process went (session-tiles PinStore.update); unpinned ones
+ *  are dropped. An entry from before provider refs (keyed by the bare id, no provider) moves to the
+ *  one pinned ref with that id (the backend's migrated pins), taking its provider; while the
+ *  backend's pin is still the bare id (the migration couldn't place it) it stays, unresolved; else
+ *  it goes as any unpinned entry. Returns the same object when nothing changed, so the
+ *  caller only writes on a change. */
 export function updatePinCache(
   cache: Record<string, PinInfo>, pins: Set<string>, live: LiveRow[], now: number, wasLive: Iterable<string> = [],
+  reg: Registry = registry(),
 ): Record<string, PinInfo> {
   let out: Record<string, PinInfo> | null = null;
   const edit = () => (out ??= { ...cache });
-  for (const id of Object.keys(cache)) if (!pins.has(id)) delete edit()[id];
-  const liveIds = new Set(live.map((r) => r.id));
-  for (const id of wasLive) {
-    if (pins.has(id) && !liveIds.has(id) && cache[id] && cache[id].lastSeen !== now) {
-      edit()[id] = { ...cache[id], lastSeen: now };
+  for (const [key, info] of Object.entries(cache)) {
+    if (info.provider || pins.has(key)) continue;
+    const to = [...pins].filter((ref) => { const r = parseRef(ref); return r.provider && r.id === key; });
+    if (to.length !== 1) continue;
+    const provider = parseRef(to[0]).provider!;
+    // Where it opens: the row's when it is live (below), else as a resumable agent's ended session.
+    const openVia: OpenTarget = providerInfo(provider, reg)?.capabilities.includes('resume') ? 'terminal' : 'none';
+    delete edit()[key];
+    if (!cache[to[0]]) edit()[to[0]] = { ...info, provider, openVia };
+  }
+  for (const ref of Object.keys(out ?? cache)) if (!pins.has(ref)) delete edit()[ref];
+  const liveRefs = new Set(live.map(refOf));
+  for (const ref of wasLive) {
+    const prev = (out ?? cache)[ref];
+    if (pins.has(ref) && !liveRefs.has(ref) && prev && prev.lastSeen !== now) {
+      edit()[ref] = { ...prev, lastSeen: now };
     }
   }
   for (const r of live) {
-    if (!pins.has(r.id)) continue;
-    const prev = cache[r.id];
+    const ref = refOf(r);
+    if (!pins.has(ref)) continue;
+    const prev = (out ?? cache)[ref];
     const title = titleOf(r), project = projectOf(r);
     // lastSeen moves at most once a minute, so a busy session doesn't rewrite storage on every poll.
-    if (!prev || prev.title !== title || prev.project !== project || prev.lastSeen === null || now - prev.lastSeen >= 60_000) {
-      edit()[r.id] = { title, project, lastSeen: now };
+    if (!prev || prev.title !== title || prev.project !== project || prev.lastSeen === null || now - prev.lastSeen >= 60_000
+      || prev.provider !== r.provider || prev.openVia !== r.open_via) {
+      edit()[ref] = { title, project, lastSeen: now, provider: r.provider, openVia: r.open_via };
     }
   }
   return out ?? cache;
@@ -661,18 +693,18 @@ export function nextChangeAt(
   // can show or hide. Pinned ones are kept (PINNED on) or hidden (off) whatever the time; archived
   // ones are hidden; a dormant row with a live process is a live tile; held ones are kept.
   if (cutoff !== null && standbyLive(f)) {
-    const liveIds = new Set(inp.live.map((r) => r.id));
+    const liveRefs = new Set(inp.live.map(refOf));
     const wake = (since: number | null) => {
       if (since === null) return;
       const at = since + cutoff + 1;
       if (at > now) next = Math.min(next, at);
     };
     for (const r of inp.live) {
-      if (r.status !== 'idle' || inp.pins.has(r.id) || inp.holds.has(r.id) || isArchived(r, inp.archived)) continue;
+      if (r.status !== 'idle' || inp.pins.has(refOf(r)) || inp.holds.has(refOf(r)) || isArchived(r, inp.archived)) continue;
       wake(liveSince(r));
     }
     for (const r of inp.ended) {
-      if (!r.dormant || liveIds.has(r.id) || inp.pins.has(r.id) || inp.holds.has(r.id) || isArchived(r, inp.archived)) continue;
+      if (!r.dormant || liveRefs.has(refOf(r)) || inp.pins.has(refOf(r)) || inp.holds.has(refOf(r)) || isArchived(r, inp.archived)) continue;
       wake(endedSince(r));
     }
   }

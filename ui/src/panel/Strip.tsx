@@ -11,7 +11,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { Settings } from '../api';
 import { FONTS, TEXT_SIZES, TILE_SIZES, type Look } from './appearance';
 import {
-  clampStop, clickKnob, KNOB, KNOB_LABEL, STANDBY_STOPS, standbyLabel, standbyLive, TAG_COLOURS_NOTE, TAG_COUNTED, TAG_KINDS, turnKnob,
+  clampStop, clickKnob, KNOB, KNOB_LABEL, STANDBY_STOPS, standbyLabel, standbyLive, TAG_COLOURS_NOTE, TAG_COUNTED, tagKinds, turnKnob,
   type Filter, type LegendEntry,
 } from './model';
 import { SKINS } from './skins';
@@ -382,7 +382,7 @@ function TagsButton({ legend, palette }: Pick<Props, 'legend' | 'palette'>) {
             <span class="mh">Source tags</span>
             <ul class="lg">
               {legend.map((e) => (
-                <li key={`${e.tag.kind}:${e.tag.source}`} class={e.onTile ? undefined : 'off'}>
+                <li key={`${e.tag.kind}:${e.tag.provider}:${e.tag.source}`} class={e.onTile ? undefined : 'off'}>
                   <span class="tag" style={{ '--tc': palette[e.tag.slot % palette.length] }}>{e.tag.text}</span>
                   <span class="lt">
                     <b>{e.name}</b><span>{e.detail}</span>
@@ -395,8 +395,8 @@ function TagsButton({ legend, palette }: Pick<Props, 'legend' | 'palette'>) {
           <div class="mg">
             <span class="mh">Kinds of tag</span>
             <dl class="kinds">
-              {TAG_KINDS.map((k) => (
-                <div key={k.kind} class={kinds.has(k.kind) ? '' : 'off'}><dt>{k.title}</dt><dd>{k.text}</dd></div>
+              {tagKinds().map((k) => (
+                <div key={`${k.kind}:${k.title}`} class={kinds.has(k.kind) ? '' : 'off'}><dt>{k.title}</dt><dd>{k.text}</dd></div>
               ))}
             </dl>
             <p class="note">{TAG_COUNTED} {TAG_COLOURS_NOTE}</p>

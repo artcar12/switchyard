@@ -14,6 +14,7 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { HOLD_NOTE_MAX } from '../api';
+import { appName } from '../registry';
 import { useStore } from '../state';
 import {
   dismissNotice, effectiveHolds, effectivePins, filterStore, hidePanel, openTile, panelStore, saveSettings, setArchived,
@@ -39,6 +40,10 @@ function Icon({ d }: { d: string }) {
  *  ArchiveBadge; the hold is SY-42's): shown on hover, and always on pinned, held or archived
  *  tiles. Holding asks for an optional note first (`onHold`); unholding is one click. A tile with
  *  no row behind it (`holdable` false) has no hold badge. */
+/** The archive badge's hint: archiving goes through the app the session's provider names. */
+const archiveHint = (app: string | null) =>
+  app ? `Archive this session in ${app} (its sidebar shows it after ${app} restarts)` : 'Archive this session';
+
 function Badges({ t, onHold }: { t: Tile; onHold: () => void }) {
   return (
     <div class="badges">
@@ -54,7 +59,7 @@ function Badges({ t, onHold }: { t: Tile; onHold: () => void }) {
       {t.archivable && (
         <button class={`bdg arch${t.archived ? ' on' : ''}`} onClick={() => setArchived(t, !t.archived)}
           aria-label={t.archived ? 'Unarchive' : 'Archive'}
-          title={t.archived ? 'Unarchive this session' : 'Archive this session in Claude (its sidebar shows it after Claude restarts)'}>
+          title={t.archived ? 'Unarchive this session' : archiveHint(appName(t.provider))}>
           <Icon d={t.archived ? UNDO : BOX} />
         </button>
       )}
@@ -151,7 +156,7 @@ export function Panel() {
   });
   // The note form's tile left the grid (filtered, gone, held from elsewhere): drop it, so the form
   // doesn't come back by itself when the tile does.
-  const holdingShown = holding !== null && result.tiles.some((t) => t.id === holding && t.holdable);
+  const holdingShown = holding !== null && result.tiles.some((t) => t.ref === holding && t.holdable);
   useEffect(() => { if (holding !== null && !holdingShown) setHolding(null); }, [holding, holdingShown]);
 
   // Redraw when the next clock minute flips or a session crosses the standby cutoff; never more
@@ -217,8 +222,8 @@ export function Panel() {
         ) : (
           <div class="grid" role="list" aria-label="Live sessions">
             {result.tiles.map((t) => (
-              <TileView key={t.id} t={t} now={now} skin={def} opening={d.opening.has(t.id)}
-                holding={holding === t.id} setHolding={(on) => setHolding(on ? t.id : null)} />
+              <TileView key={t.ref} t={t} now={now} skin={def} opening={d.opening.has(t.ref)}
+                holding={holding === t.ref} setHolding={(on) => setHolding(on ? t.ref : null)} />
             ))}
           </div>
         )}

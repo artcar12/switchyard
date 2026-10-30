@@ -8,7 +8,7 @@ import css from './retro_arcade.css?raw';
 const STATUSES: TileStatus[] = ['waiting', 'busy', 'idle', 'held', 'error', 'unknown', 'dormant', 'offline'];
 const tile = (over: Partial<Tile>): Tile => ({
   id: 'a', status: 'idle', title: 'A title', project: 'proj', since: null, waitingFor: null, errorKind: null, resetsAt: null,
-  pinned: false, held: false, holdNote: null, holdable: true, archived: false, archivable: false, stale: false, provider: 'claude_code', kind: 'cli', tags: [], ...over,
+  pinned: false, held: false, holdNote: null, holdable: true, archived: false, archivable: false, stale: false, ref: 'claude_code:a', provider: 'claude_code', openVia: 'terminal', tags: [], ...over,
 });
 const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
 
@@ -54,7 +54,7 @@ describe('Retro Arcade', () => {
       .map((n) => `${n.cls}:${n.fx}:${n.k}`);
     expect(fx({ status: 'waiting' })).toEqual([`lbl:${RA_ATTRACT}:0`]);
     expect(fx({ status: 'busy' })).toEqual(Array.from({ length: 6 }, (_, k) => `:${RA_CHASE[6]}:${k}`));
-    expect(fx({ status: 'busy', tags: [{ text: 'x', slot: 0, kind: 'provider', source: 'x', seenIn: [] }] })).toEqual(Array.from({ length: 3 }, (_, k) => `:${RA_CHASE[3]}:${k}`));
+    expect(fx({ status: 'busy', tags: [{ text: 'x', slot: 0, kind: 'provider', source: 'x', provider: 'x', seenIn: [] }] })).toEqual(Array.from({ length: 3 }, (_, k) => `:${RA_CHASE[3]}:${k}`));
     for (const s of STATUSES.filter((x) => x !== 'waiting' && x !== 'busy')) expect(fx({ status: s }), s).toEqual([]);
     expect(onTracks(retroArcade.Header({ tiles: [], close: null })).map((n) => `${n.cls}:${n.fx}`)).toEqual([`up1:${RA_ATTRACT}`]);
     const attract = trackOf(RA_ATTRACT)!, chase6 = trackOf(RA_CHASE[6])!, chase3 = trackOf(RA_CHASE[3])!;

@@ -31,7 +31,7 @@ const isTag = (g: unknown): g is SourceTag => {
   if (!g || typeof g !== 'object') return false;
   const t = g as Record<string, unknown>;
   return typeof t.text === 'string' && Number.isInteger(t.slot) && (t.slot as number) >= 0
-    && KINDS.includes(t.kind as TagKind) && typeof t.source === 'string'
+    && KINDS.includes(t.kind as TagKind) && typeof t.source === 'string' && typeof t.provider === 'string'
     && Array.isArray(t.seenIn) && t.seenIn.every((s) => typeof s === 'string');
 };
 

@@ -7,6 +7,7 @@ import { ago, clock, dateTime, toMs } from '../format';
 import { href } from '../router';
 import { bump, dataVersion, drawerStore, liveStore, loadedProject, projectStore, toast, useStore } from '../state';
 import { SUMMARY_POLL_MS, branchCounts, lastUsed, refusal, summaryView, timeline } from './model';
+import { refOf } from '../registry';
 
 export function ProjectDetail({ pkey }: { pkey: string }) {
   const ver = useStore(dataVersion);
@@ -81,7 +82,7 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
   const meta: Meta = p.meta || { pinned: false, done: false, tags: [], note: '', updated: null };
   const topic = p.topic;
   const noteVal = note ?? meta.note;
-  const liveById = new Map((liveStore.get().data?.sessions || []).map((s) => [s.id, s]));
+  const liveById = new Map((liveStore.get().data?.sessions || []).map((s) => [refOf(s), s]));
 
   const sv = summaryView(data.summary, topic);
   const withSummary = (summary: SummaryStatus) => setData((d) => (d ? { ...d, summary } : d));
@@ -176,10 +177,10 @@ export function ProjectDetail({ pkey }: { pkey: string }) {
                 <div key={label} class="timeline-day">
                   <div class="eyebrow">{label}</div>
                   {rows.map((s) => {
-                    const lv = liveById.get(s.id);
+                    const lv = liveById.get(refOf(s));
                     const st = lv ? (lv.stale ? 'stale' : lv.status) : s.status;
                     return (
-                      <div key={s.id} class="tl-item">
+                      <div key={refOf(s)} class="tl-item">
                         <div class="tl-rail"><span class={`d ${st || ''}`} /><span class="l" /></div>
                         <div class="tl-body" role="button" tabIndex={0} onClick={() => drawerStore.set(s)} onKeyDown={(e) => e.key === 'Enter' && drawerStore.set(s)}>
                           <span class="tt">{s.title || '(untitled)'}</span>

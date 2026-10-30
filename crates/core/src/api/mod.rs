@@ -759,7 +759,8 @@ fn live(snapshot: &Snapshot, now: i64, settings: &Settings) -> LiveResponse {
 ///
 /// - `account`, `project`, `kind`: equal (`-` matches null); `class`; `tooling` `0`/`1`; `status` (a live status, or
 ///   `ended` for no live process); `outcome`; `archived` `0`/`1`; `from`/`to` bound the last use
-///   (`Session::last_used`: `last_message`, else `last`; epoch ms); `tag` (one of the session's tags), `pinned=1` and `held=1` from the session's meta.
+///   (`Session::last_used`: `last_message`, else `last`; epoch ms); `tag` (one of the session's tags), `pinned=1` and `held=1` from the session's meta;
+///   `dormant_eligible=1`: rows that can be dormant tiles (the panel's dormant query).
 /// - `q`: every word must appear in the title, prompts, reply or summary, case-insensitively (the
 ///   store's full-text search replaces this in phase 6).
 /// - `sort`: `last` (the last use, default `-last`), `created`, `turns`, `project`, `title` or
@@ -810,6 +811,7 @@ fn sessions(ctx: &Ctx, query: &str) -> Result<SessionsResponse, ApiResponse> {
     let tag = param("tag");
     let pinned_only = param("pinned").as_deref() == Some("1");
     let held_only = param("held").as_deref() == Some("1");
+    let dormant_only = param("dormant_eligible").as_deref() == Some("1");
     let meta = ctx.all_meta();
 
     let matches = |r: &Row| {
@@ -837,6 +839,7 @@ fn sessions(ctx: &Ctx, query: &str) -> Result<SessionsResponse, ApiResponse> {
         let m = session_meta(&meta, s);
         let m = m.as_ref();
         (!pinned_only || m.is_some_and(|m| m.pinned))
+            && (!dormant_only || s.dormant_eligible)
             && (!held_only || m.is_some_and(|m| m.held_at.is_some()))
             && tag
                 .as_deref()
@@ -1149,6 +1152,7 @@ mod tests {
                     s.project = None;
                     s.class = Class::Work;
                     s.kind = SessionKind::Code;
+                    s.dormant_eligible = true;
                     s.archived = true;
                 },
                 None,
@@ -1210,6 +1214,7 @@ mod tests {
         assert_eq!(list(&snap, "project=switchyard").len(), 3);
         assert_eq!(list(&snap, "account=work"), ["a"]);
         assert_eq!(list(&snap, "kind=code"), ["b"]);
+        assert_eq!(list(&snap, "dormant_eligible=1"), ["b"]);
         assert_eq!(list(&snap, "outcome=error"), ["c"]);
         assert_eq!(list(&snap, "archived=1"), ["b"]);
         assert_eq!(list(&snap, "archived=0").len(), 3);

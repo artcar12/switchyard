@@ -7,6 +7,7 @@ import type { ComponentChildren, JSX } from 'preact';
 import type { Skin } from '../../api';
 import { blinkTrack, fx } from '../effects';
 import type { SourceTag, Tile, TileStatus } from '../model';
+import { appName } from '../../registry';
 
 /** One skin: its menu entry, its classes, its components and the metrics the contract test checks.
  *  The tile element gets `<tile> s-<status>` plus `pinned`, `held`, `archived`, `stale` and
@@ -59,7 +60,9 @@ export function tooltip(t: Tile): string {
   // held session that is still busy says so after its status.
   const pending = t.held && t.status !== 'held' ? `held${t.holdNote ? ` (${t.holdNote})` : ''}` : null;
   const extra = [t.pinned && 'pinned', pending, t.archived && 'archived', t.stale && 'stale'].filter(Boolean);
-  const action = t.kind === 'cli' ? 'Click to resume in a terminal' : 'Click to open in Claude';
+  const action = t.openVia === 'terminal' ? 'Click to resume in a terminal'
+    : t.openVia === 'native' ? `Click to open in ${appName(t.provider) ?? 'its app'}`
+    : t.provider ? 'Can’t be opened from here' : 'Can’t be opened: no agent known';
   return `${t.title}\n${t.project ? `${t.project} · ` : ''}${status}${extra.map((x) => ` · ${x}`).join('')}\n${action}`;
 }
 

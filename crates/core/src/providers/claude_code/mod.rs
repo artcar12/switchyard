@@ -125,10 +125,8 @@ pub const MANIFEST: Manifest = Manifest {
             kind: SettingKind::Path,
         },
     ],
-    ext_labels: &[
-        ("host_session_id", "Desktop ID"),
-        ("entrypoint", "Entrypoint"),
-    ],
+    // The drawer shows these as they are: only the Desktop ID, as before P1.
+    ext_labels: &[("host_session_id", "Desktop ID")],
     instance_tag: Some(instance_tag),
     account_tag: Some(account_tag),
     instance_wording: Some(instance_wording),
@@ -188,6 +186,7 @@ fn instance_wording() -> TagWording {
         title: "Desktop instance: one character".into(),
         rule: "Shown when the sessions the panel counts come from more than one Claude desktop data folder: the first character after “Claude” and any -, _ or space in the folder’s name, upper-cased (“Claude-personal” is P), D for the plain “Claude” folder, and the name’s own first character for a configured folder whose name doesn’t start with “Claude”.".into(),
         name: "Claude desktop instance “{source}”".into(),
+        hint: "desktop instance {source}".into(),
         detail: "Sessions recorded in the Claude data folder “{source}”.".into(),
         details: vec![(
             "Claude".into(),
@@ -201,6 +200,7 @@ fn account_wording() -> TagWording {
         title: "Account: two letters".into(),
         rule: "Shown when the sessions the panel counts come from more than one Claude desktop account: the first two characters of the account id, as Claude’s data doesn’t name the account. The legend says which instances’ sessions use it.".into(),
         name: "Claude account {source}".into(),
+        hint: "account {source}".into(),
         detail: "The tag is the first two characters of the account id: Claude’s data doesn’t name its accounts.".into(),
         details: Vec::new(),
     }

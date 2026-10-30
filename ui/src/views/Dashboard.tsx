@@ -8,6 +8,7 @@ import { href } from '../router';
 import { loadSettings, settingsStore } from '../settings/store';
 import { dataVersion, drawerStore, liveStore, useStore } from '../state';
 import { itemSession, lastUsed, needs, shownLive, type Need, type ProjectNeed } from './model';
+import { providerList, refOf } from '../registry';
 
 function Counts({ d }: { d: LiveResponse }) {
   const live = d.sessions.filter((s) => !s.stale);
@@ -131,7 +132,7 @@ function LiveCard({ s, now }: { s: LiveRow; now: number }) {
         {s.status === 'waiting' && s.waiting_for && <span class="faint xsmall mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{s.waiting_for}</span>}
         {s.status === 'error' && <span class="xsmall outcome-err">{errorLine(s, clock)}</span>}
         <span style="flex:1" />
-        <Star on={pinned} onToggle={() => saveMeta('session', s.id, { pinned: !pinned }, true)} />
+        <Star on={pinned} onToggle={() => saveMeta('session', refOf(s), { pinned: !pinned }, true)} />
       </div>
       <button class="title" onClick={() => drawerStore.set(s)}>{s.title || '(untitled)'}</button>
       <div class="repo-line">
@@ -204,11 +205,11 @@ export function Dashboard() {
           <span class="rule" />
         </div>
         {shown.length ? (
-          <div class="grid-cards">{shown.map((s) => <LiveCard key={s.id} s={s} now={now} />)}</div>
+          <div class="grid-cards">{shown.map((s) => <LiveCard key={refOf(s)} s={s} now={now} />)}</div>
         ) : hidden ? (
           <Empty title="Only quiet idle sessions"><span class="d">Idle sessions quiet for longer than the Live status setting are hidden.</span></Empty>
         ) : (
-          <Empty title="No live sessions"><span class="d">Sessions from Claude Code, opencode and agy show up here while they run.</span></Empty>
+          <Empty title="No live sessions"><span class="d">{providerList() ? `Sessions from ${providerList()} show up here while they run.` : 'Sessions show up here while they run.'}</span></Empty>
         )}
       </section>
     </div>

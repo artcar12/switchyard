@@ -1,5 +1,6 @@
 // The backend API as the UI sees it. Every call goes through the transport seam
 // (transport/types.ts): REST-shaped method + path + body, carried over Tauri IPC in v1.
+import { setRegistry } from './registry';
 import { transport } from './transport';
 import type {
   ArchiveRequest, Class, Facets, LiveResponse, LiveRow, LiveStatus, MetaRequest, MetaResponse, OkResponse, OpenResponse,
@@ -33,13 +34,13 @@ const enc = encodeURIComponent;
 const t = transport;
 
 export const api = {
-  live: () => t.request<LiveResponse>('GET', '/api/live'),
+  /** The live snapshot; its providers and worktree dirs become the registry (registry.ts). */
+  live: () => t.request<LiveResponse>('GET', '/api/live').then((r) => { setRegistry(r); return r; }),
   projects: (cls?: Cls) => t.request<ProjectsResponse>('GET', '/api/projects' + (cls ? `?class=${cls}` : '')),
   project: (key: string) => t.request<ProjectDetail>('GET', `/api/projects/${enc(key)}`),
   sessions: (params: Record<string, string>) =>
     t.request<SessionsResponse>('GET', '/api/sessions?' + new URLSearchParams(params)),
-  /** One session for the drawer: its row, its project's class flip and its newest turns. */
-  /** One session for the drawer; `provider` picks between two agents' sessions with the same id.
+  /** One session for the drawer: its row, its project's class flip and its newest turns; `provider` picks between two agents' sessions with the same id.
    *  Without `prose` the core leaves the turns out and doesn't read them. */
   session: (id: string, provider?: string | null, prose = true) => {
     const q = new URLSearchParams();
@@ -57,16 +58,16 @@ export const api = {
   settings: () => t.request<Settings>('GET', '/api/settings'),
   saveSettings: (s: Settings) => t.request<Settings>('PUT', '/api/settings', s),
   // Actions.
-  /** Opens a session where it lives. A refusal throws an ApiError whose body is an ApiErrorBody
-   *  with a `code` (not_openable, consent_denied, agent_not_found, ...). */
-  open: (id: string) => t.request<OpenResponse>('POST', `/api/sessions/${enc(id)}/open`),
+  /** Opens a session where it lives, by its ref (`provider:id`). A refusal throws an ApiError whose
+   *  body is an ApiErrorBody with a `code` (not_openable, consent_denied, agent_not_found, ...). */
+  open: (ref: string) => t.request<OpenResponse>('POST', `/api/sessions/${enc(ref)}/open`),
   /** How a terminal resume is getting on, by the `pending` token its open answered with
    *  (opening.ts). An unknown token throws an ApiError with status 404. */
   openState: (token: string) => t.request<OpenStatus>('GET', `/api/opens/${enc(token)}`).then((r) => r.state),
-  /** Sets or clears a Claude desktop session's archive flag. A refusal throws an ApiError whose
-   *  body is an ApiErrorBody with ccsession's `code` (not_desktop, not_single_flag, ...). */
-  archive: (id: string, archived: boolean) =>
-    t.request<OkResponse>('POST', `/api/sessions/${enc(id)}/archive`, { archived } satisfies ArchiveRequest),
+  /** Sets or clears an archivable session's archive flag, by its ref. A refusal throws an ApiError
+   *  whose body is an ApiErrorBody with ccsession's `code` (not_desktop, not_single_flag, ...). */
+  archive: (ref: string, archived: boolean) =>
+    t.request<OkResponse>('POST', `/api/sessions/${enc(ref)}/archive`, { archived } satisfies ArchiveRequest),
   /** Project page Re-run: starts a summary run through a CLI provider and answers at once with
    *  `running` (the project page polls until it ends). A refusal throws an ApiError whose body
    *  has a `code`: not_enabled, already_running, no_template, summaries_unavailable, ... */

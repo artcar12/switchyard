@@ -376,10 +376,10 @@ function skinTracks(d: SkinDef) {
   const tile = (status: TileStatus, over: Partial<Tile> = {}): Tile => ({
     id: status, status, title: 'A title', project: 'proj', since: 0, waitingFor: null, errorKind: null, resetsAt: null,
     pinned: false, held: false, holdNote: null, holdable: true, archived: false, archivable: false, stale: false,
-    provider: 'claude_code', kind: 'cli', tags: [], ...over,
+    ref: 'claude_code:a', provider: 'claude_code', openVia: 'terminal', tags: [], ...over,
   });
   const tiles = [...statuses.map((s) => tile(s)), tile('idle', { pinned: true }),
-    tile('busy', { tags: [{ text: 'x', slot: 0, kind: 'provider', source: 'x', seenIn: [] }] })];
+    tile('busy', { tags: [{ text: 'x', slot: 0, kind: 'provider', source: 'x', provider: 'x', seenIn: [] }] })];
   return [d.Header({ tiles, close: null }), ...tiles.map((t) => d.Tile({ t, now: 60_000, badges: null }))].flatMap(onTracks);
 }
 

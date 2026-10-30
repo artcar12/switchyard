@@ -8,6 +8,7 @@ import { age, ago } from '../format';
 import { lastUsed } from './model';
 import { href, navigate } from '../router';
 import { dataVersion, drawerStore, liveStore, toast, useStore } from '../state';
+import { refOf } from '../registry';
 
 const PAGE = 50;
 const DAY = 86_400_000;
@@ -86,11 +87,11 @@ export function Sessions({ q }: { q: URLSearchParams }) {
 
   const liveMap = useMemo(() => {
     const m = new Map<string, { status: string; stale: boolean }>();
-    for (const s of liveStore.get().data?.sessions || []) m.set(s.id, { status: s.status, stale: s.stale });
+    for (const s of liveStore.get().data?.sessions || []) m.set(refOf(s), { status: s.status, stale: s.stale });
     return m;
   }, [liveStore.get().data]);
   const statusOf = (r: SessionRow) => {
-    const l = liveMap.get(r.id);
+    const l = liveMap.get(refOf(r));
     return l ? (l.stale ? 'stale' : l.status) : r.status || 'ended';
   };
 
@@ -115,12 +116,12 @@ export function Sessions({ q }: { q: URLSearchParams }) {
   };
 
   const toggleSel = (id: string) => setSel((p) => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
-  const selected = (shown || []).filter((r) => sel.has(r.id));
+  const selected = (shown || []).filter((r) => sel.has(refOf(r)));
 
   const bulk = async (what: 'pin' | 'unpin' | 'work' | 'personal' | 'tag', tag?: string) => {
     for (const r of selected) {
-      if (what === 'pin' || what === 'unpin') await saveMeta('session', r.id, { pinned: what === 'pin' }, true);
-      else if (what === 'tag' && tag) await saveMeta('session', r.id, { tags: [...new Set([...(r.meta?.tags || []), tag])] }, true);
+      if (what === 'pin' || what === 'unpin') await saveMeta('session', refOf(r), { pinned: what === 'pin' }, true);
+      else if (what === 'tag' && tag) await saveMeta('session', refOf(r), { tags: [...new Set([...(r.meta?.tags || []), tag])] }, true);
     }
     if (what === 'work' || what === 'personal') {
       // The class is per project: flip each selected session's project once.
@@ -190,7 +191,7 @@ export function Sessions({ q }: { q: URLSearchParams }) {
                       class="cb"
                       aria-label="Select all on this page"
                       checked={selected.length === shown.length}
-                      onChange={() => setSel(selected.length === shown.length ? new Set() : new Set(shown.map((r) => r.id)))}
+                      onChange={() => setSel(selected.length === shown.length ? new Set() : new Set(shown.map(refOf)))}
                     />
                   </th>
                   <th>Status</th>
@@ -210,9 +211,9 @@ export function Sessions({ q }: { q: URLSearchParams }) {
                 {shown.map((r) => {
                   const pinned = !!r.meta?.pinned;
                   return (
-                    <tr key={r.id} class={sel.has(r.id) ? 'sel' : ''} onClick={() => drawerStore.set(r)}>
+                    <tr key={refOf(r)} class={sel.has(refOf(r)) ? 'sel' : ''} onClick={() => drawerStore.set(r)}>
                       <td onClick={(e) => e.stopPropagation()}>
-                        <input type="checkbox" class="cb" aria-label="Select" checked={sel.has(r.id)} onChange={() => toggleSel(r.id)} />
+                        <input type="checkbox" class="cb" aria-label="Select" checked={sel.has(refOf(r))} onChange={() => toggleSel(refOf(r))} />
                       </td>
                       <td><StatusPill status={statusOf(r) as never} sm /></td>
                       <td class="title-cell">
@@ -232,7 +233,7 @@ export function Sessions({ q }: { q: URLSearchParams }) {
                       <td class="r" title={ago(lastUsed(r))}>{age(lastUsed(r))}</td>
                       <td onClick={(e) => e.stopPropagation()}>
                         <span class="row-acts">
-                          <button class={pinned ? 'on' : ''} aria-label={pinned ? 'Unpin' : 'Pin'} aria-pressed={pinned} onClick={() => saveMeta('session', r.id, { pinned: !pinned }, true)}>
+                          <button class={pinned ? 'on' : ''} aria-label={pinned ? 'Unpin' : 'Pin'} aria-pressed={pinned} onClick={() => saveMeta('session', refOf(r), { pinned: !pinned }, true)}>
                             {pinned ? '★' : '☆'}
                           </button>
                         </span>
@@ -246,7 +247,7 @@ export function Sessions({ q }: { q: URLSearchParams }) {
           </div>
           <div class="phone-list phone-only">
             {shown.map((r) => (
-              <div key={r.id} class="phone-row" onClick={() => drawerStore.set(r)}>
+              <div key={refOf(r)} class="phone-row" onClick={() => drawerStore.set(r)}>
                 <div class="l1">
                   <StatusPill status={statusOf(r) as never} sm />
                   <span class="t">{r.title || '(untitled)'}</span>

@@ -1,36 +1,50 @@
 import { describe, expect, it } from 'vitest';
 import type { LiveResponse, LiveRow, LiveStatus, SessionRow } from '../api';
 import {
-  applyOverrides, buildPanel, clickKnob, clock, DEFAULT_FILTER, describeTag, endedFrom, instanceTag, nextChangeAt, parseFilter,
-  applyHoldOverrides, serverHolds, settleHolds, serverPins, settleOverrides, sourceTags, standbyCutoffMs, standbyLabel, STANDBY_STOPS, summary, TAG_COUNTED, tagLegend, TAG_KINDS, titleOf,
-  turnKnob, updatePinCache, withTagLine, type Filter, type Hold, type PanelInput,
+  applyOverrides, buildPanel, clickKnob, clock, DEFAULT_FILTER, describeTag, endedFrom, nextChangeAt, parseFilter,
+  applyHoldOverrides, serverHolds, settleHolds, serverPins, settleOverrides, sourceTags, standbyCutoffMs, standbyLabel, STANDBY_STOPS, summary, TAG_COUNTED, tagKinds, tagLegend, titleOf,
+  turnKnob, updatePinCache, withTagLine, type Filter, type Hold, type PanelInput, type PinInfo, type Tile,
 } from './model';
 import { tooltip } from './skins';
+import { routed } from '../transport/mock';
+import { setRegistry } from '../registry';
 
 const NOW = Date.UTC(2026, 9, 8, 12, 0, 0);
 const MIN = 60_000;
 
 function session(id: string, over: Partial<SessionRow> = {}): SessionRow {
-  return {
+  return routed({
     status: null, project_key: null, meta: null, id, provider: 'claude_code', machine: 'm', account: 'a', instance: null,
     account_id: null, kind: 'cli', class: 'personal', project: 'proj', project_source: 'cwd', cwd: '/p/proj', branch: null,
     title: `title ${id}`, summary: null, needs_user: null, needs_action_text: null, first_prompt: null, last_prompt: null,
     last_reply: null, created: null, last: null, turns: 1, archived: false, dormant: false, outcome: 'ok', error_kind: null,
     api_status: null, resets_at: null, prs: [], pr_finished: null, host_session_id: null, entrypoint: null, pid: null, started: null,
     status_since: null, waiting_for: null, tooling: false, last_message: null, ...over,
-  };
+  });
 }
 const live = (id: string, status: LiveStatus, sinceMin: number, over: Partial<SessionRow> = {}): LiveRow =>
   ({ ...session(id, { status_since: NOW - sinceMin * MIN, ...over }), status, stale: false });
 const dormant = (id: string, lastMin: number, over: Partial<SessionRow> = {}): SessionRow =>
   session(id, { kind: 'code', instance: 'Claude', dormant: true, last: NOW - lastMin * MIN, ...over });
 
+// Pins, holds, archive flags and the pin cache are keyed by ref (`provider:id`); the tests name
+// Claude Code sessions by their bare id and these helpers make the refs.
+const C = (id: string) => (id.includes(':') ? id : `claude_code:${id}`);
+const keyed = <V,>(m: Map<string, V> | undefined) => m && new Map([...m].map(([k, v]) => [C(k), v]));
+const refInput = <T extends Partial<PanelInput>>(p: T): T => ({
+  ...p,
+  ...(p.pins && { pins: new Set([...p.pins].map(C)) }),
+  ...(p.holds && { holds: keyed(p.holds) }),
+  ...(p.archived && { archived: keyed(p.archived) }),
+  ...(p.pinCache && { pinCache: Object.fromEntries(Object.entries(p.pinCache).map(([k, v]) => [C(k), v])) }),
+});
 function panel(p: Omit<Partial<PanelInput>, 'filter'> & { filter?: Partial<Filter> }) {
-  return buildPanel({
+  return buildPanel(refInput({
     live: [], ended: [], pins: new Set(), holds: new Map(), archived: new Map(), pinCache: {}, now: NOW, ...p,
     filter: { ...DEFAULT_FILTER, ...p.filter },
-  });
+  }));
 }
+const nca = (tiles: Tile[], inp: Parameters<typeof nextChangeAt>[1]) => nextChangeAt(tiles, refInput(inp));
 const ids = (r: { tiles: { id: string }[] }) => r.tiles.map((t) => t.id);
 
 describe('ordering', () => {
@@ -119,10 +133,10 @@ describe('last used (SY-39)', () => {
     const recent = live('recent', 'idle', 0, { last_message: NOW - 50 * MIN });
     const inp = { live: [recent], ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set<string>(), holds: new Map(), archived: new Map() };
     const r = panel({ live: [recent] });
-    expect(nextChangeAt(r.tiles, inp)).toBe(NOW + 60_000);
+    expect(nca(r.tiles, inp)).toBe(NOW + 60_000);
     // The clock's next minute comes first; without tiles, the 1h window closing 10 minutes from
     // now (an hour after the last message) is the wake-up.
-    expect(nextChangeAt([], inp)).toBe(NOW - 50 * MIN + 60 * MIN + 1);
+    expect(nca([], inp)).toBe(NOW - 50 * MIN + 60 * MIN + 1);
   });
 });
 
@@ -170,21 +184,68 @@ describe('pins', () => {
       pinned: [{ kind: 'session', ref: 'l', pinned: true, done: false, tags: [], note: '', updated: 1 },
         { kind: 'project', ref: 'proj', pinned: true, done: false, tags: [], note: '', updated: 1 }],
     };
+    // The pinned list's refs as they are (a bare one stays bare); a live row's by its own ref.
     const server = serverPins(res);
-    expect([...server].sort()).toEqual(['l', 'm']);
-    const o = new Map([['m', false], ['n', true]]);
+    expect([...server].sort()).toEqual(['claude_code:m', 'l']);
+    const o = new Map([['claude_code:m', false], ['n', true]]);
     expect([...applyOverrides(server, o)].sort()).toEqual(['l', 'n']);
-    const settled = settleOverrides(o, new Set(['l', 'm', 'n']));
-    expect([...settled]).toEqual([['m', false]]);
-    expect(settleOverrides(settled, new Set(['m']))).toBe(settled);
+    const settled = settleOverrides(o, new Set(['l', 'claude_code:m', 'n']));
+    expect([...settled]).toEqual([['claude_code:m', false]]);
+    expect(settleOverrides(settled, new Set(['claude_code:m']))).toBe(settled);
   });
 
   it('the pin cache stamps live pinned sessions, drops unpinned ones, and is unchanged otherwise', () => {
     const rows = [live('p', 'busy', 1, { title: 'T', project: 'P' })];
-    const c1 = updatePinCache({ gone: { title: 'g', project: '', lastSeen: 0 } }, new Set(['p']), rows, NOW);
-    expect(c1).toEqual({ p: { title: 'T', project: 'P', lastSeen: NOW } });
-    expect(updatePinCache(c1, new Set(['p']), rows, NOW + 30_000)).toBe(c1);
-    expect(updatePinCache(c1, new Set(['p']), rows, NOW + 60_000).p.lastSeen).toBe(NOW + 60_000);
+    const pins = new Set([C('p')]);
+    const c1 = updatePinCache({ [C('gone')]: { title: 'g', project: '', lastSeen: 0 } }, pins, rows, NOW);
+    expect(c1).toEqual({ [C('p')]: { title: 'T', project: 'P', lastSeen: NOW, provider: 'claude_code', openVia: 'terminal' } });
+    expect(updatePinCache(c1, pins, rows, NOW + 30_000)).toBe(c1);
+    expect(updatePinCache(c1, pins, rows, NOW + 60_000)[C('p')].lastSeen).toBe(NOW + 60_000);
+  });
+
+  it('an old pin cache entry (a bare id) moves to the one migrated pin with that id, which keeps Open', () => {
+    const old: Record<string, PinInfo> = { x: { title: 'Ended CLI', project: 'P', lastSeen: NOW - MIN } };
+    const moved = updatePinCache(old, new Set(['claude_code:x']), [], NOW);
+    expect(moved).toEqual({ 'claude_code:x': { title: 'Ended CLI', project: 'P', lastSeen: NOW - MIN, provider: 'claude_code', openVia: 'terminal' } });
+    const t = buildPanel({ live: [], ended: [], pins: new Set(['claude_code:x']), holds: new Map(), archived: new Map(), pinCache: moved, filter: DEFAULT_FILTER, now: NOW }).tiles[0];
+    expect(t).toMatchObject({ ref: 'claude_code:x', id: 'x', title: 'Ended CLI', provider: 'claude_code', openVia: 'terminal' });
+    // Still bare on the server (the migration couldn't place it): kept, unresolved.
+    expect(updatePinCache(old, new Set(['x']), [], NOW)).toBe(old);
+    // Two providers have it: no one of them is taken; the bare entry goes as any unpinned one.
+    expect(updatePinCache(old, new Set(['claude_code:x', 'opencode:x']), [], NOW)).toEqual({});
+  });
+
+  it('a pin the migration couldn\'t place (a bare ref) has no agent tag and no Open, and is no agent\'s', () => {
+    const r = buildPanel({
+      live: [live('a', 'busy', 1), live('o', 'busy', 1, { provider: 'opencode' })], ended: [], pins: new Set(['loose']),
+      holds: new Map(), archived: new Map(), pinCache: { loose: { title: 'Loose', project: 'P', lastSeen: NOW - MIN } }, filter: DEFAULT_FILTER, now: NOW,
+    });
+    const t = r.tiles.find((x) => x.ref === 'loose')!;
+    expect(t).toMatchObject({ id: 'loose', title: 'Loose', provider: null, openVia: 'none', tags: [], holdable: false, archivable: false });
+    expect(tooltip(t).split('\n').pop()).toBe('Can’t be opened: no agent known');
+  });
+});
+
+describe('two providers with the same session id', () => {
+  it('keep their tiles, pins, holds, archive flags, tags and Open apart', () => {
+    const a = live('same', 'busy', 1, { title: 'Claude one' });
+    const b = live('same', 'idle', 2, { provider: 'opencode', title: 'opencode one' });
+    const r = buildPanel({
+      live: [a, b], ended: [], pins: new Set(['claude_code:same']), holds: new Map([['opencode:same', { at: NOW - MIN, note: 'n' }]]),
+      archived: new Map(), pinCache: {}, filter: DEFAULT_FILTER, now: NOW,
+    });
+    expect(r.tiles.map((t) => [t.ref, t.title, t.pinned, t.held, t.status, t.openVia, t.tags.map((g) => g.text)])).toEqual([
+      ['claude_code:same', 'Claude one', true, false, 'busy', 'terminal', ['CC']],
+      ['opencode:same', 'opencode one', false, true, 'held', 'terminal', ['OC']],
+    ]);
+    const gone = buildPanel({
+      live: [a, b], ended: [], pins: new Set(), holds: new Map(), archived: new Map([['opencode:same', true]]), pinCache: {},
+      filter: DEFAULT_FILTER, now: NOW,
+    });
+    expect(gone.tiles.map((t) => t.ref)).toEqual(['claude_code:same']);
+    // Live meta is by ref too: a pin on one is not a pin on the other.
+    const pinned = serverPins({ sessions: [{ ...a, meta: { pinned: true, done: false, tags: [], note: '', updated: 1 } }, b], pinned: [] });
+    expect([...pinned]).toEqual(['claude_code:same']);
   });
 });
 
@@ -247,20 +308,22 @@ describe('source tags', () => {
       session('a', { instance: 'Claude', account_id: 'ab12' }),
       session('b', { instance: 'Claude-personal', account_id: 'cd34' }),
     ]);
-    expect(t.get('a')).toEqual([
-      { text: 'D', slot: 0, kind: 'instance', source: 'Claude', seenIn: [] },
-      { text: 'AB', slot: 2, kind: 'account', source: 'ab12', seenIn: ['Claude'] },
+    const provider = 'claude_code';
+    expect(t.get(C('a'))).toEqual([
+      { text: 'D', slot: 0, kind: 'instance', source: 'Claude', provider, seenIn: [] },
+      { text: 'AB', slot: 2, kind: 'account', source: 'ab12', provider, seenIn: ['Claude'] },
     ]);
-    expect(t.get('b')).toEqual([
-      { text: 'P', slot: 1, kind: 'instance', source: 'Claude-personal', seenIn: [] },
-      { text: 'CD', slot: 3, kind: 'account', source: 'cd34', seenIn: ['Claude-personal'] },
+    expect(t.get(C('b'))).toEqual([
+      { text: 'P', slot: 1, kind: 'instance', source: 'Claude-personal', provider, seenIn: [] },
+      { text: 'CD', slot: 3, kind: 'account', source: 'cd34', provider, seenIn: ['Claude-personal'] },
     ]);
   });
 
-  it('a provider tag for non-Claude sessions when more than one agent is present', () => {
+  it('an agent tag on every tile, Claude Code\'s too, when more than one agent is present (plugin design §9)', () => {
     const t = sourceTags([session('a'), session('o', { provider: 'opencode' })]);
-    expect(t.get('a')).toEqual([]);
-    expect(t.get('o')).toEqual([{ text: 'OC', slot: 0, kind: 'provider', source: 'opencode', seenIn: [] }]);
+    expect(t.get(C('a'))).toEqual([{ text: 'CC', slot: 0, kind: 'provider', source: 'claude_code', provider: 'claude_code', seenIn: [] }]);
+    expect(t.get('opencode:o')).toEqual([{ text: 'OC', slot: 1, kind: 'provider', source: 'opencode', provider: 'opencode', seenIn: [] }]);
+    expect([...sourceTags([session('a'), session('b')]).values()].flat()).toEqual([]);
   });
 
   it('an account tag knows every instance it was seen in', () => {
@@ -269,17 +332,17 @@ describe('source tags', () => {
       session('b', { instance: 'Claude-personal', account_id: 'ab12' }),
       session('c', { instance: 'Claude-personal', account_id: 'cd34' }),
     ]);
-    expect(t.get('a')?.find((g) => g.kind === 'account')?.seenIn).toEqual(['Claude', 'Claude-personal']);
-    expect(t.get('c')?.find((g) => g.kind === 'account')?.seenIn).toEqual(['Claude-personal']);
+    expect(t.get(C('a'))?.find((g) => g.kind === 'account')?.seenIn).toEqual(['Claude', 'Claude-personal']);
+    expect(t.get(C('c'))?.find((g) => g.kind === 'account')?.seenIn).toEqual(['Claude-personal']);
   });
 
-  it('instance tag letters', () => {
-    expect(instanceTag('Claude')).toBe('D');
-    expect(instanceTag('Claude-personal')).toBe('P');
-    expect(instanceTag('Claude_work')).toBe('W');
-    expect(instanceTag('Claude 2')).toBe('2');
-    // A configured data dir that isn't named Claude…: its own first character.
-    expect(instanceTag('work-data')).toBe('W');
+  it('a tag\'s letters are the row\'s own (its provider made them), and a row without them gets none', () => {
+    const t = sourceTags([
+      session('a', { instance: 'one', instance_tag: 'Q', account_id: 'x', account_tag: 'ZZ' }),
+      session('b', { instance: 'two', instance_tag: null, account_id: 'y', account_tag: null }),
+    ]);
+    expect(t.get(C('a'))!.map((g) => g.text)).toEqual(['Q', 'ZZ']);
+    expect(t.get(C('b'))).toEqual([]);
   });
 });
 
@@ -299,22 +362,22 @@ describe('tag legend', () => {
 
   it('lists each tag on the tiles once, in colour-slot order, with its colour slot', () => {
     expect(legend.map((e) => [e.tag.text, e.tag.kind, e.tag.slot])).toEqual([
-      ['D', 'instance', 0], ['P', 'instance', 1], ['AB', 'account', 2], ['CD', 'account', 3], ['OC', 'provider', 4],
+      ['D', 'instance', 0], ['P', 'instance', 1], ['AB', 'account', 2], ['CD', 'account', 3], ['CC', 'provider', 4], ['OC', 'provider', 5],
     ]);
     expect(legend.every((e) => e.onTile)).toBe(true);
     // The same tag on two tiles is listed once.
     expect(tagLegend([...tiles, ...tiles].map((t) => t.tags), tiles)).toEqual(legend);
   });
 
-  it('gives five tags five colours: no slot for a kind that isn\'t shown or for Claude Code', () => {
-    const palette = ['c0', 'c1', 'c2', 'c3', 'c4'];
-    expect(new Set(legend.map((e) => palette[e.tag.slot % palette.length])).size).toBe(5);
+  it('gives six tags six colours: no slot for a kind that isn\'t shown', () => {
+    const palette = ['c0', 'c1', 'c2', 'c3', 'c4', 'c5'];
+    expect(new Set(legend.map((e) => palette[e.tag.slot % palette.length])).size).toBe(6);
     // One instance (no instance tags): the accounts start at slot 0, the agents after them.
     const one = sourceTags([
       session('a', { instance: 'Claude', account_id: 'ab12' }), session('b', { instance: 'Claude', account_id: 'cd34' }),
       session('c', { provider: 'agy' }), session('d', { provider: 'opencode' }),
     ]);
-    expect([...one.values()].flat().map((g) => [g.text, g.slot])).toEqual([['AB', 0], ['CD', 1], ['AGY', 2], ['OC', 3]]);
+    expect([...one.values()].flat().map((g) => [g.text, g.slot])).toEqual([['AB', 0], ['CC', 3], ['CD', 1], ['CC', 3], ['AGY', 2], ['OC', 4]]);
   });
 
   it('names the instance folder behind an instance tag', () => {
@@ -331,19 +394,20 @@ describe('tag legend', () => {
     expect(ab.detail).toContain('first two characters of the account id');
     expect(ab.detail).toContain('Sessions found in the “Claude” instance.');
     expect(legend.find((e) => e.tag.text === 'CD')!.detail).toContain('Sessions found in the “Claude-personal” instance.');
-    const both = describeTag({ text: 'AB', slot: 0, kind: 'account', source: ACCT_A, seenIn: ['Claude', 'Claude-personal'] });
+    const both = describeTag({ text: 'AB', slot: 0, kind: 'account', source: ACCT_A, provider: 'claude_code', seenIn: ['Claude', 'Claude-personal'] });
     expect(both.detail).toContain('Sessions found in the “Claude” and “Claude-personal” instances.');
     // A short id is shown whole, and an account seen nowhere says nothing about where.
-    const short = describeTag({ text: 'XY', slot: 0, kind: 'account', source: 'xy9', seenIn: [] });
+    const short = describeTag({ text: 'XY', slot: 0, kind: 'account', source: 'xy9', provider: 'claude_code', seenIn: [] });
     expect(short.name).toBe('Claude account xy9');
     expect(short.detail).not.toContain('Sessions found');
   });
 
   it('names the agent behind a provider tag', () => {
-    const oc = legend.find((e) => e.tag.kind === 'provider')!;
+    const oc = legend.find((e) => e.tag.text === 'OC')!;
     expect(oc.name).toBe('opencode');
-    expect(oc.detail).toContain('Claude Code sessions have no agent tag');
-    expect(describeTag({ text: 'AGY', slot: 0, kind: 'provider', source: 'agy', seenIn: [] }).name).toBe('agy');
+    expect(oc.detail).toBe('Sessions run by opencode.');
+    expect(legend.find((e) => e.tag.text === 'CC')!.name).toBe('Claude Code');
+    expect(describeTag({ text: 'AGY', slot: 0, kind: 'provider', source: 'agy', provider: 'agy', seenIn: [] }).name).toBe('agy');
   });
 
   it('is empty when no tile has a tag', () => {
@@ -356,7 +420,7 @@ describe('tag legend', () => {
     const r = panel({ live: rows, filter: { status: 'busy' } });
     expect(r.tiles.map((t) => t.id).sort()).toEqual(['o', 'w']);
     expect(r.legend.map((e) => [e.tag.text, e.onTile])).toEqual([
-      ['D', true], ['P', false], ['AB', true], ['CD', false], ['OC', true],
+      ['D', true], ['P', false], ['AB', true], ['CD', false], ['CC', true], ['OC', true],
     ]);
   });
 
@@ -379,13 +443,18 @@ describe('tag legend', () => {
     expect(r.legend.map((e) => [e.tag.text, e.onTile])).toEqual([['D', true], ['P', false]]);
     // An ended pinned CLI session from another agent.
     const pinnedOc = session('x', { provider: 'opencode', last: NOW - 5 * MIN });
-    const p = panel({ live: lone, ended: [pinnedOc], pins: new Set(['x']), filter: { showPinned: false } });
-    expect(p.legend.map((e) => [e.tag.text, e.onTile])).toEqual([['OC', false]]);
+    const p = panel({ live: lone, ended: [pinnedOc], pins: new Set(['opencode:x']), filter: { showPinned: false } });
+    expect(p.legend.map((e) => [e.tag.text, e.onTile])).toEqual([['CC', true], ['OC', false]]);
   });
 
   it('documents every kind of tag, and that hidden and dormant sessions count', () => {
-    expect(TAG_KINDS.map((k) => k.kind)).toEqual(['instance', 'account', 'provider']);
-    for (const k of TAG_KINDS) expect(k.text).toContain('the sessions the panel counts');
+    const kinds = tagKinds();
+    expect(kinds.map((k) => k.kind)).toEqual(['instance', 'account', 'provider']);
+    for (const k of kinds) expect(k.text).toContain('the sessions the panel counts');
+    expect(kinds[2]).toEqual({
+      kind: 'provider', title: 'Agent: CC, OC, AGY',
+      text: 'Shown when the sessions the panel counts come from more than one agent, then on every tile: CC for Claude Code, OC for opencode and AGY for agy.',
+    });
     expect(TAG_COUNTED).toMatch(/hidden by a filter or not.*dormant/);
   });
 
@@ -393,13 +462,13 @@ describe('tag legend', () => {
     const w = tiles.find((t) => t.id === 'w')!;
     const tip = withTagLine(tooltip(w), w.tags);
     expect(tip.split('\n')[1]).toBe('proj · busy');
-    expect(tip.split('\n')[2]).toBe('Tags: D = desktop instance Claude · AB = account ab12ef00…');
+    expect(tip.split('\n')[2]).toBe('Tags: D = desktop instance Claude · AB = account ab12ef00… · CC = Claude Code');
   });
 
   it('adds a tag line to a tile tooltip, before what a click does', () => {
     const w = tiles.find((t) => t.id === 'w')!;
     expect(withTagLine('title\nproj · busy\nClick to open in Claude', w.tags)).toBe(
-      'title\nproj · busy\nTags: D = desktop instance Claude · AB = account ab12ef00…\nClick to open in Claude',
+      'title\nproj · busy\nTags: D = desktop instance Claude · AB = account ab12ef00… · CC = Claude Code\nClick to open in Claude',
     );
     const o = tiles.find((t) => t.id === 'o')!;
     expect(withTagLine('one line', o.tags)).toBe('one line\nTags: OC = opencode');
@@ -442,19 +511,19 @@ describe('clocks and redraws', () => {
   });
 
   it('no tiles and nothing near a cutoff: no timer', () => {
-    expect(nextChangeAt([], { live: [], ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), holds: new Map(), archived: new Map() })).toBeNull();
+    expect(nca([], { live: [], ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), holds: new Map(), archived: new Map() })).toBeNull();
   });
 
   it('the next minute flip of any clock', () => {
     const rows = [live('a', 'busy', 0.5), live('b', 'waiting', 2.25)];
     const r = panel({ live: rows });
-    expect(nextChangeAt(r.tiles, { live: rows, ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), holds: new Map(), archived: new Map() })).toBe(NOW + 30_000);
+    expect(nca(r.tiles, { live: rows, ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), holds: new Map(), archived: new Map() })).toBe(NOW + 30_000);
   });
 
   it('an idle session about to cross the standby cutoff', () => {
     const rows = [live('i', 'idle', 59.9)];
     const filter = DEFAULT_FILTER;
-    const at = nextChangeAt([], { live: rows, ended: [], filter, now: NOW, pins: new Set(), holds: new Map(), archived: new Map() });
+    const at = nca([], { live: rows, ended: [], filter, now: NOW, pins: new Set(), holds: new Map(), archived: new Map() });
     expect(at).toBe(NOW - 59.9 * MIN + 60 * MIN + 1);
     expect(ids(buildPanel({ live: rows, ended: [], pins: new Set(), holds: new Map(), archived: new Map(), pinCache: {}, filter, now: at! }))).toEqual([]);
   });
@@ -462,7 +531,7 @@ describe('clocks and redraws', () => {
   it('no cutoff wake-ups where the cutoff decides nothing (WAIT, BUSY, SHOW ALL, pinned)', () => {
     const rows = [live('i', 'idle', 59.9)];
     const at = (f: Partial<Filter>, pins = new Set<string>()) =>
-      nextChangeAt([], { live: rows, ended: [], filter: { ...DEFAULT_FILTER, ...f }, now: NOW, pins, holds: new Map(), archived: new Map() });
+      nca([], { live: rows, ended: [], filter: { ...DEFAULT_FILTER, ...f }, now: NOW, pins, holds: new Map(), archived: new Map() });
     expect(at({ status: 'waiting' })).toBeNull();
     expect(at({ status: 'busy' })).toBeNull();
     expect(at({ showAll: true })).toBeNull();
@@ -472,7 +541,7 @@ describe('clocks and redraws', () => {
 
   it('archived idle sessions wake nothing; neither does a local archive', () => {
     const at = (rows: LiveRow[], archived = new Map<string, boolean>()) =>
-      nextChangeAt([], { live: rows, ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), holds: new Map(), archived });
+      nca([], { live: rows, ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), holds: new Map(), archived });
     expect(at([live('i', 'idle', 59.9, { archived: true })])).toBeNull();
     expect(at([live('i', 'idle', 59.9)], new Map([['i', true]]))).toBeNull();
     expect(at([live('i', 'idle', 59.9, { archived: true })], new Map([['i', false]]))).not.toBeNull();
@@ -480,7 +549,7 @@ describe('clocks and redraws', () => {
 
   it('a dormant session about to leave the standby window, and the ones that never would', () => {
     const at = (ended: SessionRow[], over: Partial<Pick<PanelInput, 'live' | 'pins' | 'archived'>> = {}, f: Partial<Filter> = {}) =>
-      nextChangeAt([], { live: [], ended, filter: { ...DEFAULT_FILTER, ...f }, now: NOW, pins: new Set(), holds: new Map(), archived: new Map(), ...over });
+      nca([], { live: [], ended, filter: { ...DEFAULT_FILTER, ...f }, now: NOW, pins: new Set(), holds: new Map(), archived: new Map(), ...over });
     const d = dormant('d', 59.5);
     // DORMANT off still counts it in the strip, so the crossing matters either way.
     expect(at([d])).toBe(NOW + 0.5 * MIN + 1);
@@ -503,17 +572,17 @@ describe('clocks and redraws', () => {
       filter: { showDormant: true, standbyStop: STANDBY_STOPS.length - 1 },
     });
     expect(r.tiles.map((t) => [t.id, t.status, t.since])).toEqual([['gone', 'offline', null], ['l', 'busy', null], ['d', 'dormant', null]]);
-    expect(nextChangeAt(r.tiles, { live: [], ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), holds: new Map(), archived: new Map() })).toBeNull();
+    expect(nca(r.tiles, { live: [], ended: [], filter: DEFAULT_FILTER, now: NOW, pins: new Set(), holds: new Map(), archived: new Map() })).toBeNull();
     // A dormant row with no time is outside any finite window.
     expect(r.dormant).toBe(1);
     expect(panel({ ended: [dormant('d', 0, { last: null, created: null })] }).dormant).toBe(0);
   });
 
   it('a pinned session whose process just went is stamped then, for its offline clock', () => {
-    const cache = { p: { title: 'T', project: 'P', lastSeen: NOW - 180 * MIN } };
-    const c = updatePinCache(cache, new Set(['p']), [], NOW, ['p']);
-    expect(c.p.lastSeen).toBe(NOW);
-    expect(updatePinCache(cache, new Set(['p']), [], NOW, [])).toBe(cache);
+    const cache = { [C('p')]: { title: 'T', project: 'P', lastSeen: NOW - 180 * MIN, provider: 'claude_code' } };
+    const c = updatePinCache(cache, new Set([C('p')]), [], NOW, [C('p')]);
+    expect(c[C('p')].lastSeen).toBe(NOW);
+    expect(updatePinCache(cache, new Set([C('p')]), [], NOW, [])).toBe(cache);
   });
 
   it('header counts', () => {
@@ -579,7 +648,7 @@ describe('holds (SY-42)', () => {
 
   it('a held session wakes no standby timer', () => {
     const at = (ended: SessionRow[], rows: LiveRow[]) =>
-      nextChangeAt([], { live: rows, ended, filter: DEFAULT_FILTER, now: NOW, pins: new Set(), holds: held(['i', 1], ['d', 1]), archived: new Map() });
+      nca([], { live: rows, ended, filter: DEFAULT_FILTER, now: NOW, pins: new Set(), holds: held(['i', 1], ['d', 1]), archived: new Map() });
     expect(at([], [live('i', 'idle', 59.9)])).toBeNull();
     expect(at([dormant('d', 59.5)], [])).toBeNull();
   });
@@ -596,20 +665,20 @@ describe('holds (SY-42)', () => {
       { sessions: [live('a', 'idle', 1, { meta: meta(null) }), live('b', 'idle', 1, { meta: meta(5, 'n') })] },
       [session('a', { meta: meta(1) }), session('c', { meta: meta(2) }), session('d')],
     );
-    expect([...server]).toEqual([['c', { at: 2, note: null }], ['b', { at: 5, note: 'n' }]]);
-    const over = new Map<string, Hold | null>([['b', { at: 99, note: 'new' }], ['c', null], ['e', { at: 99, note: null }]]);
+    expect([...server]).toEqual([[C('c'), { at: 2, note: null }], [C('b'), { at: 5, note: 'n' }]]);
+    const over = new Map<string, Hold | null>([[C('b'), { at: 99, note: 'new' }], [C('c'), null], [C('e'), { at: 99, note: null }]]);
     const eff = applyHoldOverrides(server, over);
     // A pending note keeps the server's hold time; a new hold takes the click's.
-    expect([...eff]).toEqual([['b', { at: 5, note: 'new' }], ['e', { at: 99, note: null }]]);
+    expect([...eff]).toEqual([[C('b'), { at: 5, note: 'new' }], [C('e'), { at: 99, note: null }]]);
     // A pending hold with no note keeps the server's note, and settles whatever note it has.
-    const keep = new Map<string, Hold | null>([['b', { at: 99, note: null }]]);
-    expect(applyHoldOverrides(server, keep).get('b')).toEqual({ at: 5, note: 'n' });
+    const keep = new Map<string, Hold | null>([[C('b'), { at: 99, note: null }]]);
+    expect(applyHoldOverrides(server, keep).get(C('b'))).toEqual({ at: 5, note: 'n' });
     expect(settleHolds(keep, server).size).toBe(0);
     expect(applyHoldOverrides(server, new Map())).toBe(server);
-    const settled = settleHolds(over, new Map([['b', { at: 5, note: 'new' }], ['e', { at: 7, note: null }]]));
+    const settled = settleHolds(over, new Map([[C('b'), { at: 5, note: 'new' }], [C('e'), { at: 7, note: null }]]));
     expect([...settled.keys()]).toEqual([]);
     const pending = settleHolds(over, server);
-    expect([...pending.keys()]).toEqual(['b', 'c', 'e']);
+    expect([...pending.keys()]).toEqual([C('b'), C('c'), C('e')]);
     expect(pending).toBe(over);
   });
 });
@@ -618,5 +687,11 @@ describe('titles', () => {
   it('title, else the folder (worktrees folded), else the id', () => {
     expect(titleOf({ id: 'x', title: '  ', cwd: '/p/repo/.claude/worktrees/wt' })).toBe('repo');
     expect(titleOf({ id: 'x', title: null, cwd: null })).toBe('x');
+  });
+
+  it('folds the worktree dirs the registry names, not a fixed one', () => {
+    setRegistry({ worktree_dirs: ['.trees'] });
+    expect(titleOf({ id: 'x', title: null, cwd: '/p/repo/.trees/wt' })).toBe('repo');
+    expect(titleOf({ id: 'x', title: null, cwd: '/p/repo/.claude/worktrees/wt' })).toBe('wt');
   });
 });

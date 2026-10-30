@@ -11,6 +11,7 @@ import type {
   ProjectsResponse, SearchResponse, SessionDetail, SessionRow, SessionsResponse, Settings, SummaryStatus, Topic, TopicItem,
 } from '../api';
 import { DEFAULT_SETTINGS } from '../settings/defaults';
+import { MOCK_PROVIDERS, MOCK_WORKTREE_DIRS } from './providers';
 import { TransportError, type Method, type Transport } from './types';
 
 /** The core's `constants::HOLD_NOTE_MAX` (api.ts has it too; importing it here would be a cycle). */
@@ -19,8 +20,24 @@ const HOLD_NOTE_MAX = 200;
 type Row = SessionRow;
 const MIN = 60_000;
 
-function base(id: string, over: Partial<Row>): Row {
+/** What the core's providers set on a row (open_via, archivable, dormant_eligible, its tags), as
+ *  the made-up Claude, opencode and agy rows would have it. */
+type Routing = 'open_via' | 'archivable' | 'dormant_eligible' | 'instance_tag' | 'account_tag';
+export function routed(r: Omit<Row, Routing> & Partial<Pick<Row, Routing>>): Row {
+  const claude = r.provider === 'claude_code';
+  const instanceTag = (name: string) => name.replace(/^Claude/, '').replace(/^[-_ ]+/, '')[0]?.toUpperCase() ?? 'D';
   return {
+    ...r,
+    open_via: r.open_via ?? (!claude || r.kind === 'cli' ? 'terminal' : r.kind === 'code' ? 'native' : 'none'),
+    archivable: r.archivable ?? (claude && r.kind !== 'cli'),
+    dormant_eligible: r.dormant_eligible ?? (claude && r.kind === 'code'),
+    instance_tag: r.instance_tag !== undefined ? r.instance_tag : claude && r.instance ? instanceTag(r.instance) : null,
+    account_tag: r.account_tag !== undefined ? r.account_tag : claude && r.account_id ? r.account_id.slice(0, 2).toUpperCase() : null,
+  };
+}
+
+function base(id: string, over: Partial<Row>): Row {
+  return routed({
     status: null, project_key: over.project ?? null, meta: null, id, provider: 'claude_code', machine: 'devbox',
     account: 'personal', instance: null, account_id: null, kind: 'cli', class: 'personal', project: null,
     project_source: 'cwd', cwd: null, branch: 'main', title: null, summary: null, needs_user: null,
@@ -28,7 +45,7 @@ function base(id: string, over: Partial<Row>): Row {
     turns: 4, archived: false, dormant: false, outcome: 'ok', error_kind: null, api_status: null, resets_at: null,
     prs: [], pr_finished: null, host_session_id: null, entrypoint: null, pid: null, started: null, status_since: null,
     waiting_for: null, tooling: false, last_message: over.last ?? null, ...over,
-  };
+  });
 }
 
 /** A made-up machine: two desktop instances (two accounts), the Claude CLI, opencode and agy. */
@@ -115,7 +132,7 @@ export function mockTransport(): Transport {
   const rows: Row[] = empty ? [] : fakeSessions(Date.now());
   const meta = new Map<string, Meta>();
   if (!empty) {
-    for (const id of ['s-idle-pin', 's-pin-offline']) meta.set(id, { pinned: true, done: false, tags: [], note: '', updated: Date.now() });
+    for (const id of ['s-idle-pin', 's-pin-offline']) meta.set(`claude_code:${id}`, { pinned: true, done: false, tags: [], note: '', updated: Date.now() });
   }
   const listeners = new Set<(p: unknown) => void>();
   // The source names the write, as the app's `api` command does (settings, meta, archive); "engine" otherwise.
@@ -140,7 +157,10 @@ export function mockTransport(): Transport {
   }
   const summaryOf = (key: string): SummaryStatus => ({ enabled: summaryOn.get(key) ?? false, running: false, started: null, failure: null });
 
-  const withMeta = (r: Row): Row => ({ ...r, meta: meta.get(r.id) ?? null });
+  const refOf = (r: Row) => `${r.provider}:${r.id}`;
+  const withMeta = (r: Row): Row => ({ ...r, meta: meta.get(refOf(r)) ?? null });
+  /** The row a path segment names: `provider:id`, or a bare id one provider has. */
+  const byRef = (seg: string) => rows.find((x) => refOf(x) === seg) ?? rows.find((x) => x.id === seg);
   const liveRows = (): LiveRow[] => {
     const rank: Record<LiveStatus, number> = { waiting: 0, busy: 1, idle: 2, unknown: 3, error: 9 };
     // As the core: an idle row ranks by its last message, others by their status change.
@@ -160,6 +180,7 @@ export function mockTransport(): Transport {
       const st = p('status');
       if (st && (r.status ?? 'ended') !== st) return false;
       for (const k of ['kind', 'project', 'account', 'class'] as const) if (p(k) && r[k] !== p(k)) return false;
+      if (p('dormant_eligible') === '1' && !r.dormant_eligible) return false;
       if (p('tooling') && r.tooling !== (p('tooling') === '1')) return false;
       if (p('archived') && r.archived !== (p('archived') === '1')) return false;
       if (p('from') && (used(r) ?? 0) < Number(p('from'))) return false;
@@ -168,8 +189,8 @@ export function mockTransport(): Transport {
         const hay = [r.title, r.first_prompt, r.last_prompt, r.summary].join('\n').toLowerCase();
         if (!p('q')!.toLowerCase().split(/\s+/).every((w) => hay.includes(w))) return false;
       }
-      if (p('held') === '1' && meta.get(r.id)?.held_at == null) return false;
-      return !p('tag') && (p('pinned') !== '1' || !!meta.get(r.id)?.pinned);
+      if (p('held') === '1' && meta.get(refOf(r))?.held_at == null) return false;
+      return !p('tag') && (p('pinned') !== '1' || !!meta.get(refOf(r))?.pinned);
     });
     out = out.sort((a, b) => (used(b) ?? 0) - (used(a) ?? 0));
     const total = out.length;
@@ -212,7 +233,7 @@ export function mockTransport(): Transport {
     const q = new URLSearchParams(query);
     const provider = q.get('provider');
     const withProse = q.get('prose') !== '0';
-    const r = rows.find((x) => x.id === id && (!provider || x.provider === provider));
+    const r = rows.find((x) => (refOf(x) === id || x.id === id) && (!provider || x.provider === provider));
     if (!r) throw new TransportError(404, `no such session: ${id}`, { error: `no such session: ${id}`, code: 'not_found' });
     const at = (m: number) => (r.last ?? Date.now()) - m * MIN;
     const prose: ProseTurn[] = [
@@ -235,7 +256,9 @@ export function mockTransport(): Transport {
     if (method === 'GET') {
       if (p === '/live') {
         const open_items = [...topics].flatMap(([k, t]) => t.open_items.map((it) => ({ ...it, project_key: k })));
-        return { now: Date.now(), sessions: liveRows(), open_items, pinned: pinned() } satisfies LiveResponse;
+        return {
+          now: Date.now(), sessions: liveRows(), open_items, pinned: pinned(), providers: MOCK_PROVIDERS, worktree_dirs: MOCK_WORKTREE_DIRS,
+        } satisfies LiveResponse;
       }
       if (p === '/projects') return projects(query);
       if (p.startsWith('/projects/')) {
@@ -291,9 +314,9 @@ export function mockTransport(): Transport {
       }
       const arch = p.match(/^\/sessions\/([^/]+)\/archive$/);
       if (arch) {
-        const r = rows.find((x) => x.id === decodeURIComponent(arch[1]));
+        const r = byRef(decodeURIComponent(arch[1]));
         if (!r) throw new TransportError(404, 'No such session');
-        if (r.kind === 'cli') throw new TransportError(422, 'Only Claude desktop sessions can be archived');
+        if (!r.archivable) throw new TransportError(409, 'only desktop sessions can be archived');
         r.archived = !!(body as { archived?: boolean })?.archived;
         changed('archive');
         return { ok: true } satisfies OkResponse;
@@ -317,7 +340,7 @@ export function mockTransport(): Transport {
         if (!r) return `no session ${id}`;
         r.status = status;
         r.status_since = status ? Date.now() : null;
-        r.dormant = !status && r.kind !== 'cli';
+        r.dormant = !status && r.dormant_eligible;
         r.last = Date.now();
         // A session turning busy or waiting was sent a prompt; idle or ended moves no message.
         if (status === 'busy' || status === 'waiting') r.last_message = r.last;

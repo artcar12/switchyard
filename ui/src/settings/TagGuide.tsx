@@ -4,7 +4,7 @@
 // what it shows, with a timestamp (panel/legend.ts).
 import { useEffect, useState } from 'preact/hooks';
 import { chipInk, guideLegend, LEGEND_KEY, readLegend } from '../panel/legend';
-import { TAG_COLOURS_NOTE, TAG_COUNTED, TAG_KINDS } from '../panel/model';
+import { TAG_COLOURS_NOTE, TAG_COUNTED, tagKinds } from '../panel/model';
 import { skinDef } from '../panel/skins';
 import { liveStore, useStore } from '../state';
 import { SectionHead } from './parts';
@@ -54,7 +54,7 @@ export function TagGuide() {
           {g.entries.length ? (
             <ul class="tag-guide">
               {g.entries.map((e) => (
-                <li key={`${e.tag.kind}:${e.tag.source}`} class={e.onTile ? undefined : 'off'}>
+                <li key={`${e.tag.kind}:${e.tag.provider}:${e.tag.source}`} class={e.onTile ? undefined : 'off'}>
                   <TagChip text={e.tag.text} tc={g.palette[e.tag.slot % g.palette.length]} />
                   <span>
                     <b>{e.name}</b>
@@ -80,7 +80,7 @@ export function TagGuide() {
         <div class="field">
           <div class="field-l"><h3>Kinds of tag</h3></div>
           <dl class="tag-kinds">
-            {TAG_KINDS.map((k) => <div key={k.kind}><dt>{k.title}</dt><dd class="muted small">{k.text}</dd></div>)}
+            {tagKinds().map((k) => <div key={`${k.kind}:${k.title}`}><dt>{k.title}</dt><dd class="muted small">{k.text}</dd></div>)}
           </dl>
           <span class="faint xsmall">{TAG_COUNTED} {TAG_COLOURS_NOTE}</span>
         </div>

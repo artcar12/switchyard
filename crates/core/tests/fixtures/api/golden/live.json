@@ -29,6 +29,7 @@
         "account_wording": {
           "detail": "The tag is the first two characters of the account id: Claude’s data doesn’t name its accounts.",
           "details": [],
+          "hint": "account {source}",
           "name": "Claude account {source}",
           "rule": "Shown when the sessions the panel counts come from more than one Claude desktop account: the first two characters of the account id, as Claude’s data doesn’t name the account. The legend says which instances’ sessions use it.",
           "title": "Account: two letters"
@@ -49,10 +50,6 @@
           [
             "host_session_id",
             "Desktop ID"
-          ],
-          [
-            "entrypoint",
-            "Entrypoint"
           ]
         ],
         "id": "claude_code",
@@ -64,6 +61,7 @@
               "Sessions recorded in the default Claude data folder, “Claude”."
             ]
           ],
+          "hint": "desktop instance {source}",
           "name": "Claude desktop instance “{source}”",
           "rule": "Shown when the sessions the panel counts come from more than one Claude desktop data folder: the first character after “Claude” and any -, _ or space in the folder’s name, upper-cased (“Claude-personal” is P), D for the plain “Claude” folder, and the name’s own first character for a configured folder whose name doesn’t start with “Claude”.",
           "title": "Desktop instance: one character"

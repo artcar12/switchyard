@@ -4,26 +4,27 @@ import { dayLabel } from '../format';
 import {
   branchCounts, detailKey, drawerView, idleHidden, isFor, itemSession, lastUsed, needs, projectNeeds, omittedNote, projectList, refusal, toolingKept, showsLiveError, shownLive, summaryView, timeline, turnRuns, withRowOf,
 } from './model';
+import { routed } from '../transport/mock';
 
 const NOW = Date.UTC(2026, 9, 8, 12, 0, 0);
 const MIN = 60_000;
 const DAY = 86_400_000;
 
 function session(id: string, over: Partial<SessionRow> = {}): SessionRow {
-  return {
+  return routed({
     status: null, project_key: 'proj', meta: null, id, provider: 'claude_code', machine: 'm', account: 'a', instance: null,
     account_id: null, kind: 'cli', class: 'personal', project: 'proj', project_source: 'cwd', cwd: '/p/proj', branch: null,
     title: `title ${id}`, summary: null, needs_user: null, needs_action_text: null, first_prompt: null, last_prompt: null,
     last_reply: null, created: null, last: null, turns: 1, archived: false, dormant: false, outcome: 'ok', error_kind: null,
     api_status: null, resets_at: null, prs: [], pr_finished: null, host_session_id: null, entrypoint: null, pid: null, started: null,
     status_since: null, waiting_for: null, tooling: false, last_message: null, ...over,
-  };
+  });
 }
 const live = (id: string, status: LiveStatus, sinceMin: number, over: Partial<LiveRow> = {}): LiveRow =>
   ({ ...session(id, { status_since: NOW - sinceMin * MIN }), status, stale: false, ...over });
 const item = (text: string, kind: OpenItem['kind'], since: string | null, project_key = 'proj', sessions: OpenItem['sessions'] = []): OpenItem =>
   ({ text, kind, since, waiting_on: null, project_key, sessions });
-const resp = (sessions: LiveRow[], open_items: OpenItem[] = []): LiveResponse => ({ now: NOW, sessions, open_items, pinned: [] });
+const resp = (sessions: LiveRow[], open_items: OpenItem[] = []): LiveResponse => ({ now: NOW, sessions, open_items, pinned: [], providers: [], worktree_dirs: [] });
 
 function project(key: string, over: Partial<Project> = {}): Project {
   return {

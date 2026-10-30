@@ -10,10 +10,13 @@ export function ProjectLink({ pkey, children, onClick }: { pkey: string | null |
   return pkey ? <a href={href('project', pkey)} onClick={onClick}>{children}</a> : <span>{children}</span>;
 }
 
-/** Open: a desktop session in its Claude instance, a CLI session resumed in a terminal. */
-export function OpenBtn({ s, sm = true }: { s: { id: string }; sm?: boolean }) {
+/** Open: where the row says (`open_via`): its desktop app, or resumed in a terminal; the core
+ *  says why when it can't. */
+export function OpenBtn({ s, sm = true }: { s: { id: string; provider?: string }; sm?: boolean }) {
+  if (!s.provider) return null;
+  const row = { id: s.id, provider: s.provider };
   return (
-    <button class={`btn${sm ? ' sm' : ''}`} onClick={(e) => { e.stopPropagation(); openSession(s); }}>
+    <button class={`btn${sm ? ' sm' : ''}`} onClick={(e) => { e.stopPropagation(); openSession(row); }}>
       Open
     </button>
   );
