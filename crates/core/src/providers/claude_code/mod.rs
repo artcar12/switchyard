@@ -260,6 +260,10 @@ pub struct ClaudeCode {
     /// Session ids of the last `live()` read's files, for `Scan::Live`.
     live_ids: HashSet<String>,
     faults: Faults,
+    /// The `parent_id` each index row was last handed out with: a row whose parent resolves
+    /// differently after a scan (its parent's record appeared, went or changed its id) is handed
+    /// out again although its own files didn't change.
+    parents: HashMap<String, Option<String>>,
 }
 
 /// Files whose read panicked, skipped by the index scans until they change (`index_faults`).
@@ -360,6 +364,7 @@ impl ClaudeCode {
             index_unreadable: Vec::new(),
             live_ids: HashSet::new(),
             faults: Faults::default(),
+            parents: HashMap::new(),
         }
     }
 
@@ -467,7 +472,10 @@ impl ClaudeCode {
     fn record_of(&self, id: &str, host: Option<&str>) -> Option<&desktop::Meta> {
         match self.desktop.get(id) {
             Some(m) if m.desktop_id.as_deref() == host => Some(m),
-            _ => self.desktop.by_host().get(host?).copied(),
+            _ => {
+                let host = host?;
+                self.desktop.by_host().get(host).copied()
+            }
         }
     }
 
@@ -674,21 +682,46 @@ impl SessionProvider for ClaudeCode {
         if full {
             let mut ids: Vec<&String> = self.rows.keys().collect();
             ids.sort();
+            let sessions: Vec<Session> = ids
+                .into_iter()
+                .map(|id| self.session(&self.rows[id]))
+                .collect();
+            self.parents = sessions
+                .iter()
+                .map(|s| (s.id.clone(), s.parent_id.clone()))
+                .collect();
             return Ok(IndexDelta {
                 full: true,
-                sessions: ids
-                    .into_iter()
-                    .map(|id| self.session(&self.rows[id]))
-                    .collect(),
+                sessions,
                 removed: Vec::new(),
             });
         }
+        for id in &removed {
+            self.parents.remove(id);
+        }
+        // Rows whose parent resolves differently now (SY-45), though their own files didn't change.
+        let mut relinked: Vec<String> = self
+            .rows
+            .iter()
+            .filter(|(id, r)| {
+                !changed_ids.contains(id)
+                    && self.parents.get(*id).cloned().flatten()
+                        != self.parent_of(id, r.host_session_id.as_deref())
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        relinked.sort();
+        changed_ids.extend(relinked);
+        let sessions: Vec<Session> = changed_ids
+            .iter()
+            .map(|id| self.session(&self.rows[id]))
+            .collect();
+        for s in &sessions {
+            self.parents.insert(s.id.clone(), s.parent_id.clone());
+        }
         Ok(IndexDelta {
             full: false,
-            sessions: changed_ids
-                .iter()
-                .map(|id| self.session(&self.rows[id]))
-                .collect(),
+            sessions,
             removed,
         })
     }

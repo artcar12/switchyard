@@ -1,5 +1,5 @@
 {
-  "rule": "parent_id comes from the desktop record's spawnedFrom.sessionId (an object with a non-empty string sessionId): the cliSessionId of the record whose sessionId it names, in any desktop instance. It is null without spawnedFrom, when no record has that sessionId, when it names the session itself, or when spawnedFrom or its sessionId has another type.",
+  "rule": "parent_id comes from the desktop record's spawnedFrom.sessionId (an object with a non-empty string sessionId): the cliSessionId of the record whose sessionId it names, in any desktop instance. It is null without spawnedFrom, when no record has that sessionId, when it names the session itself, or when spawnedFrom or its sessionId has another type. A child whose parent's record changes is sent again with the new parent_id.",
   "divergence": "Hand-written, not produced by ccsession. Claude desktop records of linked sessions (side sessions, proposals, forks) carry spawnedFrom (spec §12, SY-45); ccsession v0.5.1 doesn't read it, and parent_id is not a ccsession key.",
   "config": {
     "app_dirs": [
@@ -107,5 +107,29 @@
         "parent_id": null
       }
     }
-  }
+  },
+  "steps": [
+    {
+      "do": "rewrite",
+      "path": "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_l1.json",
+      "content": "{\"sessionId\": \"local_l1\", \"cliSessionId\": \"s-parent-2\", \"cwd\": \"{{HOME}}/Projects/garden\", \"title\": \"Parent session\"}",
+      "stale": {},
+      "expect": {
+        "sessions": {
+          "s-parent-2": {
+            "parent_id": null
+          },
+          "s-child": {
+            "parent_id": "s-parent-2"
+          },
+          "s-other-instance": {
+            "parent_id": "s-parent-2"
+          }
+        },
+        "removed": [
+          "s-parent"
+        ]
+      }
+    }
+  ]
 }

@@ -306,6 +306,11 @@ describe('linked sessions (SY-45)', () => {
     expect(ids(r)).toEqual(['p']);
   });
 
+  it('a stale child is not counted, as on the dashboard', () => {
+    const r = panel({ live: [live('p', 'idle', 1), kid('c1', 'busy', 'p'), { ...kid('c2', 'busy', 'p'), stale: true }] });
+    expect(r.tiles.find((t) => t.id === 'p')!.children).toEqual({ busy: 1, waiting: 0 });
+  });
+
   it('a child whose parent is missing, archived, ended or hidden shows as any other tile', () => {
     const r = panel({
       live: [kid('gone', 'busy', 'nobody'), kid('arch', 'idle', 'pa'), kid('end', 'idle', 'pe'), kid('hid', 'busy', 'ph'),

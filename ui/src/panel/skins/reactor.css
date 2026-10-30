@@ -76,9 +76,9 @@
 .rxm .body { display: flex; flex-direction: column; gap: calc(4px * var(--tile-scale)); padding: calc(6px * var(--tile-scale)) calc(7px * var(--tile-scale)); }
 /* Lamp and stamp, clock, tags and dial on one 28 px line (the dial's height). The lamp and stamp
    (.id) always stay, the stamp truncating only once everything else is gone. The instruments (.inst)
-   take the rest of the line, laid out right to left (dial, tags, clock in the markup) so that what
-   doesn't fit wraps, whole, to a second line the 100 px row gap puts out of sight: the clock first,
-   then the tags, then the dial. Its ::before is a first item of no net width, so even the dial wraps
+   take the rest of the line, laid out right to left (dial, tags, link mark and child count, clock in
+   the markup) so that what doesn't fit wraps, whole, to a second line the 100 px row gap puts out of
+   sight: the clock first, then the child count and link mark, then the tags, then the dial. Its ::before is a first item of no net width, so even the dial wraps
    rather than show in part. The row's padding (taken back by its margin) lets the lamp's glow reach
    the body's edges, which are the tile's, and no further. */
 .rxm .row { display: flex; align-items: center; gap: calc(6px * var(--tile-scale)); height: 44px;

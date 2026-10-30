@@ -405,7 +405,7 @@ fn reader_cases_match_ccsession() {
 
 #[test]
 fn divergence_cases_match_switchyard() {
-    assert_eq!(run_folder("divergences"), (5, 1));
+    assert_eq!(run_folder("divergences"), (5, 2));
 }
 
 #[test]

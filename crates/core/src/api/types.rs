@@ -63,6 +63,8 @@ pub struct SessionLink {
     pub id: String,
     pub provider: ProviderId,
     pub title: Option<String>,
+    /// For a name when it has no title, as a tile is named.
+    pub cwd: Option<String>,
     /// Live status; null when no process is running.
     pub status: Option<LiveStatus>,
     pub archived: bool,

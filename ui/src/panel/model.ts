@@ -159,12 +159,12 @@ const NO_CHILDREN: ChildCount = { busy: 0, waiting: 0 };
 export const parentRefOf = (r: Pick<SessionRow, 'provider' | 'parent_id'>): string | null =>
   r.parent_id ? refOf({ provider: r.provider, id: r.parent_id }) : null;
 
-/** Busy and waiting children per parent ref, from the live rows. */
-export function childCounts(live: Pick<LiveRow, 'provider' | 'parent_id' | 'status'>[]): Map<string, ChildCount> {
+/** Busy and waiting children per parent ref, from the live rows; a stale row's status isn't counted. */
+export function childCounts(live: Pick<LiveRow, 'provider' | 'parent_id' | 'status' | 'stale'>[]): Map<string, ChildCount> {
   const out = new Map<string, ChildCount>();
   for (const r of live) {
     const p = parentRefOf(r);
-    if (!p || (r.status !== 'busy' && r.status !== 'waiting')) continue;
+    if (!p || r.stale || (r.status !== 'busy' && r.status !== 'waiting')) continue;
     const c = out.get(p) ?? { busy: 0, waiting: 0 };
     out.set(p, { ...c, [r.status]: c[r.status] + 1 });
   }

@@ -71,7 +71,6 @@ export function tooltip(t: Tile): string {
 /** Linked sessions (SY-45), as every skin shows them in its tag row: ↳ on a tile grouped under the
  *  session that started it, and on a parent the count of its busy and waiting children. Both take
  *  the row's colour (panel.css). */
-export const linked = (t: Tile) => !!t.parent || !!childText(t.children);
 
 export function Links({ t }: { t: Tile }) {
   const kids = childText(t.children);

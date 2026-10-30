@@ -3,6 +3,7 @@ import type { ComponentChildren } from 'preact';
 import { openSession, reclassify } from '../actions';
 import type { Cls, SessionLink } from '../api';
 import { href } from '../router';
+import { titleOf } from '../panel/model';
 import { drawerStore } from '../state';
 import { StatusPill, ToolingMark } from './ui';
 
@@ -59,7 +60,7 @@ export function LinkedSession({ l, onOpen }: { l: SessionLink; onOpen?: () => vo
     <span class="linked">
       <StatusPill status={l.status ?? 'ended'} sm />
       <button class="item-link" onClick={(e) => { e.stopPropagation(); onOpen?.(); drawerStore.set({ id: l.id, provider: l.provider }); }}>
-        {l.title || '(untitled)'}
+        {titleOf(l)}
       </button>
       {l.archived && <span class="faint xsmall">archived</span>}
     </span>

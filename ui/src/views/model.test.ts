@@ -183,7 +183,7 @@ describe('the project timeline', () => {
 });
 
 describe('linked sessions in the drawer (SY-45)', () => {
-  const l = (id: string) => ({ id, provider: 'claude_code', title: id, status: null, archived: false });
+  const l = (id: string) => ({ id, provider: 'claude_code', title: id, cwd: null, status: null, archived: false });
   const detail = (over: Partial<SessionDetail>): SessionDetail => ({
     session: session('c'), override: null, prose: [], prose_omitted: 0, prose_error: null, parent: null, children: [], ...over,
   });

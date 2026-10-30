@@ -8,6 +8,10 @@ import type { ProviderId } from "./ProviderId";
  */
 export type SessionLink = { id: string, provider: ProviderId, title: string | null, 
 /**
+ * For a name when it has no title, as a tile is named.
+ */
+cwd: string | null, 
+/**
  * Live status; null when no process is running.
  */
 status: LiveStatus | null, archived: boolean, };

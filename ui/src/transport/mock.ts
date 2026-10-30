@@ -171,7 +171,7 @@ export function mockTransport(): Transport {
   const withMeta = (r: Row): Row => ({ ...r, meta: meta.get(refOf(r)) ?? null });
   /** The row a path segment names: `provider:id`, or a bare id one provider has. */
   /** As the core's `api::parent_of` and `children_of` (SY-45). */
-  const link = (r: Row): SessionLink => ({ id: r.id, provider: r.provider, title: r.title, status: r.status, archived: r.archived });
+  const link = (r: Row): SessionLink => ({ id: r.id, provider: r.provider, title: r.title, cwd: r.cwd, status: r.status, archived: r.archived });
   const parentOf = (r: Row): SessionLink | null => {
     const p = r.parent_id ? rows.find((x) => x.provider === r.provider && x.id === r.parent_id) : undefined;
     return p ? link(p) : null;

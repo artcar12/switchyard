@@ -182,7 +182,7 @@ export function Dashboard() {
   const now = live.lastOk && d.now ? d.now + (Date.now() - live.lastOk) : Date.now();
   const list = needs(d);
   const { shown, hidden } = shownLive(d.sessions, now, hideIdleS);
-  const kids = childCounts(d.sessions.filter((s) => !s.stale));
+  const kids = childCounts(d.sessions);
   return (
     <div class="page">
       <div class="page-head">

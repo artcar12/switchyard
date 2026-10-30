@@ -724,6 +724,7 @@ fn link(r: &Row) -> SessionLink {
         id: r.session.id.clone(),
         provider: r.session.provider,
         title: r.session.title.clone(),
+        cwd: r.session.cwd.clone(),
         status: r.status,
         archived: r.session.archived,
     }

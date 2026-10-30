@@ -105,7 +105,7 @@
    it doesn't fit, wraps to a second line that the 100 px row gap puts below the clipped height (one
    line of the status), so it vanishes whole. */
 .cab .r3 { flex-wrap: wrap; gap: 2px 3px; }
-.cab .r3 > .sp + .tag { margin-left: auto; }
+.cab .r3 > .sp + .tag, .cab .r3 > .sp + .lnk, .cab .r3 > .sp + .kids { margin-left: auto; }
 .cab .stx { display: flex; flex-wrap: wrap; align-items: center; gap: 100px 6px; margin-left: 3px; min-width: 0; flex: 1 1 0; max-width: max-content;
             line-height: 1.2; max-height: calc(9.5px * 1.2 * var(--text-scale)); overflow: hidden; }
 .cab .lbl { font-size: calc(9.5px * var(--text-scale)); font-weight: 900; line-height: 1.2; color: rgb(var(--c)); white-space: nowrap; overflow: hidden;
