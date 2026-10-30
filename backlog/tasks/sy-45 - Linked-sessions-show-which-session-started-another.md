@@ -4,6 +4,7 @@ title: 'Linked sessions: show which session started another'
 status: To Do
 assignee: []
 created_date: '2026-10-30 14:14'
+updated_date: '2026-10-30 14:15'
 labels:
   - panel
   - dashboard
@@ -16,7 +17,11 @@ ordinal: 77000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The Claude desktop app nests a session started from another (start_session, side sessions, forks) under its parent in its sidebar. Switchyard shows them as unrelated tiles. The link is in the child's desktop record (`claude-code-sessions/<acct>/<org>/local_<id>.json`): a `spawnedFrom` object whose `sessionId` is the parent's `local_<uuid>`, plus `taskId`, `title` and sometimes `name`, `sideSession`, `sharedFolder`, `userFork`, `btw`. Seen 2026-10-30 on the Mac: 136 of 455 records have it. The Claude reader (`crates/core/src/providers/claude_code/desktop.rs`, `Meta`) never reads it, and nothing else in the code or spec models a parent session. opencode records `parentSessionId` for its subagents, which Switchyard already treats separately. Keep the field generic (a parent session id any provider can fill), since SY-44 turns Claude-only fields into generic, capability-gated ones.
+The Claude desktop app nests a linked session (one started from another with start_session: side sessions, proposals, forks) under its parent in its left sidebar. Switchyard shows them as unrelated tiles. The link is in the child's desktop record (`claude-code-sessions/<acct>/<org>/local_<id>.json`): a `spawnedFrom` object whose `sessionId` is the parent's `local_<uuid>`, plus `taskId`, `title` and sometimes `name`, `sideSession`, `sharedFolder`, `userFork`, `btw`. Seen 2026-10-30 on the Mac: 136 of 455 records have it. The Claude reader (`crates/core/src/providers/claude_code/desktop.rs`, `Meta`) never reads it, and nothing else in the code or spec models a parent session.
+
+Not subagents. A subagent (the Agent tool) is not a session: it has no desktop record, runs inside its parent's turn, shows in the app's Background tasks pane rather than the sidebar, and its entries are sidechain or subagent transcripts that Switchyard already folds into the parent (they count toward its busy state, never their own tile). This task changes nothing about them. opencode's `parentSessionId` is its subagent link, so it is the subagent case too, not this one.
+
+Keep the field generic (a parent session id any provider can fill for its own linked sessions), since SY-44 turns Claude-only fields into generic, capability-gated ones.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
