@@ -324,9 +324,9 @@ pub fn migrate_config_file(file: &Path) -> Result<Vec<String>, ConfigError> {
 }
 
 /// Set `summary_provider` to `provider` in the config file unless it sets one already (a value
-/// other than null), creating the file from the template if it is missing. An existing file is
-/// kept in `config.json.pre-plugins` first (unless that exists), so the release before plugins
-/// can have it back. True when written.
+/// other than null), creating the file from the template if it is missing. An existing file from
+/// before plugins is kept in `config.json.pre-plugins` first (unless that exists), so the release
+/// before plugins can have it back. True when written.
 pub fn ensure_summary_provider(file: &Path, provider: ProviderId) -> Result<bool, ConfigError> {
     rewrite(
         file,
@@ -342,7 +342,7 @@ pub fn ensure_summary_provider(file: &Path, provider: ProviderId) -> Result<bool
                 return Ok(None);
             }
             if let Some(old) = old {
-                keep_pre_plugins(file, old)?;
+                keep_if_pre_plugins(file, old)?;
             }
             edit(&text, |keys| {
                 let v = Key::New(provider.as_str().into());
@@ -535,5 +535,10 @@ mod tests {
             std::fs::read_to_string(&backup).unwrap(),
             "{\"tags\": []}\n"
         );
+        // A file this release wrote (it has `plugins`) is no file from before plugins: not kept.
+        std::fs::remove_file(&backup).unwrap();
+        std::fs::write(&file, "{\"plugins\": {}}\n").unwrap();
+        assert!(ensure_summary_provider(&file, agy).unwrap());
+        assert!(!backup.exists());
     }
 }

@@ -539,6 +539,16 @@ impl Store {
         // another process's commit in between (the app's, under the CLI's `hold`) can't fail the
         // write as a stale read.
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // A session's first write by `provider:id` takes a bare ref the migration couldn't place
+        // (shown as this session's meta until a sync placed it), so it is changed, not stranded.
+        if kind == MetaKind::Session
+            && let Some((_, id)) = parse_session_ref(reference)
+        {
+            tx.execute(
+                "UPDATE OR IGNORE user_meta SET ref = ?1 WHERE kind = 'session' AND ref = ?2",
+                params![reference, id],
+            )?;
+        }
         let mut meta = tx
             .query_row(
                 &format!("SELECT {META_COLUMNS} FROM user_meta WHERE kind = ?1 AND ref = ?2"),
@@ -1730,6 +1740,27 @@ mod tests {
             (vec!["a".to_owned()], "n")
         );
         assert_eq!(store.meta(MetaKind::Session, "nope").unwrap(), None);
+    }
+
+    #[test]
+    fn a_first_write_by_ref_takes_the_bare_ref_and_keeps_its_meta() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .update_meta(MetaKind::Session, "s1", 1, |m| {
+                m.pinned = true;
+                m.note = "kept".into();
+            })
+            .unwrap();
+        let m = store
+            .update_meta(MetaKind::Session, "opencode:s1", 2, |m| m.done = true)
+            .unwrap();
+        assert!(m.pinned && m.done && m.note == "kept", "{m:?}");
+        assert_eq!(store.meta(MetaKind::Session, "s1").unwrap(), None);
+        // Once placed, another agent's session with the id starts with its own meta.
+        let other = store
+            .update_meta(MetaKind::Session, "agy:s1", 3, |m| m.done = true)
+            .unwrap();
+        assert!(!other.pinned && other.note.is_empty(), "{other:?}");
     }
 
     #[test]

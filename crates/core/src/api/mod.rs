@@ -2195,6 +2195,83 @@ mod tests {
     }
 
     #[test]
+    fn two_agents_with_the_same_session_id_are_kept_apart() {
+        // AC #26: rows, meta, live status and Open of `claude_code:x` and `opencode:x`.
+        let store = Store::open_in_memory().unwrap();
+        let oc = |s: &mut Session| s.provider = crate::providers::opencode::ID;
+        let snap = Snapshot {
+            at: now_ms(),
+            live: vec![row("x", |_| {}, Some(LiveStatus::Busy))],
+            sessions: Arc::new(vec![
+                Arc::new(row("x", |_| {}, Some(LiveStatus::Busy))),
+                Arc::new(row("x", oc, None)),
+            ]),
+        };
+        let ctx = with_store(&snap, &store);
+        // A bare id is refused, naming both refs; each ref answers its own row.
+        for path in ["/api/sessions/x", "/api/sessions/x/open"] {
+            let method = if path.ends_with("open") {
+                "POST"
+            } else {
+                "GET"
+            };
+            let r = api(&ctx, method, path, None);
+            assert_eq!(
+                (r.status, &r.body["code"]),
+                (409, &json!("ambiguous")),
+                "{path}"
+            );
+            let msg = r.body["error"].as_str().unwrap();
+            assert!(
+                msg.contains("claude_code:x") && msg.contains("opencode:x"),
+                "{msg}"
+            );
+        }
+        for p in ["claude_code", "opencode"] {
+            let d: SessionDetail = typed(api(
+                &ctx,
+                "GET",
+                &format!("/api/sessions/{p}:x?prose=0"),
+                None,
+            ));
+            assert_eq!(d.session.session.provider.as_str(), p);
+            assert_eq!(d.session.status.is_some(), p == "claude_code", "{p}");
+        }
+        // Meta on one is not the other's.
+        let r = api(
+            &ctx,
+            "POST",
+            "/api/meta",
+            Some(&json!({ "kind": "session", "ref": "opencode:x", "pinned": true })),
+        );
+        assert_eq!(r.status, 200, "{}", r.body);
+        let rows: SessionsResponse = typed(api(&ctx, "GET", "/api/sessions", None));
+        let pinned: Vec<(&str, bool)> = rows
+            .sessions
+            .iter()
+            .map(|r| {
+                (
+                    r.session.provider.as_str(),
+                    r.meta.as_ref().is_some_and(|m| m.pinned),
+                )
+            })
+            .collect();
+        assert!(
+            pinned.contains(&("opencode", true)) && pinned.contains(&("claude_code", false)),
+            "{pinned:?}"
+        );
+        let live: LiveResponse = typed(api(&ctx, "GET", "/api/live", None));
+        assert_eq!(live.sessions.len(), 1);
+        assert_eq!(
+            live.sessions[0].session.provider,
+            crate::providers::claude_code::ID
+        );
+        assert!(live.sessions[0].meta.as_ref().is_none_or(|m| !m.pinned));
+        let pins: Vec<String> = live.pinned.iter().map(|p| p.reference.clone()).collect();
+        assert_eq!(pins, ["opencode:x"]);
+    }
+
+    #[test]
     fn a_hold_round_trips_through_meta_live_and_sessions() {
         let store = Store::open_in_memory().unwrap();
         let snap = Snapshot {

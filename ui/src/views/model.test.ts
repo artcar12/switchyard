@@ -206,6 +206,15 @@ describe('the session drawer', () => {
     expect(withMeta.s.meta).toEqual(m);
   });
 
+  it('keeps two agents’ sessions with the same id apart in the drawer', () => {
+    const cc = detail('x', { provider: 'claude_code', title: 'cc' });
+    const oc = detail('x', { provider: 'opencode', title: 'oc' });
+    expect(isFor(cc, { id: 'x', provider: 'opencode' })).toBe(false);
+    expect(drawerView({ id: 'x', provider: 'opencode', title: 'mine' }, cc, undefined).s.title).toBe('mine');
+    expect(withRowOf(oc, cc)).toBe(oc);
+    expect(detailKey('x', 'opencode', undefined)).not.toBe(detailKey('x', 'claude_code', undefined));
+  });
+
   it('fetches again only when the session’s own row moves', () => {
     const lv = live('s1', 'busy', 3, { last: NOW - MIN, turns: 4 });
     const k = detailKey('s1', 'claude_code', lv);
