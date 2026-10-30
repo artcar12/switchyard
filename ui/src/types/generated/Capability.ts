@@ -4,4 +4,4 @@
  * What a provider can do beyond listing sessions (plugin design §7). The UI and the api key off
  * these and each row's routing fields, never off a provider id.
  */
-export type Capability = "resume" | "native_open" | "archive" | "instances" | "accounts" | "dormant" | "needs_action" | "summaries";
+export type Capability = "resume" | "native_open" | "archive" | "instances" | "accounts" | "dormant" | "needs_action" | "summaries" | "linked";

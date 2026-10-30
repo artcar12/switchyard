@@ -76,6 +76,7 @@ pub(crate) mod tests {
             resets_at: None,
             prs: vec![],
             pr_finished: None,
+            parent_id: None,
             host_session_id: None,
             entrypoint: Some("cli".into()),
             pid: None,

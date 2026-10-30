@@ -74,6 +74,7 @@ fn session(id: &str, project: Option<&str>, last_min_ago: i64) -> Session {
         resets_at: None,
         prs: vec![],
         pr_finished: None,
+        parent_id: None,
         host_session_id: None,
         entrypoint: Some("cli".into()),
         pid: None,

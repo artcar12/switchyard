@@ -32,6 +32,9 @@ pub(crate) struct Meta {
     pub kind: SessionKind,
     /// The record's `sessionId` (`local_<uuid>`); live files carry it as `hostSessionId`.
     pub desktop_id: Option<String>,
+    /// `spawnedFrom.sessionId`: the desktop id of the session that started this one (a linked
+    /// session: side session, proposal or fork). Its record may be in another instance.
+    pub parent: Option<String>,
     pub cwd: Option<String>,
     pub title: Option<String>,
     pub summary: Option<String>,
@@ -81,6 +84,15 @@ impl DesktopIndex {
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &Meta)> {
         self.order.iter().map(|k| (k.as_str(), &self.map[k]))
+    }
+
+    /// The id (`cliSessionId`) of the record whose `sessionId` is `host`: the last such record
+    /// when several claim it, as in `by_host`.
+    pub(crate) fn cli_of_host(&self, host: &str) -> Option<&str> {
+        self.iter()
+            .filter(|(_, m)| m.desktop_id.as_deref() == Some(host))
+            .last()
+            .map(|(cli, _)| cli)
     }
 
     /// `{m["desktop_id"]: m for m in desktop.values() if m.get("desktop_id")}`.
@@ -317,6 +329,8 @@ fn meta_of(
         account: account.to_owned(),
         kind,
         desktop_id: get_str(j, "sessionId").map(str::to_owned),
+        parent: get_text(get(j, "spawnedFrom").filter(|f| f.is_obj()), "sessionId")
+            .map(str::to_owned),
         cwd,
         title: get_str(j, "title").map(str::to_owned),
         summary: get_str(pts, "status_detail").map(str::to_owned),

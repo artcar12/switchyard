@@ -50,6 +50,22 @@ pub struct LiveRow {
     /// See `api::project_key`; null when the session has no project.
     pub project_key: Option<String>,
     pub meta: Option<UserMeta>,
+    /// The session that started this one (`Session::parent_id`); null without one, or when the
+    /// snapshot doesn't have it (SY-45).
+    #[serde(default)]
+    pub parent: Option<SessionLink>,
+}
+
+/// Another session a row links to (SY-45: the one that started it, or one it started): enough to
+/// name it and open its drawer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct SessionLink {
+    pub id: String,
+    pub provider: ProviderId,
+    pub title: Option<String>,
+    /// Live status; null when no process is running.
+    pub status: Option<LiveStatus>,
+    pub archived: bool,
 }
 
 /// An open item from a project's topic, for the Needs-you strip.
@@ -252,6 +268,13 @@ pub struct SessionDetail {
     pub prose_omitted: u32,
     /// Why the turns couldn't be read; null when they were read (or there are none to read).
     pub prose_error: Option<String>,
+    /// The session that started this one; null without one, or when the snapshot doesn't have it
+    /// (archived sessions it has; SY-45).
+    #[serde(default)]
+    pub parent: Option<SessionLink>,
+    /// The sessions this one started, most recently used first (SY-45).
+    #[serde(default)]
+    pub children: Vec<SessionLink>,
 }
 
 /// GET /api/sessions

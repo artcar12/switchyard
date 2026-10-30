@@ -1,10 +1,11 @@
 ---
 id: SY-45
 title: 'Linked sessions: show which session started another'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-10-30 14:14'
-updated_date: '2026-10-30 14:31'
+updated_date: '2026-10-30 17:37'
 labels:
   - panel
   - dashboard
@@ -35,6 +36,17 @@ Keep the field generic (a parent session id any provider can fill for its own li
 - [ ] #5 Spec §12 records the chosen display and the field, and an Arthur check for it is appended to SY-12
 - [ ] #6 The parent tile keeps its own status and adds a child count of its busy or waiting children (such as "1 running") in every skin; statuses are not combined, so an idle parent with a busy child still shows idle
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Core: Meta reads spawnedFrom.sessionId; the Claude provider resolves it to the parent record's cliSessionId (any instance) as Session.parent_id, gated by a new capability 'linked' in registry::finish. Divergence fixture linked-session (with and without spawnedFrom, other instance, missing parent, self, bad shapes). Snapshot v2 schema, goldens, TS bindings.
+2. API: SessionLink {id, provider, title, status, archived}; LiveRow.parent, SessionDetail.parent and .children from the snapshot (null or empty when the snapshot lacks them).
+3. Panel (every skin): a child whose parent has a tile is grouped right after it and marked (link chip, tooltip names the parent); the parent tile keeps its own status and shows a count of busy and waiting children ('1 running', '1 waiting') through a shared element every skin places in its tag row.
+4. Dashboard: drawer shows 'Started from' (link to the parent's drawer, or a note when the snapshot lacks it) and lists children with status; live card names the parent and links to it, and shows the child count.
+5. Spec §12 entry, plugin-design capability row, SY-12 Arthur check.
+6. Gates, fresh-context review rounds, rebase, push main, CI.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 

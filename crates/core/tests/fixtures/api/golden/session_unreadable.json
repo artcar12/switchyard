@@ -1,6 +1,8 @@
 {
   "body": {
+    "children": [],
     "override": null,
+    "parent": null,
     "prose": [],
     "prose_error": "could not read the session's turns: i/o error: not a regular file",
     "prose_omitted": 0,
@@ -35,6 +37,7 @@
       "needs_user": null,
       "open_via": "terminal",
       "outcome": "ok",
+      "parent_id": null,
       "pid": null,
       "pr_finished": null,
       "project": null,

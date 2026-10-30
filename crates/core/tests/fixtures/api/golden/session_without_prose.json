@@ -1,6 +1,8 @@
 {
   "body": {
+    "children": [],
     "override": null,
+    "parent": null,
     "prose": [],
     "prose_error": null,
     "prose_omitted": 0,
@@ -35,6 +37,7 @@
       "needs_user": null,
       "open_via": "native",
       "outcome": "ok",
+      "parent_id": null,
       "pid": 40000,
       "pr_finished": false,
       "project": "garden-planner",

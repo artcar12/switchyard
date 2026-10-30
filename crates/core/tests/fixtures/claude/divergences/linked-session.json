@@ -1,0 +1,111 @@
+{
+  "rule": "parent_id comes from the desktop record's spawnedFrom.sessionId (an object with a non-empty string sessionId): the cliSessionId of the record whose sessionId it names, in any desktop instance. It is null without spawnedFrom, when no record has that sessionId, when it names the session itself, or when spawnedFrom or its sessionId has another type.",
+  "divergence": "Hand-written, not produced by ccsession. Claude desktop records of linked sessions (side sessions, proposals, forks) carry spawnedFrom (spec §12, SY-45); ccsession v0.5.1 doesn't read it, and parent_id is not a ccsession key.",
+  "config": {
+    "app_dirs": [
+      "{{HOME}}/Library/Application Support/Claude",
+      "{{HOME}}/Library/Application Support/Claude-personal"
+    ]
+  },
+  "dirs": [
+    "Projects/garden"
+  ],
+  "files": {
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_l1.json": {
+      "sessionId": "local_l1",
+      "cliSessionId": "s-parent",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Parent session"
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_l2.json": {
+      "sessionId": "local_l2",
+      "cliSessionId": "s-child",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Side session",
+      "spawnedFrom": {
+        "sessionId": "local_l1",
+        "taskId": "task_0001",
+        "title": "Side session",
+        "sideSession": true
+      }
+    },
+    "Library/Application Support/Claude-personal/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000002/9e8d7c6b-0000-4000-8000-0000000000f2/local_l3.json": {
+      "sessionId": "local_l3",
+      "cliSessionId": "s-other-instance",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Fork in another instance",
+      "spawnedFrom": {
+        "sessionId": "local_l1",
+        "taskId": "task_0002",
+        "title": "Fork",
+        "userFork": true
+      }
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_l4.json": {
+      "sessionId": "local_l4",
+      "cliSessionId": "s-orphan",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Parent record gone",
+      "spawnedFrom": {
+        "sessionId": "local_gone",
+        "taskId": "task_0003",
+        "title": "Orphan"
+      }
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_l5.json": {
+      "sessionId": "local_l5",
+      "cliSessionId": "s-self",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "Names itself",
+      "spawnedFrom": {
+        "sessionId": "local_l5",
+        "taskId": "task_0004",
+        "title": "Self"
+      }
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_l6.json": {
+      "sessionId": "local_l6",
+      "cliSessionId": "s-not-object",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "spawnedFrom not an object",
+      "spawnedFrom": "local_l1"
+    },
+    "Library/Application Support/Claude/claude-code-sessions/0a1b2c3d-0000-4000-8000-000000000001/9e8d7c6b-0000-4000-8000-0000000000f1/local_l7.json": {
+      "sessionId": "local_l7",
+      "cliSessionId": "s-no-id",
+      "cwd": "{{HOME}}/Projects/garden",
+      "title": "spawnedFrom without a sessionId",
+      "spawnedFrom": {
+        "taskId": "task_0005",
+        "title": "No id",
+        "sessionId": 7
+      }
+    }
+  },
+  "expect": {
+    "live": {},
+    "sessions": {
+      "s-parent": {
+        "parent_id": null
+      },
+      "s-child": {
+        "parent_id": "s-parent"
+      },
+      "s-other-instance": {
+        "parent_id": "s-parent"
+      },
+      "s-orphan": {
+        "parent_id": null
+      },
+      "s-self": {
+        "parent_id": null
+      },
+      "s-not-object": {
+        "parent_id": null
+      },
+      "s-no-id": {
+        "parent_id": null
+      }
+    }
+  }
+}

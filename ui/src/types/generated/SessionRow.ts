@@ -134,6 +134,14 @@ resets_at: number | null, prs: Array<Pr>,
  */
 pr_finished: boolean | null, 
 /**
+ * The session that started this one (a linked session, such as a Claude desktop side
+ * session or fork), by its `id` under the same provider (with `linked`); null when it has no
+ * parent or its provider can't find the parent's id. The parent may not be in the snapshot
+ * (archived, ended or never indexed). Not a subagent: those are folded into their parent and
+ * are no session. Not in Session v1.
+ */
+parent_id: string | null, 
+/**
  * Desktop record id (`local_...`); live files carry it as `hostSessionId`.
  */
 host_session_id: string | null, 

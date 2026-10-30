@@ -40,6 +40,7 @@ export type * from './Session';
 export type * from './SessionDetail';
 export type * from './SessionHit';
 export type * from './SessionKind';
+export type * from './SessionLink';
 export type * from './SessionRow';
 export type * from './SessionsResponse';
 export type * from './Settings';

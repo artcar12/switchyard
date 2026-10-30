@@ -39,6 +39,8 @@ pub enum Capability {
     NeedsAction,
     /// The provider's CLI can run a summary template.
     Summaries,
+    /// Rows carry the session that started them (`Session::parent_id`).
+    Linked,
 }
 
 /// How a summary run's reply (the program's stdout) is read (plugin design §2,
@@ -216,6 +218,9 @@ pub fn finish(s: &mut Session) {
     }
     s.archivable &= has(Capability::Archive) && m.is_some_and(|m| m.archive.is_some());
     s.dormant_eligible &= has(Capability::Dormant);
+    if !has(Capability::Linked) {
+        s.parent_id = None;
+    }
     let tag = |cap: Capability, f: Option<fn(&str) -> String>, value: Option<&str>| {
         f.filter(|_| has(cap)).zip(value).map(|(f, v)| f(v))
     };
@@ -290,5 +295,22 @@ mod tests {
         assert!(!enabled(&cfg, ProviderId::new("nobody").unwrap()));
         assert!(!processes(&cfg).contains(&"opencode"));
         assert!(processes(&config()).contains(&"opencode"));
+    }
+
+    #[test]
+    fn finish_keeps_a_parent_only_for_a_provider_with_linked() {
+        let row = |provider| Session {
+            provider,
+            parent_id: Some("parent-1".into()),
+            ..crate::model::tests::sample_session()
+        };
+        let mut s = row(claude_code::ID);
+        finish(&mut s);
+        assert_eq!(s.parent_id.as_deref(), Some("parent-1"));
+        for p in [opencode::ID, agy::ID, ProviderId::new("nobody").unwrap()] {
+            let mut s = row(p);
+            finish(&mut s);
+            assert_eq!(s.parent_id, None, "{p}");
+        }
     }
 }

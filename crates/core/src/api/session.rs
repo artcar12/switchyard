@@ -12,7 +12,7 @@
 
 use super::projects::Classes;
 use super::{Ctx, ProseTurn, SessionDetail, SessionRow, TurnRole};
-use super::{project_key, session_meta};
+use super::{children_of, parent_of, project_key, session_meta};
 use crate::engine::Row;
 use crate::providers::{ProseEntry, ProseRole, TailLimits};
 
@@ -67,6 +67,8 @@ pub(super) fn session_detail(ctx: &Ctx, row: &Row, with_prose: bool) -> SessionD
         prose,
         prose_omitted,
         prose_error,
+        parent: parent_of(ctx.snapshot, &row.session),
+        children: children_of(ctx.snapshot, &row.session),
     }
 }
 

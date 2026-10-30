@@ -62,6 +62,8 @@ mod session;
 mod summary;
 mod types;
 
+use std::collections::HashSet;
+
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -701,6 +703,55 @@ fn store_failed(store: &Store, what: &str, e: &crate::store::StoreError) -> ApiR
     error(500, format!("could not save the {what}: {e}"))
 }
 
+/// Every row of `snapshot`, each session once: its live row when it has one, else its index row.
+fn each_session(snapshot: &Snapshot) -> impl Iterator<Item = &Row> {
+    let live: HashSet<(ProviderId, &str)> = snapshot
+        .live
+        .iter()
+        .map(|r| (r.session.provider, r.session.id.as_str()))
+        .collect();
+    snapshot.live.iter().chain(
+        snapshot
+            .sessions
+            .iter()
+            .map(|r| &**r)
+            .filter(move |r| !live.contains(&(r.session.provider, r.session.id.as_str()))),
+    )
+}
+
+fn link(r: &Row) -> SessionLink {
+    SessionLink {
+        id: r.session.id.clone(),
+        provider: r.session.provider,
+        title: r.session.title.clone(),
+        status: r.status,
+        archived: r.session.archived,
+    }
+}
+
+/// The session that started `s` (`Session::parent_id`, under the same provider), as the snapshot
+/// has it; `None` without a parent or when the snapshot doesn't have it (SY-45).
+pub(super) fn parent_of(snapshot: &Snapshot, s: &Session) -> Option<SessionLink> {
+    let id = s.parent_id.as_deref()?;
+    snapshot
+        .live
+        .iter()
+        .chain(snapshot.sessions.iter().map(|r| &**r))
+        .find(|r| r.session.provider == s.provider && r.session.id == id)
+        .map(link)
+}
+
+/// The sessions `s` started, most recently used first (SY-45).
+pub(super) fn children_of(snapshot: &Snapshot, s: &Session) -> Vec<SessionLink> {
+    let mut kids: Vec<&Row> = each_session(snapshot)
+        .filter(|r| {
+            r.session.provider == s.provider && r.session.parent_id.as_deref() == Some(&s.id)
+        })
+        .collect();
+    kids.sort_by(|a, b| cmp_nulls_last(a.session.last_used(), b.session.last_used(), true));
+    kids.into_iter().map(link).collect()
+}
+
 /// GET /api/live: the snapshot's live rows in claude-dash's order: waiting first, longest-waiting
 /// first, then busy, idle and unknown, most recent status change first (error last, as
 /// claude-dash ranks statuses it doesn't list). An idle row ranks by its last message instead
@@ -719,6 +770,7 @@ fn live(snapshot: &Snapshot, now: i64, settings: &Settings) -> LiveResponse {
                 stale,
                 project_key: project_key(r.session.project.as_deref()),
                 meta: None,
+                parent: parent_of(snapshot, &r.session),
                 session: r.session.clone(),
             })
         })
@@ -1132,6 +1184,68 @@ mod tests {
         assert_eq!(body["sessions"].as_array().unwrap().len(), 8);
         assert_eq!(body["sessions"][0]["status"], "waiting");
         assert_eq!(body["sessions"][0]["machine"], "host");
+    }
+
+    #[test]
+    fn rows_link_their_parent_and_the_drawer_lists_children() {
+        let opencode = crate::providers::opencode::ID;
+        let kid = |parent: &'static str, last: i64| {
+            move |s: &mut Session| {
+                s.parent_id = Some(parent.into());
+                s.last = Some(last);
+            }
+        };
+        let busy = row("kid-live", kid("parent", 9), Some(LiveStatus::Busy));
+        let snap = Snapshot {
+            at: 1,
+            live: vec![busy.clone()],
+            sessions: Arc::new(
+                [
+                    row("parent", |s| s.title = Some("Parent".into()), None),
+                    busy,
+                    row("kid-old", kid("parent", 5), None),
+                    row("kid-gone", kid("nobody", 6), None),
+                    // Another provider's session with the same parent id isn't a child.
+                    row(
+                        "other",
+                        |s| {
+                            s.provider = opencode;
+                            s.parent_id = Some("parent".into());
+                        },
+                        None,
+                    ),
+                ]
+                .into_iter()
+                .map(Arc::new)
+                .collect(),
+            ),
+        };
+        let l = live(&snap, 1, &Settings::default());
+        let p = l.sessions[0].parent.as_ref().expect("parent");
+        assert_eq!(
+            (p.id.as_str(), p.title.as_deref(), p.status),
+            ("parent", Some("Parent"), None)
+        );
+        let detail = |id: &str| -> SessionDetail {
+            typed(api(
+                &Ctx::new(&snap),
+                "GET",
+                &format!("/api/sessions/{id}?prose=0&provider=claude_code"),
+                None,
+            ))
+        };
+        let d = detail("parent");
+        assert_eq!(d.parent, None);
+        assert_eq!(ids(&d.children, |c| &c.id), ["kid-live", "kid-old"]);
+        assert_eq!(d.children[0].status, Some(LiveStatus::Busy));
+        assert!(
+            detail("kid-gone").parent.is_none(),
+            "a parent the snapshot lacks"
+        );
+        assert_eq!(
+            detail("kid-old").parent.map(|p| p.id).as_deref(),
+            Some("parent")
+        );
     }
 
     fn sessions_snapshot() -> Snapshot {

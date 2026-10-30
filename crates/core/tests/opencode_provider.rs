@@ -1236,6 +1236,7 @@ fn sample() -> switchyard_core::model::Session {
         resets_at: None,
         prs: vec![],
         pr_finished: None,
+        parent_id: None,
         host_session_id: None,
         entrypoint: None,
         pid: None,

@@ -104,6 +104,7 @@ pub const MANIFEST: Manifest = Manifest {
         Capability::Dormant,
         Capability::NeedsAction,
         Capability::Summaries,
+        Capability::Linked,
     ],
     cli_program: "claude",
     app_name: Some("Claude"),
@@ -446,6 +447,7 @@ impl ClaudeCode {
             resets_at: r.resets_at,
             prs: r.prs.clone(),
             pr_finished: None,
+            parent_id: self.parent_of(&r.id, r.host_session_id.as_deref()),
             host_session_id: r.host_session_id.clone(),
             entrypoint: r.entrypoint.clone(),
             pid: r.pid,
@@ -459,13 +461,25 @@ impl ClaudeCode {
     /// row's `host_session_id` (index rows, and live rows of the same session), else by
     /// `host_session_id` (a live process running under another record).
     fn meta_of(&self, of: &Session) -> Option<&desktop::Meta> {
-        match self.desktop.get(&of.id) {
-            Some(m) if m.desktop_id == of.host_session_id => Some(m),
-            _ => {
-                let host = of.host_session_id.as_deref()?;
-                self.desktop.by_host().get(host).copied()
-            }
+        self.record_of(&of.id, of.host_session_id.as_deref())
+    }
+
+    fn record_of(&self, id: &str, host: Option<&str>) -> Option<&desktop::Meta> {
+        match self.desktop.get(id) {
+            Some(m) if m.desktop_id.as_deref() == host => Some(m),
+            _ => self.desktop.by_host().get(host?).copied(),
         }
+    }
+
+    /// The id of the session that started this one: its record's `spawnedFrom.sessionId` as the
+    /// id of the record that has it (in any instance); `None` when no record has it, or when it
+    /// names the session itself.
+    fn parent_of(&self, id: &str, host: Option<&str>) -> Option<String> {
+        let parent = self.record_of(id, host)?.parent.as_deref()?;
+        self.desktop
+            .cli_of_host(parent)
+            .filter(|cli| *cli != id)
+            .map(str::to_owned)
     }
 }
 

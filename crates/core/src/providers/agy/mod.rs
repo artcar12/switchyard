@@ -201,6 +201,7 @@ impl Ctx {
             resets_at: None,
             prs: Vec::new(),
             pr_finished: None,
+            parent_id: None,
             host_session_id: None,
             entrypoint: None,
             pid: None,

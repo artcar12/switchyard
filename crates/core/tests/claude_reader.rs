@@ -405,7 +405,7 @@ fn reader_cases_match_ccsession() {
 
 #[test]
 fn divergence_cases_match_switchyard() {
-    assert_eq!(run_folder("divergences"), (4, 1));
+    assert_eq!(run_folder("divergences"), (5, 1));
 }
 
 #[test]
@@ -1012,6 +1012,7 @@ fn as_session_v1(row: &Value) -> Value {
         "dormant_eligible",
         "instance_tag",
         "account_tag",
+        "parent_id",
     ] {
         o.remove(k);
     }
@@ -1076,7 +1077,7 @@ fn snapshot_rows_match_the_successor_schema() {
     }
     println!("schema: {cases} cases, {rows} rows ({live_rows} live, {desktop} desktop)");
     assert!(errs.is_empty(), "{}", errs.join("\n"));
-    assert_eq!(cases, 28);
+    assert_eq!(cases, 29);
     assert!(rows > 0 && live_rows > 0 && desktop > 0);
 
     // The schemas reject what they should (not vacuous through an unresolved $ref).
@@ -1098,6 +1099,7 @@ fn snapshot_rows_match_the_successor_schema() {
         ("dormant_eligible", Value::from(false)),
         ("instance_tag", Value::Null),
         ("account_tag", Value::Null),
+        ("parent_id", Value::Null),
     ] {
         row.as_object_mut().unwrap().insert(k.into(), v);
     }
@@ -1111,6 +1113,7 @@ fn snapshot_rows_match_the_successor_schema() {
         ("pid", Value::from(7)),
         ("account", Value::Null),
         ("needs_action_text", Value::from("")),
+        ("parent_id", Value::from("")),
         ("last_message", Value::from("soon")),
     ] {
         let mut r = row.clone();

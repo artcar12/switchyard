@@ -7,6 +7,7 @@ import type { Pr } from "./Pr";
 import type { ProjectSource } from "./ProjectSource";
 import type { ProviderId } from "./ProviderId";
 import type { SessionKind } from "./SessionKind";
+import type { SessionLink } from "./SessionLink";
 import type { UserMeta } from "./UserMeta";
 
 /**
@@ -24,7 +25,12 @@ stale: boolean,
 /**
  * See `api::project_key`; null when the session has no project.
  */
-project_key: string | null, meta: UserMeta | null, id: string, provider: ProviderId, 
+project_key: string | null, meta: UserMeta | null, 
+/**
+ * The session that started this one (`Session::parent_id`); null without one, or when the
+ * snapshot doesn't have it (SY-45).
+ */
+parent: SessionLink | null, id: string, provider: ProviderId, 
 /**
  * This machine's name. Nothing syncs between machines; the field labels exports.
  */
@@ -137,6 +143,14 @@ resets_at: number | null, prs: Array<Pr>,
  * open or merged.
  */
 pr_finished: boolean | null, 
+/**
+ * The session that started this one (a linked session, such as a Claude desktop side
+ * session or fork), by its `id` under the same provider (with `linked`); null when it has no
+ * parent or its provider can't find the parent's id. The parent may not be in the snapshot
+ * (archived, ended or never indexed). Not a subagent: those are folded into their parent and
+ * are no session. Not in Session v1.
+ */
+parent_id: string | null, 
 /**
  * Desktop record id (`local_...`); live files carry it as `hostSessionId`.
  */
