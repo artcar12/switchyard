@@ -4,12 +4,14 @@ title: 'Linked sessions: show which session started another'
 status: To Do
 assignee: []
 created_date: '2026-10-30 14:14'
-updated_date: '2026-10-30 14:18'
+updated_date: '2026-10-30 14:31'
 labels:
   - panel
   - dashboard
   - claude
-dependencies: []
+dependencies:
+  - SY-43
+  - SY-44.2
 priority: medium
 ordinal: 77000
 ---
@@ -33,3 +35,9 @@ Keep the field generic (a parent session id any provider can fill for its own li
 - [ ] #5 Spec §12 records the chosen display and the field, and an Arthur check for it is appended to SY-12
 - [ ] #6 The parent tile keeps its own status and adds a child count of its busy or waiting children (such as "1 running") in every skin; statuses are not combined, so an idle parent with a busy child still shows idle
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-10-30: after SY-43 (which verifies the current reader against linked sessions) and SY-44.2 (P1 makes Session's fields generic, so the parent link lands as a generic field in the new model).
+<!-- SECTION:NOTES:END -->
