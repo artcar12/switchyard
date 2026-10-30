@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-30 14:53'
+updated_date: '2026-10-30 16:59'
 labels: []
 dependencies: []
 priority: low
@@ -146,5 +146,14 @@ SY-43 linked sessions, open and archive (Mac, Claude desktop 4.4212.0 or note yo
 (2) Archive a child (AC4): on C's tile click the archive badge (box icon): C shows archived in Switchyard within about 2 s; P's tile is unchanged. Quit and reopen Claude: C is in Claude's archived list, P is still listed with its other children. Unarchive C with the same badge.
 (3) Archive a parent (AC4): archive P from its tile: P shows archived, C does not, in Switchyard. Quit and reopen Claude: record where Claude shows C (still nested under the archived P, at top level, or archived too). If Claude archived C too, Switchyard should show C archived after its next read; record whether it does. Unarchive P (and C if needed).
 (4) Same as (3), but archive P from Claude's own sidebar: record whether Claude also archives C, and whether Switchyard's tiles match Claude within about 2 s.
+Record per step: ok / what is wrong.
+
+SY-44.2 provider registry (P1), Mac, Switchyard.app built from main after the SY-44.2 merge. The first start moves config.json and the store (backups config.json.pre-plugins and switchyard.db.pre-plugins in the data folder). Visible changes to accept or change:
+(1) Agent tag rule: with more than one agent on (Claude Code plus opencode or agy), every panel tile carries an agent tag, Claude Code tiles included (CC); before, Claude tiles had none. With only Claude Code on, no agent tags. Keep?
+(2) Wording from agent metadata: the TAGS legend's agent rows read "Sessions run by <agent>." and the tag guide's kinds line reads "Agent: CC, OC, AGY". Claude instance and account tags read as before. Hover a tile that can't be opened from here: "Can't be opened from here".
+(3) After the upgrade the dashboard's Settings > Panel tags report says it is old until the panel has been shown once (the report format changed).
+(4) Turning an agent off (plugins.<id>.enabled false in config.json) hides its tiles, sessions, search hits, facets and pins; turning it back on brings them back.
+(5) Pins, holds, notes and tags made before the upgrade are still there, on the same sessions. Run switchyard doctor: it lists the config keys that moved, both backups, and the counts line (moved, copied, kept bare). Only counts are printed.
+(6) Summaries: an upgraded install has summary_provider agy in config.json, so summaries still run on agy.
 Record per step: ok / what is wrong.
 <!-- SECTION:NOTES:END -->
