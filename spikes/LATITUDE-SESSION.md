@@ -13,9 +13,16 @@ You are a Claude session on Arthur's Latitude (Ubuntu 24.04, GNOME 46, Wayland),
 - The repo may go public later: no employer names, work ticket IDs, internal URLs, hostnames, usernames, emails, or real prompts/session titles in anything committed. Before committing, review every file and image going into the branch, and redact or drop anything private. Screenshots: check what's visible in them.
 - Don't use the Backlog CLI here; the parent owns the tickets.
 
-## CURRENT STEP: none
+## CURRENT STEP: 4, plugin runtime CPU (SY-44.1, P0)
 
-Phase 0 Linux work is complete: steps 1–3 are reviewed and merged into `main`. Nothing to do. Don't change anything; tell Arthur there's no current step.
+The Mac parent measured how much CPU a Deno plugin runtime costs at the engine's cadences; the same numbers are needed on Linux. Everything runs unattended in a terminal, about 30 minutes including a release build of the Rust test, no windows. Arthur only needs to start you and leave the machine idle (no builds, video or browser tabs working) while it runs. One possible sudo: `run-speed.sh` needs `/usr/bin/time`; if `command -v /usr/bin/time` finds nothing, ask Arthur to run `sudo apt install time` (he types the password) before step 4.
+
+1. `git pull`. Check `curl`, `unzip` and `/usr/bin/time` exist (`command -v curl unzip /usr/bin/time`); if any is missing, ask Arthur to run `sudo apt install curl unzip time`. Then from the repo root: `spikes/p0-runtime/fetch-deno.sh` (downloads the official Deno 2.9.8 release into the gitignored `spikes/p0-runtime/bin/`, checksum verified). Record its last two lines.
+2. If the Switchyard app is installed and running, leave it running (the harness reports its CPU for context); if not, that's fine.
+3. Steps 3 and 4 each take longer than a single command may run, so start each with `nohup … &` (or your Bash tool's background mode), wait for it to finish, and don't start step 4 until step 3 is done. `uptime`, then `spikes/p0-runtime/run-all.sh > spikes/p0-runtime/linux-results.jsonl 2> spikes/p0-runtime/linux-results.err`, then `uptime` again. Record both `uptime` lines.
+4. `spikes/p0-runtime/run-speed.sh >> spikes/p0-runtime/linux-results.jsonl 2>> spikes/p0-runtime/linux-results.err` (writes about 392 MB of synthetic transcripts to the temp dir and removes them, then builds and runs the Rust speed test for comparison; about 10 minutes).
+5. Write `spikes/p0-runtime/linux-notes.md`: CPU model (`lscpu | grep 'Model name'`), `uname -r`, the lines from steps 1 and 3, and anything that failed with its exact error.
+6. Hand back on a new branch `latitude-p0` (not `latitude-results`): `git checkout -b latitude-p0`, `git add spikes/p0-runtime/linux-results.jsonl spikes/p0-runtime/linux-results.err spikes/p0-runtime/linux-notes.md`, check `git status --short` shows only those, commit "P0 Latitude: plugin runtime CPU", `git push -u origin latitude-p0`. The results hold timings and counts, but `linux-results.err` and the `errors` fields can carry file paths with the username: replace `/home/<name>` with `~` before committing, and check nothing else private is there.
 
 ## Step 3 (done)
 
