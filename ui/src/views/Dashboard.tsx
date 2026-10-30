@@ -2,13 +2,14 @@ import { useEffect, useState } from 'preact/hooks';
 import type { LiveRow, LiveResponse, OpenItem } from '../api';
 import { saveMeta } from '../actions';
 import { AccountBadge, ClassChip, Empty, HoldChip, PrChip, PrVerdict, Skel, Star, StatusPill } from '../components/ui';
-import { OpenBtn, ProjectLink, errorLine } from '../components/session';
+import { LinkedSession, OpenBtn, ProjectLink, errorLine } from '../components/session';
 import { ago, clock, waitAge } from '../format';
 import { href } from '../router';
 import { loadSettings, settingsStore } from '../settings/store';
 import { dataVersion, drawerStore, liveStore, useStore } from '../state';
 import { itemSession, lastUsed, needs, shownLive, type Need, type ProjectNeed } from './model';
 import { providerList, refOf } from '../registry';
+import { childCounts, childText } from '../panel/model';
 
 function Counts({ d }: { d: LiveResponse }) {
   const live = d.sessions.filter((s) => !s.stale);
@@ -120,7 +121,8 @@ function ProjectNeedRow({ p, waited }: { p: ProjectNeed; waited: string }) {
   );
 }
 
-function LiveCard({ s, now }: { s: LiveRow; now: number }) {
+/** A live card (SY-45 adds the session that started it, and its busy and waiting children). */
+function LiveCard({ s, now, kids }: { s: LiveRow; now: number; kids: string | null }) {
   const pinned = !!s.meta?.pinned;
   const activity = s.summary || s.last_reply || s.last_prompt;
   return (
@@ -129,12 +131,14 @@ function LiveCard({ s, now }: { s: LiveRow; now: number }) {
         <StatusPill status={s.status} />
         <ClassChip cls={s.class} tooling={s.tooling} />
         <HoldChip meta={s.meta} />
+        {kids && <span class="kids-chip" title="Sessions it started that are busy or waiting">{kids}</span>}
         {s.status === 'waiting' && s.waiting_for && <span class="faint xsmall mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{s.waiting_for}</span>}
         {s.status === 'error' && <span class="xsmall outcome-err">{errorLine(s, clock)}</span>}
         <span style="flex:1" />
         <Star on={pinned} onToggle={() => saveMeta('session', refOf(s), { pinned: !pinned }, true)} />
       </div>
       <button class="title" onClick={() => drawerStore.set(s)}>{s.title || '(untitled)'}</button>
+      {s.parent && <div class="parent-line"><span class="faint xsmall">Started from</span><LinkedSession l={s.parent} /></div>}
       <div class="repo-line">
         <ProjectLink pkey={s.project_key}>{s.project || '(no project)'}</ProjectLink>
         {s.branch && <><span class="sep">/</span><span>{s.branch}</span></>}
@@ -178,6 +182,7 @@ export function Dashboard() {
   const now = live.lastOk && d.now ? d.now + (Date.now() - live.lastOk) : Date.now();
   const list = needs(d);
   const { shown, hidden } = shownLive(d.sessions, now, hideIdleS);
+  const kids = childCounts(d.sessions.filter((s) => !s.stale));
   return (
     <div class="page">
       <div class="page-head">
@@ -205,7 +210,7 @@ export function Dashboard() {
           <span class="rule" />
         </div>
         {shown.length ? (
-          <div class="grid-cards">{shown.map((s) => <LiveCard key={refOf(s)} s={s} now={now} />)}</div>
+          <div class="grid-cards">{shown.map((s) => <LiveCard key={refOf(s)} s={s} now={now} kids={childText(kids.get(refOf(s)) ?? { busy: 0, waiting: 0 })} />)}</div>
         ) : hidden ? (
           <Empty title="Only quiet idle sessions"><span class="d">Idle sessions quiet for longer than the Live status setting are hidden.</span></Empty>
         ) : (

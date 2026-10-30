@@ -10,7 +10,7 @@ import stripTsx from './Strip.tsx?raw';
 import { nextChange, trackOf } from './effects';
 import type { Tile, TileStatus } from './model';
 import { SKIN_BY_ID, SKINS, skinDef, type SkinDef } from './skins';
-import { onTracks } from './skins/tree';
+import { all, hasClass, onTracks, tree } from './skins/tree';
 
 // The skin contract (top of panel.css) is checked for every skin in the registry, against the shared
 // CSS and every skin's own file (skins/<id>.css).
@@ -376,12 +376,32 @@ function skinTracks(d: SkinDef) {
   const tile = (status: TileStatus, over: Partial<Tile> = {}): Tile => ({
     id: status, status, title: 'A title', project: 'proj', since: 0, waitingFor: null, errorKind: null, resetsAt: null,
     pinned: false, held: false, holdNote: null, holdable: true, archived: false, archivable: false, stale: false,
-    ref: 'claude_code:a', provider: 'claude_code', openVia: 'terminal', tags: [], ...over,
+    ref: 'claude_code:a', provider: 'claude_code', openVia: 'terminal', tags: [], parent: null, children: { busy: 0, waiting: 0 }, ...over,
   });
   const tiles = [...statuses.map((s) => tile(s)), tile('idle', { pinned: true }),
     tile('busy', { tags: [{ text: 'x', slot: 0, kind: 'provider', source: 'x', provider: 'x', seenIn: [] }] })];
   return [d.Header({ tiles, close: null }), ...tiles.map((t) => d.Tile({ t, now: 60_000, badges: null }))].flatMap(onTracks);
 }
+
+describe('linked sessions in every skin (SY-45)', () => {
+  const tile = (over: Partial<Tile>): Tile => ({
+    id: 'a', status: 'idle', title: 'A title', project: 'proj', since: 0, waitingFor: null, errorKind: null, resetsAt: null,
+    pinned: false, held: false, holdNote: null, holdable: true, archived: false, archivable: false, stale: false,
+    ref: 'claude_code:a', provider: 'claude_code', openVia: 'terminal', tags: [], parent: null, children: { busy: 0, waiting: 0 }, ...over,
+  });
+  const text = (d: SkinDef, t: Tile) => all(tree(d.Tile({ t, now: 60_000, badges: null })));
+  for (const d of SKINS) {
+    it(`${d.name} marks a child and shows a parent's busy and waiting children, keeping its status`, () => {
+      const kidMark = text(d, tile({ parent: { ref: 'claude_code:p', title: 'Parent' } })).filter((n) => hasClass(n, 'lnk'));
+      expect(kidMark.map((n) => n.text)).toEqual(['↳']);
+      const parent = tile({ status: 'idle', children: { busy: 1, waiting: 2 } });
+      expect(text(d, parent).filter((n) => hasClass(n, 'kids')).map((n) => n.text)).toEqual(['1 running · 2 waiting']);
+      expect(d.style(parent)).toEqual(d.style(tile({ status: 'idle' })));
+      const plain = text(d, tile({}));
+      expect(plain.some((n) => hasClass(n, 'lnk') || hasClass(n, 'kids'))).toBe(false);
+    });
+  }
+});
 
 /** The @keyframes blocks in a stylesheet: name and the properties they animate. */
 function keyframes(text: string): { name: string; props: string[] }[] {

@@ -8,7 +8,7 @@
 // session's status and `__mock.sessions()` lists the ids.
 import type {
   Facets, LiveResponse, LiveRow, LiveStatus, Meta, MetaRequest, MetaResponse, OkResponse, Pinned, Project, ProjectDetail, ProseTurn,
-  ProjectsResponse, SearchResponse, SessionDetail, SessionRow, SessionsResponse, Settings, SummaryStatus, Topic, TopicItem,
+  ProjectsResponse, SearchResponse, SessionDetail, SessionLink, SessionRow, SessionsResponse, Settings, SummaryStatus, Topic, TopicItem,
 } from '../api';
 import { DEFAULT_SETTINGS } from '../settings/defaults';
 import { MOCK_PROVIDERS, MOCK_WORKTREE_DIRS } from './providers';
@@ -44,7 +44,7 @@ function base(id: string, over: Partial<Row>): Row {
     needs_action_text: null, first_prompt: null, last_prompt: null, last_reply: null, created: null, last: null,
     turns: 4, archived: false, dormant: false, outcome: 'ok', error_kind: null, api_status: null, resets_at: null,
     prs: [], pr_finished: null, host_session_id: null, entrypoint: null, pid: null, started: null, status_since: null,
-    waiting_for: null, tooling: false, last_message: over.last ?? null, ...over,
+    waiting_for: null, tooling: false, last_message: over.last ?? null, parent_id: null, ...over,
   });
 }
 
@@ -99,6 +99,16 @@ function fakeSessions(t0: number): Row[] {
       project: 'notes-sync', cwd: '/home/dev/Projects/notes-sync', title: 'Archived spike', last: ago(30), created: ago(600) }),
     base('s-pin-offline', { ...desk('Claude'), dormant: true, host_session_id: 'local_s-pin-offline', project: 'notes-sync',
       cwd: '/home/dev/Projects/notes-sync', title: 'Design the sync protocol', last: ago(130), created: ago(2000) }),
+    // Linked sessions (SY-45): two started from the pinned idle session (one busy, one waiting),
+    // one from a dormant session, and one whose parent is gone.
+    base('s-side-busy', { ...desk('Claude'), ...live('busy', 5, {}), host_session_id: 'local_s-side-busy', parent_id: 's-idle-pin',
+      project: 'garden-planner', cwd: '/home/dev/Projects/garden-planner/.claude/worktrees/shots', title: 'Retake the calendar screenshots' }),
+    base('s-side-wait', { ...desk('Claude'), ...live('waiting', 2, {}), host_session_id: 'local_s-side-wait', parent_id: 's-idle-pin',
+      project: 'garden-planner', cwd: '/home/dev/Projects/garden-planner', title: 'Check the README links', waiting_for: 'permission' }),
+    base('s-side-idle', { ...desk('Claude'), ...live('idle', 6, {}), host_session_id: 'local_s-side-idle', parent_id: 's-dorm-1',
+      project: 'garden-planner', cwd: '/home/dev/Projects/garden-planner', title: 'Dedupe the seed list' }),
+    base('s-side-orphan', { ...desk('Claude-personal'), ...live('idle', 30, {}), host_session_id: 'local_s-side-orphan',
+      parent_id: 's-long-gone', project: 'bike-log', cwd: '/home/dev/Projects/bike-log', title: 'Rename the ride fields' }),
     base('s-cli-old', { project: 'trail-maps', cwd: '/home/dev/Projects/trail-maps', title: 'Fix the CI cache key',
       last: ago(95), created: ago(140), entrypoint: 'cli' }),
   ].map((r): Row => {
@@ -160,13 +170,21 @@ export function mockTransport(): Transport {
   const refOf = (r: Row) => `${r.provider}:${r.id}`;
   const withMeta = (r: Row): Row => ({ ...r, meta: meta.get(refOf(r)) ?? null });
   /** The row a path segment names: `provider:id`, or a bare id one provider has. */
+  /** As the core's `api::parent_of` and `children_of` (SY-45). */
+  const link = (r: Row): SessionLink => ({ id: r.id, provider: r.provider, title: r.title, status: r.status, archived: r.archived });
+  const parentOf = (r: Row): SessionLink | null => {
+    const p = r.parent_id ? rows.find((x) => x.provider === r.provider && x.id === r.parent_id) : undefined;
+    return p ? link(p) : null;
+  };
+  const childrenOf = (r: Row): SessionLink[] => rows.filter((x) => x.provider === r.provider && x.parent_id === r.id)
+    .sort((a, b) => (b.last_message ?? b.last ?? 0) - (a.last_message ?? a.last ?? 0)).map(link);
   const byRef = (seg: string) => rows.find((x) => refOf(x) === seg) ?? rows.find((x) => x.id === seg);
   const liveRows = (): LiveRow[] => {
     const rank: Record<LiveStatus, number> = { waiting: 0, busy: 1, idle: 2, unknown: 3, error: 9 };
     // As the core: an idle row ranks by its last message, others by their status change.
     const since = (r: Row) => (r.status === 'idle' ? r.last_message : null) ?? r.status_since ?? 0;
     return rows.filter((r) => r.status)
-      .map((r) => ({ ...withMeta(r), status: r.status!, stale: false }))
+      .map((r) => ({ ...withMeta(r), status: r.status!, stale: false, parent: parentOf(r) }))
       .sort((a, b) => rank[a.status] - rank[b.status]
         || (a.status === 'waiting' ? 1 : -1) * (since(a) - since(b)));
   };
@@ -247,6 +265,7 @@ export function mockTransport(): Transport {
       session: withMeta(r), override: null, prose: !withProse || r.provider === 'agy' ? [] : prose,
       prose_omitted: withProse && r.provider === 'claude_code' ? 12 : 0,
       prose_error: withProse && r.provider === 'agy' ? "could not read the session's turns: i/o error: made up for the preview" : null,
+      parent: parentOf(r), children: childrenOf(r),
     };
   };
 

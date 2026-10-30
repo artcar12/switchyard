@@ -1,9 +1,10 @@
 // Session controls shared by the dashboard, sessions table, project timeline and drawer.
 import type { ComponentChildren } from 'preact';
 import { openSession, reclassify } from '../actions';
-import type { Cls } from '../api';
+import type { Cls, SessionLink } from '../api';
 import { href } from '../router';
-import { ToolingMark } from './ui';
+import { drawerStore } from '../state';
+import { StatusPill, ToolingMark } from './ui';
 
 /** A link to the project page when the row has a project key (keys come from the backend only). */
 export function ProjectLink({ pkey, children, onClick }: { pkey: string | null | undefined; children: ComponentChildren; onClick?: (e: MouseEvent) => void }) {
@@ -50,4 +51,17 @@ export function errorLine(s: { error_kind?: string | null; api_status?: number |
   const parts = [[s.error_kind?.replace(/_/g, ' '), s.api_status].filter((x) => x != null && x !== '').join(' ')];
   if (s.resets_at) parts.push(`resets ${clock(s.resets_at)}`);
   return parts.filter(Boolean).join(' · ') || 'error';
+}
+
+/** A linked session (SY-45): its status and title, opening its drawer. */
+export function LinkedSession({ l, onOpen }: { l: SessionLink; onOpen?: () => void }) {
+  return (
+    <span class="linked">
+      <StatusPill status={l.status ?? 'ended'} sm />
+      <button class="item-link" onClick={(e) => { e.stopPropagation(); onOpen?.(); drawerStore.set({ id: l.id, provider: l.provider }); }}>
+        {l.title || '(untitled)'}
+      </button>
+      {l.archived && <span class="faint xsmall">archived</span>}
+    </span>
+  );
 }

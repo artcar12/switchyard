@@ -2,7 +2,8 @@
 // DOM: the Needs-you strip, the live list's idle cutoff, project sorting, the project timeline and
 // the drawer's merge of what it has for a session.
 import type {
-  AnySession, ItemSession, LiveResponse, LiveRow, OpenItem, Project, ProseTurn, RowStatus, SessionDetail, SessionRow, SummaryStatus, Topic,
+  AnySession, ItemSession, LiveResponse, LiveRow, OpenItem, Project, ProseTurn, RowStatus, SessionDetail, SessionLink, SessionRow, SummaryStatus,
+  Topic,
 } from '../api';
 import { ago, dayLabel, toMs } from '../format';
 import { providerName } from '../registry';
@@ -246,4 +247,14 @@ export function refusal(e: unknown): { code: string | null; text: string } {
   const code = typeof raw === 'string' && raw ? raw : null;
   const msg = e instanceof Error ? e.message : String(e);
   return { code, text: code ? `${msg} (${code})` : msg };
+}
+
+// ---- Linked sessions (SY-45)
+
+/** The drawer's links: the session that started this one (the live row's, else the fetched
+ *  detail's), whether it has one the snapshot lacks (`missing`, known once the detail is in), and
+ *  the sessions it started. */
+export function drawerLinks(s: AnySession, detail: SessionDetail | null): { parent: SessionLink | null; missing: boolean; children: SessionLink[] } {
+  const parent = s.parent ?? detail?.parent ?? null;
+  return { parent, missing: !parent && !!s.parent_id && !!detail, children: detail?.children ?? [] };
 }

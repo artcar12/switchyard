@@ -6,7 +6,7 @@ import type { ComponentChildren, JSX } from 'preact';
 import { defineTrack, fx } from '../effects';
 import { summary, type Tile, type TileStatus } from '../model';
 import { shortDuration } from './classic';
-import { holdText, Tags, tileColor, type SkinDef } from './shared';
+import { holdText, Links, Tags, tileColor, type SkinDef } from './shared';
 
 // Heraldic tinctures: gules for a summons, azure at work, ochre at rest, purpure for a pinned rest.
 // Error is Switchyard's (session-tiles had no error status): murrey, heraldry's mulberry, the
@@ -97,6 +97,7 @@ function MhBanner({ t, now, badges }: { t: Tile; now: number; badges: ComponentC
       <div class={`t why ${label.cls}`}>{label.text}</div>
       <div class="t foot">
         {t.since !== null && <span class="dur">{shortDuration(t.since, now)}</span>}
+        <Links t={t} />
         <Tags tags={t.tags} palette={MH_TAGS} />
       </div>
       {badges}

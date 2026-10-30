@@ -6,7 +6,7 @@
 import type { ComponentChildren, JSX } from 'preact';
 import type { Skin } from '../../api';
 import { blinkTrack, fx } from '../effects';
-import type { SourceTag, Tile, TileStatus } from '../model';
+import { childText, type SourceTag, type Tile, type TileStatus } from '../model';
 import { appName } from '../../registry';
 
 /** One skin: its menu entry, its classes, its components and the metrics the contract test checks.
@@ -63,7 +63,24 @@ export function tooltip(t: Tile): string {
   const action = t.openVia === 'terminal' ? 'Click to resume in a terminal'
     : t.openVia === 'native' ? `Click to open in ${appName(t.provider) ?? 'its app'}`
     : t.provider ? 'Can’t be opened from here' : 'Can’t be opened: no agent known';
-  return `${t.title}\n${t.project ? `${t.project} · ` : ''}${status}${extra.map((x) => ` · ${x}`).join('')}\n${action}`;
+  const kids = childText(t.children);
+  const links = [t.parent && `Started from: ${t.parent.title}`, kids && `Sessions it started: ${kids}`].filter(Boolean);
+  return `${t.title}\n${t.project ? `${t.project} · ` : ''}${status}${extra.map((x) => ` · ${x}`).join('')}\n${links.map((l) => `${l}\n`).join('')}${action}`;
+}
+
+/** Linked sessions (SY-45), as every skin shows them in its tag row: ↳ on a tile grouped under the
+ *  session that started it, and on a parent the count of its busy and waiting children. Both take
+ *  the row's colour (panel.css). */
+export const linked = (t: Tile) => !!t.parent || !!childText(t.children);
+
+export function Links({ t }: { t: Tile }) {
+  const kids = childText(t.children);
+  return (
+    <>
+      {t.parent && <span class="lnk" aria-label={`Started from ${t.parent.title}`}>↳</span>}
+      {kids && <span class="kids">{kids}</span>}
+    </>
+  );
 }
 
 /** A blinking element's attributes: the shared effect layer's on/off blink (effects.ts), full for

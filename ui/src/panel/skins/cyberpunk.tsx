@@ -5,7 +5,7 @@
 import type { ComponentChildren } from 'preact';
 import { chaseTrack, defineTrack, fx } from '../effects';
 import { clock, summary, type Tile, type TileStatus } from '../model';
-import { holdText, Tags, tileColor, upper, type SkinDef } from './shared';
+import { holdText, Links, Tags, tileColor, upper, type SkinDef } from './shared';
 
 const PINK = '255 46 136';
 const CYAN = '0 240 255';
@@ -79,6 +79,7 @@ function CyTile({ t, now, badges }: { t: Tile; now: number; badges: ComponentChi
         <span class="proj">{t.project.toLowerCase()}</span>
         <span class="sep">//</span>
         <span class="sp" />
+        <Links t={t} />
         <Tags tags={t.tags} palette={CY_TAGS} />
         {t.since !== null && <span class="clock">{clock(t.since, now)}</span>}
       </div>

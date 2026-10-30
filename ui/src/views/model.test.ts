@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { LiveResponse, LiveRow, LiveStatus, OpenItem, Project, ProseTurn, SessionDetail, SessionRow, SummaryStatus, Topic } from '../api';
 import { dayLabel } from '../format';
 import {
-  branchCounts, detailKey, drawerView, idleHidden, isFor, itemSession, lastUsed, needs, projectNeeds, omittedNote, projectList, refusal, toolingKept, showsLiveError, shownLive, summaryView, timeline, turnRuns, withRowOf,
+  branchCounts, detailKey, drawerLinks, drawerView, idleHidden, isFor, itemSession, lastUsed, needs, projectNeeds, omittedNote, projectList, refusal, toolingKept, showsLiveError, shownLive, summaryView, timeline, turnRuns, withRowOf,
 } from './model';
 import { routed } from '../transport/mock';
 
@@ -17,11 +17,11 @@ function session(id: string, over: Partial<SessionRow> = {}): SessionRow {
     title: `title ${id}`, summary: null, needs_user: null, needs_action_text: null, first_prompt: null, last_prompt: null,
     last_reply: null, created: null, last: null, turns: 1, archived: false, dormant: false, outcome: 'ok', error_kind: null,
     api_status: null, resets_at: null, prs: [], pr_finished: null, host_session_id: null, entrypoint: null, pid: null, started: null,
-    status_since: null, waiting_for: null, tooling: false, last_message: null, ...over,
+    status_since: null, waiting_for: null, tooling: false, last_message: null, parent_id: null, ...over,
   });
 }
 const live = (id: string, status: LiveStatus, sinceMin: number, over: Partial<LiveRow> = {}): LiveRow =>
-  ({ ...session(id, { status_since: NOW - sinceMin * MIN }), status, stale: false, ...over });
+  ({ ...session(id, { status_since: NOW - sinceMin * MIN }), status, stale: false, parent: null, ...over });
 const item = (text: string, kind: OpenItem['kind'], since: string | null, project_key = 'proj', sessions: OpenItem['sessions'] = []): OpenItem =>
   ({ text, kind, since, waiting_on: null, project_key, sessions });
 const resp = (sessions: LiveRow[], open_items: OpenItem[] = []): LiveResponse => ({ now: NOW, sessions, open_items, pinned: [], providers: [], worktree_dirs: [] });
@@ -182,10 +182,27 @@ describe('the project timeline', () => {
   });
 });
 
+describe('linked sessions in the drawer (SY-45)', () => {
+  const l = (id: string) => ({ id, provider: 'claude_code', title: id, status: null, archived: false });
+  const detail = (over: Partial<SessionDetail>): SessionDetail => ({
+    session: session('c'), override: null, prose: [], prose_omitted: 0, prose_error: null, parent: null, children: [], ...over,
+  });
+  it('takes the live row\'s parent, else the detail\'s, and the detail\'s children', () => {
+    expect(drawerLinks({ id: 'c', parent: l('live') }, detail({ parent: l('det'), children: [l('k')] })))
+      .toEqual({ parent: l('live'), missing: false, children: [l('k')] });
+    expect(drawerLinks({ id: 'c', parent_id: 'det' }, detail({ parent: l('det') })).parent).toEqual(l('det'));
+  });
+  it('says a parent is missing only once the detail is in and has none', () => {
+    expect(drawerLinks({ id: 'c', parent_id: 'gone' }, null)).toEqual({ parent: null, missing: false, children: [] });
+    expect(drawerLinks({ id: 'c', parent_id: 'gone' }, detail({})).missing).toBe(true);
+    expect(drawerLinks({ id: 'c' }, detail({})).missing).toBe(false);
+  });
+});
+
 describe('the session drawer', () => {
   const turn = (role: ProseTurn['role'], text: string): ProseTurn => ({ role, text, clipped: false, at: null });
   const detail = (id: string, over: Partial<SessionRow> = {}): SessionDetail => ({
-    session: session(id, over), override: 'work', prose: [], prose_omitted: 0, prose_error: null,
+    session: session(id, over), override: 'work', prose: [], prose_omitted: 0, prose_error: null, parent: null, children: [],
   });
 
   it('lays the fetched row over the one it was opened with, and the live row over both', () => {

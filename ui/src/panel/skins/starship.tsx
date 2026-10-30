@@ -3,7 +3,7 @@
 import type { ComponentChildren } from 'preact';
 import { chaseTrack, fx } from '../effects';
 import { clock, summary, type Tile, type TileStatus } from '../model';
-import { blink, holdText, Tags, tileColor, upper, type SkinDef } from './shared';
+import { blink, holdText, Links, Tags, tileColor, upper, type SkinDef } from './shared';
 
 // Error is Switchyard's (session-tiles had no error status): magenta, apart from waiting's red,
 // idle's amber and the pinned-idle violet. Held (SY-42) is Switchyard's too: a docking green.
@@ -78,7 +78,7 @@ function SsStation({ t, now, badges }: { t: Tile; now: number; badges: Component
         <span class="sp" />
         {t.since !== null && <span class="tplus">T+{clock(t.since, now)}</span>}
       </div>
-      <div class="t r3">{ssStatus(t)}<span class="sp" /><Tags tags={t.tags} palette={SS_TAGS} /></div>
+      <div class="t r3">{ssStatus(t)}<span class="sp" /><Links t={t} /><Tags tags={t.tags} palette={SS_TAGS} /></div>
       {badges}
     </>
   );

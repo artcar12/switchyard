@@ -4,7 +4,7 @@
 // classic.css paints a flat background in the HUD material's tone instead.
 import type { ComponentChildren } from 'preact';
 import { summary, type Tile, type TileStatus } from '../model';
-import { holdText, Tags, tileColor, type SkinDef } from './shared';
+import { holdText, Links, Tags, tileColor, type SkinDef } from './shared';
 
 // The colours are CSS variables (classic.css), since they follow light and dark mode. Error is
 // Switchyard's (session-tiles had no error status): magenta, as in the other skins, apart from
@@ -59,6 +59,7 @@ function ClassicTile({ t, now, badges }: { t: Tile; now: number; badges: Compone
       <div class="t row">
         <span class="proj">{t.project}</span>
         <span class="sp" />
+        <Links t={t} />
         <Tags tags={t.tags} palette={CL_TAGS} />
         {t.since !== null && <span class="dur">{shortDuration(t.since, now)}</span>}
       </div>

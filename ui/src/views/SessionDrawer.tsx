@@ -3,10 +3,10 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, HOLD_NOTE_MAX, type AnySession, type Meta, type ProseTurn, type SessionDetail } from '../api';
 import { saveMeta } from '../actions';
 import { ClassChip, CopyBtn, HoldChip, PrChip, PrVerdict, Star, StatusPill, TagEditor, useEscape } from '../components/ui';
-import { ClsToggle, OpenBtn, ProjectLink, errorLine } from '../components/session';
+import { ClsToggle, LinkedSession, OpenBtn, ProjectLink, errorLine } from '../components/session';
 import { clock, dateTime, ago } from '../format';
 import { dataVersion, drawerStore, liveStore, toast, useStore } from '../state';
-import { detailKey, drawerView, isFor, lastUsed, omittedNote, showsLiveError, turnRuns, withRowOf } from './model';
+import { detailKey, drawerLinks, drawerView, isFor, lastUsed, omittedNote, showsLiveError, turnRuns, withRowOf } from './model';
 import { providerInfo, providerName, refOf } from '../registry';
 
 const EMPTY_META: Meta = { pinned: false, done: false, tags: [], note: '', updated: null };
@@ -76,6 +76,7 @@ export function SessionDrawer() {
   const ext = (providerInfo(s.provider)?.ext_labels ?? [])
     .map(([field, label]) => [label, (s as Record<string, unknown>)[field]] as const)
     .filter(([, v]) => typeof v === 'string' && v !== '');
+  const links = drawerLinks(s, mine);
   const branches = [...new Set([s.branch, ...(s.prs || []).map((p) => p.branch)].filter(Boolean))] as string[];
 
   return (
@@ -109,6 +110,12 @@ export function SessionDrawer() {
             <dt>Session ID</dt><dd><Mv v={s.id} /></dd>
             {ext.map(([label, v]) => <Fragment key={label}><dt>{label}</dt><dd><Mv v={v as string} /></dd></Fragment>)}
             {s.provider && <><dt>Agent</dt><dd>{providerName(s.provider)}</dd></>}
+            {(links.parent || links.missing) && (
+              <>
+                <dt>Started from</dt>
+                <dd>{links.parent ? <LinkedSession l={links.parent} /> : <span class="faint">a session Switchyard doesn’t have (gone, or not read yet)</span>}</dd>
+              </>
+            )}
             <dt>Account</dt><dd class="mono">{s.account || '—'}</dd>
             {s.kind && <><dt>Kind</dt><dd>{s.kind}</dd></>}
             <dt>Created</dt><dd>{dateTime(s.created)}</dd>
@@ -121,6 +128,13 @@ export function SessionDrawer() {
             <dt>Tags</dt>
             <dd><TagEditor tags={meta.tags} onChange={(tags) => saveMeta('session', ref, { tags }, true)} /></dd>
           </dl>
+
+          {links.children.length > 0 && (
+            <div style="display:flex;flex-direction:column;gap:6px" aria-label="Sessions it started">
+              <span class="eyebrow">Sessions it started · {links.children.length}</span>
+              {links.children.map((c) => <LinkedSession key={`${c.provider}:${c.id}`} l={c} />)}
+            </div>
+          )}
 
           <HoldEditor id={ref} meta={meta} />
 

@@ -142,6 +142,66 @@ export interface Tile {
   /** Where a click opens it (the row's `open_via`). */
   openVia: OpenTarget;
   tags: SourceTag[];
+  /** The tile of the session that started this one (SY-45), when the panel shows it: this tile
+   *  comes right after it. null otherwise, and then it shows as any other tile. */
+  parent: { ref: string; title: string } | null;
+  /** The sessions it started that are busy or waiting now (SY-45), shown or not. Its own status
+   *  stays its own: an idle parent with a busy child is idle. */
+  children: ChildCount;
+}
+
+/** How many of a session's children are busy and how many are waiting. */
+export interface ChildCount { busy: number; waiting: number }
+
+const NO_CHILDREN: ChildCount = { busy: 0, waiting: 0 };
+
+/** The ref of the session that started `r` (`parent_id`, the same provider's), or null. */
+export const parentRefOf = (r: Pick<SessionRow, 'provider' | 'parent_id'>): string | null =>
+  r.parent_id ? refOf({ provider: r.provider, id: r.parent_id }) : null;
+
+/** Busy and waiting children per parent ref, from the live rows. */
+export function childCounts(live: Pick<LiveRow, 'provider' | 'parent_id' | 'status'>[]): Map<string, ChildCount> {
+  const out = new Map<string, ChildCount>();
+  for (const r of live) {
+    const p = parentRefOf(r);
+    if (!p || (r.status !== 'busy' && r.status !== 'waiting')) continue;
+    const c = out.get(p) ?? { busy: 0, waiting: 0 };
+    out.set(p, { ...c, [r.status]: c[r.status] + 1 });
+  }
+  return out;
+}
+
+/** "1 running", "2 running · 1 waiting": a parent's busy and waiting children; null with none. */
+export function childText(c: ChildCount): string | null {
+  const parts = [c.busy && `${c.busy} running`, c.waiting && `${c.waiting} waiting`].filter(Boolean);
+  return parts.length ? parts.join(' · ') : null;
+}
+
+/** Tiles with each child right after its parent's tile (and the children before it), recursively,
+ *  and marked with it; every other tile keeps its place. `parents` maps a tile's ref to its
+ *  parent's ref. A loop of parents (not expected) leaves its tiles where they were. */
+export function groupChildren(tiles: Tile[], parents: Map<string, string>): Tile[] {
+  const byRef = new Map(tiles.map((t) => [t.ref, t]));
+  const kids = new Map<string, Tile[]>();
+  const under = (t: Tile) => {
+    const p = parents.get(t.ref);
+    return p !== undefined && p !== t.ref && byRef.has(p) ? p : null;
+  };
+  for (const t of tiles) {
+    const p = under(t);
+    if (p) kids.set(p, [...(kids.get(p) ?? []), t]);
+  }
+  const out: Tile[] = [];
+  const placed = new Set<string>();
+  const place = (t: Tile, parent: Tile | null) => {
+    if (placed.has(t.ref)) return;
+    placed.add(t.ref);
+    out.push(parent ? { ...t, parent: { ref: parent.ref, title: parent.title } } : t);
+    for (const k of kids.get(t.ref) ?? []) place(k, t);
+  };
+  for (const t of tiles) if (!under(t)) place(t, null);
+  for (const t of tiles) place(t, null);
+  return out;
 }
 
 /** What's remembered about a pinned session so its tile can stay up after its process ends
@@ -493,7 +553,9 @@ const liveStatus = (r: LiveRow, holds: Map<string, Hold>): TileStatus =>
  * - An archived session gets no tile, pinned or not; SHOW ALL still shows live ones (dimmed) so
  *   they can be unarchived.
  * - Dormant tiles (DORMANT on) follow the standby window and the ANY and IDLE knob positions;
- *   with SHOW ALL every one shows. */
+ *   with SHOW ALL every one shows.
+ * - A linked session (SY-45) whose parent has a tile comes right after it, marked with it, in
+ *   whichever group the parent's tile is; one whose parent has no tile shows as any other. */
 export function buildPanel(inp: PanelInput): PanelResult {
   const { live, ended, filter: f, now } = inp;
   const reg = inp.registry ?? registry();
@@ -512,6 +574,7 @@ export function buildPanel(inp: PanelInput): PanelResult {
   const tags = sourceTags([...live, ...counted], reg);
   const hold = (ref: string) => ({ held: holds.has(ref), holdNote: holds.get(ref)?.note ?? null });
   const liveTileSince = (r: LiveRow, status: TileStatus) => (status === 'held' ? holds.get(refOf(r))!.at : liveSince(r));
+  const kids = childCounts(live);
 
   const shown = live.filter((r) => {
     const ref = refOf(r);
@@ -542,6 +605,8 @@ export function buildPanel(inp: PanelInput): PanelResult {
       provider: r.provider,
       openVia: r.open_via,
       tags: tags.get(ref) ?? [],
+      parent: null,
+      children: kids.get(ref) ?? NO_CHILDREN,
     };
   });
 
@@ -575,6 +640,8 @@ export function buildPanel(inp: PanelInput): PanelResult {
       provider,
       openVia: row?.open_via ?? (provider ? cached?.openVia ?? 'none' : 'none'),
       tags: tags.get(ref) ?? [],
+      parent: null,
+      children: kids.get(ref) ?? NO_CHILDREN,
     });
   }
 
@@ -603,6 +670,8 @@ export function buildPanel(inp: PanelInput): PanelResult {
       provider: r.provider,
       openVia: r.open_via,
       tags: tags.get(ref) ?? [],
+      parent: null,
+      children: kids.get(ref) ?? NO_CHILDREN,
     });
   }
 
@@ -617,7 +686,14 @@ export function buildPanel(inp: PanelInput): PanelResult {
     }
     return a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0;
   });
-  return { tiles, hidden: live.length - shown.length, dormant: eligible.length, legend: tagLegend(tags.values(), tiles, reg) };
+  // Children under their parent's tile (SY-45): a live row's link wins over an ended row's.
+  const parents = new Map<string, string>();
+  for (const r of [...ended, ...live]) {
+    const p = parentRefOf(r);
+    if (p) parents.set(refOf(r), p);
+    else parents.delete(refOf(r));
+  }
+  return { tiles: groupChildren(tiles, parents), hidden: live.length - shown.length, dormant: eligible.length, legend: tagLegend(tags.values(), tiles, reg) };
 }
 
 /** The pin cache brought up to date: pinned sessions seen live are stamped now, and so are pinned

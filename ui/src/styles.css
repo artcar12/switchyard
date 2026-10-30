@@ -324,6 +324,12 @@ textarea.input { height: auto; padding: 8px 10px; line-height: 1.5; resize: vert
 .need code.detail { font-size: 12px; padding: 3px 7px; border-radius: 5px; background: var(--sunken); border: 1px solid var(--line); }
 .item-link { border: 0; background: transparent; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .item-link:hover { text-decoration: underline; }
+/* Linked sessions (SY-45): a parent or child in the drawer and on a live card, and a live card's
+   count of busy and waiting children. */
+.linked { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.linked .item-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.parent-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.kids-chip { font-size: 11px; font-weight: 600; padding: 0 6px; border: 1px solid var(--busy); border-radius: 99px; white-space: nowrap; }
 .need-items { display: flex; flex-direction: column; gap: 6px; padding: 0 14px 12px 86px; border-bottom: 1px solid var(--line); }
 .need-items:last-child { border-bottom: 0; }
 .need-item { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; font-size: 12.5px; }

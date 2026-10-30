@@ -5,7 +5,7 @@
 import type { ComponentChildren } from 'preact';
 import { chaseTrack, defineTrack, fx } from '../effects';
 import { clock, summary, type Tile, type TileStatus } from '../model';
-import { Tags, tileColor, upper, type SkinDef } from './shared';
+import { Links, Tags, tileColor, upper, type SkinDef } from './shared';
 
 // ArcadeSkin.color. Error is Switchyard's (session-tiles had no error status): arcade orange (the
 // fourth ghost's), apart from waiting's pink-red, idle's yellow, unknown's purple and the pinned-idle
@@ -101,6 +101,7 @@ function RaCabinet({ t, now, badges }: { t: Tile; now: number; badges: Component
           </span>
         )}
         <span class="sp" />
+        <Links t={t} />
         <Tags tags={t.tags} palette={RA_TAGS} />
       </div>
       {badges}

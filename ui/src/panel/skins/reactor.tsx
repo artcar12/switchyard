@@ -6,7 +6,7 @@
 import type { ComponentChildren } from 'preact';
 import { defineTrack, fx, keyframes, sampled } from '../effects';
 import { clock, summary, type Tile, type TileStatus } from '../model';
-import { blink, Tags, upper, type SkinDef } from './shared';
+import { blink, linked, Links, Tags, upper, type SkinDef } from './shared';
 
 // Lamp colours, as "r g b". Error is Switchyard's (session-tiles had no error status): a magenta
 // lamp, as in the other skins, apart from SCRAM's red and the pinned-idle blue lamp.
@@ -154,7 +154,7 @@ function RxModule({ t, now, badges }: { t: Tile; now: number; badges: ComponentC
           {/* Right to left (reactor.css): what doesn't fit drops from the clock end. */}
           <span class="inst">
             <Dial status={t.status} />
-            {t.tags.length > 0 && <span class="tags"><Tags tags={t.tags} palette={RX_TAGS} /></span>}
+            {(t.tags.length > 0 || linked(t)) && <span class="tags"><Links t={t} /><Tags tags={t.tags} palette={RX_TAGS} /></span>}
             {t.since !== null && <span class="clk">{clock(t.since, now)}</span>}
           </span>
         </div>

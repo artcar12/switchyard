@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LiveResponse, LiveRow, LiveStatus, SessionRow } from '../api';
 import {
-  applyOverrides, buildPanel, clickKnob, clock, DEFAULT_FILTER, describeTag, endedFrom, nextChangeAt, parseFilter,
+  applyOverrides, buildPanel, childText, clickKnob, clock, DEFAULT_FILTER, describeTag, endedFrom, nextChangeAt, parseFilter,
   applyHoldOverrides, serverHolds, settleHolds, serverPins, settleOverrides, sourceTags, standbyCutoffMs, standbyLabel, STANDBY_STOPS, summary, TAG_COUNTED, tagKinds, tagLegend, titleOf,
   turnKnob, updatePinCache, withTagLine, type Filter, type Hold, type PanelInput, type PinInfo, type Tile,
 } from './model';
@@ -19,11 +19,11 @@ function session(id: string, over: Partial<SessionRow> = {}): SessionRow {
     title: `title ${id}`, summary: null, needs_user: null, needs_action_text: null, first_prompt: null, last_prompt: null,
     last_reply: null, created: null, last: null, turns: 1, archived: false, dormant: false, outcome: 'ok', error_kind: null,
     api_status: null, resets_at: null, prs: [], pr_finished: null, host_session_id: null, entrypoint: null, pid: null, started: null,
-    status_since: null, waiting_for: null, tooling: false, last_message: null, ...over,
+    status_since: null, waiting_for: null, tooling: false, last_message: null, parent_id: null, ...over,
   });
 }
 const live = (id: string, status: LiveStatus, sinceMin: number, over: Partial<SessionRow> = {}): LiveRow =>
-  ({ ...session(id, { status_since: NOW - sinceMin * MIN, ...over }), status, stale: false });
+  ({ ...session(id, { status_since: NOW - sinceMin * MIN, ...over }), status, stale: false, parent: null });
 const dormant = (id: string, lastMin: number, over: Partial<SessionRow> = {}): SessionRow =>
   session(id, { kind: 'code', instance: 'Claude', dormant: true, last: NOW - lastMin * MIN, ...over });
 
@@ -279,6 +279,65 @@ describe('dormant', () => {
   it('a session with a live process is never also dormant', () => {
     const r = panel({ live: [live('d1', 'idle', 1)], ended, filter: { showDormant: true } });
     expect(r.tiles.map((t) => [t.id, t.status])).toEqual([['d1', 'idle']]);
+  });
+});
+
+describe('linked sessions (SY-45)', () => {
+  const kid = (id: string, status: LiveStatus, parent: string, sinceMin = 1) => live(id, status, sinceMin, { parent_id: parent });
+
+  it('a child comes right after its parent, marked with it, wherever the status order would put it', () => {
+    const r = panel({ live: [live('w', 'waiting', 9), live('p', 'idle', 1), kid('c1', 'busy', 'p'), kid('c2', 'waiting', 'p', 2), live('b', 'busy', 1)] });
+    expect(ids(r)).toEqual(['w', 'p', 'c2', 'c1', 'b']);
+    expect(r.tiles.find((t) => t.id === 'c1')!.parent).toEqual({ ref: 'claude_code:p', title: 'title p' });
+    expect(r.tiles.find((t) => t.id === 'w')!.parent).toBeNull();
+  });
+
+  it('the parent keeps its own status and counts its busy and waiting children, shown or not', () => {
+    const r = panel({
+      live: [live('p', 'idle', 1), kid('c1', 'busy', 'p'), kid('c2', 'busy', 'p'), kid('c3', 'waiting', 'p'), kid('c4', 'idle', 'p', 500)],
+      filter: { status: 'idle', standbyStop: 0 },
+    });
+    const p = r.tiles.find((t) => t.id === 'p')!;
+    expect(p.status).toBe('idle');
+    expect(p.children).toEqual({ busy: 2, waiting: 1 });
+    expect(childText(p.children)).toBe('2 running · 1 waiting');
+    expect(childText({ busy: 1, waiting: 0 })).toBe('1 running');
+    expect(childText({ busy: 0, waiting: 0 })).toBeNull();
+    expect(ids(r)).toEqual(['p']);
+  });
+
+  it('a child whose parent is missing, archived, ended or hidden shows as any other tile', () => {
+    const r = panel({
+      live: [kid('gone', 'busy', 'nobody'), kid('arch', 'idle', 'pa'), kid('end', 'idle', 'pe'), kid('hid', 'busy', 'ph'),
+        live('pa', 'idle', 1, { archived: true }), live('ph', 'idle', 999)],
+      ended: [session('pe', { last: NOW - 30 * MIN })],
+    });
+    expect(ids(r)).toEqual(['arch', 'end', 'gone', 'hid']);
+    expect(r.tiles.every((t) => t.parent === null)).toBe(true);
+    expect(r.tiles.map((t) => tooltip(t)).join('\n')).not.toContain('Started from');
+  });
+
+  it('a dormant parent groups its live child, and a pinned one pulls it into the pinned group', () => {
+    const d = panel({ live: [live('x', 'idle', 1), kid('c', 'idle', 'd', 2)], ended: [dormant('d', 5)], filter: { showDormant: true } });
+    expect(ids(d)).toEqual(['x', 'd', 'c']);
+    const p = panel({ live: [live('x', 'waiting', 1), live('p', 'busy', 1), kid('c', 'busy', 'p')], pins: new Set(['p']) });
+    expect(ids(p)).toEqual(['p', 'c', 'x']);
+  });
+
+  it('grandchildren nest, the same id under another agent is no child, and a loop keeps its tiles', () => {
+    const r = panel({
+      live: [live('a', 'idle', 1), kid('b', 'idle', 'a', 2), kid('c', 'idle', 'b', 3), live('oc', 'busy', 1, { provider: 'opencode', parent_id: 'a' })],
+    });
+    expect(ids(r)).toEqual(['a', 'b', 'c', 'oc']);
+    expect(r.tiles.find((t) => t.id === 'a')!.children).toEqual({ busy: 0, waiting: 0 });
+    const loop = panel({ live: [kid('l1', 'idle', 'l2'), kid('l2', 'busy', 'l1')] });
+    expect(ids(loop).sort()).toEqual(['l1', 'l2']);
+  });
+
+  it('the tooltip names the parent and the children', () => {
+    const r = panel({ live: [live('p', 'idle', 1), kid('c', 'busy', 'p')] });
+    expect(tooltip(r.tiles[0])).toContain('\nSessions it started: 1 running\n');
+    expect(tooltip(r.tiles[1])).toContain('\nStarted from: title p\n');
   });
 });
 
