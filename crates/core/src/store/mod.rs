@@ -401,7 +401,10 @@ impl Store {
 
     fn migrate(&mut self) -> Result<(), StoreError> {
         let conn = self.conn.get_mut().unwrap_or_else(|p| p.into_inner());
-        let tx = conn.transaction()?;
+        // Immediate: the write lock is taken before the version is read, so a second opener
+        // migrating at once (one that found the backup already taken and so skipped the lock
+        // file) waits and then reads the new version, rather than failing on a stale read.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);")?;
         let found = version(&tx)?;
         if found > SCHEMA_VERSION {
@@ -2138,6 +2141,32 @@ mod tests {
                 .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
                 .collect();
             assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
+        }
+    }
+
+    #[test]
+    fn openers_that_find_the_backup_taken_migrate_one_at_a_time() {
+        // An opener that comes after another took the backup skips the lock file; its
+        // migration still waits for the other's rather than failing on a stale read.
+        for round in 0..10 {
+            let dir = Dir::new(&format!("late-{round}"));
+            std::fs::create_dir_all(&dir.0).unwrap();
+            let path = dir.0.join(DB_FILE);
+            pre_plugins_store(&path);
+            std::fs::copy(&path, beside(&path, PLUGINS_BACKUP)).unwrap();
+            let go = Arc::new(std::sync::Barrier::new(4));
+            let openers: Vec<_> = (0..4)
+                .map(|_| {
+                    let (path, go) = (path.clone(), Arc::clone(&go));
+                    std::thread::spawn(move || {
+                        go.wait();
+                        Store::open(&path).map(|s| s.schema_version().unwrap())
+                    })
+                })
+                .collect();
+            for o in openers {
+                assert_eq!(o.join().unwrap().unwrap(), SCHEMA_VERSION, "round {round}");
+            }
         }
     }
 

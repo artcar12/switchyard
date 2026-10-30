@@ -19,8 +19,10 @@
 //! - The app writes it to the file (`migrate_config_file`) whenever it loads one with legacy keys,
 //!   whatever the store's state, keeping the file as it was in `config.json.pre-plugins` (never
 //!   overwritten). The CLI never writes the file.
-//! - An install with no config file is found by the store (`Store::take_summary_provider_due`):
-//!   the app then sets `summary_provider` (`ensure_summary_provider`).
+//! - Every install upgraded from before plugins, one with no config file included, is found by
+//!   the store migration's marker (`migration_state`); the app then sets `summary_provider`
+//!   (`Store::plugins_config_steps`, `ensure_summary_provider`), keeping an existing file as it
+//!   was in `config.json.pre-plugins` first.
 
 use std::path::{Path, PathBuf};
 
@@ -264,6 +266,16 @@ pub fn pre_plugins_file(file: &Path) -> PathBuf {
     file.with_file_name(name)
 }
 
+/// Keep `text` (the file as it was) in `config.json.pre-plugins`, unless that exists already.
+fn keep_pre_plugins(file: &Path, text: &str) -> Result<(), ConfigError> {
+    let backup = pre_plugins_file(file);
+    if std::fs::symlink_metadata(&backup).is_err() {
+        std::fs::write(&backup, text)
+            .map_err(|e| ConfigError(format!("backup {}: {e}", backup.display())))?;
+    }
+    Ok(())
+}
+
 /// Move the config file's legacy keys into `plugins`, in the file (see the module docs). The
 /// file as it was is copied to `config.json.pre-plugins` first, unless that exists already.
 /// Returns what moved; empty (nothing written) when the file is missing or has no legacy key.
@@ -282,11 +294,7 @@ pub fn migrate_config_file(file: &Path) -> Result<Vec<String>, ConfigError> {
                 Ok(Value::Object(mut m)) => migrate_legacy(&mut m),
                 _ => return Ok(None),
             };
-            let backup = pre_plugins_file(file);
-            if std::fs::symlink_metadata(&backup).is_err() {
-                std::fs::write(&backup, text)
-                    .map_err(|e| ConfigError(format!("backup {}: {e}", backup.display())))?;
-            }
+            keep_pre_plugins(file, text)?;
             edit(text, |_| Ok(())).map(Some)
         },
     )?;
@@ -294,20 +302,25 @@ pub fn migrate_config_file(file: &Path) -> Result<Vec<String>, ConfigError> {
 }
 
 /// Set `summary_provider` to `provider` in the config file unless it sets one already (a value
-/// other than null), creating the file from the template if it is missing. True when written.
+/// other than null), creating the file from the template if it is missing. An existing file is
+/// kept in `config.json.pre-plugins` first (unless that exists), so the release before plugins
+/// can have it back. True when written.
 pub fn ensure_summary_provider(file: &Path, provider: ProviderId) -> Result<bool, ConfigError> {
     rewrite(
         file,
         |what, e| ConfigError(format!("{what}: {e}")),
         || ConfigError("the file kept changing while summary_provider was set".into()),
-        |text| {
-            let text = text.map_or_else(Config::template, str::to_owned);
+        |old| {
+            let text = old.map_or_else(Config::template, str::to_owned);
             let set = serde_json::from_str::<Value>(&text)
                 .ok()
                 .and_then(|v| v.get("summary_provider").cloned())
                 .is_some_and(|v| !v.is_null());
             if set {
                 return Ok(None);
+            }
+            if let Some(old) = old {
+                keep_pre_plugins(file, old)?;
             }
             edit(&text, |keys| {
                 let v = Key::New(provider.as_str().into());
@@ -470,6 +483,9 @@ mod tests {
         let c = Config::parse(&std::fs::read_to_string(&file).unwrap(), &paths()).unwrap();
         assert_eq!(c.summary_provider, Some(agy));
         assert!(!ensure_summary_provider(&file, agy).unwrap());
+        // A file it made has nothing to keep for the release before plugins.
+        let backup = pre_plugins_file(&file);
+        assert!(!backup.exists());
         std::fs::write(&file, "{\"summary_provider\": \"opencode\"}\n").unwrap();
         assert!(!ensure_summary_provider(&file, agy).unwrap());
         std::fs::write(&file, "{\"tags\": []}\n").unwrap();
@@ -477,6 +493,17 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             "{\n  \"tags\": [],\n  \"summary_provider\": \"agy\"\n}\n"
+        );
+        // A file it changed is kept as it was, and a backup already there is never overwritten.
+        assert_eq!(
+            std::fs::read_to_string(&backup).unwrap(),
+            "{\"tags\": []}\n"
+        );
+        std::fs::write(&file, "{\"work_repos\": []}\n").unwrap();
+        assert!(ensure_summary_provider(&file, agy).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&backup).unwrap(),
+            "{\"tags\": []}\n"
         );
     }
 }

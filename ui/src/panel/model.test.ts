@@ -203,7 +203,7 @@ describe('pins', () => {
     expect(updatePinCache(c1, pins, rows, NOW + 60_000)[C('p')].lastSeen).toBe(NOW + 60_000);
   });
 
-  it('an old pin cache entry (a bare id) moves to the one migrated pin with that id, which keeps Open', () => {
+  it('an old pin cache entry (a bare id) moves to each migrated pin with that id, which keeps Open', () => {
     const old: Record<string, PinInfo> = { x: { title: 'Ended CLI', project: 'P', lastSeen: NOW - MIN } };
     const moved = updatePinCache(old, new Set(['claude_code:x']), [], NOW);
     expect(moved).toEqual({ 'claude_code:x': { title: 'Ended CLI', project: 'P', lastSeen: NOW - MIN, provider: 'claude_code', openVia: 'terminal' } });
@@ -211,8 +211,18 @@ describe('pins', () => {
     expect(t).toMatchObject({ ref: 'claude_code:x', id: 'x', title: 'Ended CLI', provider: 'claude_code', openVia: 'terminal' });
     // Still bare on the server (the migration couldn't place it): kept, unresolved.
     expect(updatePinCache(old, new Set(['x']), [], NOW)).toBe(old);
-    // Two providers have it: no one of them is taken; the bare entry goes as any unpinned one.
-    expect(updatePinCache(old, new Set(['claude_code:x', 'opencode:x']), [], NOW)).toEqual({});
+    // Two providers have it (the migration copied the pin): each copy takes the entry.
+    expect(updatePinCache(old, new Set(['claude_code:x', 'opencode:x']), [], NOW)).toEqual({
+      'claude_code:x': { title: 'Ended CLI', project: 'P', lastSeen: NOW - MIN, provider: 'claude_code', openVia: 'terminal' },
+      'opencode:x': { title: 'Ended CLI', project: 'P', lastSeen: NOW - MIN, provider: 'opencode', openVia: 'terminal' },
+    });
+  });
+
+  it('the pin cache keeps the entries of a provider that is off, whose pins the backend leaves out', () => {
+    const cache: Record<string, PinInfo> = { 'gone:x': { title: 'Off', project: 'P', lastSeen: NOW - MIN, provider: 'gone', openVia: 'terminal' } };
+    expect(updatePinCache(cache, new Set(), [], NOW)).toBe(cache);
+    // Once it is on again and the pin is gone, the entry goes too.
+    expect(updatePinCache({ [C('y')]: { ...cache['gone:x'], provider: 'claude_code' } }, new Set(), [], NOW)).toEqual({});
   });
 
   it('a pin the migration couldn\'t place (a bare ref) has no agent tag and no Open, and is no agent\'s', () => {

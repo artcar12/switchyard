@@ -623,11 +623,12 @@ export function buildPanel(inp: PanelInput): PanelResult {
 /** The pin cache brought up to date: pinned sessions seen live are stamped now, and so are pinned
  *  sessions that were live in the previous snapshot (`wasLive`, refs) and aren't any more, so an
  *  offline tile counts from when its process went (session-tiles PinStore.update); unpinned ones
- *  are dropped. An entry from before provider refs (keyed by the bare id, no provider) moves to the
- *  one pinned ref with that id (the backend's migrated pins), taking its provider; while the
- *  backend's pin is still the bare id (the migration couldn't place it) it stays, unresolved; else
- *  it goes as any unpinned entry. Returns the same object when nothing changed, so the
- *  caller only writes on a change. */
+ *  are dropped, except those of a provider that is off (the backend leaves its pins out until it
+ *  is on again). An entry from before provider refs (keyed by the bare id, no provider) moves to
+ *  each pinned ref with that id (the backend's migrated pins, one per agent that has the id),
+ *  taking its provider; while the backend's pin is still the bare id (the migration couldn't
+ *  place it) it stays, unresolved; else it goes as any unpinned entry. Returns the same object
+ *  when nothing changed, so the caller only writes on a change. */
 export function updatePinCache(
   cache: Record<string, PinInfo>, pins: Set<string>, live: LiveRow[], now: number, wasLive: Iterable<string> = [],
   reg: Registry = registry(),
@@ -637,14 +638,18 @@ export function updatePinCache(
   for (const [key, info] of Object.entries(cache)) {
     if (info.provider || pins.has(key)) continue;
     const to = [...pins].filter((ref) => { const r = parseRef(ref); return r.provider && r.id === key; });
-    if (to.length !== 1) continue;
-    const provider = parseRef(to[0]).provider!;
-    // Where it opens: the row's when it is live (below), else as a resumable agent's ended session.
-    const openVia: OpenTarget = providerInfo(provider, reg)?.capabilities.includes('resume') ? 'terminal' : 'none';
+    if (!to.length) continue;
     delete edit()[key];
-    if (!cache[to[0]]) edit()[to[0]] = { ...info, provider, openVia };
+    for (const ref of to) {
+      const provider = parseRef(ref).provider!;
+      // Where it opens: the row's when it is live (below), else as a resumable agent's ended session.
+      const openVia: OpenTarget = providerInfo(provider, reg)?.capabilities.includes('resume') ? 'terminal' : 'none';
+      if (!cache[ref]) edit()[ref] = { ...info, provider, openVia };
+    }
   }
-  for (const ref of Object.keys(out ?? cache)) if (!pins.has(ref)) delete edit()[ref];
+  for (const [ref, info] of Object.entries(out ?? cache)) {
+    if (!pins.has(ref) && !(info.provider && !providerInfo(info.provider, reg))) delete edit()[ref];
+  }
   const liveRefs = new Set(live.map(refOf));
   for (const ref of wasLive) {
     const prev = (out ?? cache)[ref];
