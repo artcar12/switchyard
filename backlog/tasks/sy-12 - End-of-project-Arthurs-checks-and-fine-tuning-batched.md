@@ -136,8 +136,4 @@ SY-42 held sessions (Mac, Switchyard.app built from main 7710951 or later; insta
 (6) Ask a Claude Code session to run switchyard hold --self --note test: it prints "held <id>" and its tile shows held. If it fails with the sandbox hint, record that.
 (7) agy: hold an agy session, approve a permission prompt in it: the hold should stay. Record yes/no.
 Record per step: ok / what is wrong.
-
-SY-44.1 P0 plugin runtime (2026-10-30):
-- Latitude: start the Latitude session (git pull, read spikes/LATITUDE-SESSION.md, do the CURRENT STEP). It runs unattended about 15 min; keep the laptop idle meanwhile. It pushes branch latitude-p0; tell the parent session when it's pushed.
-- Mac, quiet rerun: with the machine idle (no builds or agents working, load < 2), run spikes/p0-runtime/run-all.sh > ~/p0-quiet.jsonl, then send the parent that file and the output of uptime. The agent's run was under load 4-13, and the app process alone measured over 2% then.
 <!-- SECTION:NOTES:END -->
