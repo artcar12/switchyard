@@ -167,6 +167,10 @@ const MIGRATIONS: &[&str] = &[
 /// (`PLUGINS_BACKUP`).
 const PLUGINS_VERSION: i64 = 7;
 
+/// The `migration_state` key keeping what the plugins migration did to the session refs
+/// ("<moved> <copied> <bare>", `read_plugins_report`). Kept: `doctor` reports it.
+const PLUGINS_REPORT: &str = "plugins_report";
+
 /// The backup of a pre-plugins DB, next to it: `switchyard.db.pre-plugins` (plugin design §8).
 pub const PLUGINS_BACKUP: &str = "pre-plugins";
 
@@ -908,22 +912,79 @@ pub fn read_class_overrides(path: &Path) -> Result<ClassFlips, StoreError> {
             format!("{} not found", path.display()),
         )));
     }
+    read_ro(path, flips_in)
+}
+
+/// What the plugins migration did to the session refs in `user_meta` (`doctor`'s report).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PluginsReport {
+    /// Bare refs that became `provider:id` (one provider had the id).
+    pub moved: u64,
+    /// Bare refs copied to each of several providers that had the id.
+    pub copied: u64,
+    /// Bare refs no indexed session had, kept bare until a sync sees their session.
+    pub bare: u64,
+}
+
+/// The plugins migration's report in the DB at `path`, read only, as `read_class_overrides`
+/// reads; None for a store the migration found nothing in (new, or not migrated yet).
+pub fn read_plugins_report(path: &Path) -> Result<Option<PluginsReport>, StoreError> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    read_ro(path, |conn| {
+        let has: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'migration_state')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has {
+            return Ok(None);
+        }
+        let value: Option<String> = conn
+            .query_row(
+                "SELECT value FROM migration_state WHERE key = ?1",
+                [PLUGINS_REPORT],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(value.and_then(|v| {
+            let n: Vec<u64> = v.split(' ').filter_map(|x| x.parse().ok()).collect();
+            match n[..] {
+                [moved, copied, bare] => Some(PluginsReport {
+                    moved,
+                    copied,
+                    bare,
+                }),
+                _ => None,
+            }
+        }))
+    })
+}
+
+/// `f` over a read-only connection to the DB at `path` that never writes it: `readonly_shm=1`
+/// while it has a `-shm` (a running app), else `immutable=1`, then `readonly_shm=1` if a `-shm`
+/// appeared meanwhile.
+fn read_ro<T>(
+    path: &Path,
+    f: impl Fn(&Connection) -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
     let mut shm = path.as_os_str().to_owned();
     shm.push("-shm");
     let shm = PathBuf::from(shm);
     if shm.exists() {
-        return read_flips_ro(path, false);
+        return f(&open_ro(path, false)?);
     }
     // Also when the read failed: a checkpoint under it can make it fail.
-    let flips = read_flips_ro(path, true);
+    let first = open_ro(path, true).and_then(|c| f(&c));
     if shm.exists() {
-        return read_flips_ro(path, false);
+        return f(&open_ro(path, false)?);
     }
-    flips
+    first
 }
 
-/// `read_class_overrides`' read, `immutable=1` or `readonly_shm=1`.
-fn read_flips_ro(path: &Path, immutable: bool) -> Result<ClassFlips, StoreError> {
+/// A read-only connection, `immutable=1` or `readonly_shm=1`.
+fn open_ro(path: &Path, immutable: bool) -> Result<Connection, StoreError> {
     let mode = if immutable {
         "immutable=1"
     } else {
@@ -937,7 +998,7 @@ fn read_flips_ro(path: &Path, immutable: bool) -> Result<ClassFlips, StoreError>
             | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
-    flips_in(&conn)
+    Ok(conn)
 }
 
 /// A path as a `file:` URI path: bytes outside the unreserved set and `/` are %-escaped, so `?`,
@@ -995,6 +1056,23 @@ fn plugins_migration(tx: &rusqlite::Transaction<'_>, moved: bool) -> rusqlite::R
         [],
         |r| r.get(0),
     )?;
+    // Each bare session ref by how many providers the index has its id under (0, 1, several).
+    let (one, several, total): (i64, i64, i64) = if indexed {
+        tx.query_row(
+            "SELECT COALESCE(SUM(n = 1), 0), COALESCE(SUM(n > 1), 0), COUNT(*) FROM (
+                 SELECT (SELECT COUNT(DISTINCT provider) FROM search_session s
+                         WHERE s.id = m.ref) AS n
+                 FROM user_meta m WHERE m.kind = 'session' AND instr(m.ref, ':') = 0)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?
+    } else {
+        tx.query_row(
+            "SELECT 0, 0, COUNT(*) FROM user_meta WHERE kind = 'session' AND instr(ref, ':') = 0",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?
+    };
     if indexed {
         tx.execute_batch(
             "INSERT OR IGNORE INTO user_meta (kind, ref, pinned, done, tags, note, updated,
@@ -1013,6 +1091,13 @@ fn plugins_migration(tx: &rusqlite::Transaction<'_>, moved: bool) -> rusqlite::R
         tx.execute(
             "INSERT OR REPLACE INTO migration_state (key, value) VALUES (?1, ?2)",
             params![SUMMARY_PROVIDER_MARKER, crate::providers::agy::ID.as_str()],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO migration_state (key, value) VALUES (?1, ?2)",
+            params![
+                PLUGINS_REPORT,
+                format!("{one} {several} {}", total - one - several)
+            ],
         )?;
     }
     Ok(())
@@ -1926,6 +2011,15 @@ mod tests {
             .unwrap();
         assert_eq!(bare, 2);
         drop(old);
+        // What moved, for `doctor`: s1 to opencode, s2 copied to two providers, s3 kept bare.
+        assert_eq!(
+            read_plugins_report(&path).unwrap(),
+            Some(PluginsReport {
+                moved: 1,
+                copied: 1,
+                bare: 1
+            })
+        );
         // The step done: the marker goes; a reopen changes nothing and keeps the backup.
         store
             .clear_migration_marker(SUMMARY_PROVIDER_MARKER)
@@ -2012,6 +2106,9 @@ mod tests {
             None
         );
         assert!(!beside(&path, PLUGINS_BACKUP).exists());
+        drop(store);
+        assert_eq!(read_plugins_report(&path).unwrap(), None);
+        assert_eq!(read_plugins_report(&dir.0.join("none.db")).unwrap(), None);
     }
 
     #[test]

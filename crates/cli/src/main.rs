@@ -59,6 +59,7 @@ use switchyard_core::classify::{
 };
 use switchyard_core::constants::HOLD_NOTE_MAX;
 use switchyard_core::engine::{Engine, Snapshot};
+use switchyard_core::model::config_migrate::{migrate_legacy, pre_plugins_file};
 use switchyard_core::model::{
     CONFIG_FILE, Config, Paths, app_data_dir, dev_app_data_dir, parse_session_ref,
     project_classes_file, read_config, read_project_classes, session_ref,
@@ -68,7 +69,9 @@ use switchyard_core::providers::agy::Agy;
 use switchyard_core::providers::claude_code::{self, ClaudeCode, session_of_ancestor};
 use switchyard_core::providers::opencode::Opencode;
 use switchyard_core::providers::{Scan, SessionProvider};
-use switchyard_core::store::{DB_FILE, Store, StoreError, read_class_overrides};
+use switchyard_core::store::{
+    DB_FILE, PLUGINS_BACKUP, Store, StoreError, read_class_overrides, read_plugins_report,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -446,6 +449,7 @@ fn doctor(files: &[PathBuf], paths: &Paths, out: &mut impl Write) -> io::Result<
         _ => app_data_dir(paths),
     };
     let release = data == app_data_dir(paths);
+    let file = used.as_ref().map(|(f, ..)| f.to_path_buf());
     let cfg = match used {
         Some((file, cfg, true)) => {
             writeln!(out, "providers: read with {}", file.display())?;
@@ -465,8 +469,67 @@ fn doctor(files: &[PathBuf], paths: &Paths, out: &mut impl Write) -> io::Result<
         }
     };
     all_ok &= check_classes(&project_classes_file(paths), &cfg, &data, release, out)?;
+    plugins_moved(file.as_deref(), &data, out)?;
     providers(&cfg, out)?;
     Ok(all_ok)
+}
+
+/// What the move to plugins (P1) did, counts and paths only: the config file's legacy keys still
+/// to move (the app moves them; read as plugin settings meanwhile), the backups kept from before,
+/// and how the store's session meta was rekeyed by provider. Nothing when nothing moved.
+fn plugins_moved(file: Option<&Path>, data: &Path, out: &mut impl Write) -> io::Result<()> {
+    if let Some(file) = file {
+        let raw = std::fs::read_to_string(file).ok();
+        let map = raw.and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        if let Some(serde_json::Value::Object(mut map)) = map {
+            let moved = migrate_legacy(&mut map);
+            if !moved.is_empty() {
+                writeln!(
+                    out,
+                    "plugins: {} has keys from before plugins, read as plugin settings (the app \
+                     moves them into the file when it next starts):",
+                    file.display()
+                )?;
+                for m in moved {
+                    writeln!(out, "  - {m}")?;
+                }
+            }
+        }
+        let kept = pre_plugins_file(file);
+        if kept.exists() {
+            writeln!(
+                out,
+                "plugins: the config file from before plugins is kept in {}",
+                kept.display()
+            )?;
+        }
+    }
+    let db = data.join(DB_FILE);
+    let mut kept = db.as_os_str().to_owned();
+    kept.push(format!(".{PLUGINS_BACKUP}"));
+    let kept = PathBuf::from(kept);
+    if kept.exists() {
+        writeln!(
+            out,
+            "plugins: the store from before plugins is kept in {}",
+            kept.display()
+        )?;
+    }
+    match read_plugins_report(&db) {
+        Ok(Some(r)) => writeln!(
+            out,
+            "plugins: session pins, holds and notes keyed by agent: {} moved, {} copied to \
+             several agents with the same session id, {} kept as they were (no indexed session \
+             had the id; placed when one shows up)",
+            r.moved, r.copied, r.bare
+        )?,
+        Ok(None) => {}
+        Err(e) => writeln!(
+            out,
+            "plugins: the store's migration report can't be read ({e})"
+        )?,
+    }
+    Ok(())
 }
 
 /// Print the shared project-classes file's check: not found (`config.json`'s rules and the
@@ -1443,6 +1506,43 @@ mod tests {
             "classes migrate: x is gone; nothing was written\n\
              classes migrate: x is broken; nothing was written\n"
         );
+    }
+
+    #[test]
+    fn doctor_reports_what_moved_to_plugins() {
+        let (_home, paths, _) = home_for_migrate("doctor-plugins", r#"{"work": []}"#, "{}", &[]);
+        let data = app_data_dir(&paths);
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join(CONFIG_FILE), r#"{"agy_dir": "/nowhere/agy"}"#).unwrap();
+        let (text, _) = run_with(&["doctor"], &paths);
+        let config = data.join(CONFIG_FILE);
+        assert!(
+            text.contains(&format!(
+                "plugins: {} has keys from before plugins, read as plugin settings (the app moves \
+                 them into the file when it next starts):\n  - agy_dir → plugins.agy.settings.data_dir\n",
+                config.display()
+            )),
+            "{text}"
+        );
+        assert!(!text.contains("is kept in"), "{text}");
+        // The backups, once taken, are named.
+        std::fs::write(data.join("config.json.pre-plugins"), "{}").unwrap();
+        std::fs::write(data.join(format!("{DB_FILE}.pre-plugins")), "").unwrap();
+        let (text, _) = run_with(&["doctor"], &paths);
+        for kept in [
+            "config.json.pre-plugins".to_owned(),
+            format!("{DB_FILE}.pre-plugins"),
+        ] {
+            assert!(
+                text.contains(&format!(
+                    "before plugins is kept in {}\n",
+                    data.join(&kept).display()
+                )),
+                "{text}"
+            );
+        }
+        // A new store has no report.
+        assert!(!text.contains("keyed by agent"), "{text}");
     }
 
     #[test]
