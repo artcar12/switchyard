@@ -24,7 +24,7 @@ use std::time::Instant;
 use rusqlite::Connection;
 use serde_json::Value;
 use switchyard_core::engine::Engine;
-use switchyard_core::model::{Config, LiveStatus, Outcome, Paths, Provider};
+use switchyard_core::model::{Config, LiveStatus, Outcome, Paths};
 use switchyard_core::platform::{NativePlatform, Platform, ProcInfo, ProcPath, ProcStart, native};
 use switchyard_core::providers::opencode::{self, LogTail, Opencode};
 use switchyard_core::providers::{self, Scan, SessionProvider, TailLimits};
@@ -578,7 +578,7 @@ fn live_rows_from_real_processes() {
             };
             let s = &l.session;
             let ok = s.id == sid
-                && s.provider == Provider::Opencode
+                && s.provider == switchyard_core::providers::opencode::ID
                 && s.pid == Some(kid.pid())
                 && s.started == Some(start)
                 && s.status_since.is_some_and(|t| t <= now)
@@ -908,12 +908,15 @@ fn a_summary_runs_own_session_is_never_a_user_session() {
     fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 
     let mut cfg = home.cfg.clone();
-    for p in [Provider::ClaudeCode, Provider::Agy] {
+    for p in [
+        switchyard_core::providers::claude_code::ID,
+        switchyard_core::providers::agy::ID,
+    ] {
         cfg.summary_templates.insert(p, String::new());
     }
     cfg.summary_templates.insert(
-        Provider::Opencode,
-        example_template(Provider::Opencode).into(),
+        switchyard_core::providers::opencode::ID,
+        example_template(switchyard_core::providers::opencode::ID).into(),
     );
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(tx);
@@ -1168,7 +1171,7 @@ fn resume_argv_is_opencode_s_id() {
     let p = Opencode::new(&cfg);
     let mut row = switchyard_core::model::Session {
         id: "ses_abc".into(),
-        provider: Provider::Opencode,
+        provider: switchyard_core::providers::opencode::ID,
         ..sample()
     };
     assert_eq!(
@@ -1177,8 +1180,10 @@ fn resume_argv_is_opencode_s_id() {
     );
     let cmd = p.resume_cmd(&row).unwrap();
     assert_eq!(cmd.cwd, PathBuf::from("/w/p"));
-    cfg.provider_paths
-        .insert(Provider::Opencode, "/opt/bin/opencode".into());
+    cfg.provider_paths.insert(
+        switchyard_core::providers::opencode::ID,
+        "/opt/bin/opencode".into(),
+    );
     assert_eq!(
         Opencode::new(&cfg).resume_argv(&row).unwrap()[0],
         "/opt/bin/opencode"
@@ -1186,7 +1191,7 @@ fn resume_argv_is_opencode_s_id() {
     row.id = "--help".into();
     assert_eq!(p.resume_argv(&row), None);
     row.id = "ses_abc".into();
-    row.provider = Provider::ClaudeCode;
+    row.provider = switchyard_core::providers::claude_code::ID;
     assert_eq!(p.resume_argv(&row), None);
 }
 
@@ -1194,7 +1199,7 @@ fn sample() -> switchyard_core::model::Session {
     use switchyard_core::model::{Class, ProjectSource, SessionKind};
     switchyard_core::model::Session {
         id: String::new(),
-        provider: Provider::Opencode,
+        provider: switchyard_core::providers::opencode::ID,
         machine: String::new(),
         account: "cli".into(),
         instance: None,
@@ -1257,7 +1262,8 @@ fn the_engine_shows_opencode_sessions() {
     let all = providers::all(&home.cfg);
     assert!(
         all.iter()
-            .any(|p| p.provider() == Provider::Opencode && p.live_needs_procs())
+            .any(|p| p.provider() == switchyard_core::providers::opencode::ID
+                && p.live_needs_procs())
     );
     let mut engine = Engine::with_providers(platform, all);
     engine.set_inline_index(true);
@@ -1268,7 +1274,7 @@ fn the_engine_shows_opencode_sessions() {
     let live: Vec<_> = snap
         .live
         .iter()
-        .filter(|r| r.session.provider == Provider::Opencode)
+        .filter(|r| r.session.provider == switchyard_core::providers::opencode::ID)
         .collect();
     assert_eq!(live.len(), 1, "{:?}", snap.live);
     assert_eq!(live[0].session.id, sid);

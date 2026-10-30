@@ -17,7 +17,7 @@ use std::io::Read as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
-use crate::model::{Config, LiveSession, LiveStatus, Provider, Session};
+use crate::model::{Config, LiveSession, LiveStatus, ProviderId, Session};
 use crate::platform::{Platform, ProcInfo};
 
 pub mod agy;
@@ -91,7 +91,7 @@ pub struct ProseEntry {
 /// runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProseSource {
-    pub provider: Provider,
+    pub provider: ProviderId,
     /// Claude Code and agy: the session's transcript; opencode: its DB. With `search`, the dir
     /// the transcript is looked for in.
     pub path: PathBuf,
@@ -106,7 +106,7 @@ impl ProseSource {
     /// (`prose_tail`). A transcript that isn't there (yet) has no turns.
     pub fn read_tail(&self, limits: TailLimits) -> Result<ProseTail, ProviderError> {
         match self.provider {
-            Provider::ClaudeCode => {
+            crate::providers::claude_code::ID => {
                 let found;
                 let path = if self.search {
                     found = claude_code::find_transcript(&self.path, &self.id);
@@ -123,8 +123,11 @@ impl ProseSource {
                     claude_code::prose_line,
                 )?)
             }
-            Provider::Opencode => opencode::prose_tail(&self.path, &self.id, limits),
-            Provider::Agy => Ok(prose_tail::jsonl_tail(&self.path, limits, agy::prose_line)?),
+            crate::providers::opencode::ID => opencode::prose_tail(&self.path, &self.id, limits),
+            crate::providers::agy::ID => {
+                Ok(prose_tail::jsonl_tail(&self.path, limits, agy::prose_line)?)
+            }
+            _ => Ok(ProseTail::default()),
         }
     }
 }
@@ -292,7 +295,7 @@ impl From<std::io::Error> for ProviderError {
 pub type LiveSince = HashMap<String, (LiveStatus, Option<String>, i64)>;
 
 pub trait SessionProvider: Send {
-    fn provider(&self) -> Provider;
+    fn provider(&self) -> ProviderId;
 
     /// The `status_since` state of its live reads (`LiveSince`), handed to a provider built to
     /// replace this one (a config change, `adopt_live_since`), so a rebuild doesn't make every
@@ -381,6 +384,9 @@ pub trait SessionProvider: Send {
     }
 }
 
+/// The first-party providers' ids, in registry order (plugin design §6): today's display order.
+pub const FIRST_PARTY: [ProviderId; 3] = [claude_code::ID, opencode::ID, agy::ID];
+
 /// Every provider, in display order, built from the resolved config.
 pub fn all(cfg: &Config) -> Vec<Box<dyn SessionProvider>> {
     vec![
@@ -391,7 +397,7 @@ pub fn all(cfg: &Config) -> Vec<Box<dyn SessionProvider>> {
 }
 
 /// argv[0] for `provider`: its configured path, else `default`.
-pub(crate) fn program(cfg: &Config, provider: Provider, default: &str) -> String {
+pub(crate) fn program(cfg: &Config, provider: ProviderId, default: &str) -> String {
     cfg.provider_paths
         .get(&provider)
         .map(|p| p.to_string_lossy().into_owned())
@@ -471,8 +477,8 @@ mod tests {
 
     #[test]
     fn all_lists_each_provider_once_in_order() {
-        let ids: Vec<Provider> = all(&config()).iter().map(|p| p.provider()).collect();
-        assert_eq!(ids, Provider::ALL.to_vec());
+        let ids: Vec<ProviderId> = all(&config()).iter().map(|p| p.provider()).collect();
+        assert_eq!(ids, crate::providers::FIRST_PARTY.to_vec());
     }
 
     #[test]
@@ -494,9 +500,18 @@ mod tests {
     fn resume_commands_follow_r1() {
         let mut s = sample_session();
         let cases = [
-            (Provider::ClaudeCode, vec!["claude", "--resume", "sample-1"]),
-            (Provider::Opencode, vec!["opencode", "-s", "sample-1"]),
-            (Provider::Agy, vec!["agy", "--conversation=sample-1"]),
+            (
+                crate::providers::claude_code::ID,
+                vec!["claude", "--resume", "sample-1"],
+            ),
+            (
+                crate::providers::opencode::ID,
+                vec!["opencode", "-s", "sample-1"],
+            ),
+            (
+                crate::providers::agy::ID,
+                vec!["agy", "--conversation=sample-1"],
+            ),
         ];
         for (p, (id, argv)) in all(&config()).iter().zip(cases) {
             assert_eq!(p.provider(), id);
@@ -507,7 +522,7 @@ mod tests {
         }
         // Claude: an id that would read as an option, and desktop sessions, have none.
         let claude = claude_code::ClaudeCode::new(&config());
-        s.provider = Provider::ClaudeCode;
+        s.provider = crate::providers::claude_code::ID;
         s.id = "-rf".into();
         assert_eq!(claude.resume_cmd(&s), None);
         s.id = "sample-1".into();
@@ -553,9 +568,9 @@ mod tests {
     fn resume_uses_the_configured_cli_path() {
         let mut cfg = config();
         cfg.provider_paths
-            .insert(Provider::Opencode, "/opt/bin/opencode".into());
+            .insert(crate::providers::opencode::ID, "/opt/bin/opencode".into());
         let mut s = sample_session();
-        s.provider = Provider::Opencode;
+        s.provider = crate::providers::opencode::ID;
         let cmd = opencode::Opencode::new(&cfg).resume_cmd(&s).unwrap();
         assert_eq!(cmd.argv[0], "/opt/bin/opencode");
     }

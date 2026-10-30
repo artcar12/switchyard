@@ -44,7 +44,7 @@ use serde_json::Value;
 use super::{Store, StoreError, tags_of};
 use crate::api::{Facets, ProjectHit, SearchResponse, SessionHit};
 use crate::engine::Row;
-use crate::model::{Class, MetaKind, Provider, Session, UserMeta};
+use crate::model::{Class, MetaKind, ProviderId, Session, UserMeta};
 
 /// The search tables' version: what `SEARCH_DDL` builds and how rows are hashed (`hashes`).
 pub const SEARCH_VERSION: i64 = 1;
@@ -147,7 +147,7 @@ const META_NOTE: &str = "(SELECT NULLIF(replace(replace(note, char(2), ' '), cha
 /// nothing: the next sync reads the stored rows' hashes first, and rebuilds if it must.
 #[derive(Default)]
 pub struct SearchSync {
-    known: Option<HashMap<Provider, HashMap<String, Known>>>,
+    known: Option<HashMap<ProviderId, HashMap<String, Known>>>,
     pass: u64,
 }
 
@@ -198,7 +198,7 @@ enum Write {
     Upsert(Arc<Row>, Hashes),
     /// A row whose facets or last use only changed.
     Meta(Arc<Row>, Hashes),
-    Delete(Provider, String),
+    Delete(ProviderId, String),
 }
 
 impl Store {
@@ -209,7 +209,7 @@ impl Store {
     pub fn sync_search(
         &self,
         sessions: &[Arc<Row>],
-        full: &BTreeSet<Provider>,
+        full: &BTreeSet<ProviderId>,
         state: &mut SearchSync,
     ) -> Result<SyncReport, StoreError> {
         let r = self.sync_inner(sessions, full, state);
@@ -222,7 +222,7 @@ impl Store {
     fn sync_inner(
         &self,
         sessions: &[Arc<Row>],
-        full: &BTreeSet<Provider>,
+        full: &BTreeSet<ProviderId>,
         state: &mut SearchSync,
     ) -> Result<SyncReport, StoreError> {
         let mut report = SyncReport::default();
@@ -435,12 +435,12 @@ impl Store {
             "SELECT DISTINCT account FROM search_session WHERE account <> ''
              ORDER BY account COLLATE NOCASE, account",
         )?;
-        let present: BTreeSet<Provider> =
+        let present: BTreeSet<ProviderId> =
             strings(&conn, "SELECT DISTINCT provider FROM search_session")?
                 .iter()
                 .filter_map(|p| parse_name(p))
                 .collect();
-        let providers = Provider::ALL
+        let providers = crate::providers::FIRST_PARTY
             .into_iter()
             .filter(|p| present.contains(p))
             .collect();
@@ -535,8 +535,10 @@ fn rebuild_tables(conn: &mut Connection) -> rusqlite::Result<()> {
 
 /// The stored rows' hashes, by provider and id. Rows of a provider this build doesn't know are
 /// deleted.
-fn stored_hashes(conn: &Connection) -> rusqlite::Result<HashMap<Provider, HashMap<String, Known>>> {
-    let mut known: HashMap<Provider, HashMap<String, Known>> = HashMap::new();
+fn stored_hashes(
+    conn: &Connection,
+) -> rusqlite::Result<HashMap<ProviderId, HashMap<String, Known>>> {
+    let mut known: HashMap<ProviderId, HashMap<String, Known>> = HashMap::new();
     let mut st =
         conn.prepare("SELECT provider, id, meta_hash, text_hash, last FROM search_session")?;
     let rows = st.query_map([], |r| {
@@ -553,7 +555,7 @@ fn stored_hashes(conn: &Connection) -> rusqlite::Result<HashMap<Provider, HashMa
     let mut unknown = Vec::new();
     for row in rows {
         let (provider, id, hash) = row?;
-        match parse_name::<Provider>(&provider) {
+        match parse_name::<ProviderId>(&provider) {
             Some(p) => {
                 known.entry(p).or_default().insert(
                     id,
@@ -740,11 +742,11 @@ mod tests {
     }
 
     /// Every provider read in full.
-    fn all() -> BTreeSet<Provider> {
-        Provider::ALL.into_iter().collect()
+    fn all() -> BTreeSet<ProviderId> {
+        crate::providers::FIRST_PARTY.into_iter().collect()
     }
 
-    fn none() -> BTreeSet<Provider> {
+    fn none() -> BTreeSet<ProviderId> {
         BTreeSet::new()
     }
 
@@ -972,14 +974,14 @@ mod tests {
         let a = titled("a", "lantern");
         let b = titled("b", "harbour");
         let x = row("x", |s| {
-            s.provider = Provider::Agy;
+            s.provider = crate::providers::agy::ID;
             s.title = Some("compass".into());
         });
         store
             .sync_search(&[a.clone(), b, x], &all(), &mut sync)
             .unwrap();
         // Agy's scans fail (not full, its session missing); Claude Code's b was deleted.
-        let full = BTreeSet::from([Provider::ClaudeCode]);
+        let full = BTreeSet::from([crate::providers::claude_code::ID]);
         let r = store
             .sync_search(std::slice::from_ref(&a), &full, &mut sync)
             .unwrap();
@@ -995,7 +997,7 @@ mod tests {
         let mut sync = SearchSync::default();
         let a = titled("x", "lantern");
         let b = row("x", |s| {
-            s.provider = Provider::Agy;
+            s.provider = crate::providers::agy::ID;
             s.title = Some("harbour".into());
         });
         store

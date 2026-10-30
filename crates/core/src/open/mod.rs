@@ -57,7 +57,7 @@ use serde_json::Value;
 use crate::api::{OpenResponse, OpenState, OpenVia};
 use crate::engine::Row;
 use crate::model::{
-    Provider, SessionKind, ensure_config_file, store_provider_path, stored_provider_path,
+    ProviderId, SessionKind, ensure_config_file, store_provider_path, stored_provider_path,
 };
 use crate::providers::ResumeCmd;
 
@@ -161,7 +161,7 @@ pub enum Route<'a> {
     XdgOpen { url: String },
     /// A CLI session: its resume command in a terminal.
     Terminal {
-        provider: Provider,
+        provider: ProviderId,
         resume: &'a ResumeCmd,
     },
 }
@@ -237,9 +237,9 @@ pub struct Opener {
     /// Where resume scripts go (`script_dir`).
     script_dir: PathBuf,
     /// Agent paths found this run, by provider.
-    found: Mutex<HashMap<Provider, PathBuf>>,
+    found: Mutex<HashMap<ProviderId, PathBuf>>,
     /// Resumes started (or in flight: no script yet), by session.
-    resumed: Mutex<HashMap<(Provider, String), Resumed>>,
+    resumed: Mutex<HashMap<(ProviderId, String), Resumed>>,
     /// Resumes handed out as `OpenResponse::pending` tokens, by token, for `open_state`; kept
     /// for `STALE_SCRIPT`.
     pending: Mutex<HashMap<String, Resumed>>,
@@ -444,7 +444,7 @@ impl Opener {
     /// executable; else, by its file name, the one stored in the config file (read each time, so
     /// a hand edit counts at once), the path found earlier this run, or a new search, whose
     /// result is stored there (and kept for this run). No lock is held during the search.
-    pub fn agent_path(&self, provider: Provider, argv0: &str) -> Result<PathBuf, OpenError> {
+    pub fn agent_path(&self, provider: ProviderId, argv0: &str) -> Result<PathBuf, OpenError> {
         let given = Path::new(argv0);
         if given.is_absolute() && find::is_executable(given) {
             return Ok(given.to_path_buf());
@@ -505,7 +505,7 @@ impl Opener {
     /// built-in template names it, is found as `agent_path` finds it; any other name (a wrapper)
     /// is searched for the same way but never stored or kept, so a template can't change what
     /// Open runs, and the stored agent path never stands in for another program.
-    pub fn program_path(&self, provider: Provider, word: &str) -> Result<PathBuf, OpenError> {
+    pub fn program_path(&self, provider: ProviderId, word: &str) -> Result<PathBuf, OpenError> {
         let given = Path::new(word);
         if given.is_absolute() && find::is_executable(given) {
             return Ok(given.to_path_buf());
@@ -539,7 +539,7 @@ impl Opener {
     /// sees the new process would resume the session twice.
     fn resume(
         &self,
-        provider: Provider,
+        provider: ProviderId,
         id: &str,
         resume: &ResumeCmd,
     ) -> Result<OpenResponse, OpenError> {
@@ -616,7 +616,7 @@ impl Opener {
 
     fn resume_once(
         &self,
-        provider: Provider,
+        provider: ProviderId,
         id: &str,
         resume: &ResumeCmd,
     ) -> Result<(OpenResponse, PathBuf), OpenError> {

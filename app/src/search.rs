@@ -16,7 +16,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
 use switchyard_core::engine::Snapshot;
-use switchyard_core::model::Provider;
+use switchyard_core::model::ProviderId;
 use switchyard_core::store::{SearchSync, Store};
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -32,7 +32,7 @@ pub struct Feed {
 struct Offer {
     snapshot: Arc<Snapshot>,
     /// The providers whose sessions the snapshot holds in full (`Engine::full_index`).
-    full: BTreeSet<Provider>,
+    full: BTreeSet<ProviderId>,
 }
 
 impl Feed {
@@ -41,7 +41,7 @@ impl Feed {
     }
 
     /// Replace what is waiting with `snapshot`. Never blocks for longer than the swap.
-    fn put(&self, snapshot: &Arc<Snapshot>, full: BTreeSet<Provider>) {
+    fn put(&self, snapshot: &Arc<Snapshot>, full: BTreeSet<ProviderId>) {
         *self.lock() = Some(Offer {
             snapshot: Arc::clone(snapshot),
             full,
@@ -75,7 +75,7 @@ pub fn start<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// Hand the search thread a snapshot (see the module docs).
-pub fn offer<R: Runtime>(app: &AppHandle<R>, snapshot: &Arc<Snapshot>, full: BTreeSet<Provider>) {
+pub fn offer<R: Runtime>(app: &AppHandle<R>, snapshot: &Arc<Snapshot>, full: BTreeSet<ProviderId>) {
     if let Some(feed) = app.try_state::<Arc<Feed>>() {
         feed.put(snapshot, full);
     }
@@ -101,7 +101,7 @@ fn run<R: Runtime>(app: &AppHandle<R>, feed: &Feed) {
                     emit_changed(app, "search");
                 }
                 if first || r.rebuilt || r.removed > 0 {
-                    let partial = Provider::ALL.len() - offer.full.len();
+                    let partial = switchyard_core::providers::FIRST_PARTY.len() - offer.full.len();
                     log!(
                         "[search] synced {} sessions in {ms} ms{}: {} added, {} changed, {} moved, {} removed{}",
                         offer.snapshot.sessions.len(),
@@ -145,7 +145,7 @@ mod tests {
                 ..Snapshot::empty()
             })
         };
-        let full = BTreeSet::from([Provider::ClaudeCode]);
+        let full = BTreeSet::from([switchyard_core::providers::claude_code::ID]);
         feed.put(&snap(1), BTreeSet::new());
         feed.put(&snap(2), full.clone());
         let o = feed.take();

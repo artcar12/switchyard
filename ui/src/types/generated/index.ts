@@ -31,7 +31,7 @@ export type * from './ProjectLatest';
 export type * from './ProjectSource';
 export type * from './ProjectsResponse';
 export type * from './ProseTurn';
-export type * from './Provider';
+export type * from './ProviderId';
 export type * from './SearchResponse';
 export type * from './Session';
 export type * from './SessionDetail';

@@ -43,7 +43,7 @@ use super::{
 use crate::classify::base_class;
 use crate::constants::{PROMPT_CLIP, TITLE_CLIP};
 use crate::model::{
-    Config, LiveSession, LiveStatus, Outcome, ProjectSource, Provider, Session, SessionKind,
+    Config, LiveSession, LiveStatus, Outcome, ProjectSource, ProviderId, Session, SessionKind,
 };
 use crate::platform::{Platform, ProcInfo, ProcStart};
 
@@ -53,6 +53,9 @@ mod store;
 
 use copy::{CopyError, CopyFs, PairSig, RealFs, pair_sig, read_copy};
 use store::{Step, SummaryRow, TranscriptScan, read_steps, read_summaries, valid_id};
+
+/// This provider's id.
+pub const ID: ProviderId = ProviderId::from_static("agy");
 
 /// `agy` subcommands that are not sessions; process matching skips them (R1 agy.md §4 item 1a).
 pub const NON_SESSION_SUBCOMMANDS: &[&str] = &[
@@ -78,7 +81,7 @@ const SUMMARIES_DB: &str = "conversation_summaries.db";
 /// that is live: the second instance would run without the presence lock (R1 §3).
 pub fn resume_argv(cfg: &Config, id: &str) -> Vec<String> {
     vec![
-        program(cfg, Provider::Agy, "agy"),
+        program(cfg, crate::providers::agy::ID, "agy"),
         format!("--conversation={id}"),
     ]
 }
@@ -129,7 +132,7 @@ impl Ctx {
         let facts = facts.cloned().unwrap_or_default();
         Session {
             id: row.id.clone(),
-            provider: Provider::Agy,
+            provider: crate::providers::agy::ID,
             machine: String::new(),
             class: base_class(&self.cfg, project.as_deref(), &account),
             tooling: false,
@@ -490,8 +493,8 @@ fn now_ms() -> i64 {
 }
 
 impl SessionProvider for Agy {
-    fn provider(&self) -> Provider {
-        Provider::Agy
+    fn provider(&self) -> ProviderId {
+        crate::providers::agy::ID
     }
 
     fn live_since(&self) -> LiveSince {
@@ -686,7 +689,7 @@ impl SessionProvider for Agy {
     /// not written yet has no turns).
     fn prose_source(&self, of: &Session) -> Option<ProseSource> {
         super::file_safe_id(&of.id).then(|| ProseSource {
-            provider: Provider::Agy,
+            provider: crate::providers::agy::ID,
             path: self.ctx.transcript(&of.id),
             id: of.id.clone(),
             search: false,

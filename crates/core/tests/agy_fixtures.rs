@@ -14,7 +14,7 @@ use std::process::{Child, Command, Stdio};
 
 use rusqlite::Connection;
 use serde_json::Value;
-use switchyard_core::model::{Config, LiveStatus, Paths, Provider, SessionKind};
+use switchyard_core::model::{Config, LiveStatus, Paths, SessionKind};
 use switchyard_core::platform::{Platform, ProcInfo, ProcPath, ProcStart, native};
 use switchyard_core::providers::agy::Agy;
 use switchyard_core::providers::{Scan, SessionProvider, TailLimits};
@@ -219,7 +219,7 @@ fn every_fixture_indexes_one_cli_session() {
         assert_eq!(d.sessions.len(), 1, "{name}");
         let s = &d.sessions[0];
         assert_eq!(s.id, store.id);
-        assert_eq!(s.provider, Provider::Agy);
+        assert_eq!(s.provider, switchyard_core::providers::agy::ID);
         assert_eq!(s.kind, SessionKind::Cli);
         assert_eq!(s.cwd.as_deref(), Some(&*store.cwd.to_string_lossy()));
         assert_eq!(s.project.as_deref(), Some("demo"), "{name}");

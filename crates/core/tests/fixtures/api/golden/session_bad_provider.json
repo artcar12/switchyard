@@ -1,7 +1,7 @@
 {
   "body": {
-    "error": "unknown provider: \"other\""
+    "error": "invalid provider id: \"Not-An-Id\""
   },
-  "request": "GET /api/sessions/s-wait?provider=other",
+  "request": "GET /api/sessions/s-wait?provider=Not-An-Id",
   "status": 400
 }

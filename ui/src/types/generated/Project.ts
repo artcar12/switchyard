@@ -3,7 +3,7 @@ import type { Class } from "./Class";
 import type { LiveStatus } from "./LiveStatus";
 import type { Pr } from "./Pr";
 import type { ProjectLatest } from "./ProjectLatest";
-import type { Provider } from "./Provider";
+import type { ProviderId } from "./ProviderId";
 import type { Topic } from "./Topic";
 import type { UserMeta } from "./UserMeta";
 
@@ -27,7 +27,7 @@ accounts: { [key in string]: number },
 /**
  * Session count per provider.
  */
-providers: { [key in Provider]?: number }, prs: Array<Pr>, open_prs: number, 
+providers: { [key in ProviderId]: number }, prs: Array<Pr>, open_prs: number, 
 /**
  * Whether the project's work is finished by its PRs (`classify::pr_finished`, over `prs`):
  * a work project's once one is open or merged, a tooling or personal project's only once

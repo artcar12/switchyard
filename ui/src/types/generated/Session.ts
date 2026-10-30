@@ -3,14 +3,14 @@ import type { Class } from "./Class";
 import type { Outcome } from "./Outcome";
 import type { Pr } from "./Pr";
 import type { ProjectSource } from "./ProjectSource";
-import type { Provider } from "./Provider";
+import type { ProviderId } from "./ProviderId";
 import type { SessionKind } from "./SessionKind";
 
 /**
  * One session: index fields plus live fields (null when no process is running). The live status
  * itself is not here: `LiveSession` carries it, non-null, and list rows carry it nullable.
  */
-export type Session = { id: string, provider: Provider, 
+export type Session = { id: string, provider: ProviderId, 
 /**
  * This machine's name. Nothing syncs between machines; the field labels exports.
  */

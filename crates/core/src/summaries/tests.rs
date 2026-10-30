@@ -120,7 +120,7 @@ fn rig_with(
     }
 }
 
-fn job(key: &str, providers: &[Provider]) -> Job {
+fn job(key: &str, providers: &[ProviderId]) -> Job {
     Job {
         key: key.into(),
         class: Class::Work,
@@ -154,11 +154,12 @@ fn a_run_works_in_a_fresh_private_dir_that_is_removed_after() {
         |c| {
             // agy (the preferred one) and Claude Code off: the newest session's provider with a
             // template runs.
-            c.summary_templates.insert(Provider::Agy, String::new());
             c.summary_templates
-                .insert(Provider::ClaudeCode, String::new());
+                .insert(crate::providers::agy::ID, String::new());
+            c.summary_templates
+                .insert(crate::providers::claude_code::ID, String::new());
             c.summary_templates.insert(
-                Provider::Opencode,
+                crate::providers::opencode::ID,
                 "opencode run --file {prompt_file} --dir {dir} 'two words'".into(),
             );
         },
@@ -179,7 +180,13 @@ fn a_run_works_in_a_fresh_private_dir_that_is_removed_after() {
     );
     let started = r
         .summaries
-        .start(job("garden", &[Provider::Opencode, Provider::ClaudeCode]))
+        .start(job(
+            "garden",
+            &[
+                crate::providers::opencode::ID,
+                crate::providers::claude_code::ID,
+            ],
+        ))
         .unwrap();
     assert_eq!(r.summaries.status("garden").0, Some(started));
     go.send(()).unwrap();
@@ -224,7 +231,7 @@ fn a_run_works_in_a_fresh_private_dir_that_is_removed_after() {
     assert_eq!((topic.sessions, topic.class), (2, Class::Work));
     assert_eq!(
         topic.provider,
-        Some(Provider::Opencode),
+        Some(crate::providers::opencode::ID),
         "the newest session's"
     );
     assert!(topic.updated >= started);
@@ -245,15 +252,17 @@ fn a_second_start_while_one_runs_is_refused_and_starts_nothing() {
         }),
     );
     r.summaries
-        .start(job("garden", &[Provider::ClaudeCode]))
+        .start(job("garden", &[crate::providers::claude_code::ID]))
         .unwrap();
     let e = r
         .summaries
-        .start(job("garden", &[Provider::ClaudeCode]))
+        .start(job("garden", &[crate::providers::claude_code::ID]))
         .unwrap_err();
     assert_eq!((e.status, e.code), (409, "already_running"));
     // Another project runs on its own.
-    r.summaries.start(job("shed", &[Provider::Agy])).unwrap();
+    r.summaries
+        .start(job("shed", &[crate::providers::agy::ID]))
+        .unwrap();
     go_tx.send(()).unwrap();
     go_tx.send(()).unwrap();
     let mut ended = [r.wait(), r.wait()];
@@ -263,7 +272,7 @@ fn a_second_start_while_one_runs_is_refused_and_starts_nothing() {
     // Done: a re-run starts again and replaces the summary.
     go_tx.send(()).unwrap();
     r.summaries
-        .start(job("garden", &[Provider::ClaudeCode]))
+        .start(job("garden", &[crate::providers::claude_code::ID]))
         .unwrap();
     r.wait();
     let saved = r.saved.lock().unwrap();
@@ -297,25 +306,25 @@ fn failed(r: &Rig, job: Job) -> (u16, String) {
 fn refusals_before_the_run_have_codes_and_are_kept() {
     let r = rig(
         |c| {
-            for p in Provider::ALL {
+            for p in crate::providers::FIRST_PARTY {
                 c.summary_templates.insert(p, " ".into());
             }
         },
         Box::new(|_| exited("x")),
     );
     assert_eq!(
-        failed(&r, job("garden", &[Provider::ClaudeCode])),
+        failed(&r, job("garden", &[crate::providers::claude_code::ID])),
         (409, "no_template".into())
     );
     let r = rig(
         |c| {
             c.summary_templates
-                .insert(Provider::Agy, "agy {nope}".into());
+                .insert(crate::providers::agy::ID, "agy {nope}".into());
         },
         Box::new(|_| exited("x")),
     );
     assert_eq!(
-        failed(&r, job("garden", &[Provider::ClaudeCode])),
+        failed(&r, job("garden", &[crate::providers::claude_code::ID])),
         (500, "template_invalid".into())
     );
     // By default agy runs every summary, a Claude Code project's too.
@@ -327,16 +336,20 @@ fn refusals_before_the_run_have_codes_and_are_kept() {
         }),
     );
     r.summaries
-        .start(job("garden", &[Provider::ClaudeCode]))
+        .start(job("garden", &[crate::providers::claude_code::ID]))
         .unwrap();
     r.wait();
-    assert_eq!(r.saved.lock().unwrap()[0].1.provider, Some(Provider::Agy));
+    assert_eq!(
+        r.saved.lock().unwrap()[0].1.provider,
+        Some(crate::providers::agy::ID)
+    );
     // Only opencode has a template: a Claude Code project runs with it.
     let r = rig(
         |c| {
-            c.summary_templates.insert(Provider::Agy, String::new());
             c.summary_templates
-                .insert(Provider::ClaudeCode, String::new());
+                .insert(crate::providers::agy::ID, String::new());
+            c.summary_templates
+                .insert(crate::providers::claude_code::ID, String::new());
         },
         Box::new(|cmd| {
             assert_eq!(cmd.program, OsStr::new("/fake/bin/opencode"));
@@ -344,12 +357,12 @@ fn refusals_before_the_run_have_codes_and_are_kept() {
         }),
     );
     r.summaries
-        .start(job("garden", &[Provider::ClaudeCode]))
+        .start(job("garden", &[crate::providers::claude_code::ID]))
         .unwrap();
     r.wait();
     assert_eq!(
         r.saved.lock().unwrap()[0].1.provider,
-        Some(Provider::Opencode)
+        Some(crate::providers::opencode::ID)
     );
 }
 
@@ -403,7 +416,7 @@ fn failures_during_the_run_have_codes_and_leave_no_dir() {
     for (tag, answer, code) in cases {
         let r = rig(|_| {}, answer);
         assert_eq!(
-            failed(&r, job("garden", &[Provider::ClaudeCode])),
+            failed(&r, job("garden", &[crate::providers::claude_code::ID])),
             (0, code.into()),
             "{tag}"
         );
@@ -425,7 +438,7 @@ fn failures_during_the_run_have_codes_and_leave_no_dir() {
         }),
     );
     r.summaries
-        .start(job("g", &[Provider::ClaudeCode]))
+        .start(job("g", &[crate::providers::claude_code::ID]))
         .unwrap();
     r.wait();
     let f = r.summaries.status("g").1.unwrap();
@@ -434,12 +447,12 @@ fn failures_during_the_run_have_codes_and_leave_no_dir() {
     let r = rig(
         |c| {
             c.summary_templates
-                .insert(Provider::Agy, "missing -p".into());
+                .insert(crate::providers::agy::ID, "missing -p".into());
         },
         Box::new(|_| exited("x")),
     );
     assert_eq!(
-        failed(&r, job("g", &[Provider::ClaudeCode])),
+        failed(&r, job("g", &[crate::providers::claude_code::ID])),
         (0, "binary_missing".into())
     );
     // agy runs every summary while its template is set: say how to use another.
@@ -456,7 +469,7 @@ fn failures_during_the_run_have_codes_and_leave_no_dir() {
         |_, _| Err("disk full".into()),
     );
     assert_eq!(
-        failed(&r, job("g", &[Provider::ClaudeCode])),
+        failed(&r, job("g", &[crate::providers::claude_code::ID])),
         (0, "store_failed".into())
     );
 }
@@ -477,7 +490,7 @@ fn a_run_whose_program_runs_is_never_given_up_and_keeps_its_dir() {
     );
     let started = r
         .summaries
-        .start(job("garden", &[Provider::ClaudeCode]))
+        .start(job("garden", &[crate::providers::claude_code::ID]))
         .unwrap();
     while dir.lock().unwrap().is_none() {
         std::thread::sleep(Duration::from_millis(5));
@@ -489,7 +502,7 @@ fn a_run_whose_program_runs_is_never_given_up_and_keeps_its_dir() {
     assert_eq!(r.summaries.status("garden"), (Some(started), None));
     let e = r
         .summaries
-        .start(job("garden", &[Provider::ClaudeCode]))
+        .start(job("garden", &[crate::providers::claude_code::ID]))
         .unwrap_err();
     assert_eq!(e.code, "already_running");
     remove_stale(
@@ -529,7 +542,7 @@ fn a_run_stuck_outside_its_program_is_a_timeout_and_cant_store_over_a_newer_one(
         },
     );
     r.summaries
-        .start(job("garden", &[Provider::ClaudeCode]))
+        .start(job("garden", &[crate::providers::claude_code::ID]))
         .unwrap();
     // Status calls don't wait for the store, for this project or another.
     std::thread::sleep(Duration::from_millis(100));
@@ -543,7 +556,7 @@ fn a_run_stuck_outside_its_program_is_a_timeout_and_cant_store_over_a_newer_one(
     assert_eq!(running, None);
     assert_eq!(failure.unwrap().code, "timeout");
     r.summaries
-        .start(job("garden", &[Provider::ClaudeCode]))
+        .start(job("garden", &[crate::providers::claude_code::ID]))
         .unwrap();
     // The newer run's save waits for the stuck one's, so its summary is the one kept.
     std::thread::sleep(Duration::from_millis(100));
@@ -572,13 +585,13 @@ fn a_new_run_clears_the_last_failure_once_it_works() {
         }),
     );
     r.summaries
-        .start(job("g", &[Provider::ClaudeCode]))
+        .start(job("g", &[crate::providers::claude_code::ID]))
         .unwrap();
     r.wait();
     assert_eq!(r.summaries.status("g").1.unwrap().code, "timeout");
     fail.store(false, Ordering::Relaxed);
     r.summaries
-        .start(job("g", &[Provider::ClaudeCode]))
+        .start(job("g", &[crate::providers::claude_code::ID]))
         .unwrap();
     r.wait();
     assert_eq!(r.summaries.status("g"), (None, None));
@@ -651,7 +664,7 @@ fn the_config_file_is_read_for_each_run() {
     let file = dir.0.join("config.json");
     // Missing: the defaults, with every provider's built-in template.
     let c = load_config(Some(&file), Some(&paths)).unwrap();
-    for p in Provider::ALL {
+    for p in crate::providers::FIRST_PARTY {
         assert_eq!(c.summary_templates[&p], default_template(p));
     }
     std::fs::write(
@@ -660,10 +673,10 @@ fn the_config_file_is_read_for_each_run() {
     )
     .unwrap();
     let c = load_config(Some(&file), Some(&paths)).unwrap();
-    assert_eq!(c.summary_templates[&Provider::Agy], "");
+    assert_eq!(c.summary_templates[&crate::providers::agy::ID], "");
     assert_eq!(
-        c.summary_templates[&Provider::ClaudeCode],
-        default_template(Provider::ClaudeCode)
+        c.summary_templates[&crate::providers::claude_code::ID],
+        default_template(crate::providers::claude_code::ID)
     );
     assert_eq!(c.max_input_chars, 10);
     std::fs::write(&file, "{\"max_input_chars\": ").unwrap();

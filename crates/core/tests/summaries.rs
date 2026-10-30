@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use switchyard_core::api::{ApiResponse, Ctx, Host, api};
 use switchyard_core::engine::{Row, Snapshot};
 use switchyard_core::model::{
-    Class, Config, Outcome, Paths, Pr, ProjectSource, Provider, Session, SessionKind, Topic,
+    Class, Config, Outcome, Paths, Pr, ProjectSource, ProviderId, Session, SessionKind, Topic,
 };
 use switchyard_core::open::SystemSpawner;
 use switchyard_core::platform::{Platform as _, native};
@@ -135,7 +135,7 @@ fn fake(home: &Home, name: &str, f: Fake) -> PathBuf {
     path
 }
 
-fn session(id: &str, provider: Provider, project: &str, last_min_ago: i64) -> Session {
+fn session(id: &str, provider: ProviderId, project: &str, last_min_ago: i64) -> Session {
     Session {
         id: id.into(),
         provider,
@@ -180,11 +180,12 @@ fn session(id: &str, provider: Provider, project: &str, last_min_ago: i64) -> Se
 }
 
 /// The invented project `lighthouse` (three sessions of `provider`) and `shed`.
-fn snapshot(provider: Provider) -> Snapshot {
+fn snapshot(provider: ProviderId) -> Snapshot {
     let row = |s: Session| {
-        let prose =
-            (s.provider == Provider::ClaudeCode && s.id == "s-beacon").then(|| ProseSource {
-                provider: Provider::ClaudeCode,
+        let prose = (s.provider == switchyard_core::providers::claude_code::ID
+            && s.id == "s-beacon")
+            .then(|| ProseSource {
+                provider: switchyard_core::providers::claude_code::ID,
                 path: fixtures().join("transcript.jsonl"),
                 id: s.id.clone(),
                 search: false,
@@ -265,8 +266,8 @@ fn config_of(home: &Path, edit: &dyn Fn(&mut Config)) -> Config {
 
 /// Summaries by `provider` only: its example template (Claude Code's is its default; opencode
 /// and agy are off unless the file sets one), every other provider off.
-fn only(c: &mut Config, provider: Provider) {
-    for p in Provider::ALL {
+fn only(c: &mut Config, provider: ProviderId) {
+    for p in switchyard_core::providers::FIRST_PARTY {
         let t = if p == provider {
             example_template(p)
         } else {
@@ -278,7 +279,7 @@ fn only(c: &mut Config, provider: Provider) {
 
 /// An app whose runs use `provider` (`only`), with `edit` on top of its config.
 fn app(
-    provider: Provider,
+    provider: ProviderId,
     wait: Duration,
     edit: impl Fn(&mut Config) + Send + Sync + 'static,
 ) -> App {
@@ -399,13 +400,13 @@ fn golden(file: &Path, actual: &str) {
     );
 }
 
-fn program(p: Provider) -> &'static str {
+fn program(p: ProviderId) -> &'static str {
     agent_program(p)
 }
 
 #[test]
 fn each_providers_run_sends_the_fixture_prompt_and_stores_the_fixture_reply() {
-    for provider in Provider::ALL {
+    for provider in switchyard_core::providers::FIRST_PARTY {
         let dir = fixtures().join(provider.as_str());
         let a = app(provider, RUN_WAIT, |_| {});
         let name = program(provider);
@@ -485,7 +486,7 @@ fn each_providers_run_sends_the_fixture_prompt_and_stores_the_fixture_reply() {
 
 #[test]
 fn a_rerun_replaces_the_summary_and_a_failure_keeps_it() {
-    let a = app(Provider::Opencode, RUN_WAIT, |_| {});
+    let a = app(switchyard_core::providers::opencode::ID, RUN_WAIT, |_| {});
     let reply = a.home.0.join("reply.txt");
     fake(
         &a.home,
@@ -544,8 +545,8 @@ fn a_rerun_replaces_the_summary_and_a_failure_keeps_it() {
 #[test]
 fn failures_come_back_with_codes() {
     // No template for any provider.
-    let a = app(Provider::Agy, RUN_WAIT, |c| {
-        for p in Provider::ALL {
+    let a = app(switchyard_core::providers::agy::ID, RUN_WAIT, |c| {
+        for p in switchyard_core::providers::FIRST_PARTY {
             c.summary_templates.insert(p, String::new());
         }
     });
@@ -557,7 +558,7 @@ fn failures_come_back_with_codes() {
     );
 
     // The program isn't there.
-    let a = app(Provider::Agy, RUN_WAIT, |_| {});
+    let a = app(switchyard_core::providers::agy::ID, RUN_WAIT, |_| {});
     a.enable("lighthouse");
     assert_eq!(a.rerun("lighthouse").status, 200);
     a.wait();
@@ -567,7 +568,11 @@ fn failures_come_back_with_codes() {
     );
 
     // Too slow: stopped.
-    let a = app(Provider::Agy, Duration::from_millis(500), |_| {});
+    let a = app(
+        switchyard_core::providers::agy::ID,
+        Duration::from_millis(500),
+        |_| {},
+    );
     fake(
         &a.home,
         "agy",
@@ -587,7 +592,7 @@ fn failures_come_back_with_codes() {
     assert_eq!(fs::read_dir(a.home.runs_dir()).unwrap().count(), 0);
 
     // A reply that isn't the object asked for.
-    let a = app(Provider::Agy, RUN_WAIT, |_| {});
+    let a = app(switchyard_core::providers::agy::ID, RUN_WAIT, |_| {});
     let bad = a.home.0.join("bad.txt");
     fs::write(&bad, "{\"summary\": [\"not text\"").unwrap();
     fake(
@@ -608,7 +613,7 @@ fn failures_come_back_with_codes() {
 
     // Unknown project; no app; no store.
     assert_eq!(code(&a.rerun("nowhere")), (404, "not_found"));
-    let snap = snapshot(Provider::Agy);
+    let snap = snapshot(switchyard_core::providers::agy::ID);
     let no_app = Ctx::new(&snap).with_store(Some(&a.store));
     let r = api(&no_app, "POST", "/api/projects/lighthouse/summary", None);
     assert_eq!(code(&r), (501, "summaries_unavailable"));
@@ -633,7 +638,11 @@ fn failures_come_back_with_codes() {
 /// would. (agy below; opencode in `tests/opencode_provider.rs`, beside its store fixtures.)
 #[test]
 fn a_runs_own_session_is_never_a_user_session() {
-    let a = app(Provider::ClaudeCode, RUN_WAIT, |_| {});
+    let a = app(
+        switchyard_core::providers::claude_code::ID,
+        RUN_WAIT,
+        |_| {},
+    );
     let h = &a.home.0;
     let projects = h.join(".claude/projects");
     // A user session in the project.
@@ -703,7 +712,7 @@ fn a_runs_own_session_is_never_a_user_session() {
 #[test]
 fn an_agy_runs_own_session_is_never_a_user_session() {
     const ID: &str = "0b7e3c2a-1f4d-4e6a-9c8b-2d5f6a7e8c90";
-    let a = app(Provider::Agy, RUN_WAIT, |_| {});
+    let a = app(switchyard_core::providers::agy::ID, RUN_WAIT, |_| {});
     let cfg = config_of(&a.home.0, &|_| {});
     let agy = cfg.agy_dir.clone();
     fs::create_dir_all(agy.join("presence")).unwrap();

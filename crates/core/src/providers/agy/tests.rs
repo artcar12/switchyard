@@ -64,7 +64,8 @@ fn resume_argv_uses_the_configured_cli() {
         resume_argv(&cfg, ID),
         ["agy".to_string(), format!("--conversation={ID}")]
     );
-    cfg.provider_paths.insert(Provider::Agy, "/opt/agy".into());
+    cfg.provider_paths
+        .insert(crate::providers::agy::ID, "/opt/agy".into());
     assert_eq!(resume_argv(&cfg, ID)[0], "/opt/agy");
 }
 

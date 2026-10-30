@@ -14,7 +14,7 @@ use super::projects::Classes;
 use super::{Ctx, ProseTurn, SessionDetail, SessionRow, TurnRole};
 use super::{project_key, session_meta};
 use crate::engine::Row;
-use crate::model::Provider;
+use crate::model::ProviderId;
 use crate::providers::{ProseEntry, ProseRole, TailLimits};
 
 /// Characters kept from one turn.
@@ -40,7 +40,7 @@ const LIMITS: TailLimits = TailLimits {
 pub(super) fn session_detail(
     ctx: &Ctx,
     id: &str,
-    provider: Option<Provider>,
+    provider: Option<ProviderId>,
     with_prose: bool,
 ) -> Option<SessionDetail> {
     let row = find(ctx, id, provider)?;
@@ -78,7 +78,7 @@ pub(super) fn session_detail(
 }
 
 /// The session's live row, else its index row.
-fn find<'a>(ctx: &Ctx<'a>, id: &str, provider: Option<Provider>) -> Option<&'a Row> {
+fn find<'a>(ctx: &Ctx<'a>, id: &str, provider: Option<ProviderId>) -> Option<&'a Row> {
     let snapshot = ctx.snapshot;
     let this = |r: &&Row| r.session.id == id && provider.is_none_or(|p| r.session.provider == p);
     snapshot

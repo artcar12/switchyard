@@ -94,7 +94,7 @@ mod tests {
     use super::*;
     use crate::engine::{Row, Snapshot};
     use crate::model::tests::sample_session;
-    use crate::model::{Class, MetaKind, Provider, Session};
+    use crate::model::{Class, MetaKind, ProviderId, Session};
     use crate::store::{SearchSync, Store};
 
     fn row(id: &str, f: impl FnOnce(&mut Session)) -> Arc<Row> {
@@ -137,7 +137,7 @@ mod tests {
                 s.last = Some(1_700_000_200_000);
             }),
             row("s-garden", |s| {
-                s.provider = Provider::Opencode;
+                s.provider = crate::providers::opencode::ID;
                 s.project = Some("garden-planner".into());
                 s.class = Class::Personal;
                 s.account = "opencode".into();
@@ -181,8 +181,8 @@ mod tests {
     }
 
     /// Every provider read in full.
-    fn full() -> BTreeSet<Provider> {
-        Provider::ALL.into_iter().collect()
+    fn full() -> BTreeSet<ProviderId> {
+        crate::providers::FIRST_PARTY.into_iter().collect()
     }
 
     fn get(snap: &Snapshot, store: Option<&Store>, path: &str) -> (u16, Value) {

@@ -72,8 +72,8 @@ pub use types::*;
 use crate::classify::ClassFlips;
 use crate::engine::{Reindex, Row, SharedClasses, Snapshot};
 use crate::model::{
-    Class, ClassesWriteError, Config, LiveStatus, MetaKind, Settings, UserMeta, key_problem,
-    set_project_class,
+    Class, ClassesWriteError, Config, LiveStatus, MetaKind, ProviderId, Settings, UserMeta,
+    key_problem, set_project_class,
 };
 use crate::open::{OpenError, Opener};
 use crate::providers::claude_code::{ArchiveError, set_archived};
@@ -439,9 +439,9 @@ fn dynamic(ctx: &Ctx, method: &str, route: &str, query: &str, body: Option<&Valu
         return only(method, &["GET"], || {
             let provider = match query_param(query, "provider").filter(|p| !p.is_empty()) {
                 None => None,
-                Some(p) => match serde_json::from_value(Value::String(p.clone())) {
-                    Ok(p) => Some(p),
-                    Err(_) => return error(400, format!("unknown provider: {p:?}")),
+                Some(p) => match ProviderId::new(&p) {
+                    Some(p) => Some(p),
+                    None => return error(400, format!("invalid provider id: {p:?}")),
                 },
             };
             let with_prose = query_param(query, "prose").as_deref() != Some("0");

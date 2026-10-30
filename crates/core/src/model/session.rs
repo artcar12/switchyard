@@ -6,27 +6,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// Which coding agent a session belongs to (spec §2 Agents).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum Provider {
-    ClaudeCode,
-    Opencode,
-    Agy,
-}
-
-impl Provider {
-    pub const ALL: [Provider; 3] = [Provider::ClaudeCode, Provider::Opencode, Provider::Agy];
-
-    /// The serialised name (`claude_code`, `opencode`, `agy`).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Provider::ClaudeCode => "claude_code",
-            Provider::Opencode => "opencode",
-            Provider::Agy => "agy",
-        }
-    }
-}
+pub use super::provider::ProviderId;
 
 /// Work or personal (spec §2 Classification).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
@@ -107,7 +87,7 @@ impl Pr {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Session {
     pub id: String,
-    pub provider: Provider,
+    pub provider: ProviderId,
     /// This machine's name. Nothing syncs between machines; the field labels exports.
     pub machine: String,
     /// Account label: the desktop instance's account, or the CLI account label.

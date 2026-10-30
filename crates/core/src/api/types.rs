@@ -9,7 +9,7 @@ use serde_json::Value;
 use ts_rs::TS;
 
 use crate::model::{
-    Class, LiveStatus, MetaKind, Pr, Provider, Session, Topic, TopicItem, UserMeta,
+    Class, LiveStatus, MetaKind, Pr, ProviderId, Session, Topic, TopicItem, UserMeta,
 };
 
 /// What `api(method, path, body)` returns: an HTTP-style status and a JSON body. Error bodies are
@@ -128,7 +128,7 @@ pub struct Project {
     /// Session count per account label.
     pub accounts: BTreeMap<String, u32>,
     /// Session count per provider.
-    pub providers: BTreeMap<Provider, u32>,
+    pub providers: BTreeMap<ProviderId, u32>,
     pub prs: Vec<Pr>,
     pub open_prs: u32,
     /// Whether the project's work is finished by its PRs (`classify::pr_finished`, over `prs`):
@@ -219,7 +219,7 @@ pub struct ProjectHit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct SessionHit {
     pub id: String,
-    pub provider: Provider,
+    pub provider: ProviderId,
     pub class: Class,
     /// See `Project::tooling`.
     #[serde(default)]
@@ -246,7 +246,7 @@ pub struct SearchResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct Facets {
     pub accounts: Vec<String>,
-    pub providers: Vec<Provider>,
+    pub providers: Vec<ProviderId>,
     pub projects: Vec<(Class, String)>,
     pub tags: Vec<String>,
 }

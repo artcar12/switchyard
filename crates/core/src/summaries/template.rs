@@ -15,7 +15,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use crate::model::Provider;
+use crate::model::ProviderId;
 
 /// The prompt file's name inside the run's private dir.
 pub const PROMPT_FILE: &str = "prompt.txt";
@@ -33,28 +33,30 @@ const AGY_DEFAULT: &str = r#"agy --mode plan --sandbox -p "Read the file prompt.
 /// takes a value and agy doesn't read stdin then, so its prompt is a fixed instruction to read
 /// the prompt file in its cwd (the run's dir); session text stays out of the arguments. Written
 /// from each CLI's `--help`; never run by Switchyard's tests (they run fakes).
-pub fn default_template(provider: Provider) -> &'static str {
+pub fn default_template(provider: ProviderId) -> &'static str {
     match provider {
-        Provider::ClaudeCode => {
+        crate::providers::claude_code::ID => {
             r#"claude -p --output-format json --tools "" --no-session-persistence --strict-mcp-config"#
         }
-        Provider::Opencode => "opencode run --pure --agent plan",
-        Provider::Agy => AGY_DEFAULT,
+        crate::providers::opencode::ID => "opencode run --pure --agent plan",
+        crate::providers::agy::ID => AGY_DEFAULT,
+        _ => "",
     }
 }
 
 /// A template for each provider in its most restricted documented mode: the built-in one. For
 /// the docs and tests.
-pub fn example_template(provider: Provider) -> &'static str {
+pub fn example_template(provider: ProviderId) -> &'static str {
     default_template(provider)
 }
 
 /// The provider's own program name (its CLI), as Open runs it.
-pub fn agent_program(provider: Provider) -> &'static str {
+pub fn agent_program(provider: ProviderId) -> &'static str {
     match provider {
-        Provider::ClaudeCode => "claude",
-        Provider::Opencode => "opencode",
-        Provider::Agy => "agy",
+        crate::providers::claude_code::ID => "claude",
+        crate::providers::opencode::ID => "opencode",
+        crate::providers::agy::ID => "agy",
+        _ => provider.as_str(),
     }
 }
 
@@ -213,7 +215,7 @@ mod tests {
 
     #[test]
     fn an_empty_quoted_word_is_one_empty_argument() {
-        let t = Template::parse(default_template(Provider::ClaudeCode)).unwrap();
+        let t = Template::parse(default_template(crate::providers::claude_code::ID)).unwrap();
         assert_eq!(t.program, "claude");
         assert_eq!(
             t.args,
@@ -257,16 +259,16 @@ mod tests {
     #[test]
     fn every_provider_has_a_default_and_every_one_parses() {
         assert_eq!(
-            default_template(Provider::Opencode),
+            default_template(crate::providers::opencode::ID),
             "opencode run --pure --agent plan"
         );
-        assert_eq!(default_template(Provider::Agy), AGY_DEFAULT);
+        assert_eq!(default_template(crate::providers::agy::ID), AGY_DEFAULT);
         // agy's -p takes a value and agy then ignores stdin: the value points at the prompt file.
-        let agy = Template::parse(default_template(Provider::Agy)).unwrap();
+        let agy = Template::parse(default_template(crate::providers::agy::ID)).unwrap();
         let last = agy.args.last().unwrap();
         assert_eq!(agy.args[agy.args.len() - 2], text("-p"));
         assert!(matches!(last, Word::Text(t) if t.contains(PROMPT_FILE)));
-        for p in Provider::ALL {
+        for p in crate::providers::FIRST_PARTY {
             let t = Template::parse(example_template(p)).unwrap();
             assert_eq!(
                 t.program,

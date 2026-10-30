@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 use switchyard_core::api::{Ctx, api};
 use switchyard_core::engine::{Row, Snapshot};
 use switchyard_core::model::{
-    Class, LiveStatus, MetaKind, Outcome, PanelFont, Pr, ProjectSource, Provider, Session,
-    SessionKind, Settings, Skin, TileSize,
+    Class, LiveStatus, MetaKind, Outcome, PanelFont, Pr, ProjectSource, Session, SessionKind,
+    Settings, Skin, TileSize,
 };
 use switchyard_core::providers::ProseSource;
 use switchyard_core::store::Store;
@@ -37,7 +37,7 @@ fn fixtures() -> PathBuf {
 fn session(id: &str, project: Option<&str>, last_min_ago: i64) -> Session {
     Session {
         id: id.into(),
-        provider: Provider::ClaudeCode,
+        provider: switchyard_core::providers::claude_code::ID,
         machine: "devbox".into(),
         account: "personal".into(),
         instance: None,
@@ -127,7 +127,7 @@ fn snapshot(now: i64) -> Snapshot {
     wait.prs = vec![pr(12, "open")];
     let mut wait_row = row(wait, Some(LiveStatus::Waiting));
     wait_row.prose = Some(ProseSource {
-        provider: Provider::ClaudeCode,
+        provider: switchyard_core::providers::claude_code::ID,
         path: fixtures().join("transcript.jsonl"),
         id: "s-wait".into(),
         search: false,
@@ -137,7 +137,7 @@ fn snapshot(now: i64) -> Snapshot {
     tidy.title = Some("Tidy the README".into());
     tidy.summary = Some("Rewrote the setup section.".into());
     tidy.prs = vec![pr(12, "open"), pr(9, "merged")];
-    tidy.provider = Provider::Opencode;
+    tidy.provider = switchyard_core::providers::opencode::ID;
     tidy.entrypoint = None;
     let mut seeds = session("s-seeds", Some("garden-planner"), 2 * 1440);
     seeds.title = Some("Seed list import".into());
@@ -184,7 +184,7 @@ fn snapshot(now: i64) -> Snapshot {
     // A session whose transcript is gone: no turns.
     let mut gone = row(session("s-gone", Some("bike-log"), 600), None);
     gone.prose = Some(ProseSource {
-        provider: Provider::ClaudeCode,
+        provider: switchyard_core::providers::claude_code::ID,
         path: fixtures().join("no-such-transcript.jsonl"),
         id: "s-gone".into(),
         search: false,
@@ -192,7 +192,7 @@ fn snapshot(now: i64) -> Snapshot {
     // A session whose turns can't be read: its "transcript" is a directory.
     let mut loose = row(loose, None);
     loose.prose = Some(ProseSource {
-        provider: Provider::ClaudeCode,
+        provider: switchyard_core::providers::claude_code::ID,
         path: fixtures(),
         id: "s-loose".into(),
         search: false,
@@ -402,7 +402,7 @@ fn session_detail() {
     check(
         "session_bad_provider",
         "GET",
-        "/api/sessions/s-wait?provider=other",
+        "/api/sessions/s-wait?provider=Not-An-Id",
         None,
     );
 }

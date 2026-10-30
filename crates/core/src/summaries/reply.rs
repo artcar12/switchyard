@@ -262,7 +262,7 @@ mod tests {
             .iter()
             .map(|id| ItemSession {
                 id: (*id).into(),
-                provider: crate::model::Provider::ClaudeCode,
+                provider: crate::providers::claude_code::ID,
             })
             .collect();
         let r = parse(

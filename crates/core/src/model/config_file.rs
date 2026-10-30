@@ -344,6 +344,7 @@ fn values(key: &str, c: &Config, out: &mut Vec<String>) {
             }
         }
         "provider_paths" => {
+            unknown_providers(key, c.provider_paths.keys(), out);
             for (provider, p) in &c.provider_paths {
                 path(out, &format!("provider_paths.{}", provider.as_str()), p);
             }
@@ -383,6 +384,7 @@ fn values(key: &str, c: &Config, out: &mut Vec<String>) {
         }
         // Empty is off; any other template must parse.
         "summary_templates" => {
+            unknown_providers(key, c.summary_templates.keys(), out);
             for (provider, t) in &c.summary_templates {
                 if t.trim().is_empty() {
                     continue;
@@ -414,6 +416,19 @@ fn values(key: &str, c: &Config, out: &mut Vec<String>) {
             out.push("`max_input_chars` is 0: a summary could send nothing".into());
         }
         _ => {}
+    }
+}
+
+/// Ids in `ids` that name no provider this build has.
+fn unknown_providers<'a>(
+    key: &str,
+    ids: impl Iterator<Item = &'a super::ProviderId>,
+    out: &mut Vec<String>,
+) {
+    for id in ids {
+        if !crate::providers::FIRST_PARTY.contains(id) {
+            out.push(format!("`{key}`: unknown provider `{id}`"));
+        }
     }
 }
 
@@ -486,7 +501,7 @@ mod tests {
             "`work_repos[1]` is empty",
             "`work_repos`: \"c\" is listed twice",
             "`claude_dir`: \"relative/dir\" is a relative path",
-            "`provider_paths`: unknown variant `claude`",
+            "`provider_paths`: unknown provider `claude`",
             "`tags`: unknown field `colour`",
             "`cli_account` is empty",
             "unknown key `zzz_nothing_like_it`",

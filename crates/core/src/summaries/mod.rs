@@ -34,7 +34,7 @@
 //! every run (the app emits `changed`).
 //!
 //! Which provider: [`PREFERRED`] (agy) whenever its template isn't empty; else the newest
-//! session's provider with a template, else the first provider (in `Provider::ALL` order) with
+//! session's provider with a template, else the first provider (in `crate::providers::FIRST_PARTY` order) with
 //! one. `Config` fills in `template::default_template` for providers the config file doesn't list
 //! (every provider has one); an empty template turns a provider off.
 //!
@@ -80,7 +80,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::api::SummaryFailure;
-use crate::model::{Class, Config, Paths, Provider, Session, Topic};
+use crate::model::{Class, Config, Paths, ProviderId, Session, Topic};
 use crate::open::{Cmd, OUTPUT_CAP, OnTimeout, Ran, Spawner};
 use crate::providers::ProseSource;
 
@@ -129,7 +129,7 @@ pub struct Job {
 }
 
 /// Finds a template's program: (provider, first word) to its path.
-pub type Resolve = Box<dyn Fn(Provider, &str) -> Result<PathBuf, String> + Send + Sync>;
+pub type Resolve = Box<dyn Fn(ProviderId, &str) -> Result<PathBuf, String> + Send + Sync>;
 /// Stores a project's new topic: (key, topic).
 pub type Save = Box<dyn Fn(&str, &Topic) -> Result<(), String> + Send + Sync>;
 
@@ -405,11 +405,11 @@ impl Summaries {
 }
 
 /// The provider that runs every summary while its template is set (spec §12, Arthur's pick).
-pub const PREFERRED: Provider = Provider::Agy;
+pub const PREFERRED: ProviderId = crate::providers::agy::ID;
 
 /// The provider and its parsed template for a project's sessions (see the module docs).
-fn plan(cfg: &Config, sources: &[Source]) -> Result<(Provider, Template), RunError> {
-    let usable = |p: Provider| {
+fn plan(cfg: &Config, sources: &[Source]) -> Result<(ProviderId, Template), RunError> {
+    let usable = |p: ProviderId| {
         cfg.summary_templates
             .get(&p)
             .filter(|t| !t.trim().is_empty())
@@ -417,7 +417,7 @@ fn plan(cfg: &Config, sources: &[Source]) -> Result<(Provider, Template), RunErr
     };
     let (provider, text) = std::iter::once(PREFERRED)
         .chain(sources.iter().map(|s| s.session.provider))
-        .chain(Provider::ALL)
+        .chain(crate::providers::FIRST_PARTY)
         .find_map(usable)
         .ok_or_else(|| {
             RunError::new(
@@ -449,7 +449,7 @@ struct Turn<'a> {
 fn run(
     runner: &Runner,
     cfg: &Config,
-    provider: Provider,
+    provider: ProviderId,
     template: &Template,
     job: &Job,
     turn: Turn<'_>,
@@ -573,7 +573,7 @@ fn run(
 
 /// The error for a program that couldn't be started: not there (`binary_missing`), not
 /// executable (`not_executable`), anything else (`start_failed`).
-fn start_failed(provider: Provider, program: &Path, e: &io::Error) -> RunError {
+fn start_failed(provider: ProviderId, program: &Path, e: &io::Error) -> RunError {
     let (status, code, hint) = match e.kind() {
         io::ErrorKind::NotFound => (503, "binary_missing", other_hint(provider)),
         io::ErrorKind::PermissionDenied => (503, "not_executable", String::new()),
@@ -588,7 +588,7 @@ fn start_failed(provider: Provider, program: &Path, e: &io::Error) -> RunError {
 
 /// What to do when the preferred provider's program isn't found: it runs every summary while its
 /// template is set, so the way to another provider is to turn it off.
-fn other_hint(provider: Provider) -> String {
+fn other_hint(provider: ProviderId) -> String {
     if provider == PREFERRED {
         format!(
             "; to summarise with another provider, set summary_templates.{} to \"\" \

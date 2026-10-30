@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::{Class, Provider};
+use super::{Class, ProviderId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -16,7 +16,7 @@ pub enum OpenItemKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct ItemSession {
     pub id: String,
-    pub provider: Provider,
+    pub provider: ProviderId,
 }
 
 /// An open item a summary found: a decision to make or a task to do.
@@ -49,7 +49,7 @@ pub struct Topic {
     /// When the summary was made, epoch ms.
     pub updated: i64,
     /// The CLI provider that wrote it.
-    pub provider: Option<Provider>,
+    pub provider: Option<ProviderId>,
     pub model: Option<String>,
 }
 

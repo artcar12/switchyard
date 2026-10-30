@@ -94,7 +94,7 @@ use crate::classify::{ClassFlips, Rules};
 use crate::constants::{INDEX_POLL, LIVE_POLL, PROCS_POLL};
 use crate::model::{
     Class, ClassesRead, ClassesWatch, Config, ConfigWatch, LiveSession, LiveStatus, ProjectClasses,
-    Provider, Session,
+    ProviderId, Session,
 };
 use crate::platform::{Platform, ProcInfo, host_name};
 use crate::providers::{
@@ -509,7 +509,7 @@ struct Slot {
     /// A scan other than `Scan::Live` has merged: the index holds all the provider's sessions.
     read_full: bool,
     /// `provider.provider()`, read once.
-    kind: Provider,
+    kind: ProviderId,
 }
 
 /// The providers whose sessions the published snapshot holds in full (`Engine::full_index`):
@@ -517,15 +517,15 @@ struct Slot {
 /// from the snapshot is gone. A provider whose scans fail or are paused keeps only what it had.
 /// Clones share one set, which the engine updates whenever it publishes a snapshot.
 #[derive(Clone, Default)]
-pub struct FullIndex(Arc<Mutex<BTreeSet<Provider>>>);
+pub struct FullIndex(Arc<Mutex<BTreeSet<ProviderId>>>);
 
 impl FullIndex {
     /// The providers, as of the snapshot published last.
-    pub fn providers(&self) -> BTreeSet<Provider> {
+    pub fn providers(&self) -> BTreeSet<ProviderId> {
         self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    fn set(&self, providers: BTreeSet<Provider>) {
+    fn set(&self, providers: BTreeSet<ProviderId>) {
         *self.0.lock().unwrap_or_else(|p| p.into_inner()) = providers;
     }
 }
@@ -595,7 +595,7 @@ pub struct Engine {
     /// The last process table read, kept when a read fails.
     procs: Vec<ProcInfo>,
     procs_every: Duration,
-    live_ids: BTreeSet<(Provider, String)>,
+    live_ids: BTreeSet<(ProviderId, String)>,
     last_live: Option<Instant>,
     last_index: Option<Instant>,
     last_procs: Option<Instant>,
@@ -651,7 +651,7 @@ pub struct Engine {
     /// The `read_full` providers as of the current snapshot (`full_index`), and a copy the
     /// engine compares with.
     full: FullIndex,
-    full_now: BTreeSet<Provider>,
+    full_now: BTreeSet<ProviderId>,
 }
 
 /// Builds the providers for a config.
@@ -865,7 +865,7 @@ impl Engine {
     }
 
     /// The `read_full` providers.
-    fn read_full(&self) -> BTreeSet<Provider> {
+    fn read_full(&self) -> BTreeSet<ProviderId> {
         self.slots
             .iter()
             .filter(|s| s.read_full)
@@ -1716,7 +1716,7 @@ impl Engine {
                 }
             }
         }
-        let ids: BTreeSet<(Provider, String)> = self
+        let ids: BTreeSet<(ProviderId, String)> = self
             .slots
             .iter()
             .flat_map(|s| {
@@ -1885,7 +1885,7 @@ impl Engine {
             })
             .collect();
         // ccsessiond's view: the live read replaces the row with its id.
-        let by_id: HashMap<(Provider, &str), &Row> = live
+        let by_id: HashMap<(ProviderId, &str), &Row> = live
             .iter()
             .map(|r| ((r.session.provider, r.session.id.as_str()), r))
             .collect();
@@ -2183,11 +2183,11 @@ mod tests {
     struct FakeProvider(Arc<Mutex<ProvState>>);
 
     impl SessionProvider for FakeProvider {
-        fn provider(&self) -> Provider {
+        fn provider(&self) -> ProviderId {
             if self.0.lock().unwrap().claude {
-                Provider::ClaudeCode
+                crate::providers::claude_code::ID
             } else {
-                Provider::Opencode
+                crate::providers::opencode::ID
             }
         }
         fn live_since(&self) -> crate::providers::LiveSince {
@@ -2269,7 +2269,7 @@ mod tests {
         }
         fn prose_source(&self, of: &Session) -> Option<ProseSource> {
             Some(ProseSource {
-                provider: Provider::ClaudeCode,
+                provider: crate::providers::claude_code::ID,
                 path: format!("/transcripts/{}.jsonl", of.id).into(),
                 id: of.id.clone(),
                 search: false,
@@ -2318,7 +2318,7 @@ mod tests {
     fn session(id: &str, last: i64) -> Session {
         Session {
             id: id.into(),
-            provider: Provider::Opencode,
+            provider: crate::providers::opencode::ID,
             last: Some(last),
             ..sample_session()
         }
@@ -2668,21 +2668,21 @@ mod tests {
         let mut r = Rig::with(|st| {
             st.claude = true;
             let desktop = Session {
-                provider: Provider::ClaudeCode,
+                provider: crate::providers::claude_code::ID,
                 kind: SessionKind::Code,
                 host_session_id: Some("local_x".into()),
                 ..session("a", 1)
             };
             st.next_delta = delta(true, vec![desktop], &[]);
             let mut terminal = live("a", LiveStatus::Waiting);
-            terminal.session.provider = Provider::ClaudeCode;
+            terminal.session.provider = crate::providers::claude_code::ID;
             terminal.session.kind = SessionKind::Cli;
             terminal.session.host_session_id = None;
             st.live = vec![terminal];
         });
         let snap = r.engine.prime(r.t0);
         let index_row = Session {
-            provider: Provider::ClaudeCode,
+            provider: crate::providers::claude_code::ID,
             kind: SessionKind::Code,
             host_session_id: Some("local_x".into()),
             ..session("a", 1)
@@ -2732,7 +2732,7 @@ mod tests {
     #[test]
     fn a_provider_is_full_after_its_first_full_scan_not_the_prime() {
         let full = |r: &Rig| r.engine.full_index().providers();
-        let opencode = BTreeSet::from([Provider::Opencode]);
+        let opencode = BTreeSet::from([crate::providers::opencode::ID]);
         // Inline scans. The first full scan changes no row (the prime read them all here): the
         // set still moves.
         let mut r = Rig::new();
@@ -3601,7 +3601,8 @@ mod tests {
         let mut c = base.clone();
         c.work_repos = vec!["garden".into()];
         c.default_class = Class::Work;
-        c.provider_paths.insert(Provider::Agy, "/x/agy".into());
+        c.provider_paths
+            .insert(crate::providers::agy::ID, "/x/agy".into());
         c.max_input_chars = 5;
         assert_eq!(provider_inputs(&c), provider_inputs(&base));
         for change in [

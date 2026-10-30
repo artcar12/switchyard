@@ -4,7 +4,7 @@ import type { LiveStatus } from "./LiveStatus";
 import type { Outcome } from "./Outcome";
 import type { Pr } from "./Pr";
 import type { ProjectSource } from "./ProjectSource";
-import type { Provider } from "./Provider";
+import type { ProviderId } from "./ProviderId";
 import type { SessionKind } from "./SessionKind";
 import type { UserMeta } from "./UserMeta";
 
@@ -23,7 +23,7 @@ stale: boolean,
 /**
  * See `api::project_key`; null when the session has no project.
  */
-project_key: string | null, meta: UserMeta | null, id: string, provider: Provider, 
+project_key: string | null, meta: UserMeta | null, id: string, provider: ProviderId, 
 /**
  * This machine's name. Nothing syncs between machines; the field labels exports.
  */

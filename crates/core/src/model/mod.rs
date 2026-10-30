@@ -6,6 +6,7 @@ pub mod config;
 pub mod config_file;
 pub mod meta;
 pub mod project_classes;
+pub mod provider;
 pub mod session;
 pub mod settings;
 pub mod topic;
@@ -21,8 +22,11 @@ pub use project_classes::{
     ProjectClasses, key_problem, migrate_into, project_classes_file, read_project_classes,
     set_project_class,
 };
+pub use provider::{
+    PROVIDER_ID_MAX, ProviderId, parse_session_ref, session_ref, valid_provider_id,
+};
 pub use session::{
-    Class, LiveSession, LiveStatus, Outcome, Pr, ProjectSource, Provider, Session, SessionKind,
+    Class, LiveSession, LiveStatus, Outcome, Pr, ProjectSource, Session, SessionKind,
 };
 pub use settings::{PanelFont, Settings, Skin, TileSize};
 pub use topic::{ItemSession, OpenItemKind, Topic, TopicItem};
@@ -34,7 +38,7 @@ pub(crate) mod tests {
     pub(crate) fn sample_session() -> Session {
         Session {
             id: "sample-1".into(),
-            provider: Provider::ClaudeCode,
+            provider: crate::providers::claude_code::ID,
             machine: "host".into(),
             account: "cli".into(),
             instance: None,

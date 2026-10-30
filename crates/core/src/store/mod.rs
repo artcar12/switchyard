@@ -1305,7 +1305,7 @@ mod tests {
 
     #[test]
     fn summary_switches_and_topics_survive_a_reopen_and_are_replaced() {
-        use crate::model::{Class, Provider};
+        use crate::model::Class;
         let dir = Dir::new("summary");
         let path = dir.0.join(DB_FILE);
         let topic = |text: &str, updated| Topic {
@@ -1319,7 +1319,7 @@ mod tests {
             decision_count: 0,
             sessions: 2,
             updated,
-            provider: Some(Provider::Opencode),
+            provider: Some(crate::providers::opencode::ID),
             model: None,
         };
         {

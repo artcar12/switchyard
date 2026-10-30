@@ -136,7 +136,7 @@ mod tests {
         for name in [
             "LiveResponse",
             "Session",
-            "Provider",
+            "ProviderId",
             "Settings",
             "OpenResponse",
             "OpenStatus",

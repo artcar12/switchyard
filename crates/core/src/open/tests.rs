@@ -176,7 +176,7 @@ fn routes_by_kind_and_os() {
         assert!(matches!(
             route(&c, os),
             Ok(Route::Terminal {
-                provider: Provider::ClaudeCode,
+                provider: crate::providers::claude_code::ID,
                 ..
             })
         ));
@@ -385,7 +385,11 @@ fn mac_cli_resume_writes_the_script_and_opens_it() {
     // The found path went into the config file.
     let text = fs::read_to_string(rig.dir.0.join("data").join(CONFIG_FILE)).unwrap();
     assert_eq!(
-        crate::model::stored_provider_path(&text, Provider::ClaudeCode, Path::new("/")),
+        crate::model::stored_provider_path(
+            &text,
+            crate::providers::claude_code::ID,
+            Path::new("/")
+        ),
         Some(claude.clone())
     );
 }
@@ -396,7 +400,7 @@ fn linux_cli_resume_takes_the_first_launcher_on_path() {
     let agy = rig.dir.exe("home/.npm-global/bin/agy");
     let row = cli(&["agy", "--conversation=x"], "/w");
     let mut row = row;
-    row.session.provider = Provider::Agy;
+    row.session.provider = crate::providers::agy::ID;
     // None of the three: 503 no_terminal, and no script.
     assert_eq!(err(rig.opener.open(&row)), (503, "no_terminal"));
     assert!(rig.scripts().is_empty());
@@ -481,7 +485,7 @@ fn the_agent_path_is_found_once_stored_and_reused() {
     let abs = rig.dir.exe("opt/claude");
     let got = rig
         .opener
-        .agent_path(Provider::ClaudeCode, abs.to_str().unwrap())
+        .agent_path(crate::providers::claude_code::ID, abs.to_str().unwrap())
         .unwrap();
     assert_eq!(got, abs);
     assert!(!config.exists());
@@ -498,7 +502,7 @@ fn the_agent_path_is_found_once_stored_and_reused() {
     let on_path = rig.dir.exe("bin/opencode");
     assert_eq!(
         rig.opener
-            .agent_path(Provider::Opencode, "opencode")
+            .agent_path(crate::providers::opencode::ID, "opencode")
             .unwrap(),
         abs
     );
@@ -510,13 +514,13 @@ fn the_agent_path_is_found_once_stored_and_reused() {
     .unwrap();
     assert_eq!(
         rig.opener
-            .agent_path(Provider::Opencode, "opencode")
+            .agent_path(crate::providers::opencode::ID, "opencode")
             .unwrap(),
         on_path
     );
     let text = fs::read_to_string(&config).unwrap();
     assert_eq!(
-        crate::model::stored_provider_path(&text, Provider::Opencode, Path::new("/")),
+        crate::model::stored_provider_path(&text, crate::providers::opencode::ID, Path::new("/")),
         Some(on_path)
     );
     // Found in a known dir (nothing on PATH yet), and stored.
@@ -525,7 +529,7 @@ fn the_agent_path_is_found_once_stored_and_reused() {
     let known = rig2.dir.exe("home/.local/bin/opencode");
     assert_eq!(
         rig2.opener
-            .agent_path(Provider::Opencode, "opencode")
+            .agent_path(crate::providers::opencode::ID, "opencode")
             .unwrap(),
         known
     );
@@ -542,7 +546,7 @@ fn the_agent_path_is_found_once_stored_and_reused() {
     .unwrap();
     assert_eq!(
         rig2.opener
-            .agent_path(Provider::Opencode, "opencode")
+            .agent_path(crate::providers::opencode::ID, "opencode")
             .unwrap(),
         edited
     );
@@ -552,7 +556,7 @@ fn the_agent_path_is_found_once_stored_and_reused() {
     rig2.dir.exe("bin/opencode");
     assert_eq!(
         rig2.opener
-            .agent_path(Provider::Opencode, "opencode")
+            .agent_path(crate::providers::opencode::ID, "opencode")
             .unwrap(),
         known
     );
@@ -561,12 +565,15 @@ fn the_agent_path_is_found_once_stored_and_reused() {
     fs::remove_file(&known).unwrap();
     assert_eq!(
         rig2.opener
-            .agent_path(Provider::Opencode, "opencode")
+            .agent_path(crate::providers::opencode::ID, "opencode")
             .unwrap(),
         rig2.dir.0.join("bin/opencode")
     );
     // A name the search won't take.
-    let e = rig2.opener.agent_path(Provider::Agy, "a;b").unwrap_err();
+    let e = rig2
+        .opener
+        .agent_path(crate::providers::agy::ID, "a;b")
+        .unwrap_err();
     assert_eq!((e.status, e.code), (503, "agent_not_found"));
     assert!(rig.cmds().is_empty() && rig2.cmds().is_empty());
 }
@@ -585,7 +592,7 @@ fn a_summary_wrapper_is_found_but_never_stored_and_never_replaced_by_the_agent()
     // The provider's own program: the stored path, as Open uses it.
     assert_eq!(
         rig.opener
-            .program_path(Provider::ClaudeCode, "claude")
+            .program_path(crate::providers::claude_code::ID, "claude")
             .unwrap(),
         agent
     );
@@ -593,7 +600,7 @@ fn a_summary_wrapper_is_found_but_never_stored_and_never_replaced_by_the_agent()
     let wrapper = rig.dir.exe("bin/wrap");
     assert_eq!(
         rig.opener
-            .program_path(Provider::ClaudeCode, "wrap")
+            .program_path(crate::providers::claude_code::ID, "wrap")
             .unwrap(),
         wrapper
     );
@@ -601,17 +608,21 @@ fn a_summary_wrapper_is_found_but_never_stored_and_never_replaced_by_the_agent()
     // Another provider's program isn't that provider's stored path either.
     let e = rig
         .opener
-        .program_path(Provider::Agy, "nothing-here")
+        .program_path(crate::providers::agy::ID, "nothing-here")
         .unwrap_err();
     assert_eq!((e.status, e.code), (503, "agent_not_found"));
     // An absolute path is used as it is; a relative one with a dir isn't searched.
     assert_eq!(
         rig.opener
-            .program_path(Provider::Agy, wrapper.to_str().unwrap())
+            .program_path(crate::providers::agy::ID, wrapper.to_str().unwrap())
             .unwrap(),
         wrapper
     );
-    assert!(rig.opener.program_path(Provider::Agy, "bin/wrap").is_err());
+    assert!(
+        rig.opener
+            .program_path(crate::providers::agy::ID, "bin/wrap")
+            .is_err()
+    );
     assert_eq!(fs::read_to_string(&config).unwrap(), stored);
 }
 

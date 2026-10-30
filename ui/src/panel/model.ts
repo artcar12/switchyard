@@ -2,7 +2,7 @@
 // get a tile and in what order, the control strip's filters, pins, holds, dormant and offline
 // tiles, source tags, and when the clocks next need a redraw. The rules follow session-tiles'
 // VisibilityRules.swift, TileFilter and PinStore; differences are noted where they occur.
-import type { LiveResponse, LiveRow, LiveStatus, Provider, SessionKind, SessionRow } from '../api';
+import type { LiveResponse, LiveRow, LiveStatus, ProviderId, SessionKind, SessionRow } from '../api';
 
 /** A tile's status: a live status, held, or one of session-tiles' two "asleep" states.
  *  held (SY-42): an idle or dormant session the user marked as waiting on something Switchyard
@@ -131,7 +131,7 @@ export interface Tile {
   archivable: boolean;
   /** The engine stopped refreshing live rows (LiveRow.stale). */
   stale: boolean;
-  provider: Provider;
+  provider: ProviderId;
   kind: SessionKind;
   tags: SourceTag[];
 }
@@ -183,8 +183,8 @@ export function instanceTag(name: string): string {
 /** Account tag: the account id's first two characters. */
 export const accountTag = (id: string) => id.slice(0, 2).toUpperCase();
 
-const PROVIDER_TAG: Record<Provider, string> = { claude_code: 'CC', opencode: 'OC', agy: 'AGY' };
-const PROVIDER_NAME: Record<Provider, string> = { claude_code: 'Claude Code', opencode: 'opencode', agy: 'agy' };
+const PROVIDER_TAG: Record<ProviderId, string> = { claude_code: 'CC', opencode: 'OC', agy: 'AGY' };
+const PROVIDER_NAME: Record<ProviderId, string> = { claude_code: 'Claude Code', opencode: 'opencode', agy: 'agy' };
 
 type TagSource = Pick<SessionRow, 'id' | 'instance' | 'account_id' | 'provider'>;
 
@@ -236,7 +236,7 @@ export function sourceTags(rows: TagSource[]): Map<string, SourceTag[]> {
  *  is shown by the start of its id: enough to find its folder under `claude-code-sessions`. */
 const shortId = (id: string) => (id.length > 8 ? `${id.slice(0, 8)}…` : id);
 
-const providerName = (p: string) => PROVIDER_NAME[p as Provider] ?? p;
+const providerName = (p: string) => PROVIDER_NAME[p as ProviderId] ?? p;
 
 /** A tag in a few words, as a tile's tooltip lists it: "P = desktop instance Claude-personal". */
 export function tagHint(g: SourceTag): string {

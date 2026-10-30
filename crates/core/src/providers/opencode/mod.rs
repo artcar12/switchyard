@@ -34,7 +34,7 @@ use super::{
 use crate::classify::base_class;
 use crate::constants::{PROMPT_CLIP, TITLE_CLIP};
 use crate::model::{
-    Config, LiveSession, LiveStatus, Outcome, ProjectSource, Provider, Session, SessionKind,
+    Config, LiveSession, LiveStatus, Outcome, ProjectSource, ProviderId, Session, SessionKind,
 };
 use crate::platform::{Platform, ProcInfo, ProcStart};
 
@@ -47,6 +47,9 @@ pub use log::LogTail;
 pub use procs::NON_SESSION_SUBCOMMANDS;
 pub use status::{Detail, State, Verdict, status};
 use store::{DbSlot, Head, sql_error};
+
+/// This provider's id.
+pub const ID: ProviderId = ProviderId::from_static("opencode");
 
 /// The DB file inside `Config::opencode_dir`.
 pub const DB_FILE: &str = "opencode.db";
@@ -216,10 +219,11 @@ impl Opencode {
     /// TUI prints exactly this on exit). `None` for another provider's session, or an id that
     /// could pass for an option.
     pub fn resume_argv(&self, s: &Session) -> Option<Vec<String>> {
-        if s.provider != Provider::Opencode || s.id.is_empty() || s.id.starts_with('-') {
+        if s.provider != crate::providers::opencode::ID || s.id.is_empty() || s.id.starts_with('-')
+        {
             return None;
         }
-        let opencode = program(&self.cfg, Provider::Opencode, "opencode");
+        let opencode = program(&self.cfg, crate::providers::opencode::ID, "opencode");
         Some(vec![opencode, "-s".into(), s.id.clone()])
     }
 
@@ -449,7 +453,7 @@ fn read_session(
         .map(|t| pytext::clip(Some(t), TITLE_CLIP));
     Ok(Session {
         id: h.id.clone(),
-        provider: Provider::Opencode,
+        provider: crate::providers::opencode::ID,
         machine: String::new(),
         class: base_class(cfg, project.as_deref(), &account),
         tooling: false,
@@ -501,8 +505,8 @@ fn read_session(
 }
 
 impl SessionProvider for Opencode {
-    fn provider(&self) -> Provider {
-        Provider::Opencode
+    fn provider(&self) -> ProviderId {
+        crate::providers::opencode::ID
     }
 
     fn live_since(&self) -> LiveSince {
@@ -593,7 +597,7 @@ impl SessionProvider for Opencode {
     /// The store and the session's id.
     fn prose_source(&self, of: &Session) -> Option<ProseSource> {
         Some(ProseSource {
-            provider: Provider::Opencode,
+            provider: crate::providers::opencode::ID,
             path: self.db_path.clone(),
             id: of.id.clone(),
             search: false,

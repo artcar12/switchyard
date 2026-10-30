@@ -250,7 +250,7 @@ fn a_provider_paths_write_rebuilds_nothing() {
     // As the opener stores a found CLI.
     switchyard_core::model::store_provider_path(
         &file,
-        switchyard_core::model::Provider::ClaudeCode,
+        switchyard_core::providers::claude_code::ID,
         Path::new("/opt/bin/claude"),
     )
     .unwrap();

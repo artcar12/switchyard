@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Class, Provider};
+use super::{Class, ProviderId};
 
 /// File name inside the app data dir.
 pub const CONFIG_FILE: &str = "config.json";
@@ -113,10 +113,10 @@ pub struct Config {
     /// it is emptied. Claude Code's runs with no tools, no MCP and no transcript; opencode's and
     /// agy's plan mode leaves them their read and web tools (spec §12). Summaries run only for projects they
     /// are turned on for (the project page), so the defaults run nothing by themselves.
-    pub summary_templates: BTreeMap<Provider, String>,
+    pub summary_templates: BTreeMap<ProviderId, String>,
     /// Resolved path of each provider's CLI (spec §3 Finding `claude`). Resume commands use it as
     /// argv[0]; until it is set they use the bare program name.
-    pub provider_paths: BTreeMap<Provider, PathBuf>,
+    pub provider_paths: BTreeMap<ProviderId, PathBuf>,
     pub tags: Vec<TagDef>,
     /// Upper bound on the text one summary run sends.
     pub max_input_chars: u32,
@@ -230,8 +230,8 @@ impl Config {
 }
 
 /// Every provider's built-in summary template.
-fn default_templates() -> BTreeMap<Provider, String> {
-    Provider::ALL
+fn default_templates() -> BTreeMap<ProviderId, String> {
+    crate::providers::FIRST_PARTY
         .into_iter()
         .map(|p| (p, crate::summaries::default_template(p).to_owned()))
         .collect()
@@ -297,7 +297,7 @@ fn write_target(file: &Path) -> std::io::Result<PathBuf> {
 
 /// `provider_paths[provider]` in the config file's text, `~/` expanded against `home`. `None`
 /// when the text isn't JSON or doesn't set it.
-pub fn stored_provider_path(text: &str, provider: Provider, home: &Path) -> Option<PathBuf> {
+pub fn stored_provider_path(text: &str, provider: ProviderId, home: &Path) -> Option<PathBuf> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
     let p = v.get("provider_paths")?.get(provider.as_str())?.as_str()?;
     if p.is_empty() {
@@ -348,7 +348,7 @@ impl<'de> Deserialize<'de> for Ordered {
 /// on the new text, so a hand edit isn't lost.
 pub fn store_provider_path(
     file: &Path,
-    provider: Provider,
+    provider: ProviderId,
     path: &Path,
 ) -> Result<(), ConfigError> {
     let path = path
@@ -416,7 +416,7 @@ pub(super) fn rewrite<E>(
 
 /// `text` (a JSON object) with `provider_paths[provider]` set to `path`; see
 /// `store_provider_path`.
-fn with_provider_path(text: &str, provider: Provider, path: &str) -> Result<String, ConfigError> {
+fn with_provider_path(text: &str, provider: ProviderId, path: &str) -> Result<String, ConfigError> {
     let err = |what: &str, e: &dyn fmt::Display| ConfigError(format!("{what}: {e}"));
     let Ordered(mut keys) = serde_json::from_str(text).map_err(|e| err("not a JSON object", &e))?;
     let mut paths = serde_json::Map::new();
@@ -573,7 +573,7 @@ mod tests {
         assert_eq!(c.projects_root, PathBuf::from("/home/u/src"));
         assert_eq!(c.claude_dir, PathBuf::from("/x/.claude"));
         assert_eq!(
-            c.provider_paths[&Provider::Opencode],
+            c.provider_paths[&crate::providers::opencode::ID],
             PathBuf::from("/home/u/bin/opencode")
         );
     }
@@ -638,22 +638,32 @@ mod tests {
         let dir = Dir::new("store");
         let file = dir.0.join("sub").join(CONFIG_FILE);
         // Missing: created from the template, with the path in it.
-        store_provider_path(&file, Provider::ClaudeCode, Path::new("/opt/claude")).unwrap();
+        store_provider_path(
+            &file,
+            crate::providers::claude_code::ID,
+            Path::new("/opt/claude"),
+        )
+        .unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         let c = Config::parse(&text, &paths(None)).unwrap();
         assert_eq!(
-            c.provider_paths[&Provider::ClaudeCode],
+            c.provider_paths[&crate::providers::claude_code::ID],
             PathBuf::from("/opt/claude")
         );
         assert_eq!(
-            stored_provider_path(&text, Provider::ClaudeCode, Path::new("/h")),
+            stored_provider_path(&text, crate::providers::claude_code::ID, Path::new("/h")),
             Some(PathBuf::from("/opt/claude"))
         );
         // A hand-edited file: key order, nested formatting, other providers and the mode stay.
         let hand = "{\n    \"work_repos\": [\"b\",\n        \"a\"],\n  \"provider_paths\": {\"agy\": \"~/bin/agy\"},\n  \"cli_account\": \"me\"\n}\n";
         std::fs::write(&file, hand).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        store_provider_path(&file, Provider::Opencode, Path::new("/x/opencode")).unwrap();
+        store_provider_path(
+            &file,
+            crate::providers::opencode::ID,
+            Path::new("/x/opencode"),
+        )
+        .unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert_eq!(
             text,
@@ -662,16 +672,16 @@ mod tests {
         let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         assert_eq!(
-            stored_provider_path(&text, Provider::Agy, Path::new("/h")),
+            stored_provider_path(&text, crate::providers::agy::ID, Path::new("/h")),
             Some(PathBuf::from("/h/bin/agy"))
         );
         assert_eq!(
-            stored_provider_path(&text, Provider::ClaudeCode, Path::new("/h")),
+            stored_provider_path(&text, crate::providers::claude_code::ID, Path::new("/h")),
             None
         );
         // No provider_paths yet: added at the end.
         std::fs::write(&file, "{\"cli_account\": \"me\"}").unwrap();
-        store_provider_path(&file, Provider::Agy, Path::new("/y/agy")).unwrap();
+        store_provider_path(&file, crate::providers::agy::ID, Path::new("/y/agy")).unwrap();
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             "{\n  \"cli_account\": \"me\",\n  \"provider_paths\": {\"agy\":\"/y/agy\"}\n}\n"
@@ -679,7 +689,9 @@ mod tests {
         // Mid-edit (not JSON) or not an object: left alone.
         for broken in ["{\"cli_account\": ", "[1]"] {
             std::fs::write(&file, broken).unwrap();
-            assert!(store_provider_path(&file, Provider::Agy, Path::new("/y")).is_err());
+            assert!(
+                store_provider_path(&file, crate::providers::agy::ID, Path::new("/y")).is_err()
+            );
             assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
         }
         let leftovers = std::fs::read_dir(file.parent().unwrap()).unwrap().count();
@@ -702,7 +714,7 @@ mod tests {
         const ROUNDS: usize = 20;
         // One writer per provider: only it changes its provider's path, so after each store the
         // file holds exactly that path unless another writer put back an older copy of the file.
-        let threads: Vec<_> = Provider::ALL
+        let threads: Vec<_> = crate::providers::FIRST_PARTY
             .into_iter()
             .map(|p| {
                 let file = file.clone();
@@ -722,7 +734,7 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         let c = Config::parse(&text, &paths(None)).unwrap();
         assert_eq!(c.cli_account, "me");
-        for p in Provider::ALL {
+        for p in crate::providers::FIRST_PARTY {
             let got = c.provider_paths[&p].to_string_lossy().into_owned();
             assert!(
                 got.ends_with(&format!("/{}/{}", p.as_str(), ROUNDS - 1)),
@@ -750,7 +762,7 @@ mod tests {
                 }
             }))
         });
-        let r = store_provider_path(&file, Provider::Agy, Path::new("/y/agy"));
+        let r = store_provider_path(&file, crate::providers::agy::ID, Path::new("/y/agy"));
         MID_WRITE.with(|h| *h.borrow_mut() = None);
         r.unwrap();
         assert_eq!(
@@ -768,7 +780,7 @@ mod tests {
         std::fs::write(&real, "{\"cli_account\": \"me\"}").unwrap();
         let link = dir.0.join(CONFIG_FILE);
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        store_provider_path(&link, Provider::Agy, Path::new("/y/agy")).unwrap();
+        store_provider_path(&link, crate::providers::agy::ID, Path::new("/y/agy")).unwrap();
         assert!(
             std::fs::symlink_metadata(&link)
                 .unwrap()
@@ -777,12 +789,12 @@ mod tests {
         );
         let text = std::fs::read_to_string(&real).unwrap();
         assert_eq!(
-            stored_provider_path(&text, Provider::Agy, Path::new("/")),
+            stored_provider_path(&text, crate::providers::agy::ID, Path::new("/")),
             Some(PathBuf::from("/y/agy"))
         );
         // A dangling link is refused, and left as it is.
         std::fs::remove_file(&real).unwrap();
-        let e = store_provider_path(&link, Provider::Agy, Path::new("/z")).unwrap_err();
+        let e = store_provider_path(&link, crate::providers::agy::ID, Path::new("/z")).unwrap_err();
         assert!(e.to_string().contains("symlink"), "{e}");
         assert!(std::fs::symlink_metadata(&link).is_ok() && !real.exists());
         // ensure leaves a link (even a dangling one) alone.

@@ -378,7 +378,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/api/transcript.jsonl");
         fs::copy(&fixture, projects.join("-b/s-new.jsonl")).unwrap();
         let source = |id: &str| super::super::ProseSource {
-            provider: crate::model::Provider::ClaudeCode,
+            provider: crate::providers::claude_code::ID,
             path: projects.clone(),
             id: id.into(),
             search: true,

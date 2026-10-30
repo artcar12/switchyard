@@ -59,7 +59,7 @@ use super::{
 };
 use crate::classify::base_class;
 use crate::model::{
-    Config, LiveSession, LiveStatus, ProjectSource, Provider, Session, SessionKind,
+    Config, LiveSession, LiveStatus, ProjectSource, ProviderId, Session, SessionKind,
 };
 use crate::platform::{Platform, ProcInfo};
 
@@ -81,6 +81,9 @@ use live::LiveCache;
 pub use live::session_of_ancestor;
 use rows::{Files, Row};
 use transcript::TranscriptScan;
+
+/// This provider's id.
+pub const ID: ProviderId = ProviderId::from_static("claude_code");
 // Shared with the other providers: ccsession's project rule and clip.
 pub(crate) use {pytext::clip, rows::project_of};
 
@@ -275,7 +278,7 @@ impl ClaudeCode {
         });
         Session {
             id: r.id.clone(),
-            provider: Provider::ClaudeCode,
+            provider: crate::providers::claude_code::ID,
             machine: String::new(),
             class: base_class(&self.cfg, r.project.as_deref(), &account),
             tooling: false,
@@ -375,8 +378,8 @@ fn summary_run(cwd: Option<&str>, roots: &[PathBuf]) -> bool {
 }
 
 impl SessionProvider for ClaudeCode {
-    fn provider(&self) -> Provider {
-        Provider::ClaudeCode
+    fn provider(&self) -> ProviderId {
+        crate::providers::claude_code::ID
     }
 
     /// ccsessiond `refresh_live` + `_rebuild`: the live files whose process is running, joined
@@ -564,7 +567,7 @@ impl SessionProvider for ClaudeCode {
     fn prose_source(&self, of: &Session) -> Option<ProseSource> {
         let known = self.rows.get(&of.id).and_then(|r| r.transcript.clone());
         Some(ProseSource {
-            provider: Provider::ClaudeCode,
+            provider: crate::providers::claude_code::ID,
             search: known.is_none(),
             path: known.unwrap_or_else(|| self.cfg.claude_dir.join("projects")),
             id: of.id.clone(),
@@ -606,7 +609,7 @@ impl SessionProvider for ClaudeCode {
         if s.kind != SessionKind::Cli {
             return None;
         }
-        let claude = program(&self.cfg, Provider::ClaudeCode, "claude");
+        let claude = program(&self.cfg, crate::providers::claude_code::ID, "claude");
         resume_in_cwd(s, vec![claude, "--resume".into(), s.id.clone()])
     }
 
