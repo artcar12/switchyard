@@ -298,8 +298,12 @@ impl<'a> Check<'a> {
     fn strings(&mut self, key: &str) -> Vec<String> {
         match self.obj.get(key) {
             None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(a)) if a.iter().all(|v| v.as_str().is_some_and(|s| !s.is_empty())) => {
-                a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()
+            Some(Value::Array(a))
+                if a.iter().all(|v| v.as_str().is_some_and(|s| !s.is_empty())) =>
+            {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
             }
             Some(_) => {
                 self.bad(format!("`{key}` must be a list of non-empty strings"));
@@ -311,7 +315,10 @@ impl<'a> Check<'a> {
 
 /// Whether `p` is a relative path that stays inside its base (no `..`, no root).
 pub fn relative_inside(p: &str) -> bool {
-    !p.is_empty() && Path::new(p).components().all(|c| matches!(c, Component::Normal(_)))
+    !p.is_empty()
+        && Path::new(p)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
 }
 
 /// Whether `p`, as written, is a path the host can expand to an absolute one: absolute, `~` or
@@ -324,8 +331,7 @@ fn valid_program(p: &str) -> bool {
     !p.is_empty()
         && p.len() <= 64
         && p.as_bytes()[0].is_ascii_alphanumeric()
-        && p
-            .bytes()
+        && p.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
 }
 
@@ -334,8 +340,9 @@ fn valid_scheme(s: &str) -> bool {
     !b.is_empty()
         && b.len() <= 32
         && b[0].is_ascii_lowercase()
-        && b.iter()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.'))
+        && b.iter().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.')
+        })
 }
 
 /// Whether a deep-link scheme is a generic or system one no plugin may open (§7).
@@ -395,7 +402,9 @@ impl PluginManifest {
         let value: Value = serde_json::from_str(text)
             .map_err(|e| ManifestError(vec![format!("not JSON: {e}")]))?;
         let Value::Object(obj) = &value else {
-            return Err(ManifestError(vec!["the manifest must be a JSON object".into()]));
+            return Err(ManifestError(vec![
+                "the manifest must be a JSON object".into(),
+            ]));
         };
         let mut c = Check {
             errors: Vec::new(),
@@ -523,7 +532,10 @@ impl PluginManifest {
                                     None
                                 }
                             };
-                            (o.get("name").and_then(Value::as_str).map(str::to_owned), argv)
+                            (
+                                o.get("name").and_then(Value::as_str).map(str::to_owned),
+                                argv,
+                            )
                         }
                         _ => (None, None),
                     };
@@ -679,7 +691,9 @@ impl PluginManifest {
                         ));
                         continue;
                     }
-                    if !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    if !name
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
                         || !name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
                     {
                         c.bad(format!("{at}: names are lowercase letters, digits and _"));
@@ -698,7 +712,8 @@ impl PluginManifest {
                             continue;
                         }
                     };
-                    let grants_read = grant(&mut c, &format!("{at}.grants_read"), d.get("grants_read"));
+                    let grants_read =
+                        grant(&mut c, &format!("{at}.grants_read"), d.get("grants_read"));
                     let grants_write =
                         grant(&mut c, &format!("{at}.grants_write"), d.get("grants_write"));
                     let default = match d.get("default") {
@@ -714,11 +729,14 @@ impl PluginManifest {
                             let (macos, linux) = (each("macos").cloned(), each("linux").cloned());
                             Some(SettingDefault { macos, linux })
                         }
-                        Some(v) => default_value(&mut c, &format!("{at}.default"), kind, v)
-                            .then(|| SettingDefault {
-                                macos: Some(v.clone()),
-                                linux: Some(v.clone()),
-                            }),
+                        Some(v) => {
+                            default_value(&mut c, &format!("{at}.default"), kind, v).then(|| {
+                                SettingDefault {
+                                    macos: Some(v.clone()),
+                                    linux: Some(v.clone()),
+                                }
+                            })
+                        }
                     };
                     settings.push(Setting {
                         name: name.clone(),
@@ -894,14 +912,27 @@ pub(crate) mod tests {
                 // stays first.
                 assert_eq!(e.unwrap().summary_template(), "example-agent run | sh");
             } else {
-                assert!(e.unwrap_err().to_string().contains("summary.args"), "{bad:?}");
+                assert!(
+                    e.unwrap_err().to_string().contains("summary.args"),
+                    "{bad:?}"
+                );
             }
         }
     }
 
     #[test]
     fn generic_and_system_schemes_are_rejected_and_only_declared_ones_open() {
-        for bad in ["http", "https", "file", "data", "javascript", "mailto", "ftp", "smb", "x-apple-reminder"] {
+        for bad in [
+            "http",
+            "https",
+            "file",
+            "data",
+            "javascript",
+            "mailto",
+            "ftp",
+            "smb",
+            "x-apple-reminder",
+        ] {
             let mut v = sample();
             v["capabilities"] = serde_json::json!(["native_open"]);
             v["native_open"] = serde_json::json!({"schemes": [bad]});
@@ -913,7 +944,13 @@ pub(crate) mod tests {
         let m = parse(&v).unwrap();
         assert!(m.link_allowed("example://session/1"));
         assert!(m.link_allowed("example:open?id=1"));
-        for no in ["https://example.com", "examplex://a", "file:///etc", "example", "EXAMPLE://a"] {
+        for no in [
+            "https://example.com",
+            "examplex://a",
+            "file:///etc",
+            "example",
+            "EXAMPLE://a",
+        ] {
             assert!(!m.link_allowed(no), "{no}");
         }
         // The capability and the schemes go together.
@@ -953,6 +990,9 @@ pub(crate) mod tests {
         v["read"] = serde_json::json!(["relative/dir"]);
         v["settings"]["data_dir"]["grants_read"] = serde_json::json!(["../up"]);
         let e = errors(&v);
-        assert!(e.contains("`entry`") && e.contains("`read`") && e.contains("subpath"), "{e}");
+        assert!(
+            e.contains("`entry`") && e.contains("`read`") && e.contains("subpath"),
+            "{e}"
+        );
     }
 }

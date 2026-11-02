@@ -1,0 +1,10 @@
+Test plugins for the plugin host's own tests (SY-44.3). Synthetic only: they read what a test
+writes under their `data_dir` setting.
+
+- `sy_test`: a configurable plugin. `<data_dir>/control.json` (`{"mode": ...}`) picks what each
+  call does: `ok` (rows from `<data_dir>/sessions/*.json`, live rows from `<data_dir>/live.json`,
+  prose from `<data_dir>/prose/<id>.jsonl`), `error` (throws), `crash` (kills its Worker),
+  `hang` (spins), `probes` (tries what a plugin must not be able to do and reports each result as
+  a row).
+- `sy_escape`: imports a file from outside its folder; the host refuses to load it.
+- `sy_future`: speaks protocol 2; the host marks it incompatible.

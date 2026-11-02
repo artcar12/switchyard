@@ -117,12 +117,7 @@ fn value_paths(kind: SettingType, v: &Value) -> Vec<&str> {
     }
 }
 
-fn roots_of(
-    m: &PluginManifest,
-    user: &Map<String, Value>,
-    env: &dyn Env,
-    write: bool,
-) -> Roots {
+fn roots_of(m: &PluginManifest, user: &Map<String, Value>, env: &dyn Env, write: bool) -> Roots {
     let mut specs = Vec::new();
     for p in if write { &m.write } else { &m.read } {
         if let Some(path) = expand(p, env) {
@@ -130,7 +125,11 @@ fn roots_of(
         }
     }
     for s in &m.settings {
-        let grant = if write { &s.grants_write } else { &s.grants_read };
+        let grant = if write {
+            &s.grants_write
+        } else {
+            &s.grants_read
+        };
         if !grant.any() {
             continue;
         }
@@ -204,7 +203,9 @@ pub fn expand_glob(path: &Path) -> Vec<PathBuf> {
         }
         let mut next = Vec::new();
         for f in &found {
-            let Ok(rd) = std::fs::read_dir(f) else { continue };
+            let Ok(rd) = std::fs::read_dir(f) else {
+                continue;
+            };
             for e in rd.flatten().take(GLOB_MAX) {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if name.starts_with('.') && !part.starts_with('.') {
@@ -248,10 +249,10 @@ impl Roots {
                     Some(subs) => subs.iter().map(|s| root.join(s)).collect(),
                 };
                 for b in bases {
-                    if let Ok(c) = std::fs::canonicalize(&b) {
-                        if !out.contains(&c) {
-                            out.push(c);
-                        }
+                    if let Ok(c) = std::fs::canonicalize(&b)
+                        && !out.contains(&c)
+                    {
+                        out.push(c);
                     }
                 }
             }
@@ -314,12 +315,21 @@ mod tests {
 
     #[test]
     fn expansion_covers_tilde_vars_and_fallbacks() {
-        let env = Fake("/home/u".into(), HashMap::from([("XDG_DATA_HOME", "/data"), ("EMPTY", "")]));
+        let env = Fake(
+            "/home/u".into(),
+            HashMap::from([("XDG_DATA_HOME", "/data"), ("EMPTY", "")]),
+        );
         let e = |t| expand(t, &env);
         assert_eq!(e("~/x"), Some("/home/u/x".into()));
         assert_eq!(e("~"), Some("/home/u".into()));
-        assert_eq!(e("${XDG_DATA_HOME:-~/.local/share}/a"), Some("/data/a".into()));
-        assert_eq!(e("${NOPE:-~/.local/share}/a"), Some("/home/u/.local/share/a".into()));
+        assert_eq!(
+            e("${XDG_DATA_HOME:-~/.local/share}/a"),
+            Some("/data/a".into())
+        );
+        assert_eq!(
+            e("${NOPE:-~/.local/share}/a"),
+            Some("/home/u/.local/share/a".into())
+        );
         assert_eq!(e("${EMPTY:-/fb}"), Some("/fb".into()));
         assert_eq!(e("${NOPE}/a"), None);
         assert_eq!(e("${UNCLOSED"), None);
@@ -371,12 +381,27 @@ mod tests {
         };
         assert!(roots.check(&root.join("sessions/a.json")).is_ok());
         assert_eq!(roots.check(&root.join("cookies/c")), Err(Refusal::Outside));
-        assert_eq!(roots.check(&root.join("sessions/escape")), Err(Refusal::Outside));
-        assert_eq!(roots.check(&root.join("sessions/up/c")), Err(Refusal::Outside));
-        assert_eq!(roots.check(&root.join("sessions/../cookies/c")), Err(Refusal::Outside));
+        assert_eq!(
+            roots.check(&root.join("sessions/escape")),
+            Err(Refusal::Outside)
+        );
+        assert_eq!(
+            roots.check(&root.join("sessions/up/c")),
+            Err(Refusal::Outside)
+        );
+        assert_eq!(
+            roots.check(&root.join("sessions/../cookies/c")),
+            Err(Refusal::Outside)
+        );
         assert_eq!(roots.check(&t.0.join("outside.txt")), Err(Refusal::Outside));
-        assert_eq!(roots.check(Path::new("sessions/a.json")), Err(Refusal::Outside));
-        assert_eq!(roots.check(&root.join("sessions/missing")), Err(Refusal::NotFound));
+        assert_eq!(
+            roots.check(Path::new("sessions/a.json")),
+            Err(Refusal::Outside)
+        );
+        assert_eq!(
+            roots.check(&root.join("sessions/missing")),
+            Err(Refusal::NotFound)
+        );
         assert_eq!(roots.check(&t.0.join("missing")), Err(Refusal::Outside));
     }
 

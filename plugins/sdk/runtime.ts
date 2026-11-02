@@ -1,0 +1,129 @@
+// The plugin side of the protocol (plugin design §5 Protocol): runs inside each plugin Worker,
+// answers the host's JSON-RPC requests by calling the plugin, and carries the plugin's
+// host-service calls out. The host's bootstrap imports it as `switchyard:sdk-runtime`.
+
+import {
+  _rootsChanged,
+  _setHostCall,
+  HostError,
+  type LiveRow,
+  type Plugin,
+  PROTOCOL,
+  type Row,
+  SDK_VERSION,
+} from "./mod.ts";
+
+type Msg = {
+  jsonrpc: "2.0";
+  id?: string | number;
+  method?: string;
+  params?: Record<string, unknown>;
+  result?: Record<string, unknown>;
+  error?: { code: number; message: string; data?: { code?: string } };
+  bytes?: Uint8Array;
+};
+
+// The Worker's own scope (typed as a Worker: Deno's types know only the window scope).
+const scope = self as unknown as Worker;
+const post = (m: unknown) => scope.postMessage(m);
+
+/** The resume arguments the plugin gives a row, checked: strings only. */
+function resumeOf(plugin: Plugin, row: Row): { args: string[]; cwd?: string } | undefined {
+  if (!plugin.resume) return undefined;
+  const r = plugin.resume(row);
+  if (!r) return undefined;
+  if (!Array.isArray(r.args) || !r.args.every((a) => typeof a === "string")) {
+    throw new Error("resume: args must be a list of strings");
+  }
+  if (r.cwd !== undefined && typeof r.cwd !== "string") {
+    throw new Error("resume: cwd must be a string");
+  }
+  return r.cwd === undefined ? { args: r.args } : { args: r.args, cwd: r.cwd };
+}
+
+function withResume<T extends Row>(plugin: Plugin, rows: T[]): (T & { resume?: unknown })[] {
+  return rows.map((row) => {
+    const resume = resumeOf(plugin, row);
+    return resume ? { ...row, resume } : row;
+  });
+}
+
+function usesProcs(plugin: Plugin): boolean {
+  const v = plugin.liveUsesProcs;
+  return typeof v === "function" ? Boolean(v()) : Boolean(v);
+}
+
+async function handle(plugin: Plugin, method: string, p: Record<string, unknown>) {
+  switch (method) {
+    case "initialize":
+      return {
+        protocol: PROTOCOL,
+        sdk_version: SDK_VERSION,
+        methods: ["index", "live", "prose", "resume", "openNative"].filter(
+          (m) => typeof (plugin as Record<string, unknown>)[m] === "function",
+        ),
+        live_uses_procs: usesProcs(plugin),
+      };
+    case "index": {
+      if (!plugin.index) return { full: true, upserts: [], removals: [], cursor: null };
+      const r = await plugin.index(
+        p.scan as "changed" | "full" | "live",
+        p.cursor ?? null,
+        (p.live_ids as string[]) ?? [],
+      );
+      return {
+        full: Boolean(r.full),
+        upserts: withResume(plugin, r.upserts ?? []),
+        removals: r.removals ?? [],
+        cursor: r.cursor ?? null,
+        faults: r.faults ?? [],
+      };
+    }
+    case "live": {
+      const rows: LiveRow[] = plugin.live ? await plugin.live((p.procs as never) ?? []) : [];
+      return { sessions: withResume(plugin, rows), live_uses_procs: usesProcs(plugin) };
+    }
+    case "prose":
+      return { entries: plugin.prose ? await plugin.prose(String(p.id)) : [] };
+    case "open_native": {
+      const r = plugin.openNative ? await plugin.openNative(p.session as Row) : null;
+      return { link: r?.link ?? null };
+    }
+    default:
+      throw Object.assign(new Error(`no method ${method}`), { rpc: -32601 });
+  }
+}
+
+/** Serve `plugin` in this Worker. */
+export function serve(plugin: Plugin) {
+  let n = 0;
+  const waiting = new Map<string, { res: (v: unknown) => void; rej: (e: unknown) => void }>();
+  _setHostCall((method, params) => {
+    const id = `s${++n}`;
+    post({ jsonrpc: "2.0", id, method, params });
+    return new Promise((res, rej) => waiting.set(id, { res, rej }));
+  });
+  scope.onmessage = async (e: MessageEvent<Msg>) => {
+    const msg = e.data;
+    if (msg.method === undefined) {
+      const w = waiting.get(String(msg.id));
+      if (!w) return;
+      waiting.delete(String(msg.id));
+      if (msg.error) w.rej(new HostError(msg.error.data?.code ?? "io", msg.error.message));
+      else w.res(msg.bytes ? { ...msg.result, bytes: msg.bytes } : msg.result);
+      return;
+    }
+    if (msg.id === undefined) {
+      if (msg.method === "roots.changed") _rootsChanged((msg.params?.roots as string[]) ?? []);
+      return;
+    }
+    try {
+      const result = await handle(plugin, msg.method, msg.params ?? {});
+      post({ jsonrpc: "2.0", id: msg.id, result });
+    } catch (err) {
+      const code = (err as { rpc?: number }).rpc ?? -32000;
+      const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      post({ jsonrpc: "2.0", id: msg.id, error: { code, message: message.slice(0, 500) } });
+    }
+  };
+}

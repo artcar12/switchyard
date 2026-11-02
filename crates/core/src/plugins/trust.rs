@@ -133,14 +133,17 @@ fn folder_entries(dir: &Path) -> Result<Vec<(String, char, String)>, String> {
     let mut stack = vec![PathBuf::new()];
     let mut bytes = 0u64;
     while let Some(rel) = stack.pop() {
-        let rd = std::fs::read_dir(dir.join(&rel)).map_err(|e| format!("{}: {e}", rel.display()))?;
+        let rd =
+            std::fs::read_dir(dir.join(&rel)).map_err(|e| format!("{}: {e}", rel.display()))?;
         for e in rd {
             let e = e.map_err(|e| e.to_string())?;
             let r = rel.join(e.file_name());
             let shown = r.to_string_lossy().into_owned();
             let meta = std::fs::symlink_metadata(e.path()).map_err(|e| format!("{shown}: {e}"))?;
             if meta.file_type().is_symlink() {
-                return Err(format!("{shown} is a symlink; a plugin folder can't hold one"));
+                return Err(format!(
+                    "{shown} is a symlink; a plugin folder can't hold one"
+                ));
             }
             if meta.is_dir() {
                 out.push((shown, 'd', String::new()));
@@ -148,7 +151,9 @@ fn folder_entries(dir: &Path) -> Result<Vec<(String, char, String)>, String> {
             } else if meta.is_file() {
                 bytes += meta.len();
                 if bytes > FOLDER_BYTES_MAX {
-                    return Err(format!("the folder holds more than {FOLDER_BYTES_MAX} bytes"));
+                    return Err(format!(
+                        "the folder holds more than {FOLDER_BYTES_MAX} bytes"
+                    ));
                 }
                 let mut f = crate::providers::open_regular(&e.path())
                     .map_err(|e| format!("{shown}: {e}"))?;
@@ -166,7 +171,9 @@ fn folder_entries(dir: &Path) -> Result<Vec<(String, char, String)>, String> {
                 return Err(format!("{shown} is not a regular file or folder"));
             }
             if out.len() > FOLDER_FILES_MAX {
-                return Err(format!("the folder holds more than {FOLDER_FILES_MAX} entries"));
+                return Err(format!(
+                    "the folder holds more than {FOLDER_FILES_MAX} entries"
+                ));
             }
         }
     }
@@ -355,11 +362,7 @@ pub(crate) mod tests {
         v.iter()
             .map(|i| {
                 (
-                    format!(
-                        "{}/{}",
-                        i.dir.file_name().unwrap().to_string_lossy(),
-                        i.id
-                    ),
+                    format!("{}/{}", i.dir.file_name().unwrap().to_string_lossy(), i.id),
                     i.state.clone(),
                 )
             })
@@ -394,12 +397,18 @@ pub(crate) mod tests {
 
         // Any file changing (code included) asks again.
         std::fs::write(third.join("ex/plugin.ts"), "export default { x: 1 };\n").unwrap();
-        assert_eq!(resolve(discover(&dirs), &approval(&hash), &cfg)[0].state, State::Changed);
+        assert_eq!(
+            resolve(discover(&dirs), &approval(&hash), &cfg)[0].state,
+            State::Changed
+        );
         std::fs::write(third.join("ex/plugin.ts"), "export default {};\n").unwrap();
         assert!(resolve(discover(&dirs), &approval(&hash), &cfg)[0].ready());
         // A new file too.
         std::fs::write(third.join("ex/extra.ts"), "").unwrap();
-        assert_eq!(resolve(discover(&dirs), &approval(&hash), &cfg)[0].state, State::Changed);
+        assert_eq!(
+            resolve(discover(&dirs), &approval(&hash), &cfg)[0].state,
+            State::Changed
+        );
         std::fs::remove_file(third.join("ex/extra.ts")).unwrap();
 
         // Write roots and the CLI program are in the manifest, so they change the hash.
@@ -408,7 +417,10 @@ pub(crate) mod tests {
             serde_json::json!({"cli": {"program": "other-agent"}}),
         ] {
             write_plugin(&third.join("ex"), "example", extra);
-            assert_eq!(resolve(discover(&dirs), &approval(&hash), &cfg)[0].state, State::Changed);
+            assert_eq!(
+                resolve(discover(&dirs), &approval(&hash), &cfg)[0].state,
+                State::Changed
+            );
         }
         write_plugin(&third.join("ex"), "example", serde_json::json!({}));
         assert!(resolve(discover(&dirs), &approval(&hash), &cfg)[0].ready());
@@ -423,7 +435,10 @@ pub(crate) mod tests {
             .insert("data_dir".into(), serde_json::json!("/data"));
         assert!(resolve(discover(&dirs), &approval(&hash), &cfg)[0].ready());
         cfg.plugin_mut(id).enabled = Some(false);
-        assert_eq!(resolve(discover(&dirs), &approval(&hash), &cfg)[0].state, State::Disabled);
+        assert_eq!(
+            resolve(discover(&dirs), &approval(&hash), &cfg)[0].state,
+            State::Disabled
+        );
 
         // A symlink in the folder can't be approved.
         std::os::unix::fs::symlink("/etc/hosts", third.join("ex/link.ts")).unwrap();

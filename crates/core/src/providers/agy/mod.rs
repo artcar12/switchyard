@@ -48,7 +48,7 @@ use crate::model::{
 };
 use crate::platform::{Platform, ProcInfo, ProcStart, same_start};
 
-mod copy;
+pub(crate) mod copy;
 mod status;
 mod store;
 

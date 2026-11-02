@@ -1167,7 +1167,13 @@ impl Store {
 
     /// Approve plugin `id` in folder `dir` with permission hash `hash`, replacing an earlier
     /// approval.
-    pub fn approve_plugin(&self, id: &str, dir: &str, hash: &str, at: i64) -> Result<(), StoreError> {
+    pub fn approve_plugin(
+        &self,
+        id: &str,
+        dir: &str,
+        hash: &str,
+        at: i64,
+    ) -> Result<(), StoreError> {
         self.conn().execute(
             "INSERT OR REPLACE INTO plugin_trust (id, dir, hash, approved_at) VALUES (?1, ?2, ?3, ?4)",
             params![id, dir, hash, at],
@@ -2246,21 +2252,33 @@ mod tests {
             .unwrap();
         assert!(!has);
         let pins: i64 = old
-            .query_row("SELECT COUNT(*) FROM user_meta WHERE pinned", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM user_meta WHERE pinned", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(pins, 1);
-        store.approve_plugin("example", "/p/example", "h1", 10).unwrap();
+        store
+            .approve_plugin("example", "/p/example", "h1", 10)
+            .unwrap();
         assert_eq!(store.plugin_approvals().unwrap()[0].1.hash, "h1");
-        store.approve_plugin("example", "/p/example", "h2", 11).unwrap();
+        store
+            .approve_plugin("example", "/p/example", "h2", 11)
+            .unwrap();
         assert_eq!(store.plugin_approvals().unwrap().len(), 1);
         assert!(store.revoke_plugin("example").unwrap());
         assert!(!store.revoke_plugin("example").unwrap());
         drop(store);
         // Opening again takes nothing.
-        let mtime = std::fs::metadata(beside(&path, P2_BACKUP)).unwrap().modified().unwrap();
+        let mtime = std::fs::metadata(beside(&path, P2_BACKUP))
+            .unwrap()
+            .modified()
+            .unwrap();
         Store::open(&path).unwrap();
         assert_eq!(
-            std::fs::metadata(beside(&path, P2_BACKUP)).unwrap().modified().unwrap(),
+            std::fs::metadata(beside(&path, P2_BACKUP))
+                .unwrap()
+                .modified()
+                .unwrap(),
             mtime
         );
 

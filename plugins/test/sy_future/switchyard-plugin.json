@@ -1,0 +1,20 @@
+{
+  "id": "sy_future",
+  "name": "Future Test",
+  "tag": "TF",
+  "color": "#336699",
+  "version": "0.1.0",
+  "protocol": 2,
+  "entry": "plugin.ts",
+  "inputs": ["reader"],
+  "capabilities": ["resume"],
+  "processes": ["sy-test-agent"],
+  "cli": { "program": "sy-test-agent" },
+  "settings": {
+    "data_dir": {
+      "type": "path",
+      "grants_read": true,
+      "default": { "macos": "~/.sy-test-agent", "linux": "~/.sy-test-agent" }
+    }
+  }
+}
