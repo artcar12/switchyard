@@ -37,7 +37,7 @@ use crate::model::{
     Config, LiveSession, LiveStatus, OpenTarget, Outcome, ProjectSource, ProviderId, Session,
     SessionKind,
 };
-use crate::platform::{Platform, ProcInfo, ProcStart};
+use crate::platform::{Platform, ProcInfo, same_start};
 
 mod log;
 mod procs;
@@ -399,14 +399,6 @@ fn candidates(platform: &dyn Platform, table: &[ProcInfo], summary: &Path) -> Ve
         .filter(|(p, _)| !wrappers.contains(&p.pid))
         .map(|(p, _)| p)
         .collect()
-}
-
-/// Whether two start times are the same process start (Linux: exact ticks; macOS: µs-exact).
-fn same_start(a: ProcStart, b: ProcStart) -> bool {
-    match (a.ticks, b.ticks) {
-        (Some(x), Some(y)) => x == y,
-        _ => a.epoch_ms == b.epoch_ms,
-    }
 }
 
 fn now_ms() -> i64 {

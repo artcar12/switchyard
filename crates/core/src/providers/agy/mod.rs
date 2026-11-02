@@ -46,7 +46,7 @@ use crate::model::{
     Config, LiveSession, LiveStatus, OpenTarget, Outcome, ProjectSource, ProviderId, Session,
     SessionKind,
 };
-use crate::platform::{Platform, ProcInfo, ProcStart};
+use crate::platform::{Platform, ProcInfo, ProcStart, same_start};
 
 mod copy;
 mod status;
@@ -509,15 +509,6 @@ fn conversation_arg(args: &[String]) -> Option<&str> {
         return valid_id(id).then_some(id);
     }
     None
-}
-
-/// Whether two reads of a process's start are the same process: Linux start ticks when both
-/// have them (the epoch estimate moves with the clock), else the epoch ms.
-fn same_start(a: ProcStart, b: ProcStart) -> bool {
-    match (a.ticks, b.ticks) {
-        (Some(x), Some(y)) => x == y,
-        _ => a.epoch_ms == b.epoch_ms,
-    }
 }
 
 fn now_ms() -> i64 {

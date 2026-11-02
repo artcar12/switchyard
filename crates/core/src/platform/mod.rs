@@ -24,6 +24,9 @@ use std::sync::{Mutex, PoisonError};
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+mod start;
+
+pub use start::{Recorded, matches_recorded, recorded_matches, same_start};
 
 #[cfg(target_os = "linux")]
 pub use linux::LinuxPlatform as NativePlatform;
