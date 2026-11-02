@@ -56,6 +56,7 @@
 //! (`project_key: null`). The api makes keys (`project_key`); the UI only passes back the
 //! `project_key` it was given, URL-encoded in paths.
 
+mod plugins;
 mod projects;
 mod search;
 mod session;
@@ -102,6 +103,9 @@ pub const ROUTES: &[(&str, &str)] = &[
     ("PUT", "/api/settings"),
     ("POST", "/api/config/open"),
     ("GET", "/api/opens/{token}"),
+    ("GET", "/api/plugins"),
+    ("POST", "/api/plugins/{id}/approve"),
+    ("POST", "/api/plugins/{id}/revoke"),
 ];
 
 /// The project key for a session's project (see the module docs): the project name, or `None`.
@@ -413,6 +417,7 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
             Ok(()) => ok(&OkResponse { ok: true }),
             Err(e) => refused(&e),
         }),
+        "/api/plugins" => only(&method, &["GET"], || plugins::get(ctx)),
         _ => dynamic(ctx, &method, route, query, body),
     }
 }
@@ -441,6 +446,14 @@ fn dynamic(ctx: &Ctx, method: &str, route: &str, query: &str, body: Option<&Valu
         .and_then(segment);
     if let Some(id) = open_id {
         return only(method, &["POST"], || open(ctx, &id));
+    }
+    if let Some(rest) = route.strip_prefix("/api/plugins/") {
+        if let Some(id) = rest.strip_suffix("/approve").and_then(segment) {
+            return only(method, &["POST"], || plugins::approve(ctx, &id, body));
+        }
+        if let Some(id) = rest.strip_suffix("/revoke").and_then(segment) {
+            return only(method, &["POST"], || plugins::revoke(ctx, &id));
+        }
     }
     if let Some(token) = route.strip_prefix("/api/opens/").and_then(segment) {
         return only(method, &["GET"], || match ctx.host.open_state(&token) {

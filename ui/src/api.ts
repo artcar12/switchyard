@@ -4,7 +4,7 @@ import { setRegistry } from './registry';
 import { transport } from './transport';
 import type {
   ArchiveRequest, Class, Facets, LiveResponse, LiveRow, LiveStatus, MetaRequest, MetaResponse, OkResponse, OpenResponse,
-  OpenStatus, OverrideRequest, ProjectDetail, ProjectsResponse, SearchResponse, SessionDetail, SessionRow, SessionsResponse, Settings,
+  OpenStatus, OverrideRequest, PluginApproveRequest, PluginsResponse, ProjectDetail, ProjectsResponse, SearchResponse, SessionDetail, SessionRow, SessionsResponse, Settings,
   SummaryRequest, SummaryStatus,
 } from './types/generated';
 
@@ -77,4 +77,10 @@ export const api = {
     t.request<SummaryStatus>('PUT', `/api/projects/${enc(key)}/summary`, { enabled } satisfies SummaryRequest),
   /** Opens the hand-edited config file in the system's default editor. */
   openConfig: () => t.request<OkResponse>('POST', '/api/config/open'),
+  /** The plugins found (the backend looks at the plugin folders again first). */
+  plugins: () => t.request<PluginsResponse>('GET', '/api/plugins'),
+  /** Approves what `hash` names; a 409 means the plugin changed since it was shown. */
+  approvePlugin: (id: string, hash: string) =>
+    t.request<PluginsResponse>('POST', `/api/plugins/${enc(id)}/approve`, { hash } satisfies PluginApproveRequest),
+  revokePlugin: (id: string) => t.request<PluginsResponse>('POST', `/api/plugins/${enc(id)}/revoke`),
 };

@@ -8,3 +8,5 @@ writes under their `data_dir` setting.
   a row).
 - `sy_escape`: imports a file from outside its folder; the host refuses to load it.
 - `sy_future`: speaks protocol 2; the host marks it incompatible.
+
+`fixtures/sy_test/` holds `switchyard plugin test` cases for `sy_test`.

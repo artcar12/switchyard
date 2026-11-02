@@ -1,0 +1,14 @@
+{
+  "index": [
+    {"id": "s1", "title": "first session", "turns": 2, "project": null, "open_via": "terminal",
+     "kind": "cli"}
+  ],
+  "procs": [
+    {"pid": 4242, "ppid": 1, "args": ["sy-test-agent", "chat"], "exe": "/usr/local/bin/sy-test-agent",
+     "cwd": "/synthetic/elsewhere/app"},
+    {"pid": 4343, "ppid": 1, "args": ["other-tool"], "exe": "/usr/bin/other-tool"}
+  ],
+  "live": [
+    {"id": "s1", "status": "waiting", "waiting_for": "permission", "pid": 4242, "turns": 2}
+  ]
+}

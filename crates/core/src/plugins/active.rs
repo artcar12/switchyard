@@ -37,6 +37,8 @@ impl Active {
 }
 
 static ACTIVE: RwLock<Option<Arc<Active>>> = RwLock::new(None);
+/// One `load` at a time (the engine thread's periodic one and the api's after an approval).
+static LOADING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static HOST: OnceLock<Arc<Host>> = OnceLock::new();
 
 /// The app's plugin host: one per process, started (lazily: no Deno runs until a plugin is
@@ -64,6 +66,13 @@ pub fn serving(id: ProviderId) -> Option<(Arc<Host>, Arc<PluginEntry>)> {
     let a = get()?;
     let e = a.host.entry(id.as_str())?;
     Some((Arc::clone(&a.host), e))
+}
+
+/// `load` again with the folders and host of the last one (after an approval or revoke, or on
+/// the app's periodic look at the plugin folders). `None` when `load` never ran (no app).
+pub fn reload(cfg: &Config, approvals: &[(String, PluginApproval)]) -> Option<Arc<Active>> {
+    let a = get()?;
+    Some(load(cfg, approvals, a.dirs.clone(), Arc::clone(&a.host)))
 }
 
 /// The plugin folders for a config dir: third-party under `<config dir>/plugins`, first-party
@@ -137,6 +146,7 @@ pub fn load(
     dirs: PluginDirs,
     host: Arc<Host>,
 ) -> Arc<Active> {
+    let _one = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
     let installed = trust::resolve(trust::discover(&dirs), approvals, cfg);
     let mut list = Vec::new();
     let mut ready = Vec::new();
@@ -170,4 +180,84 @@ pub fn load(
     });
     *ACTIVE.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&active));
     active
+}
+
+/// What approving a plugin grants it, one line each, for the approval screen and
+/// `switchyard plugin approve` (design §10): its read and write roots as they resolve now, the
+/// processes it sees, the program it runs, its deep-link schemes, and that it can tell whether
+/// any pid runs.
+pub fn grants(
+    m: &PluginManifest,
+    user: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<String> {
+    use super::roots::{ProcessEnv, read_roots, write_roots};
+    let mut out = Vec::new();
+    let show = |r: &super::roots::Roots| -> Vec<String> {
+        r.specs
+            .iter()
+            .map(|s| match &s.subs {
+                None => s.path.display().to_string(),
+                Some(subs) => format!("{} (only {})", s.path.display(), subs.join(", ")),
+            })
+            .collect()
+    };
+    let read = show(&read_roots(m, user, &ProcessEnv));
+    let write = show(&write_roots(m, user, &ProcessEnv));
+    out.push(if read.is_empty() {
+        "reads no files".to_owned()
+    } else {
+        format!("reads under: {}", read.join("; "))
+    });
+    if !write.is_empty() {
+        out.push(format!("writes under: {}", write.join("; ")));
+    }
+    if !m.processes.is_empty() {
+        let names: Vec<String> = m
+            .processes
+            .iter()
+            .map(|p| match &p.argv {
+                Some(a) => format!("{} ({a})", p.name),
+                None => p.name.clone(),
+            })
+            .collect();
+        out.push(format!(
+            "sees the argv, executable and working folder of processes named: {}{}",
+            names.join(", "),
+            if m.open_files {
+                ", and their open files"
+            } else {
+                ""
+            }
+        ));
+    }
+    out.push(
+        "can tell whether any process id is running and see its parent chain (pids, start times, \
+         executables)"
+            .to_owned(),
+    );
+    if let Some(p) = &m.cli_program {
+        use crate::providers::registry::Capability;
+        let uses: Vec<&str> = [
+            (Capability::Resume, "resume sessions"),
+            (Capability::Summaries, "write summaries"),
+        ]
+        .iter()
+        .filter(|(c, _)| m.has(*c))
+        .map(|(_, w)| *w)
+        .collect();
+        if !uses.is_empty() {
+            out.push(format!("runs `{p}` to {}", uses.join(" and ")));
+        }
+    }
+    if let Some(n) = &m.native_open {
+        out.push(format!(
+            "opens links starting with: {}",
+            n.schemes
+                .iter()
+                .map(|s| format!("{s}:"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    out
 }

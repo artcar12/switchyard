@@ -814,6 +814,20 @@ impl Host {
             return Ok(p);
         }
         let rt = self.runtime.as_ref().expect("process() checked it");
+        // Its folder as approved, still: a file changed since (by an update, or by anything
+        // writing into the folder) isn't run until it is approved again (design §10).
+        match super::trust::permission_hash(&entry.dir, &entry.manifest) {
+            Ok(h) if h == entry.hash => {}
+            Ok(_) | Err(_) => {
+                let m = "its folder changed since it was approved".to_owned();
+                self.say(&format!("plugin {plugin}: not loaded: {m}"));
+                lock(&self.health)
+                    .entry((plugin.to_owned(), ctx))
+                    .or_default()
+                    .refused = Some((entry.hash.clone(), m.clone()));
+                return Err(CallError::Refused(m));
+            }
+        }
         let checked = lock(&self.health)
             .get(&(plugin.to_owned(), ctx))
             .and_then(|h| h.imports_ok.clone())

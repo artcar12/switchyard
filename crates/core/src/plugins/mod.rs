@@ -8,13 +8,17 @@
 //! - `services`: the host services plugins read through.
 //! - `provider`: a plugin as a `SessionProvider`.
 //! - `active`: the plugins in effect, registered with the host and the provider registry.
+//! - `conformance`: `switchyard plugin test`, a plugin against fixture cases.
+//! - `shadow`: a plugin reader compared with a Rust provider, as counts.
 
 pub mod active;
+pub mod conformance;
 pub mod host;
 pub mod manifest;
 pub mod provider;
 pub mod roots;
 pub mod services;
+pub mod shadow;
 pub mod trust;
 
 /// Helpers for the plugin tests (here and in `tests/plugins.rs`).

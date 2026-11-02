@@ -7,7 +7,7 @@
 // `changed` event; nothing is sent anywhere. In the console, `__mock.set(id, status)` changes a
 // session's status and `__mock.sessions()` lists the ids.
 import type {
-  Facets, LiveResponse, LiveRow, LiveStatus, Meta, MetaRequest, MetaResponse, OkResponse, Pinned, Project, ProjectDetail, ProseTurn,
+  Facets, LiveResponse, LiveRow, LiveStatus, Meta, MetaRequest, MetaResponse, OkResponse, Pinned, PluginInfo, PluginsResponse, Project, ProjectDetail, ProseTurn,
   ProjectsResponse, SearchResponse, SessionDetail, SessionLink, SessionRow, SessionsResponse, Settings, SummaryStatus, Topic, TopicItem,
 } from '../api';
 import { DEFAULT_SETTINGS } from '../settings/defaults';
@@ -148,6 +148,14 @@ export function mockTransport(): Transport {
   // The source names the write, as the app's `api` command does (settings, meta, archive); "engine" otherwise.
   const changed = (source = 'engine') => listeners.forEach((l) => l({ source }));
   const summaryOn = new Map<string, boolean>();
+  // Two made-up third-party plugins: one approved, one waiting on approval.
+  const plugin = (id: string, name: string, approved: boolean): PluginInfo => ({
+    id, name, version: '0.1.0', tag: null, color: null, first_party: false, dir: `/plugins/${id}`,
+    state: approved ? 'ready' : 'needs_approval', message: null, hash: `hash-${id}`,
+    grants: ['reads under: /agent-data', 'can tell whether any process id is running'], schemes: [], restarts: 0,
+  });
+  const plugins: PluginInfo[] = empty ? [] : [plugin('kettle', 'Kettle', true), plugin('teapot', 'Teapot', false)];
+  const pluginList = (): PluginsResponse => ({ plugins: plugins.map((x) => ({ ...x })), folder: '/plugins', runtime_error: null });
   // A made-up summary with open items, some naming the sessions they came from.
   const topics = new Map<string, Topic>();
   if (!empty) {
@@ -293,6 +301,7 @@ export function mockTransport(): Transport {
       if (p === '/search') return { projects: [], sessions: [] } satisfies SearchResponse;
       if (p === '/facets') return { accounts: [], providers: [], projects: [], tags: [] } satisfies Facets;
       if (p === '/settings') return settings;
+      if (p === '/plugins') return pluginList();
     }
     const sum = p.match(/^\/projects\/([^/]+)\/summary$/);
     if (sum && method === 'PUT') {
@@ -327,6 +336,16 @@ export function mockTransport(): Transport {
         return { ok: true, meta: m } satisfies MetaResponse;
       }
       if (p === '/override') return { ok: true } satisfies OkResponse;
+      const pl = p.match(/^\/plugins\/([^/]+)\/(approve|revoke)$/);
+      if (pl) {
+        const x = plugins.find((y) => y.id === decodeURIComponent(pl[1]));
+        if (!x) throw new TransportError(404, 'no such plugin');
+        if (pl[2] === 'approve' && (body as { hash?: string })?.hash !== x.hash) {
+          throw new TransportError(409, `${x.id} changed since it was shown; look at it again`, { code: 'changed' });
+        }
+        x.state = pl[2] === 'approve' ? 'ready' : 'needs_approval';
+        return pluginList();
+      }
       if (/^\/sessions\/[^/]+\/open$/.test(p)) {
         const message = 'Open works in the app, not in the browser preview.';
         throw new TransportError(501, message, { error: message, code: 'open_unavailable' });

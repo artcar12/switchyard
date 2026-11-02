@@ -468,3 +468,67 @@ pub struct SummaryStatus {
 pub struct SummaryRequest {
     pub enabled: bool,
 }
+
+/// A plugin's state (plugin design §10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginState {
+    /// Loaded (or loads on first use).
+    Ready,
+    /// Third-party, never approved: off.
+    NeedsApproval,
+    /// Its folder or permissions changed since approval: off until approved again.
+    Changed,
+    /// Turned off in the config.
+    Disabled,
+    /// Its id is a first-party plugin's or another folder's: never loaded.
+    Conflict,
+    /// Its manifest or folder can't be used, or it imports from outside its folder.
+    Invalid,
+    /// It speaks another protocol version.
+    Incompatible,
+}
+
+/// One plugin found, for the Plugins tab.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct PluginInfo {
+    pub id: String,
+    /// Its manifest's name, else its id.
+    pub name: String,
+    pub version: Option<String>,
+    pub tag: Option<String>,
+    pub color: Option<String>,
+    /// Bundled with the app (needs no approval).
+    pub first_party: bool,
+    pub dir: String,
+    pub state: PluginState,
+    /// Why, for a conflict, an invalid or an incompatible plugin.
+    pub message: Option<String>,
+    /// Its permission hash now: what an approval approves.
+    pub hash: Option<String>,
+    /// What approving it grants, one line each.
+    pub grants: Vec<String>,
+    /// The deep-link schemes it may open.
+    pub schemes: Vec<String>,
+    /// Times its contexts were restarted since the app started.
+    #[ts(type = "number")]
+    pub restarts: u64,
+}
+
+/// GET /api/plugins
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+pub struct PluginsResponse {
+    pub plugins: Vec<PluginInfo>,
+    /// Where third-party plugins go; null without an app data dir.
+    pub folder: Option<String>,
+    /// Why plugins can't run here (no Deno), if they can't.
+    pub runtime_error: Option<String>,
+}
+
+/// POST /api/plugins/{id}/approve
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+pub struct PluginApproveRequest {
+    /// The permission hash shown (`PluginInfo::hash`).
+    pub hash: String,
+}

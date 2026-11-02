@@ -1,0 +1,121 @@
+//! Shadow mode (plugin design §11 P2): a plugin reader run next to the Rust provider for the same
+//! agent, its rows compared with the Rust provider's and never shown or stored. Shadow runs read
+//! real agent data, so the report is counts only: rows on one side only, and per field how many
+//! rows differ. No id, path or value is ever printed.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::model::Session;
+
+/// Fields left out of the comparison: the provider id differs by design, and the host sets these
+/// itself the same way for both.
+const SKIP: &[&str] = &["provider", "machine", "instance_tag", "account_tag"];
+
+/// What a shadow run found, as counts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ShadowReport {
+    /// Rows with the same id on both sides.
+    pub both: usize,
+    /// Rows only the Rust provider has.
+    pub only_rust: usize,
+    /// Rows only the plugin has.
+    pub only_plugin: usize,
+    /// Of the rows on both sides, those with any difference.
+    pub differ: usize,
+    /// Per field, how many rows on both sides differ in it.
+    pub fields: BTreeMap<String, usize>,
+}
+
+impl ShadowReport {
+    pub fn clean(&self) -> bool {
+        self.only_rust == 0 && self.only_plugin == 0 && self.differ == 0
+    }
+}
+
+fn fields(s: &Session) -> BTreeMap<String, Value> {
+    match serde_json::to_value(s) {
+        Ok(Value::Object(o)) => o
+            .into_iter()
+            .filter(|(k, _)| !SKIP.contains(&k.as_str()))
+            .collect(),
+        _ => BTreeMap::new(),
+    }
+}
+
+/// Compare the Rust provider's rows with the plugin's, by id.
+pub fn compare(rust: &[Session], plugin: &[Session]) -> ShadowReport {
+    let by_id = |rows: &[Session]| -> BTreeMap<String, BTreeMap<String, Value>> {
+        rows.iter().map(|s| (s.id.clone(), fields(s))).collect()
+    };
+    let (r, p) = (by_id(rust), by_id(plugin));
+    let mut out = ShadowReport::default();
+    for (id, rf) in &r {
+        let Some(pf) = p.get(id) else {
+            out.only_rust += 1;
+            continue;
+        };
+        out.both += 1;
+        let keys: BTreeSet<&String> = rf.keys().chain(pf.keys()).collect();
+        let mut any = false;
+        for k in keys {
+            if rf.get(k) != pf.get(k) {
+                any = true;
+                *out.fields.entry(k.clone()).or_default() += 1;
+            }
+        }
+        out.differ += usize::from(any);
+    }
+    out.only_plugin = p.keys().filter(|id| !r.contains_key(*id)).count();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ProviderId;
+    use crate::model::tests::sample_session;
+
+    #[test]
+    fn a_pair_built_to_differ_is_counted_by_side_and_field() {
+        let rust = |id: &str, title: &str| Session {
+            id: id.into(),
+            title: Some(title.into()),
+            ..sample_session()
+        };
+        let plugin = |id: &str, title: &str| Session {
+            provider: ProviderId::new("shadow_ts").unwrap(),
+            machine: "elsewhere".into(),
+            ..rust(id, title)
+        };
+        let r = compare(
+            &[rust("a", "same"), rust("b", "rust"), rust("c", "only rust")],
+            &[
+                plugin("a", "same"),
+                Session {
+                    turns: 99,
+                    ..plugin("b", "plugin")
+                },
+                plugin("d", "only plugin"),
+            ],
+        );
+        assert_eq!(
+            r,
+            ShadowReport {
+                both: 2,
+                only_rust: 1,
+                only_plugin: 1,
+                differ: 1,
+                fields: [("title".to_owned(), 1), ("turns".to_owned(), 1)].into(),
+            }
+        );
+        assert!(!r.clean());
+        let text = serde_json::to_string(&r).unwrap();
+        for leaked in ["same", "only rust", "only plugin", "\"a\"", "\"b\""] {
+            assert!(!text.contains(leaked), "{leaked} in {text}");
+        }
+        assert!(compare(&[rust("a", "x")], &[plugin("a", "x")]).clean());
+    }
+}

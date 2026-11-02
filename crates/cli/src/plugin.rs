@@ -1,0 +1,359 @@
+//! `switchyard plugin`: the installed plugins and their approvals, `test` (a plugin against
+//! fixture cases) and `shadow` (a plugin reader next to a Rust provider, counts only).
+//!
+//! - `list`: every plugin folder found (the app's bundled ones and `<data dir>/plugins`), with
+//!   its state: ready, needs approval, changed since approval, turned off, a conflict, invalid or
+//!   incompatible.
+//! - `approve <id> [--yes]`: what approval grants; with `--yes`, records the approval (its
+//!   folder and permission hash) in the store. The running app picks it up on its next reload.
+//! - `revoke <id>`: drops the approval.
+//! - `test <dir> --fixtures <dir>`: runs the plugin against each case and prints every
+//!   difference (fixtures are synthetic, so values are shown); exit 1 on any.
+//! - `shadow <dir> --of <provider>`: one index scan by the plugin and one by the Rust provider
+//!   for the same agent, over this machine's real data: the plugin's rows are compared and
+//!   dropped, never shown or stored, and only counts are printed; exit 1 when they differ.
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use switchyard_core::model::{CONFIG_FILE, Config, Paths, ProviderId, app_data_dir, read_config};
+use switchyard_core::plugins::host::{Host, PluginEntry, Runtime};
+use switchyard_core::plugins::manifest::PluginManifest;
+use switchyard_core::plugins::provider::PluginProvider;
+use switchyard_core::plugins::trust::{self, State};
+use switchyard_core::plugins::{active, conformance, shadow};
+use switchyard_core::providers::{Scan, SessionProvider, registry};
+use switchyard_core::store::{DB_FILE, Store};
+
+#[derive(Debug, clap::Subcommand)]
+pub enum PluginCommand {
+    /// Every plugin found, and whether it may load.
+    List {
+        #[arg(long, value_name = "DIR")]
+        data_dir: Option<PathBuf>,
+    },
+    /// Show what approving a plugin grants; with --yes, approve it.
+    Approve {
+        id: String,
+        /// Record the approval.
+        #[arg(long)]
+        yes: bool,
+        #[arg(long, value_name = "DIR")]
+        data_dir: Option<PathBuf>,
+    },
+    /// Drop a plugin's approval.
+    Revoke {
+        id: String,
+        #[arg(long, value_name = "DIR")]
+        data_dir: Option<PathBuf>,
+    },
+    /// Run a plugin against fixture cases and report differences.
+    Test {
+        dir: PathBuf,
+        #[arg(long, value_name = "DIR")]
+        fixtures: PathBuf,
+    },
+    /// Run a plugin reader next to the Rust provider for the same agent; counts only.
+    Shadow {
+        dir: PathBuf,
+        /// The Rust provider it shadows.
+        #[arg(long = "of", value_name = "PROVIDER")]
+        of: String,
+        #[arg(long, value_name = "DIR")]
+        data_dir: Option<PathBuf>,
+    },
+}
+
+fn state_text(s: &State) -> String {
+    match s {
+        State::Ready => "ready".into(),
+        State::NeedsApproval => "needs approval".into(),
+        State::Changed => "changed since it was approved: needs approval again".into(),
+        State::Disabled => "turned off in config.json".into(),
+        State::Conflict(m) => format!("conflict: {m}"),
+        State::Invalid(m) => format!("invalid: {m}"),
+        State::Incompatible(m) => format!("incompatible: {m}"),
+    }
+}
+
+struct Ctx {
+    dir: PathBuf,
+    cfg: Config,
+}
+
+fn context(
+    data_dir: &Option<PathBuf>,
+    paths: &Paths,
+    err: &mut impl Write,
+) -> io::Result<Option<Ctx>> {
+    let dir = data_dir.clone().unwrap_or_else(|| app_data_dir(paths));
+    let file = dir.join(CONFIG_FILE);
+    match read_config(&file, paths) {
+        Ok(cfg) => Ok(Some(Ctx { dir, cfg })),
+        Err(problems) => {
+            writeln!(
+                err,
+                "switchyard plugin: can't use the config file {}: {} (switchyard doctor checks it)",
+                file.display(),
+                problems.join("; ")
+            )?;
+            Ok(None)
+        }
+    }
+}
+
+fn open_store(dir: &Path, err: &mut impl Write) -> io::Result<Option<Store>> {
+    let db = dir.join(DB_FILE);
+    if !db.is_file() {
+        writeln!(
+            err,
+            "switchyard plugin: no Switchyard store at {} (the app makes it on its first start)",
+            db.display()
+        )?;
+        return Ok(None);
+    }
+    match Store::open(&db) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) => {
+            writeln!(err, "switchyard plugin: {}: {e}", db.display())?;
+            Ok(None)
+        }
+    }
+}
+
+fn found(ctx: &Ctx, store: &Store) -> Vec<trust::Installed> {
+    let approvals = store.plugin_approvals().unwrap_or_default();
+    trust::resolve(
+        trust::discover(&active::dirs(Some(ctx.dir.clone()))),
+        &approvals,
+        &ctx.cfg,
+    )
+}
+
+pub fn run(
+    cmd: &PluginCommand,
+    paths: &Paths,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> io::Result<u8> {
+    match cmd {
+        PluginCommand::List { data_dir } => {
+            let Some(ctx) = context(data_dir, paths, err)? else {
+                return Ok(1);
+            };
+            let Some(store) = open_store(&ctx.dir, err)? else {
+                return Ok(1);
+            };
+            let all = found(&ctx, &store);
+            if all.is_empty() {
+                writeln!(
+                    out,
+                    "no plugins (third-party plugins go in {})",
+                    ctx.dir.join(trust::THIRD_PARTY_DIR).display()
+                )?;
+            }
+            for i in &all {
+                let version = i.manifest.as_ref().map_or("?", |m| m.version.as_str());
+                writeln!(out, "{} {version}: {}", i.id, state_text(&i.state))?;
+                writeln!(out, "  {}", i.dir.display())?;
+            }
+            Ok(0)
+        }
+        PluginCommand::Approve { id, yes, data_dir } => {
+            let Some(ctx) = context(data_dir, paths, err)? else {
+                return Ok(1);
+            };
+            let Some(store) = open_store(&ctx.dir, err)? else {
+                return Ok(1);
+            };
+            let all = found(&ctx, &store);
+            let Some(i) = all.iter().find(|i| i.id == *id) else {
+                writeln!(
+                    err,
+                    "switchyard plugin: no plugin {id:?} (switchyard plugin list)"
+                )?;
+                return Ok(1);
+            };
+            let (Some(m), Some(hash)) = (&i.manifest, &i.hash) else {
+                writeln!(err, "switchyard plugin: {id}: {}", state_text(&i.state))?;
+                return Ok(1);
+            };
+            if let State::Conflict(_) | State::Invalid(_) | State::Incompatible(_) = i.state {
+                writeln!(err, "switchyard plugin: {id}: {}", state_text(&i.state))?;
+                return Ok(1);
+            }
+            if i.origin == trust::Origin::FirstParty {
+                writeln!(out, "{id} is bundled with the app: it needs no approval")?;
+                return Ok(0);
+            }
+            let settings = ctx
+                .cfg
+                .plugin(m.id)
+                .map(|p| p.settings.clone())
+                .unwrap_or_default();
+            writeln!(
+                out,
+                "{} ({}) {}, in {}",
+                m.name,
+                m.id,
+                m.version,
+                i.dir.display()
+            )?;
+            for g in active::grants(m, &settings) {
+                writeln!(out, "  {g}")?;
+            }
+            if !yes {
+                writeln!(out, "not approved: run again with --yes to approve")?;
+                return Ok(1);
+            }
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            match store.approve_plugin(id, &i.dir.to_string_lossy(), hash, at) {
+                Ok(()) => {
+                    writeln!(out, "approved {id}")?;
+                    Ok(0)
+                }
+                Err(e) => {
+                    writeln!(err, "switchyard plugin: {e}")?;
+                    Ok(1)
+                }
+            }
+        }
+        PluginCommand::Revoke { id, data_dir } => {
+            let dir = data_dir.clone().unwrap_or_else(|| app_data_dir(paths));
+            let Some(store) = open_store(&dir, err)? else {
+                return Ok(1);
+            };
+            match store.revoke_plugin(id) {
+                Ok(true) => writeln!(out, "revoked {id}")?,
+                Ok(false) => writeln!(out, "{id} wasn't approved")?,
+                Err(e) => {
+                    writeln!(err, "switchyard plugin: {e}")?;
+                    return Ok(1);
+                }
+            }
+            Ok(0)
+        }
+        PluginCommand::Test { dir, fixtures } => {
+            let cache =
+                std::env::temp_dir().join(format!("switchyard-plugin-test-{}", std::process::id()));
+            let r = conformance::run(dir, fixtures, cache.clone());
+            let _ = std::fs::remove_dir_all(&cache);
+            let cases = match r {
+                Ok(c) => c,
+                Err(e) => {
+                    writeln!(err, "switchyard plugin test: {e}")?;
+                    return Ok(1);
+                }
+            };
+            let mut failed = 0;
+            for c in &cases {
+                if c.diffs.is_empty() {
+                    writeln!(out, "ok   {}", c.name)?;
+                } else {
+                    failed += 1;
+                    writeln!(out, "FAIL {}", c.name)?;
+                    for d in &c.diffs {
+                        writeln!(out, "  {d}")?;
+                    }
+                }
+            }
+            writeln!(out, "{} cases, {failed} failed", cases.len())?;
+            Ok(u8::from(failed > 0))
+        }
+        PluginCommand::Shadow { dir, of, data_dir } => {
+            let Some(ctx) = context(data_dir, paths, err)? else {
+                return Ok(1);
+            };
+            run_shadow(dir, of, &ctx, out, err)
+        }
+    }
+}
+
+fn run_shadow(
+    dir: &Path,
+    of: &str,
+    ctx: &Ctx,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> io::Result<u8> {
+    let Some(rust) = ProviderId::new(of)
+        .and_then(registry::manifest)
+        .filter(|m| !m.is_plugin())
+    else {
+        writeln!(err, "switchyard plugin shadow: {of:?} is no Rust provider")?;
+        return Ok(1);
+    };
+    let pdir = match std::fs::canonicalize(dir) {
+        Ok(d) => d,
+        Err(e) => {
+            writeln!(err, "switchyard plugin shadow: {}: {e}", dir.display())?;
+            return Ok(1);
+        }
+    };
+    let m = match PluginManifest::read(&pdir, false) {
+        Ok(m) => m,
+        Err(e) => {
+            writeln!(err, "switchyard plugin shadow: {e}")?;
+            return Ok(1);
+        }
+    };
+    let hash = match trust::permission_hash(&pdir, &m) {
+        Ok(h) => h,
+        Err(e) => {
+            writeln!(err, "switchyard plugin shadow: {e}")?;
+            return Ok(1);
+        }
+    };
+    let cache =
+        std::env::temp_dir().join(format!("switchyard-plugin-shadow-{}", std::process::id()));
+    let host = Host::new(
+        Runtime::find(cache.clone()),
+        Arc::new(switchyard_core::platform::native()),
+        Arc::new(|_: &str| {}),
+    );
+    let settings = ctx
+        .cfg
+        .plugin(m.id)
+        .map(|p| p.settings.clone())
+        .unwrap_or_default();
+    host.register(PluginEntry {
+        manifest: m.clone(),
+        dir: pdir,
+        hash,
+        settings,
+    });
+    let entry = host.entry(m.id.as_str()).expect("just registered");
+    let mut plugin = PluginProvider::new(m.id, Arc::clone(&host), entry, &ctx.cfg);
+    let mut native = rust.build(&ctx.cfg);
+    let (r, p) = (native.index(Scan::Full), plugin.index(Scan::Full));
+    host.shutdown();
+    let _ = std::fs::remove_dir_all(&cache);
+    let (r, p) = match (r, p) {
+        (Ok(r), Ok(p)) => (r, p),
+        (Err(e), _) => {
+            writeln!(err, "switchyard plugin shadow: {of}: {e}")?;
+            return Ok(1);
+        }
+        (_, Err(_)) => {
+            // The plugin's error may quote what it read: not printed.
+            writeln!(
+                err,
+                "switchyard plugin shadow: the plugin's index scan failed"
+            )?;
+            return Ok(1);
+        }
+    };
+    let report = shadow::compare(&r.sessions, &p.sessions);
+    writeln!(
+        out,
+        "{} rows on both sides, {} only in {of}, {} only in the plugin, {} differ",
+        report.both, report.only_rust, report.only_plugin, report.differ
+    )?;
+    for (field, n) in &report.fields {
+        writeln!(out, "  {field}: {n}")?;
+    }
+    Ok(u8::from(!report.clean()))
+}

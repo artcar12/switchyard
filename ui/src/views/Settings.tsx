@@ -1,4 +1,4 @@
-// Settings (spec §2): two tabs, Appearance and Live status, deep-linkable as #settings/<tab>.
+// Settings (spec §2): three tabs, Appearance, Live status and Plugins, deep-linkable as #settings/<tab>.
 // Everything else (classification rules, summary templates and provider paths, tag definitions)
 // lives in the hand-edited config file; the backend reloads it on change and sends `changed`.
 // Desktop: a left index of tabs with an unsaved dot each. Phone: the root lists the tabs.
@@ -8,11 +8,12 @@ import { href } from '../router';
 import { dataVersion, useStore } from '../state';
 import { Appearance, APPEARANCE_KEYS } from '../settings/Appearance';
 import { LIVE_KEYS, LiveStatus } from '../settings/LiveStatus';
+import { Plugins } from '../settings/Plugins';
 import { changedKeys, isDirty, loadSettings, openConfigFile, settingsStore } from '../settings/store';
 
-const SECTIONS: [string, string][] = [['appearance', 'Appearance'], ['live', 'Live status']];
+const SECTIONS: [string, string][] = [['appearance', 'Appearance'], ['live', 'Live status'], ['plugins', 'Plugins']];
 /** Which settings keys each tab edits (for its unsaved dot). */
-const TAB_KEYS: Record<string, (keyof SettingsT)[]> = { appearance: [...APPEARANCE_KEYS], live: LIVE_KEYS };
+const TAB_KEYS: Record<string, (keyof SettingsT)[]> = { appearance: [...APPEARANCE_KEYS], live: LIVE_KEYS, plugins: [] };
 
 function ConfigNote() {
   return (
@@ -76,7 +77,7 @@ export function Settings({ section }: { section: string }) {
         <div class={`settings-main${cur ? '' : ' desk-only'}`} id="settings-panel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
           {cur && <a class="linkish phone-only back-link" href={href('settings')}>‹ All settings</a>}
           {cur && <h1 class="phone-only phone-h">{label}</h1>}
-          {tab === 'live' ? <LiveStatus /> : <Appearance />}
+          {tab === 'live' ? <LiveStatus /> : tab === 'plugins' ? <Plugins /> : <Appearance />}
         </div>
       </div>
     </div>

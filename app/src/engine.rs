@@ -41,7 +41,9 @@ use switchyard_core::api::Ctx;
 use switchyard_core::engine::{ConfigStatus, Engine, Flips, Reindex, SharedClasses, Snapshot};
 use switchyard_core::model::{CONFIG_FILE, Config, ConfigWatch, Paths, config_migrate};
 use switchyard_core::platform::native;
+use switchyard_core::plugins::active;
 use switchyard_core::providers::panic_message;
+use switchyard_core::store::Store;
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::{emit_changed, holds, log, search, tray};
@@ -174,6 +176,7 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
             (Config::defaults(&paths), None, None)
         }
     };
+    load_plugins(app, &config);
     let mut engine = Engine::new(&config, native());
     engine.set_log(|line| log!("{line}"));
     if let Some(status) = status {
@@ -220,8 +223,18 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
     );
     // Never stopped: the thread ends with the process.
     let stop = AtomicBool::new(false);
+    let mut plugins_looked = Instant::now();
     engine.run(&stop, |snapshot, changed| {
         publish(Some(app), snapshot, changed);
+        // A plugin folder added, changed or removed, or a plugin turned on or off in the config,
+        // is noticed within `PLUGINS_POLL` (the Plugins tab and an approval look at once).
+        if plugins_looked.elapsed() >= PLUGINS_POLL {
+            plugins_looked = Instant::now();
+            if let Some(status) = app.try_state::<ConfigStatus>() {
+                let cfg = status.current().unwrap_or_else(|| config.clone());
+                active::reload(&cfg, &approvals(app));
+            }
+        }
         // Set with the snapshot on this thread (`Engine::rebuild`), so it describes this one.
         let providers = full.providers();
         if changed || providers != offered {
@@ -230,6 +243,38 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
         }
     });
     Stop::Returned
+}
+
+/// How often the engine thread looks at the plugin folders again.
+const PLUGINS_POLL: Duration = Duration::from_secs(30);
+
+/// The store's plugin approvals (none without a store, or when it can't be read: logged).
+fn approvals<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Vec<(String, switchyard_core::store::PluginApproval)> {
+    let Some(store) = app.try_state::<Store>() else {
+        return Vec::new();
+    };
+    store.plugin_approvals().unwrap_or_else(|e| {
+        log!("[plugins] approvals: {e}; no third-party plugin loads");
+        Vec::new()
+    })
+}
+
+/// Find and register the plugins (plugin design §10): third-party ones in
+/// `<app data dir>/plugins`, loaded once approved. No Deno runs until a plugin is called.
+fn load_plugins<R: Runtime>(app: &AppHandle<R>, config: &Config) {
+    let Ok(dir) = app.path().app_data_dir() else {
+        return;
+    };
+    let host = active::host(
+        dir.join("plugin-runtime"),
+        Arc::new(|line: &str| log!("[plugins] {line}")),
+    );
+    let a = active::load(config, &approvals(app), active::dirs(Some(dir)), host);
+    for i in &a.installed {
+        log!("[plugins] {}: {:?}", i.id, a.state(i));
+    }
 }
 
 /// Keep macOS from napping the app (see the module docs). The activity is never ended.

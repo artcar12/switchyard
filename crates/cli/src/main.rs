@@ -44,8 +44,13 @@
 //!   access adds that the store is in the app's data dir, which a sandboxed command can't
 //!   write). Opening the store brings it up to this build's schema, as the app does.
 //!
+//! - `switchyard plugin (list | approve <id> [--yes] | revoke <id> | test <dir> --fixtures <dir> |
+//!   shadow <dir> --of <provider>)`: provider plugins (`plugin.rs`).
+//!
 //! `--once` reads with the default config (spec §3 Config file; `~/.claude`, `~/Projects`, the
 //! Claude desktop data dirs): it is the oracle diff harness, which compares with ccsessiond.
+
+mod plugin;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -115,6 +120,11 @@ enum Command {
     /// Hold a session that waits on something Switchyard can't see, or clear its hold. The hold
     /// clears once the session gets a new prompt.
     Hold(HoldArgs),
+    /// Provider plugins: list, approve, revoke, test against fixtures, shadow a Rust provider.
+    Plugin {
+        #[command(subcommand)]
+        command: plugin::PluginCommand,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -225,6 +235,9 @@ fn run(cli: &Cli, paths: &Paths, out: &mut impl Write) -> io::Result<u8> {
             out,
             &mut io::stderr().lock(),
         ),
+        Some(Command::Plugin { command }) => {
+            plugin::run(command, paths, out, &mut io::stderr().lock())
+        }
         None if cli.once => {
             let cfg = &Config::defaults(paths);
             let mut engine = Engine::new(cfg, native());
