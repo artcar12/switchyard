@@ -39,13 +39,12 @@ pub const LINE_MAX: usize = 64 * 1024 * 1024;
 /// before it is served, so this and the queue's length bound what a plugin can make the app hold.
 pub const CALL_MAX: usize = 1024 * 1024;
 
-/// How many bytes may wait to be written to the Deno host. A large frame waits for room, in
-/// turn; a small one (`SMALL_FRAME`: every request) never waits, and the reader's refusals are
-/// dropped past `OUT_HARD_MAX`. A frame stuck `WRITE_DEADLINE` in one write means the Deno host
-/// stopped reading: the process is killed and started again, so nothing blocks on its pipe.
+/// How many bytes may wait to be written to the Deno host. A service reply waits for room, in
+/// turn; the host's own requests never wait, and the reader's refusals are dropped past
+/// `OUT_HARD_MAX`. A frame stuck `WRITE_DEADLINE` in one write means the Deno host stopped
+/// reading: the process is killed and started again, so nothing blocks on its pipe.
 const OUT_MAX: usize = 96 * 1024 * 1024;
 const OUT_HARD_MAX: usize = OUT_MAX + 16 * 1024 * 1024;
-const SMALL_FRAME: usize = 64 * 1024;
 const WRITE_DEADLINE: Duration = Duration::from_secs(20);
 
 /// How long `deno info` may take for an import check, and the most output it may print.
@@ -233,6 +232,14 @@ struct Out {
     serving: u64,
 }
 
+/// Who queues a frame, which decides whether it waits for room (`Proc::queue`).
+#[derive(Clone, Copy)]
+enum Sender {
+    Host,
+    Service,
+    Reader,
+}
+
 fn stalled(out: &Out) -> bool {
     out.writing_since
         .is_some_and(|t| t.elapsed() > WRITE_DEADLINE)
@@ -263,18 +270,25 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Proc {
-    /// Queue a frame for the writer (a large one waits its turn for room).
+    /// Queue one of the host's own requests or notifications: it never waits, so a call keeps
+    /// its own deadline however full the queue is (the engine's rate bounds these).
     fn write(&self, msg: &Value, bytes: Option<&[u8]>) -> std::io::Result<()> {
-        self.queue(msg, bytes, false)
+        self.queue(msg, bytes, Sender::Host)
+    }
+
+    /// Queue a host-service reply: it waits for room in turn, so the replies a plugin's calls
+    /// make can't grow the queue past its budget or keep another plugin's out.
+    fn reply(&self, msg: &Value, bytes: Option<&[u8]>) -> std::io::Result<()> {
+        self.queue(msg, bytes, Sender::Service)
     }
 
     /// Queue a small refusal from the stdout reader, which must keep reading: dropped when the
     /// queue is far over its budget (a Worker flooding the host goes unanswered).
     fn write_now(&self, msg: &Value) -> std::io::Result<()> {
-        self.queue(msg, None, true)
+        self.queue(msg, None, Sender::Reader)
     }
 
-    fn queue(&self, msg: &Value, bytes: Option<&[u8]>, droppable: bool) -> std::io::Result<()> {
+    fn queue(&self, msg: &Value, bytes: Option<&[u8]>, from: Sender) -> std::io::Result<()> {
         let mut frame = serde_json::to_vec(msg)?;
         frame.push(b'\n');
         if let Some(b) = bytes {
@@ -288,36 +302,37 @@ impl Proc {
         if stalled(&out) {
             return self.kill_stalled(out);
         }
-        if frame.len() <= SMALL_FRAME {
-            // Every request the engine sends is small and never waits, so a call keeps its own
-            // deadline however full the queue is.
-            if droppable && out.bytes > OUT_HARD_MAX {
-                return Ok(());
+        match from {
+            Sender::Host => {}
+            Sender::Reader => {
+                if out.bytes > OUT_HARD_MAX {
+                    return Ok(());
+                }
             }
-        } else {
-            // A large frame (a service reply) waits for room in turn, so a stream of smaller
-            // ones can't keep it out.
-            let ticket = out.next_ticket;
-            out.next_ticket += 1;
-            loop {
-                if out.closed {
-                    return Err(gone());
+            Sender::Service => {
+                // In ticket order, so a stream of small replies can't keep a large one out.
+                let ticket = out.next_ticket;
+                out.next_ticket += 1;
+                loop {
+                    if out.closed {
+                        return Err(gone());
+                    }
+                    if stalled(&out) {
+                        return self.kill_stalled(out);
+                    }
+                    if out.serving == ticket
+                        && (out.bytes + frame.len() <= OUT_MAX || out.frames.is_empty())
+                    {
+                        break;
+                    }
+                    out = self
+                        .out_cv
+                        .wait_timeout(out, Duration::from_millis(200))
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
                 }
-                if stalled(&out) {
-                    return self.kill_stalled(out);
-                }
-                if out.serving == ticket
-                    && (out.bytes + frame.len() <= OUT_MAX || out.frames.is_empty())
-                {
-                    break;
-                }
-                out = self
-                    .out_cv
-                    .wait_timeout(out, Duration::from_millis(200))
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .0;
+                out.serving += 1;
             }
-            out.serving += 1;
         }
         out.bytes += frame.len();
         out.frames.push_back(frame);
@@ -686,6 +701,12 @@ impl Host {
             .runtime
             .as_ref()
             .map_err(|e| CallError::NoRuntime(e.clone()))?;
+        if rt.dir.to_string_lossy().contains(',') {
+            return Err(CallError::NoRuntime(format!(
+                "{}: a path with a comma can't be granted to the plugin runtime",
+                rt.dir.display()
+            )));
+        }
         let map = self
             .import_map(rt)
             .map_err(|e| CallError::NoRuntime(format!("import map: {e}")))?;
@@ -786,18 +807,18 @@ impl Host {
             None => Err(ServiceError::invalid("unknown plugin")),
         };
         let _ = match reply {
-            Ok(Served(Reply::Json(result))) => p.write(
+            Ok(Served(Reply::Json(result))) => p.reply(
                 &route(json!({"jsonrpc": "2.0", "id": id, "result": result})),
                 None,
             ),
             Ok(Served(Reply::Bytes(mut meta, bytes))) => {
                 meta.insert("$bytes".into(), json!(bytes.len()));
-                p.write(
+                p.reply(
                     &route(json!({"jsonrpc": "2.0", "id": id, "result": meta})),
                     Some(&bytes),
                 )
             }
-            Err(e) => p.write(
+            Err(e) => p.reply(
                 &route(json!({"jsonrpc": "2.0", "id": id, "error": {
                     "code": -32010, "message": e.message, "data": {"code": e.code}}})),
                 None,
