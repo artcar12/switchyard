@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-11-02 16:02'
+updated_date: '2026-11-02 16:03'
 labels: []
 dependencies: []
 priority: low
@@ -167,4 +167,6 @@ Record per step: ok / what is wrong.
 SY-45 (1) addendum: in classic, DJ deck and medieval hall a crowded tag row wraps to a second visible line and the tile grows; note whether that's fine or the count should give way first there too.
 
 2026-11-02: the SY-44.1 quiet rerun item is closed: run by the agent (not quiet), and Arthur chose to start P2 anyway (spec §12).
+
+2026-11-02: benchmark rule (Arthur): the Mac always has Jamf and other managed agents running; no check needs a quiet machine. CPU budgets are per-process (Switchyard's app plus Deno), panel hidden.
 <!-- SECTION:NOTES:END -->
