@@ -16,6 +16,8 @@ rusqlite.workspace = true
 
 # Process info for platform/ (kill, sysctl, proc_pidinfo, sysconf). No heavier crate needed.
 libc = "0.2"
+# The plugin permission hash (plugins::trust); already in the tree through Tauri.
+sha2 = "0.10"
 
 [dev-dependencies]
 # Schema validation of snapshot rows, in tests only; no network or file resolvers.
