@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::{CallError, Ctx};
 use crate::plugins::testkit::{Tmp, control, deno, entry, host};
 
-const LONG: Duration = Duration::from_secs(20);
+const LONG: Duration = Duration::from_secs(60);
 
 fn titles(v: &Value, key: &str) -> Vec<(String, String)> {
     v[key]

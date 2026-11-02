@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-11-02 17:15'
+updated_date: '2026-11-02 18:44'
 labels: []
 dependencies: []
 priority: low
@@ -177,4 +177,6 @@ SY-44.3 plugin host (P2), Mac, Switchyard.app built from main after the SY-44.3 
 (4) switchyard doctor lists the plugin runtime, sy_test's state and the pre-p2 backup.
 (5) Accept the idle budget result (spec §12, 2026-11-02 P2 budget entry) or decide what to change.
 Record per step: ok / what is wrong.
+
+SY-44.3 (6), a decision rather than a click: cli.program is checked against a denylist of shells, interpreters and launchers (spec §12, 2026-11-02 entry), which can't be complete, so the approval screen naming the program is the real check. Before third-party plugins are announced: keep that, or switch to an allowlist of agent CLIs, or make resume arguments a fixed shape.
 <!-- SECTION:NOTES:END -->

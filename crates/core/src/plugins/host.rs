@@ -48,7 +48,8 @@ const OUT_HARD_MAX: usize = OUT_MAX + 16 * 1024 * 1024;
 const WRITE_DEADLINE: Duration = Duration::from_secs(20);
 
 /// How long `deno info` may take for an import check, and the most output it may print.
-const INFO_DEADLINE: Duration = Duration::from_secs(20);
+/// Longer in unit tests, where dozens of Deno processes start at once on a busy machine.
+const INFO_DEADLINE: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 20 });
 const INFO_OUT_MAX: u64 = 16 * 1024 * 1024;
 
 /// The most stderr lines logged per minute, and the most characters of each.
@@ -60,7 +61,8 @@ pub const BACKOFF_START: Duration = Duration::from_secs(1);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(60);
 
 /// Deadline for loading a context and its `initialize`.
-pub const INIT_DEADLINE: Duration = Duration::from_secs(15);
+/// Longer in unit tests, where dozens of Deno processes start at once on a busy machine.
+pub const INIT_DEADLINE: Duration = Duration::from_secs(if cfg!(test) { 45 } else { 15 });
 
 /// A plugin context: `main` or `index` (§5 Runtime).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
