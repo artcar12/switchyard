@@ -510,6 +510,8 @@ pub struct PluginInfo {
     pub grants: Vec<String>,
     /// The deep-link schemes it may open.
     pub schemes: Vec<String>,
+    /// The store holds an approval for it (current or not), which Revoke drops.
+    pub approved: bool,
     /// Times its contexts were restarted since the app started.
     #[ts(type = "number")]
     pub restarts: u64,

@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-use super::{ApiResponse, Ctx, coded, error, ok, parse, store_failed};
+use super::{ApiResponse, Ctx, coded, ok, parse, store_failed};
 use crate::api::types::{PluginApproveRequest, PluginInfo, PluginState, PluginsResponse};
 use crate::plugins::active;
 use crate::plugins::trust::{Origin, State};
@@ -24,7 +24,12 @@ fn reloaded(ctx: &Ctx) -> Option<std::sync::Arc<active::Active>> {
     active::reload(&ctx.config(), &approvals)
 }
 
-fn info(a: &active::Active, i: &crate::plugins::trust::Installed, ctx: &Ctx) -> PluginInfo {
+fn info(
+    a: &active::Active,
+    i: &crate::plugins::trust::Installed,
+    ctx: &Ctx,
+    approved: &[String],
+) -> PluginInfo {
     let (state, message) = match a.state(i) {
         State::Ready => (PluginState::Ready, None),
         State::NeedsApproval => (PluginState::NeedsApproval, None),
@@ -55,6 +60,7 @@ fn info(a: &active::Active, i: &crate::plugins::trust::Installed, ctx: &Ctx) -> 
             .map(|n| n.schemes.clone())
             .unwrap_or_default(),
         restarts: a.host.restarts(&i.id),
+        approved: approved.contains(&i.id),
     }
 }
 
@@ -62,8 +68,19 @@ fn list(ctx: &Ctx, a: Option<std::sync::Arc<active::Active>>) -> ApiResponse {
     let Some(a) = a else {
         return ok(&PluginsResponse::default());
     };
+    let approved: Vec<String> = ctx
+        .store
+        .and_then(|s| s.plugin_approvals().ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
     ok(&PluginsResponse {
-        plugins: a.installed.iter().map(|i| info(&a, i, ctx)).collect(),
+        plugins: a
+            .installed
+            .iter()
+            .map(|i| info(&a, i, ctx, &approved))
+            .collect(),
         folder: a.dirs.third_party.as_ref().map(|d| d.display().to_string()),
         runtime_error: a.host.runtime().err().map(str::to_owned),
     })
@@ -81,10 +98,14 @@ pub fn approve(ctx: &Ctx, id: &str, body: Option<&Value>) -> ApiResponse {
         Err(e) => return e,
     };
     let Some(store) = ctx.store else {
-        return error(503, "no store: approvals can't be kept");
+        return coded(503, "no_store", "no store: approvals can't be kept");
     };
     let Some(a) = reloaded(ctx) else {
-        return error(503, "plugins aren't loaded in this process");
+        return coded(
+            503,
+            "plugins_unavailable",
+            "plugins aren't loaded in this process",
+        );
     };
     let Some(i) = a
         .installed
@@ -120,10 +141,11 @@ pub fn approve(ctx: &Ctx, id: &str, body: Option<&Value>) -> ApiResponse {
 /// POST /api/plugins/{id}/revoke
 pub fn revoke(ctx: &Ctx, id: &str) -> ApiResponse {
     let Some(store) = ctx.store else {
-        return error(503, "no store");
+        return coded(503, "no_store", "no store: no approvals to revoke");
     };
     match store.revoke_plugin(id) {
-        Ok(_) => {
+        Ok(false) => coded(404, "not_found", format!("no approval for {id:?}")),
+        Ok(true) => {
             store.log(&format!("[plugins] revoked {id}"));
             list(ctx, reloaded(ctx))
         }

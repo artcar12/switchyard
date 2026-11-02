@@ -4,8 +4,10 @@
 //! - `list`: every plugin folder found (the app's bundled ones and `<data dir>/plugins`), with
 //!   its state: ready, needs approval, changed since approval, turned off, a conflict, invalid or
 //!   incompatible.
-//! - `approve <id> [--yes]`: what approval grants; with `--yes`, records the approval (its
-//!   folder and permission hash) in the store. The running app picks it up on its next reload.
+//! - `approve <id> [--hash <hash>]`: what approval grants and the permission hash it would
+//!   approve; with `--hash` (that hash, or its first 12 characters or more), records the
+//!   approval (its folder and that hash) in the store, refused when the plugin changed since it
+//!   was shown. The running app picks it up on its next reload.
 //! - `revoke <id>`: drops the approval.
 //! - `test <dir> --fixtures <dir>`: runs the plugin against each case and prints every
 //!   difference (fixtures are synthetic, so values are shown); exit 1 on any.
@@ -33,12 +35,12 @@ pub enum PluginCommand {
         #[arg(long, value_name = "DIR")]
         data_dir: Option<PathBuf>,
     },
-    /// Show what approving a plugin grants; with --yes, approve it.
+    /// Show what approving a plugin grants; with --hash, approve it.
     Approve {
         id: String,
-        /// Record the approval.
-        #[arg(long)]
-        yes: bool,
+        /// Approve: the permission hash shown (or its first 12 characters or more).
+        #[arg(long, value_name = "HASH")]
+        hash: Option<String>,
         #[arg(long, value_name = "DIR")]
         data_dir: Option<PathBuf>,
     },
@@ -210,7 +212,11 @@ pub fn run(
             }
             Ok(0)
         }
-        PluginCommand::Approve { id, yes, data_dir } => {
+        PluginCommand::Approve {
+            id,
+            hash: given,
+            data_dir,
+        } => {
             let Some(ctx) = context(data_dir, paths, err)? else {
                 return Ok(1);
             };
@@ -253,8 +259,21 @@ pub fn run(
             for g in active::grants(m, &settings) {
                 writeln!(out, "  {g}")?;
             }
-            if !yes {
-                writeln!(out, "not approved: run again with --yes to approve")?;
+            writeln!(out, "permission hash: {hash}")?;
+            let Some(given) = given else {
+                writeln!(
+                    out,
+                    "not approved: to approve, run switchyard plugin approve {id} --hash {}",
+                    &hash[..12]
+                )?;
+                return Ok(1);
+            };
+            if given.len() < 12 || !hash.starts_with(given.as_str()) {
+                writeln!(
+                    err,
+                    "switchyard plugin: {id} changed since it was shown (or the hash is shorter \
+                     than 12 characters); look at it again"
+                )?;
                 return Ok(1);
             }
             let at = std::time::SystemTime::now()
@@ -384,7 +403,17 @@ fn run_shadow(
     let (r, p) = match (r, p) {
         (Ok(r), Ok(p)) => (r, p),
         (Err(e), _) => {
-            writeln!(err, "switchyard plugin shadow: {of}: {e}")?;
+            // Its message may name a path or quote what it read: the kind only.
+            use switchyard_core::providers::ProviderError;
+            let kind = match e {
+                ProviderError::Io(e) => format!("an i/o error ({:?})", e.kind()),
+                ProviderError::Format(_) => "an unexpected format".to_owned(),
+                ProviderError::Panicked(_) => "a panic".to_owned(),
+            };
+            writeln!(
+                err,
+                "switchyard plugin shadow: the {of} index scan failed with {kind}"
+            )?;
             return Ok(1);
         }
         (_, Err(_)) => {
@@ -404,6 +433,13 @@ fn run_shadow(
     )?;
     for (field, n) in &report.fields {
         writeln!(out, "  {field}: {n}")?;
+    }
+    if report.duplicates > 0 {
+        writeln!(
+            out,
+            "{} rows repeat an id already seen on their side",
+            report.duplicates
+        )?;
     }
     Ok(u8::from(!report.clean()))
 }

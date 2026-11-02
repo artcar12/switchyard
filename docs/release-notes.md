@@ -4,7 +4,7 @@
 
 Agents can now be added as plugins: a folder with a `switchyard-plugin.json` manifest and TypeScript code, run by a bundled Deno in a sandbox that reads agent data only through Switchyard. No real agent is a plugin yet; the Claude Code, opencode and agy readers are unchanged.
 
-- Plugins tab (Settings): every plugin found, its state, and for a third-party one what approving it grants. A third-party plugin in `<data folder>/plugins/` stays off until approved, and needs approval again when its folder, write roots or program change.
+- Plugins tab (Settings): every plugin found, its state, and for a third-party one what approving it grants. A third-party plugin in `<data folder>/plugins/` stays off until approved, and needs approval again when its folder or any permission it asks for changes.
 - `switchyard plugin list | approve | revoke | test | shadow`, and `switchyard doctor` lists the plugins and the plugin runtime.
 - Store: approvals live in the store. The store as it was is kept in `switchyard.db.pre-p2`, next to `switchyard.db`.
 
@@ -12,7 +12,7 @@ Agents can now be added as plugins: a folder with a `switchyard-plugin.json` man
 
 The release before this one (the provider registry, below) refuses the newer store. To go back, quit Switchyard and, in its data folder, rename `switchyard.db.pre-p2` to `switchyard.db`, replacing it (delete `switchyard.db-wal` and `switchyard.db-shm` if present). Rename, don't copy, for the same reason as below. The config file needs nothing: this release doesn't change it.
 
-Everything the store kept since the upgrade is lost: plugin approvals, pins, holds, notes, tags and project summaries.
+Everything the store kept since the upgrade is lost: plugin approvals, pins, done marks, holds, notes, tags, project summaries and their on/off, work/personal flips and Settings changes.
 
 ## Unreleased: provider registry (SY-44.2)
 

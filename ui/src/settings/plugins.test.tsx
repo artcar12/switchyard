@@ -15,17 +15,19 @@ const button = (id: string, label: string) => [...item(id).querySelectorAll('but
 
 const info = (o: Partial<PluginInfo>): PluginInfo => ({
   id: 'p', name: 'P', version: null, tag: null, color: null, first_party: false, dir: '/p', state: 'ready', message: null,
-  hash: 'h', grants: [], schemes: [], restarts: 0, ...o,
+  hash: 'h', grants: [], schemes: [], restarts: 0, approved: false, ...o,
 });
 
 describe('the Plugins tab', () => {
   it('offers approve only to a plugin waiting on one, and revoke only to an approved one', () => {
     expect(actions(info({ state: 'needs_approval' }))).toEqual({ approve: true, revoke: false });
     expect(actions(info({ state: 'changed' }))).toEqual({ approve: true, revoke: false });
-    expect(actions(info({ state: 'ready' }))).toEqual({ approve: false, revoke: true });
+    expect(actions(info({ state: 'ready', approved: true }))).toEqual({ approve: false, revoke: true });
+    expect(actions(info({ state: 'disabled', approved: true }))).toEqual({ approve: false, revoke: true });
+    expect(actions(info({ state: 'changed', approved: true }))).toEqual({ approve: true, revoke: true });
     expect(actions(info({ state: 'conflict' }))).toEqual({ approve: false, revoke: false });
     expect(actions(info({ state: 'needs_approval', hash: null }))).toEqual({ approve: false, revoke: false });
-    expect(actions(info({ state: 'ready', first_party: true }))).toEqual({ approve: false, revoke: false });
+    expect(actions(info({ state: 'ready', first_party: true, approved: true }))).toEqual({ approve: false, revoke: false });
   });
 
   it('lists each plugin with its state and grants, and approve and revoke change them', async () => {
@@ -34,7 +36,7 @@ describe('the Plugins tab', () => {
     expect(item('kettle').textContent).toContain('On');
     expect(item('teapot').textContent).toContain('Needs approval');
     expect(item('teapot').textContent).toContain('Approving lets it:');
-    expect(item('teapot').textContent).toContain('reads under: /agent-data');
+    expect(item('teapot').textContent).toContain('reads your session transcripts and every other file under: /agent-data');
     expect(button('kettle', 'Approve')).toBeUndefined();
 
     button('teapot', 'Approve')!.click();
@@ -43,5 +45,15 @@ describe('the Plugins tab', () => {
 
     button('kettle', 'Revoke')!.click();
     await vi.waitFor(() => expect(item('kettle').textContent).toContain('Needs approval'));
+  });
+
+  it('says so when the plugin changed between showing it and Approve, and keeps saying it', async () => {
+    (window as unknown as { __mock: { changePlugin(id: string): string } }).__mock.changePlugin('kettle');
+    button('kettle', 'Approve')!.click();
+    await vi.waitFor(() => expect(root.querySelector('[role="alert"]')?.textContent).toContain('changed since it was shown'));
+    // The list reloaded with the new hash, and the message is still there.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('changed since it was shown');
+    expect(button('kettle', 'Approve')?.getAttribute('aria-label')).toBe('Approve Kettle');
   });
 });

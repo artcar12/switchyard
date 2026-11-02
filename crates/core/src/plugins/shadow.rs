@@ -27,22 +27,27 @@ pub struct ShadowReport {
     pub differ: usize,
     /// Per field, how many rows on both sides differ in it.
     pub fields: BTreeMap<String, usize>,
+    /// Rows reported again under an id already seen on the same side (either side).
+    pub duplicates: usize,
 }
 
 impl ShadowReport {
     pub fn clean(&self) -> bool {
-        self.only_rust == 0 && self.only_plugin == 0 && self.differ == 0
+        self.only_rust == 0 && self.only_plugin == 0 && self.differ == 0 && self.duplicates == 0
     }
 }
 
 fn fields(s: &Session) -> BTreeMap<String, Value> {
-    match serde_json::to_value(s) {
+    let mut out: BTreeMap<String, Value> = match serde_json::to_value(s) {
         Ok(Value::Object(o)) => o
             .into_iter()
             .filter(|(k, _)| !SKIP.contains(&k.as_str()))
             .collect(),
         _ => BTreeMap::new(),
-    }
+    };
+    // Kept out of the row's JSON form, but a reader must get it right (holds clear on it).
+    out.insert("last_prompt_at".into(), serde_json::json!(s.last_prompt_at));
+    out
 }
 
 /// Compare the Rust provider's rows with the plugin's, by id.
@@ -51,7 +56,10 @@ pub fn compare(rust: &[Session], plugin: &[Session]) -> ShadowReport {
         rows.iter().map(|s| (s.id.clone(), fields(s))).collect()
     };
     let (r, p) = (by_id(rust), by_id(plugin));
-    let mut out = ShadowReport::default();
+    let mut out = ShadowReport {
+        duplicates: rust.len() - r.len() + plugin.len() - p.len(),
+        ..ShadowReport::default()
+    };
     for (id, rf) in &r {
         let Some(pf) = p.get(id) else {
             out.only_rust += 1;
@@ -109,6 +117,7 @@ mod tests {
                 only_plugin: 1,
                 differ: 1,
                 fields: [("title".to_owned(), 1), ("turns".to_owned(), 1)].into(),
+                duplicates: 0,
             }
         );
         assert!(!r.clean());
@@ -117,5 +126,14 @@ mod tests {
             assert!(!text.contains(leaked), "{leaked} in {text}");
         }
         assert!(compare(&[rust("a", "x")], &[plugin("a", "x")]).clean());
+        let mut later = plugin("a", "x");
+        later.last_prompt_at = Some(5);
+        assert_eq!(
+            compare(&[rust("a", "x")], &[later]).fields,
+            [("last_prompt_at".to_owned(), 1)].into()
+        );
+        let twice = compare(&[rust("a", "x")], &[plugin("a", "x"), plugin("a", "x")]);
+        assert_eq!(twice.duplicates, 1);
+        assert!(!twice.clean());
     }
 }

@@ -5,7 +5,8 @@
 // gives the empty snapshot instead, so every page shows its empty state.
 // Writes (settings, pins, archive, the summary switch) are kept in memory for the tab's lifetime and announced with a
 // `changed` event; nothing is sent anywhere. In the console, `__mock.set(id, status)` changes a
-// session's status and `__mock.sessions()` lists the ids.
+// session's status, `__mock.sessions()` lists the ids, and `__mock.changePlugin(id)` gives a
+// plugin a new hash, as a changed folder does.
 import type {
   Facets, LiveResponse, LiveRow, LiveStatus, Meta, MetaRequest, MetaResponse, OkResponse, Pinned, PluginInfo, PluginsResponse, Project, ProjectDetail, ProseTurn,
   ProjectsResponse, SearchResponse, SessionDetail, SessionLink, SessionRow, SessionsResponse, Settings, SummaryStatus, Topic, TopicItem,
@@ -152,7 +153,8 @@ export function mockTransport(): Transport {
   const plugin = (id: string, name: string, approved: boolean): PluginInfo => ({
     id, name, version: '0.1.0', tag: null, color: null, first_party: false, dir: `/plugins/${id}`,
     state: approved ? 'ready' : 'needs_approval', message: null, hash: `hash-${id}`,
-    grants: ['reads under: /agent-data', 'can tell whether any process id is running'], schemes: [], restarts: 0,
+    grants: ['reads your session transcripts and every other file under: /agent-data', 'can tell whether any process id is running'],
+    schemes: [], restarts: 0, approved,
   });
   const plugins: PluginInfo[] = empty ? [] : [plugin('kettle', 'Kettle', true), plugin('teapot', 'Teapot', false)];
   const pluginList = (): PluginsResponse => ({ plugins: plugins.map((x) => ({ ...x })), folder: '/plugins', runtime_error: null });
@@ -344,6 +346,7 @@ export function mockTransport(): Transport {
           throw new TransportError(409, `${x.id} changed since it was shown; look at it again`, { code: 'changed' });
         }
         x.state = pl[2] === 'approve' ? 'ready' : 'needs_approval';
+        x.approved = pl[2] === 'approve';
         return pluginList();
       }
       if (/^\/sessions\/[^/]+\/open$/.test(p)) {
@@ -373,6 +376,13 @@ export function mockTransport(): Transport {
   if (typeof window !== 'undefined') {
     (window as unknown as { __mock: unknown }).__mock = {
       sessions: () => rows.map((r) => `${r.id}\t${r.status ?? 'ended'}\t${r.title}`).join('\n'),
+      changePlugin(id: string) {
+        const x = plugins.find((y) => y.id === id);
+        if (!x) return `no plugin ${id}`;
+        x.hash = `${x.hash}+`;
+        if (x.approved) x.state = 'changed';
+        return 'changed';
+      },
       set(id: string, status: LiveStatus | null) {
         const r = rows.find((x) => x.id === id);
         if (!r) return `no session ${id}`;

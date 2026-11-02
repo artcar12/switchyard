@@ -84,6 +84,7 @@ const ROW_KEYS: &[&str] = &[
     "started",
     "status_since",
     "waiting_for",
+    "last_prompt_at",
 ];
 
 /// Fields only a record holds: an `overlay: false` live row doesn't take them from the indexed
@@ -320,8 +321,11 @@ impl PluginProvider {
                 base[k] = v.clone();
             }
         }
+        // `last_prompt_at` (what clears a hold, SY-42) isn't in the row's JSON form: set here.
+        let last_prompt_at = base["last_prompt_at"].as_i64();
         let mut s: Session =
             serde_json::from_value(base).map_err(|e| format!("row {id:?}: {e}"))?;
+        s.last_prompt_at = last_prompt_at;
         s.title = s
             .title
             .as_deref()

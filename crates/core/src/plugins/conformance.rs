@@ -10,7 +10,9 @@
 //!   matched by `id` and compared on the fields they list only, as the host fills them (the
 //!   `Session` JSON the API carries: `project` from the cwd, `open_via`, …), with `status` for
 //!   live rows. `procs` is the process table `live` is given (`pid`, `ppid`, `args`, `exe`,
-//!   `cwd`; synthetic), filtered to what the manifest matches as in the app.
+//!   `cwd`, and `open_files` for a plugin that asks for them; synthetic), filtered to what the
+//!   manifest matches as in the app. It is the whole machine for the case: pid lookups,
+//!   ancestors and open files come from it, never from the machine running the test.
 //!
 //! The manifest is read strictly: unknown fields are an error here, and ignored in the app.
 //! Fixtures are synthetic, so differences are reported with their values.
@@ -25,7 +27,7 @@ use super::host::{Host, PluginEntry, Runtime};
 use super::manifest::{PluginManifest, SettingType};
 use super::provider::PluginProvider;
 use crate::model::{Config, Paths};
-use crate::platform::{ProcInfo, ProcPath};
+use crate::platform::{Platform, ProcInfo, ProcPath, ProcStart};
 use crate::providers::{Scan, SessionProvider};
 
 /// One case's result.
@@ -76,6 +78,45 @@ fn case_settings(m: &PluginManifest, case: &Path) -> Result<Map<String, Value>, 
         .collect())
 }
 
+/// A case's process table as the platform: nothing about the real machine reaches a case.
+struct Fixture {
+    procs: Vec<ProcInfo>,
+    open: BTreeMap<u32, Vec<PathBuf>>,
+}
+
+impl Fixture {
+    fn get(&self, pid: u32) -> Option<&ProcInfo> {
+        self.procs.iter().find(|p| p.pid == pid)
+    }
+}
+
+impl Platform for Fixture {
+    fn is_alive(&self, pid: u32) -> bool {
+        self.get(pid).is_some()
+    }
+    fn start_time(&self, pid: u32) -> Option<ProcStart> {
+        self.get(pid)?.start
+    }
+    fn process_table(&self) -> Option<Vec<ProcInfo>> {
+        Some(self.procs.clone())
+    }
+    fn parent_pid(&self, pid: u32) -> Option<u32> {
+        Some(self.get(pid)?.ppid)
+    }
+    fn arguments(&self, pid: u32) -> Option<Vec<String>> {
+        Some(self.get(pid)?.args.clone())
+    }
+    fn exe(&self, pid: u32) -> Option<ProcPath> {
+        self.get(pid)?.exe.clone()
+    }
+    fn cwd(&self, pid: u32) -> Option<ProcPath> {
+        self.get(pid)?.cwd.clone()
+    }
+    fn open_files(&self, pid: u32) -> Option<Vec<PathBuf>> {
+        self.open.get(&pid).cloned()
+    }
+}
+
 fn proc_of(v: &Value) -> Result<ProcInfo, String> {
     let path = |k: &str| {
         v[k].as_str().map(|p| ProcPath {
@@ -114,6 +155,13 @@ pub fn diff_rows(what: &str, expected: &[Value], actual: &[Value]) -> Vec<String
     };
     let (want, got) = (by_id(expected), by_id(actual));
     let mut out = Vec::new();
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+    for id in actual.iter().filter_map(|r| r["id"].as_str()) {
+        *seen.entry(id).or_default() += 1;
+    }
+    for (id, n) in seen.iter().filter(|(_, n)| **n > 1) {
+        out.push(format!("{what} {id:?}: reported {n} times"));
+    }
     for (id, w) in &want {
         let Some(g) = got.get(id) else {
             out.push(format!("{what} {id:?}: expected, not reported"));
@@ -133,7 +181,7 @@ pub fn diff_rows(what: &str, expected: &[Value], actual: &[Value]) -> Vec<String
 }
 
 fn run_case(
-    host: &Arc<Host>,
+    cache: &Path,
     m: &PluginManifest,
     dir: &Path,
     hash: &str,
@@ -149,7 +197,50 @@ fn run_case(
     });
     cfg.projects_root = case.join("projects");
     cfg.plugin_mut(m.id).settings = settings.clone();
-    host.unregister(m.id.as_str());
+    let mut procs = Vec::new();
+    let mut open = BTreeMap::new();
+    for v in expected["procs"].as_array().into_iter().flatten() {
+        let p = proc_of(v)?;
+        let files: Vec<PathBuf> = v["open_files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(PathBuf::from)
+            .collect();
+        if !files.is_empty() {
+            open.insert(p.pid, files);
+        }
+        procs.push(p);
+    }
+    let fixture = Arc::new(Fixture {
+        procs: procs.clone(),
+        open,
+    });
+    let host = Host::new(
+        Runtime::find(cache.to_path_buf()),
+        Arc::clone(&fixture) as Arc<dyn Platform>,
+        Arc::new(|_: &str| {}),
+    );
+    let r = run_with(
+        &host, &fixture, m, dir, hash, &cfg, settings, &expected, &procs,
+    );
+    host.shutdown();
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_with(
+    host: &Arc<Host>,
+    fixture: &Fixture,
+    m: &PluginManifest,
+    dir: &Path,
+    hash: &str,
+    cfg: &Config,
+    settings: Map<String, Value>,
+    expected: &Value,
+    procs: &[ProcInfo],
+) -> Result<Vec<String>, String> {
     host.register(PluginEntry {
         manifest: m.clone(),
         dir: dir.to_path_buf(),
@@ -157,7 +248,7 @@ fn run_case(
         settings,
     });
     let entry = host.entry(m.id.as_str()).ok_or("not registered")?;
-    let mut p = PluginProvider::new(m.id, Arc::clone(host), entry, &cfg);
+    let mut p = PluginProvider::new(m.id, Arc::clone(host), entry, cfg);
     // One-shot: wait out the load rather than report it as still loading.
     p.load_wait = super::host::INIT_DEADLINE * 2;
     let mut diffs = Vec::new();
@@ -171,15 +262,7 @@ fn run_case(
         diffs.extend(diff_rows("index", want, &rows));
     }
     if let Some(want) = expected["live"].as_array() {
-        let procs = expected["procs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(proc_of)
-            .collect::<Result<Vec<_>, _>>()?;
-        let live = p
-            .live(&crate::platform::native(), &procs)
-            .map_err(|e| format!("live: {e}"))?;
+        let live = p.live(fixture, procs).map_err(|e| format!("live: {e}"))?;
         let rows: Vec<Value> = live
             .iter()
             .map(|l| serde_json::to_value(l).unwrap_or(Value::Null))
@@ -207,11 +290,6 @@ pub fn run(dir: &Path, fixtures: &Path, cache: PathBuf) -> Result<Vec<CaseReport
             fixtures.display()
         ));
     }
-    let host = Host::new(
-        Runtime::find(cache),
-        Arc::new(crate::platform::native()),
-        Arc::new(|_: &str| {}),
-    );
     let mut out = Vec::new();
     for case in cases {
         let case = std::fs::canonicalize(&case).unwrap_or(case);
@@ -219,10 +297,9 @@ pub fn run(dir: &Path, fixtures: &Path, cache: PathBuf) -> Result<Vec<CaseReport
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let diffs = run_case(&host, &m, &dir, &hash, &case).unwrap_or_else(|e| vec![e]);
+        let diffs = run_case(&cache, &m, &dir, &hash, &case).unwrap_or_else(|e| vec![e]);
         out.push(CaseReport { name, diffs });
     }
-    host.shutdown();
     Ok(out)
 }
 

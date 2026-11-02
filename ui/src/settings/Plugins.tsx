@@ -11,10 +11,11 @@ export const STATE_LABELS: Record<PluginState, string> = {
   conflict: 'Conflict', invalid: 'Invalid', incompatible: 'Incompatible',
 };
 
-/** Which buttons a plugin gets: approve when it waits on one, revoke once it has one. */
+/** Which buttons a plugin gets: approve when it waits on one, revoke whenever the store holds
+ * one (a plugin turned off or changed since keeps its approval until revoked). */
 export function actions(p: PluginInfo): { approve: boolean; revoke: boolean } {
   if (p.first_party) return { approve: false, revoke: false };
-  return { approve: (p.state === 'needs_approval' || p.state === 'changed') && !!p.hash, revoke: p.state === 'ready' };
+  return { approve: (p.state === 'needs_approval' || p.state === 'changed') && !!p.hash, revoke: p.approved };
 }
 
 const pillClass = (s: PluginState) => (s === 'ready' ? 'idle' : s === 'needs_approval' || s === 'changed' ? 'waiting' : s === 'disabled' ? 'unknown' : 'error');
@@ -24,7 +25,8 @@ export function Plugins() {
   const [data, setData] = useState<PluginsResponse | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const load = () => api.plugins().then((r) => { setData(r); setErr(null); }, (e: Error) => setErr(e.message));
+  // `keep`: after a refused approve or revoke, the reload keeps that error showing.
+  const load = (keep = false) => api.plugins().then((r) => { setData(r); if (!keep) setErr(null); }, (e: Error) => setErr(e.message));
   useEffect(() => { load(); }, [ver]);
 
   const act = async (id: string, f: () => Promise<PluginsResponse>) => {
@@ -34,7 +36,7 @@ export function Plugins() {
       setErr(null);
     } catch (e) {
       setErr(e instanceof ApiError && e.status === 409 ? `${(e as Error).message}.` : (e as Error).message);
-      await load();
+      await load(true);
     } finally {
       setBusy(null);
     }
@@ -42,7 +44,7 @@ export function Plugins() {
 
   return (
     <section class="panel sec" aria-labelledby="sec-plugins">
-      <SectionHead id="sec-plugins" title="Plugins" same desc={<>Agents added as plugins. A third-party plugin stays off until you approve what it can read and run, and needs approval again when that changes.{data?.folder && <> They go in <code>{data.folder}</code>.</>}</>} />
+      <SectionHead id="sec-plugins" title="Plugins" same desc={<>Agents added as plugins. A third-party plugin stays off until you approve it: it can read your session transcripts and the other files listed, and run the program shown. It needs approval again when its folder or anything it asks for changes.{data?.folder && <> They go in <code>{data.folder}</code>.</>}</>} />
       <div class="sec-body">
         {err && <div class="field-err" role="alert">{err}</div>}
         {data?.runtime_error && <div class="muted">Plugins can't run here: {data.runtime_error}</div>}
@@ -68,8 +70,8 @@ export function Plugins() {
                   <span class="faint xsmall">{p.dir}</span>
                   {(a.approve || a.revoke) && (
                     <div style="display:flex;gap:8px">
-                      {a.approve && <button class="btn sm primary" disabled={busy === p.id} onClick={() => act(p.id, () => api.approvePlugin(p.id, p.hash!))}>Approve</button>}
-                      {a.revoke && <button class="btn sm" disabled={busy === p.id} onClick={() => act(p.id, () => api.revokePlugin(p.id))}>Revoke</button>}
+                      {a.approve && <button class="btn sm primary" aria-label={`Approve ${p.name}`} disabled={busy === p.id} onClick={() => act(p.id, () => api.approvePlugin(p.id, p.hash!))}>Approve</button>}
+                      {a.revoke && <button class="btn sm" aria-label={`Revoke ${p.name}`} disabled={busy === p.id} onClick={() => act(p.id, () => api.revokePlugin(p.id))}>Revoke</button>}
                     </div>
                   )}
                 </li>

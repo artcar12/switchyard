@@ -116,7 +116,7 @@ fn overlay_true_lays_live_over_the_row_and_false_replaces_it() {
     let data = Tmp::new("prov-overlay");
     data.write(
         "sessions/a.json",
-        r#"{"id": "a", "title": "indexed", "archived": true, "summary": "record summary", "turns": 4}"#,
+        r#"{"id": "a", "title": "indexed", "archived": true, "summary": "record summary", "turns": 4, "last_prompt_at": 77}"#,
     );
     data.write(
         "sessions/b.json",
@@ -137,6 +137,11 @@ fn overlay_true_lays_live_over_the_row_and_false_replaces_it() {
     assert!(a.session.archived);
     assert_eq!(a.session.summary.as_deref(), Some("record summary"));
     assert_eq!(a.session.turns, 4);
+    assert_eq!(
+        a.session.last_prompt_at,
+        Some(77),
+        "a plugin row sets what clears a hold"
+    );
     assert_eq!(a.session.waiting_for.as_deref(), Some("x"));
     assert!(p.live_keeps_record(&a.session));
 

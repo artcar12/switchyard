@@ -714,3 +714,28 @@ The 500 ms tick never fired more than 14 ms off its interval in any run (measure
 | `live` 500 ms, `index` only on a change | 0.40, 0.38, 0.33% | 0.53, 0.67, 0.48% | 117–131 / 65–70 MB |
 
 Cold start A 1.35–1.5 s, B 0.57–0.82 s; probes and the flag error unchanged. Deno's share matches the busy run (B 0.75–0.82% at today's cadence), so the runtime alone is well inside 2%, but engine plus runtime isn't measured in quiet terms yet: the app's figure in these windows is unusable. With the earlier quiet engine figure (1.0–1.4%), B comes to 1.75–2.2% at today's cadence and 1.5–2.1% indexing only on a change: on the line, not clearly inside. Gate not cleared; P2 waits on Arthur (SY-12).
+
+## P2: plugin host idle budget (SY-44.3; measured 2026-11-02, Mac, agent shell)
+
+Same Intel Mac as P0 (Jamf running as always). Code: `crates/core/examples/plugin_idle.rs` and `scripts/measure-plugin-idle.py`.
+
+### Method
+
+`plugin_idle` runs the real engine as the app does, without a window: this machine's config and agent data, live every 500 ms, index every 2 s. With the plugin, it copies `plugins/test/sy_test` to a temp folder, approves its hash, points it at 20 synthetic sessions and one live row, and loads it through the real host (one Deno process, the plugin in a Worker with permissions "none"). `--no-plugin` runs the engine alone. The script starts it, waits 15 s, then takes the change in `ps` CPU time of the engine and its Deno child over 60 s (100% is one core). Rounds alternate plugin and no plugin. It prints figures only.
+
+### Result
+
+| Case | Round | Engine | Deno | Total | RSS engine / Deno |
+|---|---|---|---|---|---|
+| sy_test | 1 | 2.01% | 0.70% | 2.71% | 117.5 / 74.8 MB |
+| no plugin | 1 | 1.68% | | 1.68% | 113.3 MB |
+| sy_test | 2 | 1.95% | 0.70% | 2.65% | 117.5 / 73.0 MB |
+| no plugin | 2 | 1.66% | | 1.66% | 119.1 MB |
+| sy_test | 3 | 1.90% | 0.68% | 2.58% | 127.5 / 73.1 MB |
+| no plugin | 3 | 1.55% | | 1.55% | 122.7 MB |
+
+Load average 2.14 at the start, 3.75 at the end (context only). A 10 s trial window had caught the engine at 10.3% while it was still priming (`sample` showed it idle after); the 15 s settle keeps that out.
+
+### What it means
+
+The 2% budget is missed: 2.58 to 2.71% with one plugin. The engine alone is 1.55 to 1.68%, already above P0's 1.0 to 1.4%, so most of the total is not the plugin. The plugin adds about 1.0 point: Deno 0.7% (P0's shape B measured 0.83 to 0.92% with three plugins) and 0.3% on the engine side (framing, the host services, merging rows). Index on change only, as P0 measured, would take about a third off Deno. Arthur's call before P3 (SY-12).

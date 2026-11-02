@@ -1449,15 +1449,24 @@ mod tests {
                 "/api/override" => Some(json!({ "key": "k", "class": null })),
                 "/api/settings" => Some(serde_json::to_value(Settings::default()).unwrap()),
                 p if p.ends_with("/summary") => Some(json!({ "enabled": true })),
+                p if p.ends_with("/approve") => Some(json!({ "hash": "0" })),
                 _ => None,
             };
             let r = call(method, &path, body.as_ref());
             assert!(
-                matches!(r.status, 200 | 404 | 501),
+                matches!(r.status, 200 | 404 | 501 | 503),
                 "{method} {path}: {} {}",
                 r.status,
                 r.body
             );
+            if r.status == 503 {
+                // Approvals are kept in the store, which this context hasn't got.
+                assert!(
+                    path.starts_with("/api/plugins/") && r.body["code"] == "no_store",
+                    "{method} {path}: {}",
+                    r.body
+                );
+            }
             if r.status == 501 {
                 // Opening the config file, and an open's state, need the app.
                 assert!(

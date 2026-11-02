@@ -214,7 +214,10 @@ pub fn grants(
     out.push(if read.is_empty() {
         "reads no files".to_owned()
     } else {
-        format!("reads under: {}", read.join("; "))
+        format!(
+            "reads your session transcripts and every other file under: {}",
+            read.join("; ")
+        )
     });
     if !write.is_empty() {
         out.push(format!("writes under: {}", write.join("; ")));

@@ -44,7 +44,7 @@
 //!   access adds that the store is in the app's data dir, which a sandboxed command can't
 //!   write). Opening the store brings it up to this build's schema, as the app does.
 //!
-//! - `switchyard plugin (list | approve <id> [--yes] | revoke <id> | test <dir> --fixtures <dir> |
+//! - `switchyard plugin (list | approve <id> [--hash <hash>] | revoke <id> | test <dir> --fixtures <dir> |
 //!   shadow <dir> --of <provider>)`: provider plugins (`plugin.rs`).
 //!
 //! `--once` reads with the default config (spec §3 Config file; `~/.claude`, `~/Projects`, the

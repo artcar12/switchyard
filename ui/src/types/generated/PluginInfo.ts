@@ -30,6 +30,10 @@ grants: Array<string>,
  */
 schemes: Array<string>, 
 /**
+ * The store holds an approval for it (current or not), which Revoke drops.
+ */
+approved: boolean, 
+/**
  * Times its contexts were restarted since the app started.
  */
 restarts: number, };
