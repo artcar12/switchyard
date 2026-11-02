@@ -1321,7 +1321,10 @@ mod tests {
         let text = output(&["doctor"]);
         assert!(text.contains("process table: "), "{text}");
         assert!(text.contains("plugin runtime: "), "{text}");
-        assert!(text.contains("plugins: none (third-party plugins go in "), "{text}");
+        assert!(
+            text.contains("plugins: none (third-party plugins go in "),
+            "{text}"
+        );
         assert!(
             text.contains("provider claude_code: 0 sessions, 0 live"),
             "{text}"

@@ -46,7 +46,10 @@ fn main() {
                     .to_string(),
             );
         }
-        tmp.write("agent-data/live.json", r#"[{"id": "s0", "status": "idle"}]"#);
+        tmp.write(
+            "agent-data/live.json",
+            r#"[{"id": "s0", "status": "idle"}]"#,
+        );
         let dir = tmp.path().join("config/plugins/sy_test");
         copy_dir(&test_plugin("sy_test"), &dir);
         let dir = std::fs::canonicalize(&dir).unwrap();

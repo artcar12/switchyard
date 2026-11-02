@@ -28,6 +28,11 @@ pub const WALK_DEPTH_MAX: u64 = 16;
 /// Most rows and largest result (bytes of cell text and blobs) of one `sqlite.query`.
 pub const SQL_ROWS_MAX: usize = 50_000;
 pub const SQL_BYTES_MAX: usize = 32 * 1024 * 1024;
+/// The longest one query may run.
+#[cfg(not(test))]
+pub const SQL_TIME_MAX: std::time::Duration = std::time::Duration::from_secs(10);
+#[cfg(test)]
+pub const SQL_TIME_MAX: std::time::Duration = std::time::Duration::from_secs(1);
 /// Most pids in one `proc.lookup`, and the longest ancestor chain it walks.
 pub const LOOKUP_MAX: usize = 256;
 pub const ANCESTORS_MAX: usize = 64;
@@ -355,6 +360,10 @@ fn sql_value(v: &Value) -> Result<rusqlite::types::Value, ServiceError> {
 fn harden(c: &Connection) -> rusqlite::Result<()> {
     c.pragma_update(None, "query_only", true)?;
     c.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0)?;
+    // A read-only query can still run forever (a recursive CTE): stopped after SQL_TIME_MAX,
+    // so a plugin can't keep a service thread spinning after its own call timed out.
+    let until = std::time::Instant::now() + SQL_TIME_MAX;
+    c.progress_handler(10_000, Some(move || std::time::Instant::now() > until))?;
     Ok(())
 }
 
@@ -364,7 +373,13 @@ fn run_query(
     params: &[rusqlite::types::Value],
 ) -> Result<Value, ServiceError> {
     harden(c).map_err(|e| ServiceError::new("io", e.to_string()))?;
-    let sql_err = |e: rusqlite::Error| ServiceError::invalid(format!("sqlite: {e}"));
+    let sql_err = |e: rusqlite::Error| match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::OperationInterrupted) => ServiceError::new(
+            "too_large",
+            format!("the query ran over {} s", SQL_TIME_MAX.as_secs()),
+        ),
+        _ => ServiceError::invalid(format!("sqlite: {e}")),
+    };
     let mut stmt = c.prepare(sql).map_err(sql_err)?;
     if !stmt.readonly() {
         return Err(ServiceError::invalid("only read-only statements"));
@@ -526,4 +541,23 @@ fn proc_lookup(host: &Host, p: &Value) -> Out {
         }));
     }
     json(Value::Array(out))
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+
+    #[test]
+    fn a_query_that_runs_forever_is_stopped() {
+        let c = Connection::open_in_memory().unwrap();
+        let t = std::time::Instant::now();
+        let e = run_query(
+            &c,
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c",
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "too_large", "{}", e.message);
+        assert!(t.elapsed() < SQL_TIME_MAX * 3, "{:?}", t.elapsed());
+    }
 }

@@ -29,6 +29,10 @@ function send(msg: Record<string, unknown>) {
   writeAll(enc.encode(JSON.stringify(msg) + "\n"));
 }
 
+/** Under the Rust host's line limit (64 MiB), so one plugin's oversized answer fails that call
+ * instead of ending the process for every plugin. */
+const MESSAGE_MAX = 48 * 1024 * 1024;
+
 const workers = new Map<string, Worker>();
 const key = (plugin: string, ctx: string) => `${plugin}/${ctx}`;
 
@@ -42,7 +46,31 @@ function load(plugin: string, ctx: string, entry: string) {
     // @ts-ignore: `deno` Worker options are typed only under --unstable-worker-options.
     deno: { permissions: "none" },
   });
-  w.onmessage = (e: MessageEvent) => send({ ...e.data, plugin, ctx });
+  w.onmessage = (e: MessageEvent) => {
+    const m = e.data as Msg;
+    // A Worker may not speak for the host (`host.exited` naming another plugin) or send
+    // protocol notifications of its own.
+    if (typeof m !== "object" || m === null) return;
+    if (typeof m.method === "string" && (m.method.startsWith("host.") || m.method.startsWith("$/"))) return;
+    let line: Uint8Array;
+    try {
+      line = enc.encode(JSON.stringify({ ...m, plugin, ctx }) + "\n");
+    } catch (err) {
+      // BigInt, a cycle, or too big to encode: this plugin's fault, not every plugin's.
+      fail(m, `its message could not be sent: ${String(err).slice(0, 200)}`);
+      return;
+    }
+    if (line.length > MESSAGE_MAX) {
+      fail(m, `its message is over ${MESSAGE_MAX} bytes`);
+      return;
+    }
+    writeAll(line);
+  };
+  const fail = (m: Msg, message: string) => {
+    if (typeof m.id === "number" && m.method === undefined) {
+      send({ jsonrpc: "2.0", id: m.id, plugin, ctx, error: { code: -32002, message } });
+    } else died(message);
+  };
   const died = (message: string) => {
     if (workers.get(key(plugin, ctx)) !== w) return;
     workers.delete(key(plugin, ctx));

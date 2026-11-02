@@ -84,6 +84,9 @@ pub enum CallError {
     Timeout(&'static str),
     /// The Worker or the Deno process died.
     Crashed(String),
+    /// The context was unloaded on purpose while the call was in flight (another call's timeout,
+    /// a new folder, a settings change): not the plugin's failure, so no backoff.
+    Unloaded(String),
     /// The plugin answered with a JSON-RPC error.
     Rpc { code: i64, message: String },
 }
@@ -99,6 +102,7 @@ impl std::fmt::Display for CallError {
             CallError::Refused(m) => write!(f, "refused: {m}"),
             CallError::Timeout(m) => write!(f, "{m} timed out"),
             CallError::Crashed(m) => write!(f, "crashed: {m}"),
+            CallError::Unloaded(m) => write!(f, "unloaded: {m}"),
             CallError::Rpc { code, message } => write!(f, "error {code}: {message}"),
         }
     }
@@ -135,7 +139,7 @@ impl Runtime {
     pub fn find_dir() -> Option<PathBuf> {
         let ok = |p: PathBuf| p.join("host/main.ts").is_file().then_some(p);
         if let Some(p) = std::env::var_os("SWITCHYARD_PLUGINS_RUNTIME") {
-            return ok(PathBuf::from(p));
+            return ok(PathBuf::from(p)).and_then(|p| std::fs::canonicalize(p).ok());
         }
         if let Ok(exe) = std::env::current_exe()
             && let Some(dir) = exe.parent()
@@ -190,6 +194,10 @@ impl Runtime {
 }
 
 type Pending = HashMap<u64, SyncSender<Result<Value, CallError>>>;
+/// A context: (plugin id, ctx).
+type CtxKey = (String, Ctx);
+/// A host-service request to serve: the message and the context it came from.
+type ServiceSender = SyncSender<(Value, String, Ctx)>;
 
 /// One running Deno process.
 struct Proc {
@@ -199,8 +207,12 @@ struct Proc {
     /// Contexts loaded in it, by (plugin, ctx).
     loaded: Mutex<HashSet<(String, Ctx)>>,
     alive: AtomicBool,
-    /// Requests in flight, by (plugin, ctx), so a dead Worker fails its own callers at once.
-    owners: Mutex<HashMap<u64, (String, Ctx)>>,
+    /// Stopped on purpose (a restart for a new folder, shutdown): its exit isn't a crash.
+    stopping: AtomicBool,
+    /// Requests in flight: the (plugin, ctx) a reply must come from, `None` for the Deno
+    /// host's own `host.*` calls (answered with no routing members). A dead Worker fails its
+    /// own callers at once, and a reply from anyone else is dropped.
+    owners: Mutex<HashMap<u64, Option<(String, Ctx)>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -219,26 +231,34 @@ impl Proc {
         w.flush()
     }
 
-    fn fail_all(&self, why: &str) {
+    fn fail_all(&self, err: impl Fn() -> CallError) {
         self.alive.store(false, Ordering::SeqCst);
         let pending: Vec<_> = lock(&self.pending).drain().collect();
         for (_, tx) in pending {
-            let _ = tx.try_send(Err(CallError::Crashed(why.to_owned())));
+            let _ = tx.try_send(Err(err()));
         }
+        lock(&self.owners).clear();
         lock(&self.loaded).clear();
     }
 
-    /// Fail the requests in flight to (plugin, ctx) (its Worker died).
-    fn fail_ctx(&self, plugin: &str, ctx: Ctx, why: &str) {
-        let ids: Vec<u64> = lock(&self.owners)
-            .iter()
-            .filter(|(_, (p, c))| p == plugin && *c == ctx)
-            .map(|(id, _)| *id)
-            .collect();
+    /// Fail the requests in flight to (plugin, ctx) (its Worker died or was unloaded).
+    fn fail_ctx(&self, plugin: &str, ctx: Ctx, err: impl Fn() -> CallError) {
+        let ids: Vec<u64> = {
+            let mut owners = lock(&self.owners);
+            let ids: Vec<u64> = owners
+                .iter()
+                .filter(|(_, o)| o.as_ref().is_some_and(|(p, c)| p == plugin && *c == ctx))
+                .map(|(id, _)| *id)
+                .collect();
+            for id in &ids {
+                owners.remove(id);
+            }
+            ids
+        };
         let mut pending = lock(&self.pending);
         for id in ids {
             if let Some(tx) = pending.remove(&id) {
-                let _ = tx.try_send(Err(CallError::Crashed(why.to_owned())));
+                let _ = tx.try_send(Err(err()));
             }
         }
         lock(&self.loaded).remove(&(plugin.to_owned(), ctx));
@@ -274,6 +294,9 @@ pub struct Host {
     starts: AtomicU64,
     /// The plugin folders the running process may read (its `--allow-read`).
     read_dirs: Mutex<HashSet<PathBuf>>,
+    /// One load at a time per (plugin, ctx): a second caller waits for the first's load
+    /// instead of replacing its Worker halfway through `initialize`.
+    loading: Mutex<HashMap<CtxKey, Arc<Mutex<()>>>>,
 }
 
 impl std::fmt::Debug for Host {
@@ -301,6 +324,7 @@ impl Host {
             platform,
             starts: AtomicU64::new(0),
             read_dirs: Mutex::new(HashSet::new()),
+            loading: Mutex::new(HashMap::new()),
         })
     }
 
@@ -397,7 +421,7 @@ impl Host {
                             "params": {"plugin": id, "ctx": ctx.as_str()}}),
                     None,
                 );
-                p.fail_ctx(id, ctx, "unloaded");
+                p.fail_ctx(id, ctx, || CallError::Unloaded("plugin unloaded".into()));
             }
         }
     }
@@ -405,7 +429,8 @@ impl Host {
     /// Stop the Deno process (tests; the app on quit drops it).
     pub fn shutdown(&self) {
         if let Some(p) = lock(&self.proc).take() {
-            p.fail_all("shut down");
+            p.stopping.store(true, Ordering::SeqCst);
+            p.fail_all(|| CallError::Unloaded("shut down".into()));
             let mut c = lock(&p.child);
             let _ = c.kill();
             let _ = c.wait();
@@ -414,7 +439,7 @@ impl Host {
 
     fn import_map(&self, rt: &Runtime) -> std::io::Result<PathBuf> {
         std::fs::create_dir_all(&rt.cache)?;
-        let url = |p: PathBuf| format!("file://{}", p.display());
+        let url = |p: PathBuf| file_url(&p);
         let map = json!({"imports": {
             "switchyard:sdk": url(rt.sdk().join("mod.ts")),
             "switchyard:sdk-runtime": url(rt.sdk().join("runtime.ts")),
@@ -496,13 +521,13 @@ impl Host {
             pending: Mutex::new(HashMap::new()),
             loaded: Mutex::new(HashSet::new()),
             alive: AtomicBool::new(true),
+            stopping: AtomicBool::new(false),
             owners: Mutex::new(HashMap::new()),
         });
-        let (svc_main, svc_index) = (self.service_queue(&p), self.service_queue(&p));
         let (me, proc) = (Arc::clone(self), Arc::clone(&p));
         std::thread::Builder::new()
             .name("plugin-host-out".into())
-            .spawn(move || me.read_stdout(proc, stdout, svc_main, svc_index))
+            .spawn(move || me.read_stdout(proc, stdout))
             .map_err(|e| CallError::NoRuntime(e.to_string()))?;
         let log = Arc::clone(&self.log);
         std::thread::Builder::new()
@@ -514,8 +539,8 @@ impl Host {
         Ok(p)
     }
 
-    /// A thread serving host-service requests in order; one for `main`, one for `index`, so a
-    /// scan's reads never hold up live's.
+    /// A thread serving one (plugin, ctx)'s host-service requests in order, so a scan's reads
+    /// never hold up live's and one plugin's slow calls never hold up another's.
     fn service_queue(self: &Arc<Self>, p: &Arc<Proc>) -> SyncSender<(Value, String, Ctx)> {
         let (tx, rx): (SyncSender<(Value, String, Ctx)>, Receiver<_>) = sync_channel(256);
         let (me, proc) = (Arc::clone(self), Arc::clone(p));
@@ -562,13 +587,9 @@ impl Host {
         };
     }
 
-    fn read_stdout(
-        &self,
-        p: Arc<Proc>,
-        stdout: std::process::ChildStdout,
-        svc_main: SyncSender<(Value, String, Ctx)>,
-        svc_index: SyncSender<(Value, String, Ctx)>,
-    ) {
+    fn read_stdout(self: &Arc<Self>, p: Arc<Proc>, stdout: std::process::ChildStdout) {
+        let mut queues: HashMap<CtxKey, ServiceSender> = HashMap::new();
+        let mut busy_logged: HashSet<CtxKey> = HashSet::new();
         let mut r = BufReader::with_capacity(256 * 1024, stdout);
         let mut line = Vec::new();
         let why = loop {
@@ -590,7 +611,9 @@ impl Host {
             let plugin = msg.get("plugin").and_then(Value::as_str).map(str::to_owned);
             let ctx = msg.get("ctx").and_then(Value::as_str).and_then(Ctx::parse);
             if let Some(method) = msg.get("method").and_then(Value::as_str) {
-                if method == "host.exited" {
+                // Only the Deno host itself says a Worker exited: it sends this with no routing
+                // members, and it drops any `host.` method a Worker sends.
+                if method == "host.exited" && plugin.is_none() {
                     let params = &msg["params"];
                     let (Some(pl), Some(c)) = (
                         params["plugin"].as_str(),
@@ -602,20 +625,28 @@ impl Host {
                         "exited: {}",
                         crate::providers::redact_panic(params["message"].as_str().unwrap_or(""))
                     );
-                    p.fail_ctx(pl, c, &why);
+                    p.fail_ctx(pl, c, || CallError::Crashed(why.clone()));
                     continue;
                 }
                 let (Some(plugin), Some(ctx)) = (plugin, ctx) else {
                     continue;
                 };
-                if msg.get("id").is_some() {
-                    let q = if ctx == Ctx::Index {
-                        &svc_index
-                    } else {
-                        &svc_main
-                    };
+                if let Some(id) = msg.get("id").cloned() {
+                    let k = (plugin.clone(), ctx);
+                    let q = queues
+                        .entry(k.clone())
+                        .or_insert_with(|| self.service_queue(&p));
                     if q.try_send((msg, plugin.clone(), ctx)).is_err() {
-                        self.say(&format!("plugin {plugin}: too many host calls at once"));
+                        let _ = p.write(
+                            &json!({"jsonrpc": "2.0", "id": id, "plugin": plugin,
+                                    "ctx": ctx.as_str(), "error": {"code": -32010,
+                                    "message": "too many host calls at once",
+                                    "data": {"code": "busy"}}}),
+                            None,
+                        );
+                        if busy_logged.insert(k) {
+                            self.say(&format!("plugin {plugin}: too many host calls at once"));
+                        }
                     }
                 } else if method == "live_uses_procs" {
                     // Reported again with every live result; nothing to do here.
@@ -625,7 +656,19 @@ impl Host {
             let Some(id) = msg.get("id").and_then(Value::as_u64) else {
                 continue;
             };
-            lock(&p.owners).remove(&id);
+            // A reply counts only from the context the request went to (the Deno host tags each
+            // Worker's messages with its own `plugin` and `ctx`), so one plugin can't answer
+            // another's calls.
+            {
+                let mut owners = lock(&p.owners);
+                let from = plugin.clone().zip(ctx);
+                match owners.get(&id) {
+                    Some(o) if *o == from => {
+                        owners.remove(&id);
+                    }
+                    _ => continue,
+                }
+            }
             if let Some(tx) = lock(&p.pending).remove(&id) {
                 let out = match msg.get("error") {
                     Some(e) => Err(CallError::Rpc {
@@ -639,7 +682,10 @@ impl Host {
                 let _ = tx.try_send(out);
             }
         };
-        p.fail_all(&why);
+        if p.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        p.fail_all(|| CallError::Crashed(why.clone()));
         let mut c = lock(&p.child);
         let _ = c.kill();
         let _ = c.wait();
@@ -666,16 +712,18 @@ impl Host {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = sync_channel(1);
         lock(&p.pending).insert(id, tx);
-        lock(&p.owners).insert(id, (plugin.to_owned(), ctx));
+        let host_call = method.starts_with("host.");
+        lock(&p.owners).insert(id, (!host_call).then(|| (plugin.to_owned(), ctx)));
         let mut msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        if !method.starts_with("host.") {
+        if !host_call {
             msg["plugin"] = Value::String(plugin.to_owned());
             msg["ctx"] = Value::String(ctx.as_str().to_owned());
         }
         if let Err(e) = p.write(&msg, None) {
             lock(&p.pending).remove(&id);
             lock(&p.owners).remove(&id);
-            p.fail_all(&format!("writing to the plugin runtime: {e}"));
+            let why = format!("writing to the plugin runtime: {e}");
+            p.fail_all(|| CallError::Crashed(why.clone()));
             return Err(CallError::Crashed(e.to_string()));
         }
         match rx.recv_timeout(deadline) {
@@ -739,33 +787,45 @@ impl Host {
         }
         let info: Value =
             serde_json::from_slice(&out.stdout).map_err(|e| format!("deno info: {e}"))?;
-        let allowed = [entry.dir.clone(), rt.sdk()];
-        let mut specifiers = Vec::new();
+        // A plugin's own modules may import each other and `switchyard:sdk` (sdk/mod.ts) only;
+        // the SDK's modules may import each other.
+        let sdk = rt.sdk();
+        let sdk_mod = sdk.join("mod.ts");
+        let real = |s: &str| {
+            s.strip_prefix("file://")
+                .map(percent_decode)
+                .and_then(|p| std::fs::canonicalize(p).ok())
+        };
+        let refuse = |s: &str| {
+            format!("it imports {s:?}; plugins import only their own files and switchyard:sdk")
+        };
         for m in info["modules"].as_array().into_iter().flatten() {
-            if let Some(s) = m["specifier"].as_str() {
-                specifiers.push(s.to_owned());
-            }
             if m.get("error").is_some() {
                 return Err("a module doesn't load".into());
             }
+            let Some(spec) = m["specifier"].as_str() else {
+                continue;
+            };
+            let from = real(spec).ok_or_else(|| refuse(spec))?;
+            let in_sdk = from.starts_with(&sdk);
+            if !in_sdk && !from.starts_with(&entry.dir) {
+                return Err(refuse(spec));
+            }
             for d in m["dependencies"].as_array().into_iter().flatten() {
                 for k in ["code", "type"] {
-                    if let Some(s) = d[k]["specifier"].as_str() {
-                        specifiers.push(s.to_owned());
+                    let Some(s) = d[k]["specifier"].as_str() else {
+                        continue;
+                    };
+                    let to = real(s).ok_or_else(|| refuse(s))?;
+                    let ok = if in_sdk {
+                        to.starts_with(&sdk)
+                    } else {
+                        to.starts_with(&entry.dir) || to == sdk_mod
+                    };
+                    if !ok {
+                        return Err(refuse(s));
                     }
                 }
-            }
-        }
-        for s in specifiers {
-            let ok = s
-                .strip_prefix("file://")
-                .map(percent_decode)
-                .and_then(|p| std::fs::canonicalize(p).ok())
-                .is_some_and(|p| allowed.iter().any(|a| p.starts_with(a)));
-            if !ok {
-                return Err(format!(
-                    "it imports {s:?}; plugins import only their own files and switchyard:sdk"
-                ));
             }
         }
         Ok(())
@@ -813,6 +873,25 @@ impl Host {
         if lock(&p.loaded).contains(&(plugin.to_owned(), ctx)) {
             return Ok(p);
         }
+        // A plugin folder added after the process started isn't in its --allow-read: start it
+        // again with every folder.
+        if !self.process_reads(&entry.dir) {
+            self.restart_process();
+            return self.ensure(plugin, ctx);
+        }
+        let gate = Arc::clone(
+            lock(&self.loading)
+                .entry((plugin.to_owned(), ctx))
+                .or_default(),
+        );
+        let _one = lock(&gate);
+        if lock(&p.loaded).contains(&(plugin.to_owned(), ctx)) {
+            return Ok(p);
+        }
+        if !p.alive.load(Ordering::SeqCst) {
+            drop(_one);
+            return self.ensure(plugin, ctx);
+        }
         let rt = self.runtime.as_ref().expect("process() checked it");
         // Its folder as approved, still: a file changed since (by an update, or by anything
         // writing into the folder) isn't run until it is approved again (design §10).
@@ -846,13 +925,7 @@ impl Host {
                 .or_default()
                 .imports_ok = Some(entry.hash.clone());
         }
-        // A plugin folder added after the process started isn't in its --allow-read: start it
-        // again with every folder.
-        if !self.process_reads(&entry.dir) {
-            self.restart_process();
-            return self.ensure(plugin, ctx);
-        }
-        let url = format!("file://{}", entry.dir.join(&entry.manifest.entry).display());
+        let url = file_url(&entry.dir.join(&entry.manifest.entry));
         let load = self.send(
             &p,
             plugin,
@@ -896,6 +969,9 @@ impl Host {
                     return Err(CallError::Incompatible(m));
                 }
                 lock(&p.loaded).insert((plugin.to_owned(), ctx));
+                // The runtime started and served a plugin: its next exit starts from the first
+                // backoff step again.
+                *lock(&self.proc_backoff) = None;
                 Ok(p)
             }
             Err(e) => {
@@ -913,7 +989,8 @@ impl Host {
 
     fn restart_process(&self) {
         if let Some(p) = lock(&self.proc).take() {
-            p.fail_all("restarting for a new plugin folder");
+            p.stopping.store(true, Ordering::SeqCst);
+            p.fail_all(|| CallError::Unloaded("restarting for a new plugin folder".into()));
             let mut c = lock(&p.child);
             let _ = c.kill();
             let _ = c.wait();
@@ -921,7 +998,11 @@ impl Host {
     }
 
     fn unload_ctx(&self, p: &Proc, plugin: &str, ctx: Ctx) {
-        lock(&p.loaded).remove(&(plugin.to_owned(), ctx));
+        // Other calls in flight there fail now, not at their own deadline (when they would
+        // unload a context loaded again since).
+        p.fail_ctx(plugin, ctx, || {
+            CallError::Unloaded("its context was unloaded".into())
+        });
         let _ = p.write(
             &json!({"jsonrpc": "2.0", "method": "host.unload",
                     "params": {"plugin": plugin, "ctx": ctx.as_str()}}),
@@ -947,7 +1028,7 @@ impl Host {
                 }
                 Ok(v)
             }
-            Err(e @ CallError::Rpc { .. }) => Err(e),
+            Err(e @ (CallError::Rpc { .. } | CallError::Unloaded(_))) => Err(e),
             Err(e) => {
                 self.unload_ctx(&p, plugin, ctx);
                 self.failed(plugin, ctx, &e.to_string());
@@ -973,6 +1054,21 @@ impl Host {
     pub(crate) fn platform(&self) -> &dyn crate::platform::Platform {
         self.platform.as_ref()
     }
+}
+
+/// A `file://` URL for an absolute path, every byte outside the unreserved set and `/` escaped,
+/// so a `#`, `?` or `%` in a folder name can't change which file Deno loads.
+fn file_url(p: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = String::from("file://");
+    for &b in p.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// `%xx` escapes in a file URL's path decoded (Deno escapes spaces and the like).

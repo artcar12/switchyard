@@ -263,7 +263,13 @@ impl Roots {
     /// The canonical form of `path` when it is inside one of the roots (symlinks followed on
     /// both sides), for a service to use instead of `path`.
     pub fn check(&self, path: &Path) -> Result<PathBuf, Refusal> {
-        if !path.is_absolute() {
+        // `..` is resolved before symlinks when a path is missing, which would let a probe
+        // through a link tell what exists outside the roots: refused outright.
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
             return Err(Refusal::Outside);
         }
         let granted = self.granted();
@@ -403,6 +409,12 @@ mod tests {
             Err(Refusal::NotFound)
         );
         assert_eq!(roots.check(&t.0.join("missing")), Err(Refusal::Outside));
+        // Through a link and back up: refused whether or not the file exists, so a probe
+        // can't tell what is outside.
+        std::fs::write(root.join("x"), "synthetic").unwrap();
+        for p in ["sessions/up/../x", "sessions/up/../nothing"] {
+            assert_eq!(roots.check(&root.join(p)), Err(Refusal::Outside), "{p}");
+        }
     }
 
     #[test]

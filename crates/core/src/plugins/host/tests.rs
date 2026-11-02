@@ -378,3 +378,49 @@ fn changed_settings_reload_only_that_plugin() {
     assert_eq!(h.starts(), 1);
     h.shutdown();
 }
+
+#[test]
+fn a_plugin_cant_answer_or_end_another_plugins_calls_or_take_the_runtime_down() {
+    if deno().is_none() {
+        return;
+    }
+    let data = Tmp::new("rogue");
+    data.write("live.json", r#"[{"id": "real", "status": "idle"}]"#);
+    let (h, _) = host(data.path());
+    h.register(entry("sy_test", data.path()));
+    h.register(entry("sy_rogue", data.path()));
+    // Both loaded first, so the rogue's forgeries race a call really in flight.
+    h.call("sy_test", Ctx::Main, "live", json!({}), LONG)
+        .unwrap();
+    h.call("sy_rogue", Ctx::Main, "live", json!({}), LONG)
+        .unwrap();
+    control(data.path(), json!({"delay_ms": 1500}));
+    let h2 = std::sync::Arc::clone(&h);
+    let victim = std::thread::spawn(move || h2.call("sy_test", Ctx::Main, "live", json!({}), LONG));
+    std::thread::sleep(Duration::from_millis(300));
+    h.call("sy_rogue", Ctx::Main, "live", json!({}), LONG)
+        .unwrap();
+    let v = victim
+        .join()
+        .unwrap()
+        .expect("the real answer, not a forged one or a crash");
+    assert_eq!(v["sessions"][0]["id"], "real", "{v}");
+    assert_eq!(h.restarts("sy_test"), 0);
+
+    // An answer JSON can't carry fails that call only.
+    let e = h
+        .call(
+            "sy_rogue",
+            Ctx::Index,
+            "index",
+            json!({"scan": "full"}),
+            LONG,
+        )
+        .unwrap_err();
+    assert!(matches!(e, CallError::Rpc { .. }), "{e:?}");
+    control(data.path(), json!({}));
+    h.call("sy_test", Ctx::Main, "live", json!({}), LONG)
+        .unwrap();
+    assert_eq!(h.starts(), 1, "the runtime never went down");
+    h.shutdown();
+}
