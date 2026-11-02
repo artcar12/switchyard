@@ -412,10 +412,14 @@ fn plan(cfg: &Config, sources: &[Source]) -> Result<(ProviderId, Template), RunE
         if !registry::enabled(cfg, p) {
             return None;
         }
-        cfg.summary_templates
-            .get(&p)
-            .filter(|t| !t.trim().is_empty())
-            .map(|t| (p, t))
+        // The config's (user template or the default it was resolved with), else the
+        // manifest's: a plugin registered after the config was resolved has no entry yet.
+        // An empty template turns summaries off for that provider.
+        let text = match cfg.summary_templates.get(&p) {
+            Some(t) => t.clone(),
+            None => registry::manifest(p)?.summary_template.to_owned(),
+        };
+        (!text.trim().is_empty()).then_some((p, text))
     };
     let (provider, text) = cfg
         .summary_provider
@@ -431,7 +435,7 @@ fn plan(cfg: &Config, sources: &[Source]) -> Result<(ProviderId, Template), RunE
                  config file",
             )
         })?;
-    let template = Template::parse(text).map_err(|e| {
+    let template = Template::parse(&text).map_err(|e| {
         RunError::new(
             500,
             "template_invalid",

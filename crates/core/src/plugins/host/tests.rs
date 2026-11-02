@@ -424,3 +424,35 @@ fn a_plugin_cant_answer_or_end_another_plugins_calls_or_take_the_runtime_down() 
     assert_eq!(h.starts(), 1, "the runtime never went down");
     h.shutdown();
 }
+
+#[test]
+fn a_folder_caught_mid_change_is_refused_then_loads_once_it_is_back() {
+    if deno().is_none() {
+        return;
+    }
+    let data = Tmp::new("midchange");
+    let dir = data.path().join("plugin");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["switchyard-plugin.json", "plugin.ts"] {
+        std::fs::copy(
+            crate::plugins::testkit::test_plugin("sy_test").join(f),
+            dir.join(f),
+        )
+        .unwrap();
+    }
+    let mut e = entry("sy_test", data.path());
+    e.dir = std::fs::canonicalize(&dir).unwrap();
+    e.hash = crate::plugins::trust::permission_hash(&e.dir, &e.manifest).unwrap();
+    let (h, _) = host(data.path());
+    h.register(e);
+    let code = std::fs::read_to_string(dir.join("plugin.ts")).unwrap();
+    std::fs::write(dir.join("plugin.ts"), format!("{code}\n// mid-write\n")).unwrap();
+    let r = h.call("sy_test", Ctx::Main, "live", json!({}), LONG);
+    assert!(matches!(r, Err(CallError::Refused(_))), "{r:?}");
+    std::fs::write(dir.join("plugin.ts"), code).unwrap();
+    std::thread::sleep(super::REFUSED_FOR + Duration::from_millis(100));
+    h.call("sy_test", Ctx::Main, "live", json!({}), LONG)
+        .expect("checked again once the refusal's time is up");
+    assert_eq!(h.blocked("sy_test"), None);
+    h.shutdown();
+}

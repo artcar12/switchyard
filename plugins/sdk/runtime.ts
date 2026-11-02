@@ -42,8 +42,15 @@ function resumeOf(plugin: Plugin, row: Row): { args: string[]; cwd?: string } | 
 }
 
 function withResume<T extends Row>(plugin: Plugin, rows: T[]): (T & { resume?: unknown })[] {
+  // A row whose resume arguments are bad just can't be resumed; the host checks the rest of the
+  // row and skips it if it is bad too, so one bad row never fails the others.
   return rows.map((row) => {
-    const resume = resumeOf(plugin, row);
+    let resume;
+    try {
+      resume = resumeOf(plugin, row);
+    } catch {
+      resume = undefined;
+    }
     return resume ? { ...row, resume } : row;
   });
 }

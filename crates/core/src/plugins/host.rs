@@ -87,6 +87,8 @@ pub enum CallError {
     /// The context was unloaded on purpose while the call was in flight (another call's timeout,
     /// a new folder, a settings change): not the plugin's failure, so no backoff.
     Unloaded(String),
+    /// Still loading on its own thread (`Host::load_for`).
+    Loading,
     /// The plugin answered with a JSON-RPC error.
     Rpc { code: i64, message: String },
 }
@@ -103,6 +105,7 @@ impl std::fmt::Display for CallError {
             CallError::Timeout(m) => write!(f, "{m} timed out"),
             CallError::Crashed(m) => write!(f, "crashed: {m}"),
             CallError::Unloaded(m) => write!(f, "unloaded: {m}"),
+            CallError::Loading => write!(f, "still loading"),
             CallError::Rpc { code, message } => write!(f, "error {code}: {message}"),
         }
     }
@@ -274,7 +277,23 @@ struct Health {
     /// The hash the import check passed for.
     imports_ok: Option<String>,
     refused: Option<(String, String)>,
+    /// When a refusal is checked again: a folder caught mid-write, or a `deno info` that failed
+    /// once, mustn't keep a plugin off until the app restarts.
+    refused_until: Option<Instant>,
     restarts: u64,
+}
+
+/// How long a refusal stands before the folder is checked again.
+#[cfg(not(test))]
+const REFUSED_FOR: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const REFUSED_FOR: Duration = Duration::from_secs(1);
+
+impl Health {
+    fn refuse(&mut self, hash: &str, why: &str) {
+        self.refused = Some((hash.to_owned(), why.to_owned()));
+        self.refused_until = Some(Instant::now() + REFUSED_FOR);
+    }
 }
 
 /// A log line sink.
@@ -297,6 +316,8 @@ pub struct Host {
     /// One load at a time per (plugin, ctx): a second caller waits for the first's load
     /// instead of replacing its Worker halfway through `initialize`.
     loading: Mutex<HashMap<CtxKey, Arc<Mutex<()>>>>,
+    /// Contexts being loaded on a thread of their own (`load_for`).
+    loading_off_thread: Mutex<HashSet<CtxKey>>,
 }
 
 impl std::fmt::Debug for Host {
@@ -325,6 +346,7 @@ impl Host {
             starts: AtomicU64::new(0),
             read_dirs: Mutex::new(HashSet::new()),
             loading: Mutex::new(HashMap::new()),
+            loading_off_thread: Mutex::new(HashSet::new()),
         })
     }
 
@@ -344,15 +366,23 @@ impl Host {
     }
 
     /// Register (or replace) a plugin the host may load. A replaced entry with another folder
-    /// or hash unloads its contexts and clears its incompatible mark and import verdict.
+    /// or hash unloads its contexts and clears its incompatible mark and import verdict; one
+    /// with other settings unloads its contexts.
     pub fn register(&self, entry: PluginEntry) {
         let id = entry.manifest.id.as_str().to_owned();
-        let changed = lock(&self.plugins)
-            .get(&id)
-            .is_none_or(|old| old.hash != entry.hash || old.dir != entry.dir);
+        let (changed, settings) = match lock(&self.plugins).get(&id) {
+            None => (true, false),
+            Some(old) => (
+                old.hash != entry.hash || old.dir != entry.dir,
+                old.settings != entry.settings,
+            ),
+        };
         if changed {
             self.unload_plugin(&id);
             lock(&self.health).retain(|(p, _), _| *p != id);
+        } else if settings {
+            // Its Workers got the old settings at `initialize`: loaded again with these.
+            self.unload_plugin(&id);
         }
         lock(&self.plugins).insert(id, Arc::new(entry));
     }
@@ -808,7 +838,10 @@ impl Host {
             };
             let from = real(spec).ok_or_else(|| refuse(spec))?;
             let in_sdk = from.starts_with(&sdk);
-            if !in_sdk && !from.starts_with(&entry.dir) {
+            let mine = from
+                .strip_prefix(&entry.dir)
+                .is_ok_and(|rel| !super::trust::unhashed(rel));
+            if !in_sdk && !mine {
                 return Err(refuse(spec));
             }
             for d in m["dependencies"].as_array().into_iter().flatten() {
@@ -820,7 +853,10 @@ impl Host {
                     let ok = if in_sdk {
                         to.starts_with(&sdk)
                     } else {
-                        to.starts_with(&entry.dir) || to == sdk_mod
+                        to == sdk_mod
+                            || to
+                                .strip_prefix(&entry.dir)
+                                .is_ok_and(|rel| !super::trust::unhashed(rel))
                     };
                     if !ok {
                         return Err(refuse(s));
@@ -844,6 +880,7 @@ impl Host {
                 }
                 if let Some((hash, m)) = &h.refused
                     && *hash == entry.hash
+                    && h.refused_until.is_some_and(|t| Instant::now() < t)
                 {
                     return Err(CallError::Refused(m.clone()));
                 }
@@ -896,14 +933,18 @@ impl Host {
         // Its folder as approved, still: a file changed since (by an update, or by anything
         // writing into the folder) isn't run until it is approved again (design §10).
         match super::trust::permission_hash(&entry.dir, &entry.manifest) {
-            Ok(h) if h == entry.hash => {}
+            Ok(h) if h == entry.hash => {
+                if let Some(h) = lock(&self.health).get_mut(&(plugin.to_owned(), ctx)) {
+                    h.refused = None;
+                }
+            }
             Ok(_) | Err(_) => {
                 let m = "its folder changed since it was approved".to_owned();
                 self.say(&format!("plugin {plugin}: not loaded: {m}"));
                 lock(&self.health)
                     .entry((plugin.to_owned(), ctx))
                     .or_default()
-                    .refused = Some((entry.hash.clone(), m.clone()));
+                    .refuse(&entry.hash, &m);
                 return Err(CallError::Refused(m));
             }
         }
@@ -916,14 +957,14 @@ impl Host {
                 lock(&self.health)
                     .entry((plugin.to_owned(), ctx))
                     .or_default()
-                    .refused = Some((entry.hash.clone(), m.clone()));
+                    .refuse(&entry.hash, &m);
                 self.say(&format!("plugin {plugin}: refused: {m}"));
                 return Err(CallError::Refused(m));
             }
-            lock(&self.health)
-                .entry((plugin.to_owned(), ctx))
-                .or_default()
-                .imports_ok = Some(entry.hash.clone());
+            let mut all = lock(&self.health);
+            let h = all.entry((plugin.to_owned(), ctx)).or_default();
+            h.imports_ok = Some(entry.hash.clone());
+            h.refused = None;
         }
         let url = file_url(&entry.dir.join(&entry.manifest.entry));
         let load = self.send(
@@ -1035,6 +1076,46 @@ impl Host {
                 Err(e)
             }
         }
+    }
+
+    /// Whether (plugin, ctx) is loaded in a running process.
+    pub fn is_loaded(&self, plugin: &str, ctx: Ctx) -> bool {
+        lock(&self.proc).as_ref().is_some_and(|p| {
+            p.alive.load(Ordering::SeqCst) && lock(&p.loaded).contains(&(plugin.to_owned(), ctx))
+        })
+    }
+
+    /// Load (plugin, ctx) on a thread of its own, waiting at most `wait` for it: a load can
+    /// take up to `INIT_DEADLINE` (and longer while another Worker spins), which the engine's
+    /// live tick mustn't wait out. `Ok` once it is loaded; else the load goes on and a later
+    /// call finds it done.
+    pub fn load_for(
+        self: &Arc<Self>,
+        plugin: &str,
+        ctx: Ctx,
+        wait: Duration,
+    ) -> Result<(), CallError> {
+        if self.is_loaded(plugin, ctx) {
+            return Ok(());
+        }
+        let k = (plugin.to_owned(), ctx);
+        if !lock(&self.loading_off_thread).insert(k.clone()) {
+            return Err(CallError::Loading);
+        }
+        let (tx, rx) = sync_channel(1);
+        let me = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("plugin-load".into())
+            .spawn(move || {
+                let r = me.ensure(&k.0, k.1).map(|_| ());
+                lock(&me.loading_off_thread).remove(&k);
+                let _ = tx.try_send(r);
+            });
+        if let Err(e) = spawned {
+            lock(&self.loading_off_thread).remove(&(plugin.to_owned(), ctx));
+            return Err(CallError::NoRuntime(e.to_string()));
+        }
+        rx.recv_timeout(wait).unwrap_or(Err(CallError::Loading))
     }
 
     /// Send a notification to a loaded context (nothing when it isn't loaded).

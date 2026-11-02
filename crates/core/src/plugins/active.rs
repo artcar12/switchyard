@@ -148,6 +148,7 @@ pub fn load(
 ) -> Arc<Active> {
     let _one = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
     let installed = trust::resolve(trust::discover(&dirs), approvals, cfg);
+    let kept = registry::plugin_keys();
     let mut list = Vec::new();
     let mut ready = Vec::new();
     for i in installed.iter().filter(|i| i.ready()) {
@@ -165,7 +166,14 @@ pub fn load(
             settings,
         });
         ready.push(m.id.as_str().to_owned());
-        list.push((registry_manifest(m), hash.clone()));
+        // The registry keeps a manifest it has under the same key; building one leaks its
+        // strings, so only a new or changed plugin gets one built.
+        let same = kept.iter().any(|(id, k)| *id == m.id && k == hash);
+        let manifest = match registry::manifest(m.id).filter(|_| same) {
+            Some(had) => had.clone(),
+            None => registry_manifest(m),
+        };
+        list.push((manifest, hash.clone()));
     }
     for (id, _) in registry::plugin_keys() {
         if !ready.iter().any(|r| r == id.as_str()) {

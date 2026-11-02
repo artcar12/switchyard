@@ -106,7 +106,7 @@ pub struct ArchiveFailure {
 }
 
 /// A provider's manifest (plugin design §5 Package): its metadata, capabilities and defaults.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Manifest {
     pub id: ProviderId,
     /// Shown wherever the agent is named ("Claude Code").
@@ -292,7 +292,9 @@ pub fn finish(s: &mut Session) {
     let m = manifest(s.provider);
     let has = |c: Capability| m.is_some_and(|m| m.has(c));
     let allowed = match s.open_via {
-        OpenTarget::Native => has(Capability::NativeOpen),
+        // A plugin's native link has no call to open it before its agent is ported (the
+        // opener builds Claude's deep links only), so its rows open in a terminal or not at all.
+        OpenTarget::Native => has(Capability::NativeOpen) && !m.is_some_and(Manifest::is_plugin),
         OpenTarget::Terminal => has(Capability::Resume),
         OpenTarget::None => true,
     };

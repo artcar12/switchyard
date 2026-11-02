@@ -32,7 +32,9 @@ fn provider(data: &Tmp, cfg: &mut Config) -> (PluginProvider, Arc<Host>) {
     cfg.plugin_mut(ID).settings = e.settings.clone();
     h.register(e);
     let e = h.entry("sy_test").unwrap();
-    (PluginProvider::new(ID, Arc::clone(&h), e, cfg), h)
+    let mut p = PluginProvider::new(ID, Arc::clone(&h), e, cfg);
+    p.load_wait = crate::plugins::host::INIT_DEADLINE;
+    (p, h)
 }
 
 fn proc(pid: u32, ppid: u32, args: &[&str], exe: &str) -> ProcInfo {
@@ -241,5 +243,43 @@ fn prose_comes_from_the_plugin() {
     assert_eq!(e.len(), 2);
     assert_eq!(e[0].role, ProseRole::User);
     assert_eq!(e[0].at, Some(5));
+    h.shutdown();
+}
+
+#[test]
+fn live_never_waits_out_a_load_and_a_bad_row_is_skipped() {
+    if deno().is_none() {
+        return;
+    }
+    let data = Tmp::new("prov-loadwait");
+    data.write(
+        "live.json",
+        r#"[{"id": "a", "status": "idle"}, {"id": "b", "status": "sideways"}, {"title": "no id", "status": "idle"}]"#,
+    );
+    let mut cfg = config(&data.path().join("projects"));
+    let (mut p, h) = provider(&data, &mut cfg);
+    p.load_wait = std::time::Duration::from_millis(1);
+    let t = std::time::Instant::now();
+    let e = p.live(&crate::platform::native(), &[]).unwrap_err();
+    assert!(e.to_string().contains("still loading"), "{e}");
+    assert!(
+        t.elapsed() < std::time::Duration::from_millis(500),
+        "{:?}",
+        t.elapsed()
+    );
+    // The load goes on without the caller; a later tick finds it done.
+    let until = std::time::Instant::now() + crate::plugins::host::INIT_DEADLINE;
+    let live = loop {
+        match p.live(&crate::platform::native(), &[]) {
+            Ok(l) => break l,
+            Err(_) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let ids: Vec<&str> = live.iter().map(|l| l.session.id.as_str()).collect();
+    assert_eq!(ids, ["a"]);
+    assert_eq!(p.index_faults().len(), 2, "{:?}", p.index_faults());
     h.shutdown();
 }

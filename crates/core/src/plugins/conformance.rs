@@ -158,6 +158,8 @@ fn run_case(
     });
     let entry = host.entry(m.id.as_str()).ok_or("not registered")?;
     let mut p = PluginProvider::new(m.id, Arc::clone(host), entry, &cfg);
+    // One-shot: wait out the load rather than report it as still loading.
+    p.load_wait = super::host::INIT_DEADLINE * 2;
     let mut diffs = Vec::new();
     let index = p.index(Scan::Full).map_err(|e| format!("index: {e}"))?;
     let rows: Vec<Value> = index

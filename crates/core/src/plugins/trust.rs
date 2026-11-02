@@ -126,6 +126,17 @@ fn permission_fields(m: &PluginManifest) -> serde_json::Value {
     })
 }
 
+/// Names left out of the hash, at any depth: Finder's `.DS_Store` (written when the folder is
+/// browsed) and a git checkout's `.git` (rewritten by `git status`). The host never loads a
+/// module under one (`unhashed`).
+pub const UNHASHED: &[&str] = &[".DS_Store", ".git"];
+
+/// Whether `rel` (a path inside a plugin folder) is under a name the hash leaves out.
+pub fn unhashed(rel: &Path) -> bool {
+    rel.components()
+        .any(|c| UNHASHED.iter().any(|u| c.as_os_str() == *u))
+}
+
 /// Every file under `dir` as (relative path, kind, contents hash), sorted; refuses symlinks,
 /// special files and folders beyond the limits.
 fn folder_entries(dir: &Path) -> Result<Vec<(String, char, String)>, String> {
@@ -137,6 +148,9 @@ fn folder_entries(dir: &Path) -> Result<Vec<(String, char, String)>, String> {
             std::fs::read_dir(dir.join(&rel)).map_err(|e| format!("{}: {e}", rel.display()))?;
         for e in rd {
             let e = e.map_err(|e| e.to_string())?;
+            if UNHASHED.iter().any(|u| e.file_name() == *u) {
+                continue;
+            }
             let r = rel.join(e.file_name());
             let shown = r.to_string_lossy().into_owned();
             let meta = std::fs::symlink_metadata(e.path()).map_err(|e| format!("{shown}: {e}"))?;
@@ -485,5 +499,22 @@ pub(crate) mod tests {
         assert!(matches!(got[0].state, State::Invalid(_)));
         assert_eq!(got[0].id, "bad");
         assert!(matches!(got[1].state, State::Incompatible(_)));
+    }
+
+    #[test]
+    fn finder_and_git_files_dont_change_the_hash() {
+        let t = Tmp::new("unhashed");
+        let dir = t.0.join("p");
+        write_plugin(&dir, "pp", serde_json::json!({}));
+        let m = PluginManifest::read(&dir, false).unwrap();
+        let before = permission_hash(&dir, &m).unwrap();
+        std::fs::write(dir.join(".DS_Store"), "x").unwrap();
+        std::fs::create_dir_all(dir.join(".git/objects")).unwrap();
+        std::fs::write(dir.join(".git/index"), "x").unwrap();
+        assert_eq!(permission_hash(&dir, &m).unwrap(), before);
+        std::fs::write(dir.join("extra.ts"), "x").unwrap();
+        assert_ne!(permission_hash(&dir, &m).unwrap(), before);
+        assert!(unhashed(Path::new(".git/hooks/x.ts")));
+        assert!(!unhashed(Path::new("lib/git.ts")));
     }
 }

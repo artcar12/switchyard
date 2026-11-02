@@ -247,6 +247,9 @@ pub struct PluginProvider {
     live_ids: Vec<String>,
     uses_procs: bool,
     faults: Vec<String>,
+    /// How long `live` waits for its context to load (on a thread of its own) before it
+    /// reports "still loading": the engine's live tick never waits out a slow load.
+    pub load_wait: Duration,
 }
 
 /// The provider for plugin `id` (`registry::Build::Plugin`). A plugin the host doesn't serve
@@ -287,6 +290,7 @@ impl PluginProvider {
             replaced: BTreeSet::new(),
             live_ids: Vec::new(),
             faults: Vec::new(),
+            load_wait: LIVE_DEADLINE,
         }
     }
 
@@ -361,6 +365,9 @@ impl SessionProvider for PluginProvider {
         platform: &dyn Platform,
         procs: &[ProcInfo],
     ) -> Result<Vec<LiveSession>, ProviderError> {
+        self.host
+            .load_for(self.id.as_str(), Ctx::Main, self.load_wait)
+            .map_err(|e| ProviderError::Format(format!("plugin {}: {e}", self.id)))?;
         let view = process_view(&self.entry, platform, procs);
         let v = self.call(Ctx::Main, "live", json!({"procs": view}), LIVE_DEADLINE)?;
         if let Some(u) = v["live_uses_procs"].as_bool() {
@@ -370,16 +377,19 @@ impl SessionProvider for PluginProvider {
         let mut replaced = BTreeSet::new();
         let raw = v["sessions"].as_array().cloned().unwrap_or_default();
         for r in raw.iter().take(ROWS_MAX) {
+            // A bad row is a fault and skipped; the rest still count.
             let (id, row) = match plugin_row(r) {
                 Ok(x) => x,
-                Err(e) => return Err(ProviderError::Format(format!("plugin {}: {e}", self.id))),
+                Err(e) => {
+                    self.faults.push(format!("live: {e}"));
+                    continue;
+                }
             };
-            let status: LiveStatus = serde_json::from_value(r["status"].clone()).map_err(|_| {
-                ProviderError::Format(format!(
-                    "plugin {}: row {id:?} has no valid status",
-                    self.id
-                ))
-            })?;
+            let Ok(status) = serde_json::from_value::<LiveStatus>(r["status"].clone()) else {
+                self.faults
+                    .push(format!("live: row {id:?} has no valid status"));
+                continue;
+            };
             let overlay = r["overlay"].as_bool().unwrap_or(true);
             let mut fields = Map::new();
             match self.rows.get(&id) {
@@ -405,10 +415,10 @@ impl SessionProvider for PluginProvider {
             if let Some(r) = row.resume {
                 self.resume.insert(id.clone(), r);
             }
-            let session = self
-                .session(&id, &fields)
-                .map_err(|e| ProviderError::Format(format!("plugin {}: {e}", self.id)))?;
-            out.push(LiveSession { session, status });
+            match self.session(&id, &fields) {
+                Ok(session) => out.push(LiveSession { session, status }),
+                Err(e) => self.faults.push(format!("live: {e}")),
+            }
         }
         self.replaced = replaced;
         self.live_ids = out.iter().map(|l| l.session.id.clone()).collect();
@@ -482,9 +492,11 @@ impl SessionProvider for PluginProvider {
         };
         if full {
             self.rows.clear();
+            self.resume.clear();
         }
         for id in &removed {
             self.rows.remove(id);
+            self.resume.remove(id);
         }
         let mut sessions = Vec::new();
         for (id, row) in rows {

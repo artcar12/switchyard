@@ -396,6 +396,29 @@ fn summary_provider_comes_first_and_a_provider_that_is_off_never_runs() {
 }
 
 #[test]
+fn a_provider_missing_from_the_configs_templates_runs_its_manifests() {
+    // A plugin registered after the config was resolved has no entry: its manifest's default
+    // runs, with its program.
+    let r = rig(
+        |c| {
+            c.summary_templates.remove(&crate::providers::agy::ID);
+        },
+        Box::new(|cmd| {
+            assert_eq!(cmd.program, OsStr::new("/fake/bin/agy"));
+            exited("ok")
+        }),
+    );
+    r.summaries
+        .start(job("garden", &[crate::providers::claude_code::ID]))
+        .unwrap();
+    r.wait();
+    assert_eq!(
+        r.saved.lock().unwrap()[0].1.provider,
+        Some(crate::providers::agy::ID)
+    );
+}
+
+#[test]
 fn failures_during_the_run_have_codes_and_leave_no_dir() {
     let cases: Vec<(&str, Answer, &str)> = vec![
         (
