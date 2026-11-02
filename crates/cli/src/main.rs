@@ -484,6 +484,7 @@ fn doctor(files: &[PathBuf], paths: &Paths, out: &mut impl Write) -> io::Result<
     all_ok &= check_classes(&project_classes_file(paths), &cfg, &data, release, out)?;
     plugins_moved(file.as_deref(), &data, out)?;
     providers(&cfg, out)?;
+    plugin::doctor(&cfg, &data, out)?;
     Ok(all_ok)
 }
 
@@ -1319,6 +1320,8 @@ mod tests {
     fn doctor_reports_counts_per_provider() {
         let text = output(&["doctor"]);
         assert!(text.contains("process table: "), "{text}");
+        assert!(text.contains("plugin runtime: "), "{text}");
+        assert!(text.contains("plugins: none (third-party plugins go in "), "{text}");
         assert!(
             text.contains("provider claude_code: 0 sessions, 0 live"),
             "{text}"

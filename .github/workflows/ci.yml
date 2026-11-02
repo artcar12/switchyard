@@ -134,7 +134,19 @@ jobs:
       - name: cargo build
         run: cargo build --workspace --locked
 
+      # The plugin host's Deno (plugin design §5), checksum-checked, and a type check of the host,
+      # the SDK and the test plugins. macOS only for now: Linux plugin paths wait for SY-44.9.
+      - name: Deno for the plugin host (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          scripts/fetch-deno.sh
+          scripts/deno-check.sh
+
+      # On macOS the plugin tests run against that Deno and fail without it
+      # (SWITCHYARD_REQUIRE_DENO); elsewhere they skip when no Deno is found.
       - name: cargo test
+        env:
+          SWITCHYARD_REQUIRE_DENO: ${{ runner.os == 'macOS' && '1' || '' }}
         run: cargo test --workspace --locked
 
       # cargo test already regenerates the TS bindings; run the documented export command

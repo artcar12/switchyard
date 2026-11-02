@@ -24,7 +24,7 @@ use switchyard_core::plugins::provider::PluginProvider;
 use switchyard_core::plugins::trust::{self, State};
 use switchyard_core::plugins::{active, conformance, shadow};
 use switchyard_core::providers::{Scan, SessionProvider, registry};
-use switchyard_core::store::{DB_FILE, Store};
+use switchyard_core::store::{DB_FILE, P2_BACKUP, Store, read_plugin_approvals};
 
 #[derive(Debug, clap::Subcommand)]
 pub enum PluginCommand {
@@ -129,6 +129,56 @@ fn found(ctx: &Ctx, store: &Store) -> Vec<trust::Installed> {
         &approvals,
         &ctx.cfg,
     )
+}
+
+/// `doctor`'s plugin lines: the runtime, each plugin's state, and the P2 rollback backup. Reads
+/// the store without migrating it.
+pub fn doctor(cfg: &Config, data: &Path, out: &mut impl Write) -> io::Result<()> {
+    match Runtime::find_deno() {
+        Some(d) => writeln!(out, "plugin runtime: deno at {}", d.display())?,
+        None => writeln!(
+            out,
+            "plugin runtime: no deno found (SWITCHYARD_DENO, beside the app, target/deno or \
+             PATH); plugins can't run"
+        )?,
+    }
+    let db = data.join(DB_FILE);
+    let approvals = match read_plugin_approvals(&db) {
+        Ok(a) => a,
+        Err(e) => {
+            writeln!(
+                out,
+                "plugins: can't read approvals from {}: {e}",
+                db.display()
+            )?;
+            Vec::new()
+        }
+    };
+    let dirs = active::dirs(Some(data.to_path_buf()));
+    let all = trust::resolve(trust::discover(&dirs), &approvals, cfg);
+    if all.is_empty()
+        && let Some(d) = &dirs.third_party
+    {
+        writeln!(
+            out,
+            "plugins: none (third-party plugins go in {})",
+            d.display()
+        )?;
+    }
+    for i in &all {
+        writeln!(out, "plugin {}: {}", i.id, state_text(&i.state))?;
+    }
+    let mut kept = db.as_os_str().to_owned();
+    kept.push(format!(".{P2_BACKUP}"));
+    let kept = PathBuf::from(kept);
+    if kept.exists() {
+        writeln!(
+            out,
+            "plugins: the store from before plugin approvals (P2) is kept in {}",
+            kept.display()
+        )?;
+    }
+    Ok(())
 }
 
 pub fn run(

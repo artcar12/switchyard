@@ -994,6 +994,39 @@ pub fn read_plugins_report(path: &Path) -> Result<Option<PluginsReport>, StoreEr
     })
 }
 
+fn approvals(conn: &Connection) -> Result<Vec<(String, PluginApproval)>, StoreError> {
+    let mut st = conn.prepare("SELECT id, dir, hash, approved_at FROM plugin_trust ORDER BY id")?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                PluginApproval {
+                    dir: r.get(1)?,
+                    hash: r.get(2)?,
+                    approved_at: r.get(3)?,
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The plugin approvals in the DB at `path`, read without writing or migrating it (`doctor`):
+/// none when there is no DB or it predates the trust store.
+pub fn read_plugin_approvals(path: &Path) -> Result<Vec<(String, PluginApproval)>, StoreError> {
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    read_ro(path, |conn| {
+        let has: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'plugin_trust')",
+            [],
+            |r| r.get(0),
+        )?;
+        if has { approvals(conn) } else { Ok(Vec::new()) }
+    })
+}
+
 /// `f` over a read-only connection to the DB at `path` that never writes it: `readonly_shm=1`
 /// while it has a `-shm` (a running app), else `immutable=1`, then `readonly_shm=1` if a `-shm`
 /// appeared meanwhile.
@@ -1147,22 +1180,7 @@ pub struct PluginApproval {
 impl Store {
     /// Every stored plugin approval, by plugin id.
     pub fn plugin_approvals(&self) -> Result<Vec<(String, PluginApproval)>, StoreError> {
-        let conn = self.conn();
-        let mut st =
-            conn.prepare("SELECT id, dir, hash, approved_at FROM plugin_trust ORDER BY id")?;
-        let rows = st
-            .query_map([], |r| {
-                Ok((
-                    r.get(0)?,
-                    PluginApproval {
-                        dir: r.get(1)?,
-                        hash: r.get(2)?,
-                        approved_at: r.get(3)?,
-                    },
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        approvals(&self.conn())
     }
 
     /// Approve plugin `id` in folder `dir` with permission hash `hash`, replacing an earlier
