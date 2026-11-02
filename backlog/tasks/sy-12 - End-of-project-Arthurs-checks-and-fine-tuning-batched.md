@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-10-30 18:06'
+updated_date: '2026-11-02 16:02'
 labels: []
 dependencies: []
 priority: low
@@ -165,4 +165,6 @@ SY-45 linked sessions (Mac, Switchyard.app built from main after the SY-45 merge
 Record per step: ok / what is wrong.
 
 SY-45 (1) addendum: in classic, DJ deck and medieval hall a crowded tag row wraps to a second visible line and the tile grows; note whether that's fine or the count should give way first there too.
+
+2026-11-02: the SY-44.1 quiet rerun item is closed: run by the agent (not quiet), and Arthur chose to start P2 anyway (spec §12).
 <!-- SECTION:NOTES:END -->
