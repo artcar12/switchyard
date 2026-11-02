@@ -703,3 +703,14 @@ The 500 ms tick never fired more than 14 ms off its interval in any run (measure
 - **Decided (Arthur, 2026-10-30)**: shape B; the 2% budget is judged on the quiet reruns, P2 only if B fits, shadow phases exempt (spec §12).
 - **Mac only for now (Arthur, 2026-10-30)**: the Linux run moved to SY-44.9, deferred.
 - **Pending**: the Linux run (Latitude, step 4 of `spikes/LATITUDE-SESSION.md`) and a quiet-Mac rerun (SY-12). AC #3 (a shape logged in spec §12) and #6 (Linux) stay open.
+
+### Mac rerun, 2026-11-02 (meant to be quiet; it wasn't)
+
+`run-all.sh` with no builds or agents working (`mac-rerun-2026-11-02.jsonl`). Load was 1.87 at the start but 1.7–4.0 during the 60 s windows and 4.76 at the end, and the installed app's process measured 3.4–27% of a core in them (1.1% once the run was over), so something was driving the app during the run (the panel on screen, or the machine in use). Deno itself:
+
+| Case (60 s, 3 rounds) | Deno, shape A | Deno, shape B | Deno RSS, A / B |
+|---|---|---|---|
+| `live` 500 ms, `index` 2 s | 0.52, 0.57, 0.55% | 0.82, 0.78, 0.75% | 126–146 / 76–81 MB |
+| `live` 500 ms, `index` only on a change | 0.40, 0.38, 0.33% | 0.53, 0.67, 0.48% | 117–131 / 65–70 MB |
+
+Cold start A 1.35–1.5 s, B 0.57–0.82 s; probes and the flag error unchanged. Deno's share matches the busy run (B 0.75–0.82% at today's cadence), so the runtime alone is well inside 2%, but engine plus runtime isn't measured in quiet terms yet: the app's figure in these windows is unusable. With the earlier quiet engine figure (1.0–1.4%), B comes to 1.75–2.2% at today's cadence and 1.5–2.1% indexing only on a change: on the line, not clearly inside. Gate not cleared; P2 waits on Arthur (SY-12).
