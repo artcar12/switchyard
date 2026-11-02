@@ -12,6 +12,7 @@ pub mod engine;
 pub mod model;
 pub mod open;
 pub mod platform;
+pub mod plugins;
 pub mod providers;
 pub mod store;
 pub mod summaries;

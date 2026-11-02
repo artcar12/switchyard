@@ -161,6 +161,14 @@ const MIGRATIONS: &[&str] = &[
          key   TEXT PRIMARY KEY,
          value TEXT NOT NULL
      ) WITHOUT ROWID;",
+    // 8 (SY-44.3, plugins P2): the third-party plugin trust store (plugin design §10): per plugin
+    // id, the folder approved and the hash of the permissions approved.
+    "CREATE TABLE plugin_trust (
+         id          TEXT PRIMARY KEY,
+         dir         TEXT NOT NULL,
+         hash        TEXT NOT NULL,
+         approved_at INTEGER NOT NULL
+     ) WITHOUT ROWID;",
 ];
 
 /// The version migration 7 (plugins P1) brings a DB to; a DB below it is backed up first
@@ -173,6 +181,17 @@ const PLUGINS_REPORT: &str = "plugins_report";
 
 /// The backup of a pre-plugins DB, next to it: `switchyard.db.pre-plugins` (plugin design §8).
 pub const PLUGINS_BACKUP: &str = "pre-plugins";
+
+/// The version migration 8 (plugins P2, the trust store) brings a DB to.
+const P2_VERSION: i64 = 8;
+
+/// The backup of a DB from before the P2 trust store, next to it: `switchyard.db.pre-p2` (plugin
+/// design §8, §14 P2). Rolling back to P1 means restoring it by hand.
+pub const P2_BACKUP: &str = "pre-p2";
+
+/// The backups a migration takes first, by the version it brings a DB to: a DB below that
+/// version (and not new) gets that backup, once, before it is migrated.
+const BACKUPS: [(i64, &str); 2] = [(PLUGINS_VERSION, PLUGINS_BACKUP), (P2_VERSION, P2_BACKUP)];
 
 /// The `migration_state` key the plugins migration sets on a store it moved (one from before
 /// it): the app sets `summary_provider` in the config file to its value, then deletes it.
@@ -319,11 +338,11 @@ impl Store {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let _lock = if needs_backup(path)? {
+        let _lock = if !needs_backup(path)?.is_empty() {
             let lock = lock_file(path)?;
             // Another opener may have migrated it while this one waited.
-            if needs_backup(path)? {
-                backup(path)?;
+            for suffix in needs_backup(path)? {
+                backup(path, suffix)?;
             }
             Some(lock)
         } else {
@@ -1116,6 +1135,55 @@ fn plugins_migration(tx: &rusqlite::Transaction<'_>, moved: bool) -> rusqlite::R
     Ok(())
 }
 
+/// A third-party plugin's approval (plugin design §10): the folder and the permission hash the
+/// user approved, and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginApproval {
+    pub dir: String,
+    pub hash: String,
+    pub approved_at: i64,
+}
+
+impl Store {
+    /// Every stored plugin approval, by plugin id.
+    pub fn plugin_approvals(&self) -> Result<Vec<(String, PluginApproval)>, StoreError> {
+        let conn = self.conn();
+        let mut st =
+            conn.prepare("SELECT id, dir, hash, approved_at FROM plugin_trust ORDER BY id")?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    PluginApproval {
+                        dir: r.get(1)?,
+                        hash: r.get(2)?,
+                        approved_at: r.get(3)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Approve plugin `id` in folder `dir` with permission hash `hash`, replacing an earlier
+    /// approval.
+    pub fn approve_plugin(&self, id: &str, dir: &str, hash: &str, at: i64) -> Result<(), StoreError> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO plugin_trust (id, dir, hash, approved_at) VALUES (?1, ?2, ?3, ?4)",
+            params![id, dir, hash, at],
+        )?;
+        Ok(())
+    }
+
+    /// Drop plugin `id`'s approval. True when there was one.
+    pub fn revoke_plugin(&self, id: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .conn()
+            .execute("DELETE FROM plugin_trust WHERE id = ?1", [id])?
+            > 0)
+    }
+}
+
 /// `<file>.<suffix>`, next to `path`.
 fn beside(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
@@ -1124,11 +1192,16 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// Whether the DB at `path` is one from before the plugins migration with no backup yet. A
-/// missing or empty DB (created now, at the current version) needs none.
-fn needs_backup(path: &Path) -> Result<bool, StoreError> {
-    if !path.exists() || beside(path, PLUGINS_BACKUP).exists() {
-        return Ok(false);
+/// The backups (`BACKUPS` suffixes) the DB at `path` is due before it is migrated: each one whose
+/// migration it hasn't had and whose file doesn't exist yet. A missing or empty DB (created now,
+/// at the current version) needs none.
+fn needs_backup(path: &Path) -> Result<Vec<&'static str>, StoreError> {
+    let due: Vec<(i64, &'static str)> = BACKUPS
+        .into_iter()
+        .filter(|(_, suffix)| !beside(path, suffix).exists())
+        .collect();
+    if !path.exists() || due.is_empty() {
+        return Ok(Vec::new());
     }
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
@@ -1137,7 +1210,15 @@ fn needs_backup(path: &Path) -> Result<bool, StoreError> {
         [],
         |r| r.get(0),
     )?;
-    Ok(has && (1..PLUGINS_VERSION).contains(&version(&conn)?))
+    if !has {
+        return Ok(Vec::new());
+    }
+    let found = version(&conn)?;
+    Ok(due
+        .into_iter()
+        .filter(|(v, _)| (1..*v).contains(&found))
+        .map(|(_, suffix)| suffix)
+        .collect())
 }
 
 /// The exclusive lock next to `path` (`<file>.lock`), waited for; released when dropped.
@@ -1151,11 +1232,11 @@ fn lock_file(path: &Path) -> Result<std::fs::File, StoreError> {
     Ok(file)
 }
 
-/// Copy the DB at `path` to its `PLUGINS_BACKUP` with the online backup API: to a temporary
-/// name, then renamed into place.
-fn backup(path: &Path) -> Result<(), StoreError> {
-    let to = beside(path, PLUGINS_BACKUP);
-    let tmp = beside(path, &format!("{PLUGINS_BACKUP}.tmp"));
+/// Copy the DB at `path` to `<file>.<suffix>` with the online backup API: to a temporary name,
+/// then renamed into place.
+fn backup(path: &Path, suffix: &str) -> Result<(), StoreError> {
+    let to = beside(path, suffix);
+    let tmp = beside(path, &format!("{suffix}.tmp"));
     let _ = std::fs::remove_file(&tmp);
     let from = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     from.busy_timeout(BUSY_TIMEOUT)?;
@@ -2128,6 +2209,68 @@ mod tests {
         assert_eq!(v["summary_provider"], "opencode");
         assert_eq!(v["plugins"]["claude_code"]["settings"]["claude_dir"], "/c");
         assert!(dir.0.join("other.json.pre-plugins").exists());
+    }
+
+    /// A P1 store (version 7) is copied to `pre-p2` before the trust store is added, and keeps
+    /// its meta; a pre-P1 store gets both backups; a new one neither. Rolling back to P1 is
+    /// restoring `pre-p2` by hand (design §14 P2), so the copy must be a P1 store.
+    #[test]
+    fn the_trust_store_migration_takes_pre_p2_first() {
+        let dir = Dir::new("pre-p2");
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join(DB_FILE);
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..7] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER NOT NULL);
+                 INSERT INTO schema_version (version) VALUES (7);
+                 INSERT INTO user_meta (kind, ref, pinned, pinned_at)
+                     VALUES ('session', 'agy:s1', 1, 5);",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        assert!(!beside(&path, PLUGINS_BACKUP).exists());
+        let old = Connection::open(beside(&path, P2_BACKUP)).unwrap();
+        assert_eq!(version(&old).unwrap(), 7);
+        let has: bool = old
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'plugin_trust')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!has);
+        let pins: i64 = old
+            .query_row("SELECT COUNT(*) FROM user_meta WHERE pinned", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pins, 1);
+        store.approve_plugin("example", "/p/example", "h1", 10).unwrap();
+        assert_eq!(store.plugin_approvals().unwrap()[0].1.hash, "h1");
+        store.approve_plugin("example", "/p/example", "h2", 11).unwrap();
+        assert_eq!(store.plugin_approvals().unwrap().len(), 1);
+        assert!(store.revoke_plugin("example").unwrap());
+        assert!(!store.revoke_plugin("example").unwrap());
+        drop(store);
+        // Opening again takes nothing.
+        let mtime = std::fs::metadata(beside(&path, P2_BACKUP)).unwrap().modified().unwrap();
+        Store::open(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(beside(&path, P2_BACKUP)).unwrap().modified().unwrap(),
+            mtime
+        );
+
+        let both = dir.0.join("old.db");
+        pre_plugins_store(&both);
+        Store::open(&both).unwrap();
+        assert!(beside(&both, PLUGINS_BACKUP).exists() && beside(&both, P2_BACKUP).exists());
+        let fresh = dir.0.join("fresh.db");
+        Store::open(&fresh).unwrap();
+        assert!(!beside(&fresh, P2_BACKUP).exists());
     }
 
     #[test]
