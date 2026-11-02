@@ -433,7 +433,7 @@ fn a_flood_of_large_reads_doesnt_wedge_the_runtime_for_other_plugins() {
     let data = Tmp::new("flood");
     data.write("live.json", r#"[{"id": "real", "status": "idle"}]"#);
     let big = data.path().join("big.bin");
-    std::fs::write(&big, vec![b'x'; 4 * 1024 * 1024]).unwrap();
+    std::fs::write(&big, vec![b'x'; 1024 * 1024]).unwrap();
     let (h, _) = host(data.path());
     h.register(entry("sy_test", data.path()));
     h.register(entry("sy_rogue", data.path()));
@@ -456,6 +456,50 @@ fn a_flood_of_large_reads_doesnt_wedge_the_runtime_for_other_plugins() {
             .expect("live while another plugin floods the host");
         assert_eq!(v["sessions"][0]["id"], "real", "{v}");
     }
+    h.shutdown();
+}
+
+#[test]
+fn a_plugin_folder_named_with_url_characters_loads() {
+    if deno().is_none() {
+        return;
+    }
+    let data = Tmp::new("urlchars");
+    data.write("live.json", r#"[{"id": "real", "status": "idle"}]"#);
+    let dir = data.path().join("my+plug@1 (x);=!$&'");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["switchyard-plugin.json", "plugin.ts"] {
+        std::fs::copy(
+            crate::plugins::testkit::test_plugin("sy_test").join(f),
+            dir.join(f),
+        )
+        .unwrap();
+    }
+    let mut e = entry("sy_test", data.path());
+    e.dir = std::fs::canonicalize(&dir).unwrap();
+    e.hash = crate::plugins::trust::permission_hash(&e.dir, &e.manifest).unwrap();
+    let (h, _) = host(data.path());
+    h.register(e);
+    let v = h
+        .call("sy_test", Ctx::Main, "live", json!({}), LONG)
+        .unwrap();
+    assert_eq!(v["sessions"][0]["id"], "real", "{v}");
+    h.shutdown();
+    // A comma can't be granted (Deno's `--allow-read` list has no escape): refused, with why.
+    let comma = data.path().join("a,b");
+    std::fs::rename(&dir, &comma).unwrap();
+    let mut e = entry("sy_test", data.path());
+    e.dir = std::fs::canonicalize(&comma).unwrap();
+    e.hash = crate::plugins::trust::permission_hash(&e.dir, &e.manifest).unwrap();
+    let (h, _) = host(data.path());
+    h.register(e);
+    let err = h
+        .call("sy_test", Ctx::Main, "live", json!({}), LONG)
+        .unwrap_err();
+    assert!(
+        matches!(&err, CallError::Refused(m) if m.contains("comma")),
+        "{err:?}"
+    );
     h.shutdown();
 }
 

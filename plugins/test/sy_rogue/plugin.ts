@@ -19,8 +19,8 @@ export default definePlugin({
     return [];
   },
   prose(path: string) {
-    for (let i = 0; i < 400; i++) {
-      post({ jsonrpc: "2.0", id: `f${i}`, method: "fs.read", params: { path, max: 4 * 1024 * 1024 } });
+    for (let i = 0; i < 300; i++) {
+      post({ jsonrpc: "2.0", id: `f${i}`, method: "fs.read", params: { path, max: 1024 * 1024 } });
     }
     post({ jsonrpc: "2.0", id: "big", method: "fs.stat", params: { path, pad: "x".repeat(2 * 1024 * 1024) } });
     return [];

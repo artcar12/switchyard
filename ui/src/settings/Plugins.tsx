@@ -23,11 +23,14 @@ const pillClass = (s: PluginState) => (s === 'ready' ? 'idle' : s === 'needs_app
 export function Plugins() {
   const ver = useStore(dataVersion);
   const [data, setData] = useState<PluginsResponse | null>(null);
+  // A failed load clears once a later load works; a refused approve or revoke stays until the
+  // next one works.
+  const [loadErr, setLoadErr] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   // Opening the tab looks at the plugin folders again; a refresh on an engine change only reads
   // the list, and keeps an error from a refused approve or revoke showing.
-  const load = (reload: boolean) => api.plugins(reload).then(setData, (e: Error) => setErr(e.message));
+  const load = (reload: boolean) => api.plugins(reload).then((r) => { setData(r); setLoadErr(null); }, (e: Error) => setLoadErr(e.message));
   const first = useRef(true);
   useEffect(() => { load(first.current); first.current = false; }, [ver]);
 
@@ -48,7 +51,7 @@ export function Plugins() {
     <section class="panel sec" aria-labelledby="sec-plugins">
       <SectionHead id="sec-plugins" title="Plugins" same desc={<>Agents added as plugins. A third-party plugin stays off until you approve it: it can read your session transcripts and the other files listed, and run the program shown. It needs approval again when its folder or anything it asks for changes.{data?.folder && <> They go in <code>{data.folder}</code>.</>}</>} />
       <div class="sec-body">
-        {err && <div class="field-err" role="alert">{err}</div>}
+        {(err ?? loadErr) && <div class="field-err" role="alert">{err ?? loadErr}</div>}
         {data?.runtime_error && <div class="muted">Plugins can't run here: {data.runtime_error}</div>}
         {!data ? <div class="pad faint">Loading…</div> : !data.plugins.length ? <div class="faint">No plugins installed.</div> : (
           <ul class="plugin-list" style="list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:14px">

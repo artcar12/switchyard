@@ -39,12 +39,13 @@ pub const LINE_MAX: usize = 64 * 1024 * 1024;
 /// before it is served, so this and the queue's length bound what a plugin can make the app hold.
 pub const CALL_MAX: usize = 1024 * 1024;
 
-/// How many bytes may wait to be written to the Deno host. A writer past it waits for room (a
-/// reader never does: its few small refusals go through), and one that waits longer than
-/// `WRITE_DEADLINE`, or a frame stuck that long in one write, means the Deno host has stopped
-/// reading: the process is killed and started again, so the engine never blocks on its pipe.
+/// How many bytes may wait to be written to the Deno host. A large frame waits for room, in
+/// turn; a small one (`SMALL_FRAME`: every request) never waits, and the reader's refusals are
+/// dropped past `OUT_HARD_MAX`. A frame stuck `WRITE_DEADLINE` in one write means the Deno host
+/// stopped reading: the process is killed and started again, so nothing blocks on its pipe.
 const OUT_MAX: usize = 96 * 1024 * 1024;
 const OUT_HARD_MAX: usize = OUT_MAX + 16 * 1024 * 1024;
+const SMALL_FRAME: usize = 64 * 1024;
 const WRITE_DEADLINE: Duration = Duration::from_secs(20);
 
 /// How long `deno info` may take for an import check, and the most output it may print.
@@ -227,6 +228,14 @@ struct Out {
     /// When the writer started the frame it is writing now.
     writing_since: Option<Instant>,
     closed: bool,
+    /// Large frames are let in in the order they asked: the next ticket, and the one served.
+    next_ticket: u64,
+    serving: u64,
+}
+
+fn stalled(out: &Out) -> bool {
+    out.writing_since
+        .is_some_and(|t| t.elapsed() > WRITE_DEADLINE)
 }
 
 /// One running Deno process.
@@ -254,17 +263,18 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Proc {
-    /// Queue a frame for the writer, waiting while the queue is full.
+    /// Queue a frame for the writer (a large one waits its turn for room).
     fn write(&self, msg: &Value, bytes: Option<&[u8]>) -> std::io::Result<()> {
-        self.queue(msg, bytes, true)
+        self.queue(msg, bytes, false)
     }
 
-    /// Queue a small frame without waiting (the stdout reader, which must keep reading).
+    /// Queue a small refusal from the stdout reader, which must keep reading: dropped when the
+    /// queue is far over its budget (a Worker flooding the host goes unanswered).
     fn write_now(&self, msg: &Value) -> std::io::Result<()> {
-        self.queue(msg, None, false)
+        self.queue(msg, None, true)
     }
 
-    fn queue(&self, msg: &Value, bytes: Option<&[u8]>, wait: bool) -> std::io::Result<()> {
+    fn queue(&self, msg: &Value, bytes: Option<&[u8]>, droppable: bool) -> std::io::Result<()> {
         let mut frame = serde_json::to_vec(msg)?;
         frame.push(b'\n');
         if let Some(b) = bytes {
@@ -272,39 +282,61 @@ impl Proc {
         }
         let gone = || std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the runtime stopped");
         let mut out = lock(&self.out);
-        let start = Instant::now();
-        loop {
-            if out.closed {
-                return Err(gone());
+        if out.closed {
+            return Err(gone());
+        }
+        if stalled(&out) {
+            return self.kill_stalled(out);
+        }
+        if frame.len() <= SMALL_FRAME {
+            // Every request the engine sends is small and never waits, so a call keeps its own
+            // deadline however full the queue is.
+            if droppable && out.bytes > OUT_HARD_MAX {
+                return Ok(());
             }
-            let stuck = out
-                .writing_since
-                .is_some_and(|t| t.elapsed() > WRITE_DEADLINE);
-            let full = out.bytes + frame.len() > if wait { OUT_MAX } else { OUT_HARD_MAX };
-            if !stuck && (!full || out.frames.is_empty()) {
-                break;
+        } else {
+            // A large frame (a service reply) waits for room in turn, so a stream of smaller
+            // ones can't keep it out.
+            let ticket = out.next_ticket;
+            out.next_ticket += 1;
+            loop {
+                if out.closed {
+                    return Err(gone());
+                }
+                if stalled(&out) {
+                    return self.kill_stalled(out);
+                }
+                if out.serving == ticket
+                    && (out.bytes + frame.len() <= OUT_MAX || out.frames.is_empty())
+                {
+                    break;
+                }
+                out = self
+                    .out_cv
+                    .wait_timeout(out, Duration::from_millis(200))
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
             }
-            if stuck || !wait || start.elapsed() > WRITE_DEADLINE {
-                out.closed = true;
-                drop(out);
-                self.out_cv.notify_all();
-                let _ = lock(&self.child).kill();
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "the plugin runtime stopped reading",
-                ));
-            }
-            out = self
-                .out_cv
-                .wait_timeout(out, Duration::from_millis(200))
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+            out.serving += 1;
         }
         out.bytes += frame.len();
         out.frames.push_back(frame);
         drop(out);
         self.out_cv.notify_all();
         Ok(())
+    }
+
+    /// The Deno host stopped reading (one frame stuck in the pipe for `WRITE_DEADLINE`): kill
+    /// it, so it is started again rather than holding every caller.
+    fn kill_stalled(&self, mut out: MutexGuard<'_, Out>) -> std::io::Result<()> {
+        out.closed = true;
+        drop(out);
+        self.out_cv.notify_all();
+        let _ = lock(&self.child).kill();
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "the plugin runtime stopped reading",
+        ))
     }
 
     /// The writer thread: frames to the Deno host's stdin in order, until it closes.
@@ -662,7 +694,11 @@ impl Host {
             .map(|e| e.dir.clone())
             .collect();
         let mut read = vec![rt.sdk().display().to_string()];
-        read.extend(dirs.iter().map(|p| p.display().to_string()));
+        read.extend(
+            dirs.iter()
+                .map(|p| p.display().to_string())
+                .filter(|p| !p.contains(',')),
+        );
         let mut cmd = self.deno_command(rt);
         cmd.arg("run")
             .args([
@@ -675,7 +711,8 @@ impl Host {
             ])
             .arg(format!("--allow-read={}", read.join(",")))
             .arg(format!("--import-map={}", map.display()))
-            .arg(rt.dir.join("host/main.ts"))
+            // As a URL in the import map's own encoding, so its folder key matches.
+            .arg(file_url(&rt.dir.join("host/main.ts")))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -951,6 +988,13 @@ impl Host {
     /// Check that the plugin's module graph stays inside its folder and the SDK (design §10):
     /// Deno's own `deno info` lists every module the entry loads.
     fn check_imports(&self, rt: &Runtime, entry: &PluginEntry) -> Result<(), String> {
+        // `--allow-read` is a comma-separated list with no escape, so such a folder can't be
+        // granted on its own.
+        if entry.dir.to_string_lossy().contains(',') {
+            return Err(
+                "its folder's path has a comma, which the plugin runtime can't grant".into(),
+            );
+        }
         let map = self.import_map(rt).map_err(|e| e.to_string())?;
         let out = self
             .deno_command(rt)
@@ -963,7 +1007,7 @@ impl Host {
                 "--no-lock",
             ])
             .arg(format!("--import-map={}", map.display()))
-            .arg(entry.dir.join(&entry.manifest.entry))
+            .arg(file_url(&entry.dir.join(&entry.manifest.entry)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

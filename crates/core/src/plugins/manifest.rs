@@ -345,6 +345,7 @@ fn expandable(p: &str) -> bool {
 /// whatever their arguments say, and resume arguments come from the plugin at run time (not
 /// hashed), so naming one would let a plugin run anything outside its Worker (design §5).
 pub const REFUSED_PROGRAMS: &[&str] = &[
+    "arch",
     "awk",
     "bash",
     "bun",
@@ -357,47 +358,80 @@ pub const REFUSED_PROGRAMS: &[&str] = &[
     "dash",
     "deno",
     "doas",
+    "dtruss",
     "env",
     "exec",
+    "expect",
+    "find",
     "fish",
+    "flock",
     "gawk",
+    "gdb",
+    "git",
+    "ionice",
+    "java",
     "ksh",
     "launchctl",
+    "lldb",
     "lua",
+    "make",
+    "mawk",
     "mksh",
+    "nawk",
     "nice",
     "node",
-    "nohup",
     "nodejs",
+    "nohup",
+    "npm",
+    "npx",
     "open",
     "osascript",
+    "parallel",
     "perl",
     "php",
+    "pipx",
+    "pnpm",
     "powershell",
     "pwsh",
     "python",
     "python2",
     "python3",
     "ruby",
-    "sh",
+    "sandbox-exec",
+    "screen",
     "script",
     "setsid",
+    "sh",
+    "ssh",
+    "stdbuf",
+    "strace",
     "su",
     "sudo",
+    "swift",
     "systemd-run",
+    "taskset",
     "tclsh",
     "tcsh",
     "time",
     "timeout",
+    "tmux",
+    "unbuffer",
+    "uv",
+    "uvx",
+    "watch",
     "xargs",
+    "xcrun",
     "xdg-open",
+    "yarn",
     "zsh",
 ];
 
 /// Whether `p` is one of `REFUSED_PROGRAMS`, a versioned one included (`python3.12`, `perl5`).
 fn refused_program(p: &str) -> bool {
+    // Lowercased: macOS finds `BASH` as bash on a case-insensitive volume.
+    let p = p.to_ascii_lowercase();
     let base = p.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-    REFUSED_PROGRAMS.contains(&p) || REFUSED_PROGRAMS.contains(&base)
+    REFUSED_PROGRAMS.contains(&p.as_str()) || REFUSED_PROGRAMS.contains(&base)
 }
 
 fn valid_program(p: &str) -> bool {
@@ -1046,7 +1080,16 @@ pub(crate) mod tests {
 
     #[test]
     fn a_shell_or_interpreter_isnt_an_agent_program() {
-        for p in ["sh", "env", "python3", "python3.12", "osascript", "node"] {
+        for p in [
+            "sh",
+            "env",
+            "python3",
+            "python3.12",
+            "osascript",
+            "node",
+            "BASH",
+            "Git",
+        ] {
             let mut v = sample();
             v["cli"] = serde_json::json!({"program": p});
             assert!(errors(&v).contains("shell, interpreter or launcher"), "{p}");
