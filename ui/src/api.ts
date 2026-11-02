@@ -77,8 +77,8 @@ export const api = {
     t.request<SummaryStatus>('PUT', `/api/projects/${enc(key)}/summary`, { enabled } satisfies SummaryRequest),
   /** Opens the hand-edited config file in the system's default editor. */
   openConfig: () => t.request<OkResponse>('POST', '/api/config/open'),
-  /** The plugins found (the backend looks at the plugin folders again first). */
-  plugins: () => t.request<PluginsResponse>('GET', '/api/plugins'),
+  /** The plugins found; `reload` has the backend look at the plugin folders again first. */
+  plugins: (reload = false) => t.request<PluginsResponse>('GET', reload ? '/api/plugins?reload=1' : '/api/plugins'),
   /** Approves what `hash` names; a 409 means the plugin changed since it was shown. */
   approvePlugin: (id: string, hash: string) =>
     t.request<PluginsResponse>('POST', `/api/plugins/${enc(id)}/approve`, { hash } satisfies PluginApproveRequest),

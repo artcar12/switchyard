@@ -417,7 +417,10 @@ pub fn api(ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> ApiResp
             Ok(()) => ok(&OkResponse { ok: true }),
             Err(e) => refused(&e),
         }),
-        "/api/plugins" => only(&method, &["GET"], || plugins::get(ctx)),
+        "/api/plugins" => only(&method, &["GET"], || match flag_param(query, "reload") {
+            Ok(reload) => plugins::get(ctx, reload == Some(true)),
+            Err(e) => e,
+        }),
         _ => dynamic(ctx, &method, route, query, body),
     }
 }

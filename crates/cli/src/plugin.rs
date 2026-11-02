@@ -26,7 +26,7 @@ use switchyard_core::plugins::provider::PluginProvider;
 use switchyard_core::plugins::trust::{self, State};
 use switchyard_core::plugins::{active, conformance, shadow};
 use switchyard_core::providers::{Scan, SessionProvider, registry};
-use switchyard_core::store::{DB_FILE, P2_BACKUP, Store, read_plugin_approvals};
+use switchyard_core::store::{DB_FILE, P2_BACKUP, PluginApproval, Store, read_plugin_approvals};
 
 #[derive(Debug, clap::Subcommand)]
 pub enum PluginCommand {
@@ -124,11 +124,10 @@ fn open_store(dir: &Path, err: &mut impl Write) -> io::Result<Option<Store>> {
     }
 }
 
-fn found(ctx: &Ctx, store: &Store) -> Vec<trust::Installed> {
-    let approvals = store.plugin_approvals().unwrap_or_default();
+fn found(ctx: &Ctx, approvals: &[(String, PluginApproval)]) -> Vec<trust::Installed> {
     trust::resolve(
         trust::discover(&active::dirs(Some(ctx.dir.clone()))),
-        &approvals,
+        approvals,
         &ctx.cfg,
     )
 }
@@ -194,10 +193,15 @@ pub fn run(
             let Some(ctx) = context(data_dir, paths, err)? else {
                 return Ok(1);
             };
-            let Some(store) = open_store(&ctx.dir, err)? else {
-                return Ok(1);
+            // Read without migrating, so a list never upgrades the store under an older app.
+            let approvals = match read_plugin_approvals(&ctx.dir.join(DB_FILE)) {
+                Ok(a) => a,
+                Err(e) => {
+                    writeln!(err, "switchyard plugin: {e}")?;
+                    return Ok(1);
+                }
             };
-            let all = found(&ctx, &store);
+            let all = found(&ctx, &approvals);
             if all.is_empty() {
                 writeln!(
                     out,
@@ -223,7 +227,7 @@ pub fn run(
             let Some(store) = open_store(&ctx.dir, err)? else {
                 return Ok(1);
             };
-            let all = found(&ctx, &store);
+            let all = found(&ctx, &store.plugin_approvals().unwrap_or_default());
             let Some(i) = all.iter().find(|i| i.id == *id) else {
                 writeln!(
                     err,

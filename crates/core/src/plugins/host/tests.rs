@@ -426,6 +426,77 @@ fn a_plugin_cant_answer_or_end_another_plugins_calls_or_take_the_runtime_down() 
 }
 
 #[test]
+fn a_flood_of_large_reads_doesnt_wedge_the_runtime_for_other_plugins() {
+    if deno().is_none() {
+        return;
+    }
+    let data = Tmp::new("flood");
+    data.write("live.json", r#"[{"id": "real", "status": "idle"}]"#);
+    let big = data.path().join("big.bin");
+    std::fs::write(&big, vec![b'x'; 4 * 1024 * 1024]).unwrap();
+    let (h, _) = host(data.path());
+    h.register(entry("sy_test", data.path()));
+    h.register(entry("sy_rogue", data.path()));
+    h.call("sy_test", Ctx::Main, "live", json!({}), LONG)
+        .unwrap();
+    for _ in 0..2 {
+        h.call(
+            "sy_rogue",
+            Ctx::Main,
+            "prose",
+            json!({"id": big.display().to_string()}),
+            LONG,
+        )
+        .unwrap();
+    }
+    // While the flood drains, the other plugin's live calls are answered on time.
+    for _ in 0..5 {
+        let v = h
+            .call("sy_test", Ctx::Main, "live", json!({}), LONG)
+            .expect("live while another plugin floods the host");
+        assert_eq!(v["sessions"][0]["id"], "real", "{v}");
+    }
+    h.shutdown();
+}
+
+#[test]
+fn an_import_of_a_device_is_refused_without_reading_it() {
+    if deno().is_none() {
+        return;
+    }
+    let data = Tmp::new("zero");
+    let dir = data.path().join("plugin");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(
+        crate::plugins::testkit::test_plugin("sy_escape").join("switchyard-plugin.json"),
+        dir.join("switchyard-plugin.json"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("plugin.ts"),
+        "import \"/dev/zero\";\nexport default {};\n",
+    )
+    .unwrap();
+    let mut e = entry("sy_escape", data.path());
+    e.dir = std::fs::canonicalize(&dir).unwrap();
+    e.hash = crate::plugins::trust::permission_hash(&e.dir, &e.manifest).unwrap();
+    let (h, _) = host(data.path());
+    h.register(e);
+    let t = std::time::Instant::now();
+    let err = h
+        .call("sy_escape", Ctx::Main, "live", json!({}), LONG)
+        .unwrap_err();
+    // Refused because the import resolves nowhere, not because `deno info` ran out of time
+    // reading the device.
+    assert!(
+        matches!(&err, CallError::Refused(m) if !m.contains("took over")),
+        "{err:?}"
+    );
+    assert!(t.elapsed() < Duration::from_secs(18), "{:?}", t.elapsed());
+    h.shutdown();
+}
+
+#[test]
 fn a_folder_caught_mid_change_is_refused_then_loads_once_it_is_back() {
     if deno().is_none() {
         return;

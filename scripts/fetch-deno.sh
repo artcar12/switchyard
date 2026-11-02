@@ -22,6 +22,11 @@ U=https://github.com/denoland/deno/releases/download/v$V/deno-$T.zip
 curl -fsSL -o deno.zip "$U"
 if command -v sha256sum >/dev/null; then got=$(sha256sum deno.zip | cut -d' ' -f1); else got=$(shasum -a 256 deno.zip | cut -d' ' -f1); fi
 [ "$want" = "$got" ] || { echo "checksum mismatch: $got != $want" >&2; rm -f deno.zip; exit 1; }
-unzip -oq deno.zip
-rm -f deno.zip
+# Into a fresh folder, then moved into place, so an interrupted unzip never leaves a deno that
+# a later run would take as fetched.
+rm -rf unpack
+mkdir unpack
+unzip -q deno.zip -d unpack
+mv -f unpack/deno deno
+rm -rf unpack deno.zip
 echo "$dest/deno"

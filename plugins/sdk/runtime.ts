@@ -103,10 +103,13 @@ async function handle(plugin: Plugin, method: string, p: Record<string, unknown>
 
 /** Serve `plugin` in this Worker. */
 export function serve(plugin: Plugin) {
+  // Ids carry this Worker's own tag, so an answer meant for a Worker it replaced never resolves
+  // one of its calls.
+  const tag = Math.random().toString(36).slice(2, 10);
   let n = 0;
   const waiting = new Map<string, { res: (v: unknown) => void; rej: (e: unknown) => void }>();
   _setHostCall((method, params) => {
-    const id = `s${++n}`;
+    const id = `s${tag}.${++n}`;
     post({ jsonrpc: "2.0", id, method, params });
     return new Promise((res, rej) => waiting.set(id, { res, rej }));
   });

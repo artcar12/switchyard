@@ -341,6 +341,65 @@ fn expandable(p: &str) -> bool {
     p.starts_with('/') || p == "~" || p.starts_with("~/") || p.starts_with("${")
 }
 
+/// Programs a plugin can't name as its agent's CLI: shells, interpreters and launchers run
+/// whatever their arguments say, and resume arguments come from the plugin at run time (not
+/// hashed), so naming one would let a plugin run anything outside its Worker (design §5).
+pub const REFUSED_PROGRAMS: &[&str] = &[
+    "awk",
+    "bash",
+    "bun",
+    "busybox",
+    "caffeinate",
+    "chroot",
+    "cmd",
+    "command",
+    "csh",
+    "dash",
+    "deno",
+    "doas",
+    "env",
+    "exec",
+    "fish",
+    "gawk",
+    "ksh",
+    "launchctl",
+    "lua",
+    "mksh",
+    "nice",
+    "node",
+    "nohup",
+    "nodejs",
+    "open",
+    "osascript",
+    "perl",
+    "php",
+    "powershell",
+    "pwsh",
+    "python",
+    "python2",
+    "python3",
+    "ruby",
+    "sh",
+    "script",
+    "setsid",
+    "su",
+    "sudo",
+    "systemd-run",
+    "tclsh",
+    "tcsh",
+    "time",
+    "timeout",
+    "xargs",
+    "xdg-open",
+    "zsh",
+];
+
+/// Whether `p` is one of `REFUSED_PROGRAMS`, a versioned one included (`python3.12`, `perl5`).
+fn refused_program(p: &str) -> bool {
+    let base = p.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    REFUSED_PROGRAMS.contains(&p) || REFUSED_PROGRAMS.contains(&base)
+}
+
 fn valid_program(p: &str) -> bool {
     !p.is_empty()
         && p.len() <= 64
@@ -587,6 +646,10 @@ impl PluginManifest {
             Some(Value::Object(o)) => {
                 c.unknown("`cli`", o, &["program"]);
                 match o.get("program").and_then(Value::as_str) {
+                    Some(p) if refused_program(p) => c.bad(format!(
+                        "`cli.program` {p:?} is a shell, interpreter or launcher, which would \
+                         run whatever a plugin asks"
+                    )),
                     Some(p) if valid_program(p) => cli_program = Some(p.to_owned()),
                     _ => c.bad(
                         "`cli.program` must be a bare program name (letters, digits, . _ + -), \
@@ -979,6 +1042,18 @@ pub(crate) mod tests {
         v["inputs"] = serde_json::json!(["events"]);
         v["capabilities"] = serde_json::json!(["resume", "dormant"]);
         assert!(errors(&v).contains("`dormant` needs the reader"));
+    }
+
+    #[test]
+    fn a_shell_or_interpreter_isnt_an_agent_program() {
+        for p in ["sh", "env", "python3", "python3.12", "osascript", "node"] {
+            let mut v = sample();
+            v["cli"] = serde_json::json!({"program": p});
+            assert!(errors(&v).contains("shell, interpreter or launcher"), "{p}");
+        }
+        let mut v = sample();
+        v["cli"] = serde_json::json!({"program": "opencode"});
+        assert!(parse(&v).is_ok());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // Plugins (plugin design §10): every plugin found, its state, and for a third-party one what
 // approving it grants. Approve sends the permission hash shown, so a plugin that changed since the
 // list loaded is refused (409 "changed") and the list reloads.
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { ApiError, api, type PluginInfo, type PluginState, type PluginsResponse } from '../api';
 import { dataVersion, useStore } from '../state';
 import { SectionHead } from './parts';
@@ -25,9 +25,11 @@ export function Plugins() {
   const [data, setData] = useState<PluginsResponse | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  // `keep`: after a refused approve or revoke, the reload keeps that error showing.
-  const load = (keep = false) => api.plugins().then((r) => { setData(r); if (!keep) setErr(null); }, (e: Error) => setErr(e.message));
-  useEffect(() => { load(); }, [ver]);
+  // Opening the tab looks at the plugin folders again; a refresh on an engine change only reads
+  // the list, and keeps an error from a refused approve or revoke showing.
+  const load = (reload: boolean) => api.plugins(reload).then(setData, (e: Error) => setErr(e.message));
+  const first = useRef(true);
+  useEffect(() => { load(first.current); first.current = false; }, [ver]);
 
   const act = async (id: string, f: () => Promise<PluginsResponse>) => {
     setBusy(id);
@@ -63,7 +65,7 @@ export function Plugins() {
                   {p.message && <span class="muted xsmall">{p.message}</span>}
                   {!p.first_party && p.grants.length > 0 && (
                     <div class="xsmall">
-                      <span class="faint">{p.state === 'ready' ? 'Approved to:' : 'Approving lets it:'}</span>
+                      <span class="faint">{p.state === 'needs_approval' || p.state === 'changed' ? 'Approving lets it:' : p.approved ? 'Approved to:' : 'Asks to:'}</span>
                       <ul style="margin:4px 0 0;padding-left:18px">{p.grants.map((g) => <li key={g}>{g}</li>)}</ul>
                     </div>
                   )}

@@ -17,13 +17,13 @@
 //! that exits takes every context down and is started again on the next call, after its own
 //! backoff. stdout carries the protocol only; stderr goes to the log, capped.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
@@ -34,6 +34,22 @@ use super::services::{self, Reply, Served, ServiceError};
 /// The longest line read from the Deno host (an index result), in bytes. A longer one kills the
 /// process: a plugin can't make the host buffer without bound.
 pub const LINE_MAX: usize = 64 * 1024 * 1024;
+
+/// The largest host-service request a Worker may send, in bytes: a request is parsed and queued
+/// before it is served, so this and the queue's length bound what a plugin can make the app hold.
+pub const CALL_MAX: usize = 1024 * 1024;
+
+/// How many bytes may wait to be written to the Deno host. A writer past it waits for room (a
+/// reader never does: its few small refusals go through), and one that waits longer than
+/// `WRITE_DEADLINE`, or a frame stuck that long in one write, means the Deno host has stopped
+/// reading: the process is killed and started again, so the engine never blocks on its pipe.
+const OUT_MAX: usize = 96 * 1024 * 1024;
+const OUT_HARD_MAX: usize = OUT_MAX + 16 * 1024 * 1024;
+const WRITE_DEADLINE: Duration = Duration::from_secs(20);
+
+/// How long `deno info` may take for an import check, and the most output it may print.
+const INFO_DEADLINE: Duration = Duration::from_secs(20);
+const INFO_OUT_MAX: u64 = 16 * 1024 * 1024;
 
 /// The most stderr lines logged per minute, and the most characters of each.
 const STDERR_PER_MINUTE: usize = 20;
@@ -199,13 +215,26 @@ impl Runtime {
 type Pending = HashMap<u64, SyncSender<Result<Value, CallError>>>;
 /// A context: (plugin id, ctx).
 type CtxKey = (String, Ctx);
-/// A host-service request to serve: the message and the context it came from.
-type ServiceSender = SyncSender<(Value, String, Ctx)>;
+/// A host-service request to serve: the message, the context it came from, and that context's
+/// load (`Proc::epochs`), so a request queued for a Worker since unloaded isn't served.
+type ServiceSender = SyncSender<(Value, String, Ctx, u64)>;
+
+/// Frames waiting for the writer thread, and their size.
+#[derive(Default)]
+struct Out {
+    frames: VecDeque<Vec<u8>>,
+    bytes: usize,
+    /// When the writer started the frame it is writing now.
+    writing_since: Option<Instant>,
+    closed: bool,
+}
 
 /// One running Deno process.
 struct Proc {
     child: Mutex<Child>,
-    stdin: Mutex<ChildStdin>,
+    /// Written by one thread of its own (`writer`), so no caller ever blocks on the pipe.
+    out: Mutex<Out>,
+    out_cv: Condvar,
     pending: Mutex<Pending>,
     /// Contexts loaded in it, by (plugin, ctx).
     loaded: Mutex<HashSet<(String, Ctx)>>,
@@ -216,6 +245,8 @@ struct Proc {
     /// host's own `host.*` calls (answered with no routing members). A dead Worker fails its
     /// own callers at once, and a reply from anyone else is dropped.
     owners: Mutex<HashMap<u64, Option<(String, Ctx)>>>,
+    /// Each context's load count, bumped when it is unloaded or dies.
+    epochs: Mutex<HashMap<CtxKey, u64>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -223,19 +254,108 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Proc {
+    /// Queue a frame for the writer, waiting while the queue is full.
     fn write(&self, msg: &Value, bytes: Option<&[u8]>) -> std::io::Result<()> {
-        let mut line = serde_json::to_vec(msg)?;
-        line.push(b'\n');
-        let mut w = lock(&self.stdin);
-        w.write_all(&line)?;
+        self.queue(msg, bytes, true)
+    }
+
+    /// Queue a small frame without waiting (the stdout reader, which must keep reading).
+    fn write_now(&self, msg: &Value) -> std::io::Result<()> {
+        self.queue(msg, None, false)
+    }
+
+    fn queue(&self, msg: &Value, bytes: Option<&[u8]>, wait: bool) -> std::io::Result<()> {
+        let mut frame = serde_json::to_vec(msg)?;
+        frame.push(b'\n');
         if let Some(b) = bytes {
-            w.write_all(b)?;
+            frame.extend_from_slice(b);
         }
-        w.flush()
+        let gone = || std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the runtime stopped");
+        let mut out = lock(&self.out);
+        let start = Instant::now();
+        loop {
+            if out.closed {
+                return Err(gone());
+            }
+            let stuck = out
+                .writing_since
+                .is_some_and(|t| t.elapsed() > WRITE_DEADLINE);
+            let full = out.bytes + frame.len() > if wait { OUT_MAX } else { OUT_HARD_MAX };
+            if !stuck && (!full || out.frames.is_empty()) {
+                break;
+            }
+            if stuck || !wait || start.elapsed() > WRITE_DEADLINE {
+                out.closed = true;
+                drop(out);
+                self.out_cv.notify_all();
+                let _ = lock(&self.child).kill();
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "the plugin runtime stopped reading",
+                ));
+            }
+            out = self
+                .out_cv
+                .wait_timeout(out, Duration::from_millis(200))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        out.bytes += frame.len();
+        out.frames.push_back(frame);
+        drop(out);
+        self.out_cv.notify_all();
+        Ok(())
+    }
+
+    /// The writer thread: frames to the Deno host's stdin in order, until it closes.
+    fn writer(&self, mut stdin: ChildStdin) {
+        loop {
+            let frame = {
+                let mut out = lock(&self.out);
+                loop {
+                    if out.closed {
+                        return;
+                    }
+                    if let Some(f) = out.frames.pop_front() {
+                        out.writing_since = Some(Instant::now());
+                        break f;
+                    }
+                    out = self
+                        .out_cv
+                        .wait(out)
+                        .unwrap_or_else(PoisonError::into_inner);
+                }
+            };
+            let ok = stdin.write_all(&frame).and_then(|()| stdin.flush()).is_ok();
+            let mut out = lock(&self.out);
+            out.bytes -= frame.len();
+            out.writing_since = None;
+            if !ok {
+                out.closed = true;
+            }
+            drop(out);
+            self.out_cv.notify_all();
+            if !ok {
+                return;
+            }
+        }
+    }
+
+    fn close_out(&self) {
+        lock(&self.out).closed = true;
+        self.out_cv.notify_all();
+    }
+
+    fn epoch(&self, plugin: &str, ctx: Ctx) -> u64 {
+        lock(&self.epochs)
+            .get(&(plugin.to_owned(), ctx))
+            .copied()
+            .unwrap_or(0)
     }
 
     fn fail_all(&self, err: impl Fn() -> CallError) {
         self.alive.store(false, Ordering::SeqCst);
+        self.close_out();
         let pending: Vec<_> = lock(&self.pending).drain().collect();
         for (_, tx) in pending {
             let _ = tx.try_send(Err(err()));
@@ -246,6 +366,9 @@ impl Proc {
 
     /// Fail the requests in flight to (plugin, ctx) (its Worker died or was unloaded).
     fn fail_ctx(&self, plugin: &str, ctx: Ctx, err: impl Fn() -> CallError) {
+        *lock(&self.epochs)
+            .entry((plugin.to_owned(), ctx))
+            .or_default() += 1;
         let ids: Vec<u64> = {
             let mut owners = lock(&self.owners);
             let ids: Vec<u64> = owners
@@ -470,10 +593,28 @@ impl Host {
     fn import_map(&self, rt: &Runtime) -> std::io::Result<PathBuf> {
         std::fs::create_dir_all(&rt.cache)?;
         let url = |p: PathBuf| file_url(&p);
-        let map = json!({"imports": {
-            "switchyard:sdk": url(rt.sdk().join("mod.ts")),
-            "switchyard:sdk-runtime": url(rt.sdk().join("runtime.ts")),
-        }});
+        let folder = |p: &Path| {
+            let mut u = file_url(p);
+            if !u.ends_with('/') {
+                u.push('/');
+            }
+            u
+        };
+        // Every other file URL maps to a place that doesn't exist, so neither `deno info` nor a
+        // Worker reads a file outside the runtime and the plugin folders (`/dev/zero` included)
+        // before the import check refuses it.
+        let mut imports = Map::new();
+        imports.insert("file:///".into(), json!(REFUSED_URL));
+        imports.insert(folder(&rt.dir), json!(folder(&rt.dir)));
+        for e in lock(&self.plugins).values() {
+            imports.insert(folder(&e.dir), json!(folder(&e.dir)));
+        }
+        imports.insert("switchyard:sdk".into(), json!(url(rt.sdk().join("mod.ts"))));
+        imports.insert(
+            "switchyard:sdk-runtime".into(),
+            json!(url(rt.sdk().join("runtime.ts"))),
+        );
+        let map = json!({ "imports": imports });
         let file = rt.cache.join("import_map.json");
         std::fs::write(&file, map.to_string())?;
         Ok(file)
@@ -547,13 +688,20 @@ impl Host {
         let stderr = child.stderr.take().expect("piped");
         let p = Arc::new(Proc {
             child: Mutex::new(child),
-            stdin: Mutex::new(stdin),
+            out: Mutex::new(Out::default()),
+            out_cv: Condvar::new(),
             pending: Mutex::new(HashMap::new()),
             loaded: Mutex::new(HashSet::new()),
             alive: AtomicBool::new(true),
             stopping: AtomicBool::new(false),
             owners: Mutex::new(HashMap::new()),
+            epochs: Mutex::new(HashMap::new()),
         });
+        let proc = Arc::clone(&p);
+        std::thread::Builder::new()
+            .name("plugin-host-in".into())
+            .spawn(move || proc.writer(stdin))
+            .map_err(|e| CallError::NoRuntime(e.to_string()))?;
         let (me, proc) = (Arc::clone(self), Arc::clone(&p));
         std::thread::Builder::new()
             .name("plugin-host-out".into())
@@ -571,14 +719,17 @@ impl Host {
 
     /// A thread serving one (plugin, ctx)'s host-service requests in order, so a scan's reads
     /// never hold up live's and one plugin's slow calls never hold up another's.
-    fn service_queue(self: &Arc<Self>, p: &Arc<Proc>) -> SyncSender<(Value, String, Ctx)> {
-        let (tx, rx): (SyncSender<(Value, String, Ctx)>, Receiver<_>) = sync_channel(256);
+    fn service_queue(self: &Arc<Self>, p: &Arc<Proc>) -> ServiceSender {
+        let (tx, rx): (ServiceSender, Receiver<_>) = sync_channel(256);
         let (me, proc) = (Arc::clone(self), Arc::clone(p));
         let _ = std::thread::Builder::new()
             .name("plugin-host-svc".into())
             .spawn(move || {
-                for (msg, plugin, ctx) in rx {
-                    me.serve(&proc, msg, &plugin, ctx);
+                for (msg, plugin, ctx, epoch) in rx {
+                    // Queued for a Worker since unloaded: its successor mustn't get the answer.
+                    if proc.epoch(&plugin, ctx) == epoch {
+                        me.serve(&proc, msg, &plugin, ctx);
+                    }
                 }
             });
         tx
@@ -662,18 +813,22 @@ impl Host {
                     continue;
                 };
                 if let Some(id) = msg.get("id").cloned() {
+                    let refuse = |code: &str, message: &str| {
+                        let _ = p.write_now(&json!({"jsonrpc": "2.0", "id": id, "plugin": plugin,
+                                "ctx": ctx.as_str(), "error": {"code": -32010,
+                                "message": message, "data": {"code": code}}}));
+                    };
+                    if line.len() > CALL_MAX {
+                        refuse("too_large", "a host call over 1 MiB");
+                        continue;
+                    }
                     let k = (plugin.clone(), ctx);
                     let q = queues
                         .entry(k.clone())
                         .or_insert_with(|| self.service_queue(&p));
-                    if q.try_send((msg, plugin.clone(), ctx)).is_err() {
-                        let _ = p.write(
-                            &json!({"jsonrpc": "2.0", "id": id, "plugin": plugin,
-                                    "ctx": ctx.as_str(), "error": {"code": -32010,
-                                    "message": "too many host calls at once",
-                                    "data": {"code": "busy"}}}),
-                            None,
-                        );
+                    let epoch = p.epoch(&plugin, ctx);
+                    if q.try_send((msg, plugin.clone(), ctx, epoch)).is_err() {
+                        refuse("busy", "too many host calls at once");
                         if busy_logged.insert(k) {
                             self.say(&format!("plugin {plugin}: too many host calls at once"));
                         }
@@ -713,6 +868,7 @@ impl Host {
             }
         };
         if p.stopping.load(Ordering::SeqCst) {
+            p.close_out();
             return;
         }
         p.fail_all(|| CallError::Crashed(why.clone()));
@@ -809,9 +965,11 @@ impl Host {
             .arg(format!("--import-map={}", map.display()))
             .arg(entry.dir.join(&entry.manifest.entry))
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .output()
-            .map_err(|e| format!("deno info: {e}"))?;
+            .spawn()
+            .map_err(|e| format!("deno info: {e}"))
+            .and_then(|c| bounded_output(c, INFO_DEADLINE, INFO_OUT_MAX))?;
         if !out.status.success() {
             return Err("its modules don't load (deno info failed)".into());
         }
@@ -1064,7 +1222,12 @@ impl Host {
         let p = self.ensure(plugin, ctx)?;
         match self.send(&p, plugin, ctx, method, params, deadline) {
             Ok(v) => {
-                if let Some(h) = lock(&self.health).get_mut(&(plugin.to_owned(), ctx)) {
+                // The backoff starts over only after a healthy spell, so a plugin that answers
+                // once and then hangs again keeps doubling it.
+                if let Some(h) = lock(&self.health).get_mut(&(plugin.to_owned(), ctx))
+                    && h.backoff
+                        .is_some_and(|(until, _)| until.elapsed() > BACKOFF_MAX)
+                {
                     h.backoff = None;
                 }
                 Ok(v)
@@ -1139,6 +1302,45 @@ impl Host {
 
 /// A `file://` URL for an absolute path, every byte outside the unreserved set and `/` escaped,
 /// so a `#`, `?` or `%` in a folder name can't change which file Deno loads.
+/// Where the import map sends a file URL outside the runtime and the plugin folders.
+const REFUSED_URL: &str = "file:///nonexistent/switchyard-refused-import/";
+
+/// Wait for `child` at most `deadline`, reading at most `max` bytes of its stdout; killed when it
+/// takes longer or prints more.
+fn bounded_output(
+    mut child: Child,
+    deadline: Duration,
+    max: u64,
+) -> Result<std::process::Output, String> {
+    let mut stdout = child.stdout.take().expect("piped");
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = (&mut stdout).take(max + 1).read_to_end(&mut buf);
+        buf
+    });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if start.elapsed() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("deno info took over {} s", deadline.as_secs()));
+            }
+        }
+    };
+    let stdout = reader.join().unwrap_or_default();
+    if stdout.len() as u64 > max {
+        return Err("deno info printed too much".into());
+    }
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr: Vec::new(),
+    })
+}
+
 fn file_url(p: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
     let mut out = String::from("file://");

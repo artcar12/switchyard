@@ -15,12 +15,19 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-/// Look at the plugin folders again (a folder added or changed shows at once) and answer.
+/// Look at the plugin folders again (a folder added or changed shows at once) and answer. When
+/// the approvals can't be read, keep the plugins as they are rather than unload every approved one.
 fn reloaded(ctx: &Ctx) -> Option<std::sync::Arc<active::Active>> {
-    let approvals = ctx
-        .store
-        .map(|s| s.plugin_approvals().unwrap_or_default())
-        .unwrap_or_default();
+    let approvals = match ctx.store.map(|s| (s, s.plugin_approvals())) {
+        None => Vec::new(),
+        Some((_, Ok(a))) => a,
+        Some((s, Err(e))) => {
+            s.log(&format!(
+                "[plugins] approvals unreadable, plugins left as they are: {e}"
+            ));
+            return active::get();
+        }
+    };
     active::reload(&ctx.config(), &approvals)
 }
 
@@ -86,9 +93,10 @@ fn list(ctx: &Ctx, a: Option<std::sync::Arc<active::Active>>) -> ApiResponse {
     })
 }
 
-/// GET /api/plugins
-pub fn get(ctx: &Ctx) -> ApiResponse {
-    list(ctx, reloaded(ctx))
+/// GET /api/plugins[?reload=1]: the plugins in effect; `reload` looks at the folders first (the
+/// tab does when it opens; its refreshes on engine changes don't, as a reload hashes every folder).
+pub fn get(ctx: &Ctx, reload: bool) -> ApiResponse {
+    list(ctx, if reload { reloaded(ctx) } else { active::get() })
 }
 
 /// POST /api/plugins/{id}/approve `{"hash": …}`

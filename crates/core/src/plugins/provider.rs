@@ -247,7 +247,10 @@ pub struct PluginProvider {
     replaced: BTreeSet<String>,
     live_ids: Vec<String>,
     uses_procs: bool,
+    /// The last index's faults, and the last live call's (cleared each call), each at most
+    /// `FAULTS_MAX`.
     faults: Vec<String>,
+    live_faults: Vec<String>,
     /// How long `live` waits for its context to load (on a thread of its own) before it
     /// reports "still loading": the engine's live tick never waits out a slow load.
     pub load_wait: Duration,
@@ -291,6 +294,7 @@ impl PluginProvider {
             replaced: BTreeSet::new(),
             live_ids: Vec::new(),
             faults: Vec::new(),
+            live_faults: Vec::new(),
             load_wait: LIVE_DEADLINE,
         }
     }
@@ -352,7 +356,7 @@ impl PluginProvider {
         for r in v[key].as_array().into_iter().flatten().take(ROWS_MAX) {
             match plugin_row(r) {
                 Ok(row) => out.push(row),
-                Err(e) => self.faults.push(format!("{}: {e}", self.id)),
+                Err(e) => fault(&mut self.faults, format!("{}: {e}", self.id)),
             }
         }
         out
@@ -377,6 +381,7 @@ impl SessionProvider for PluginProvider {
         if let Some(u) = v["live_uses_procs"].as_bool() {
             self.uses_procs = u;
         }
+        self.live_faults.clear();
         let mut out = Vec::new();
         let mut replaced = BTreeSet::new();
         let raw = v["sessions"].as_array().cloned().unwrap_or_default();
@@ -385,13 +390,15 @@ impl SessionProvider for PluginProvider {
             let (id, row) = match plugin_row(r) {
                 Ok(x) => x,
                 Err(e) => {
-                    self.faults.push(format!("live: {e}"));
+                    fault(&mut self.live_faults, format!("live: {e}"));
                     continue;
                 }
             };
             let Ok(status) = serde_json::from_value::<LiveStatus>(r["status"].clone()) else {
-                self.faults
-                    .push(format!("live: row {id:?} has no valid status"));
+                fault(
+                    &mut self.live_faults,
+                    format!("live: row {id:?} has no valid status"),
+                );
                 continue;
             };
             let overlay = r["overlay"].as_bool().unwrap_or(true);
@@ -421,7 +428,7 @@ impl SessionProvider for PluginProvider {
             }
             match self.session(&id, &fields) {
                 Ok(session) => out.push(LiveSession { session, status }),
-                Err(e) => self.faults.push(format!("live: {e}")),
+                Err(e) => fault(&mut self.live_faults, format!("live: {e}")),
             }
         }
         self.replaced = replaced;
@@ -479,7 +486,7 @@ impl SessionProvider for PluginProvider {
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .take(100)
+            .take(FAULTS_MAX)
             .map(|f| pytext::clip(Some(f), 300))
             .collect();
         let rows = self.rows_of(&v, "upserts");
@@ -507,7 +514,7 @@ impl SessionProvider for PluginProvider {
             match self.session(&id, &row.fields) {
                 Ok(s) => sessions.push(s),
                 Err(e) => {
-                    self.faults.push(e);
+                    fault(&mut self.faults, e);
                     continue;
                 }
             }
@@ -525,7 +532,11 @@ impl SessionProvider for PluginProvider {
     }
 
     fn index_faults(&self) -> Vec<String> {
-        self.faults.clone()
+        self.faults
+            .iter()
+            .chain(&self.live_faults)
+            .cloned()
+            .collect()
     }
 
     fn prose(&self, id: &str) -> Result<Vec<ProseEntry>, ProviderError> {
@@ -560,6 +571,15 @@ impl SessionProvider for PluginProvider {
 
     fn live_keeps_record(&self, live: &Session) -> bool {
         !self.replaced.contains(&live.id)
+    }
+}
+
+/// The most faults kept from one index or one live call.
+const FAULTS_MAX: usize = 100;
+
+fn fault(list: &mut Vec<String>, f: String) {
+    if list.len() < FAULTS_MAX {
+        list.push(f);
     }
 }
 

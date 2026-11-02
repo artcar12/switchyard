@@ -186,8 +186,11 @@ pub fn glob_match(pat: &str, name: &str) -> bool {
     p[pi..].iter().all(|&c| c == '*')
 }
 
-/// The most directories a glob looks at in one expansion.
+/// The most entries a glob looks at in one directory, and the most it reads in all and matches
+/// in one expansion (so `/*/*/*` can't walk the disk on every host call).
 const GLOB_MAX: usize = 4096;
+const GLOB_TOTAL_MAX: usize = 16384;
+const GLOB_MATCH_MAX: usize = 1024;
 
 /// The paths a root names now: itself, or each match of its glob components (a hidden name
 /// matches only a pattern starting with `.`).
@@ -202,11 +205,19 @@ pub fn expand_glob(path: &Path) -> Vec<PathBuf> {
             continue;
         }
         let mut next = Vec::new();
+        let mut read = 0;
         for f in &found {
+            if read >= GLOB_TOTAL_MAX || next.len() >= GLOB_MATCH_MAX {
+                break;
+            }
             let Ok(rd) = std::fs::read_dir(f) else {
                 continue;
             };
             for e in rd.flatten().take(GLOB_MAX) {
+                read += 1;
+                if read > GLOB_TOTAL_MAX || next.len() >= GLOB_MATCH_MAX {
+                    break;
+                }
                 let name = e.file_name().to_string_lossy().into_owned();
                 if name.starts_with('.') && !part.starts_with('.') {
                     continue;

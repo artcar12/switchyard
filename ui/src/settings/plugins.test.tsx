@@ -4,6 +4,7 @@
 import { render } from 'preact';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { PluginInfo } from '../api';
+import { dataVersion } from '../state';
 import { actions, Plugins } from './Plugins';
 
 const root = document.createElement('div');
@@ -36,6 +37,7 @@ describe('the Plugins tab', () => {
     expect(item('kettle').textContent).toContain('On');
     expect(item('teapot').textContent).toContain('Needs approval');
     expect(item('teapot').textContent).toContain('Approving lets it:');
+    expect(item('kettle').textContent).toContain('Approved to:');
     expect(item('teapot').textContent).toContain('reads your session transcripts and every other file under: /agent-data');
     expect(button('kettle', 'Approve')).toBeUndefined();
 
@@ -55,5 +57,9 @@ describe('the Plugins tab', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(root.querySelector('[role="alert"]')?.textContent).toContain('changed since it was shown');
     expect(button('kettle', 'Approve')?.getAttribute('aria-label')).toBe('Approve Kettle');
+    // An engine change refreshes the list without clearing it either.
+    dataVersion.set((n) => n + 1);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('changed since it was shown');
   });
 });

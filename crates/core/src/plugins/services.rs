@@ -561,3 +561,80 @@ mod query_tests {
         assert!(t.elapsed() < SQL_TIME_MAX * 3, "{:?}", t.elapsed());
     }
 }
+
+#[cfg(test)]
+mod root_tests {
+    use super::*;
+    use crate::plugins::roots::RootSpec;
+    use crate::plugins::testkit::Tmp;
+
+    /// Every file service refuses a path outside its roots and a symlink out of them, and a list
+    /// or walk inside a root doesn't follow a link out.
+    #[test]
+    fn each_file_service_refuses_paths_outside_the_roots() {
+        let t = Tmp::new("svc-roots");
+        t.write("data/sessions/a.jsonl", "{}\n");
+        t.write("data/cookies/c", "synthetic");
+        t.write("outside.jsonl", "{}\n");
+        let base = std::fs::canonicalize(t.path()).unwrap();
+        let root = base.join("data");
+        std::os::unix::fs::symlink(base.join("outside.jsonl"), root.join("sessions/out.jsonl"))
+            .unwrap();
+        std::os::unix::fs::symlink(root.join("cookies"), root.join("sessions/up")).unwrap();
+        let roots = Roots {
+            specs: vec![RootSpec {
+                path: root.clone(),
+                subs: Some(vec!["sessions".into()]),
+            }],
+        };
+        let at = |p: &Path| json!({ "path": p.display().to_string(), "sql": "SELECT 1" });
+        type Service = fn(&Roots, &Value) -> Out;
+        let services: [(&str, Service); 5] = [
+            ("fs.list", fs_list),
+            ("fs.walk", fs_walk),
+            ("fs.read", fs_read),
+            ("jsonl.tail", jsonl_tail),
+            ("sqlite.query", sqlite_query),
+        ];
+        for bad in [
+            root.join("cookies/c"),
+            root.join("cookies"),
+            root.clone(),
+            base.join("outside.jsonl"),
+            root.join("sessions/out.jsonl"),
+            root.join("sessions/up"),
+            root.join("sessions/up/c"),
+        ] {
+            assert_eq!(
+                checked(&roots, &at(&bad)).unwrap_err().code,
+                "outside",
+                "{}",
+                bad.display()
+            );
+            for (name, f) in services {
+                let Err(e) = f(&roots, &at(&bad)) else {
+                    panic!("{name} {} answered", bad.display());
+                };
+                assert_eq!(e.code, "outside", "{name} {}", bad.display());
+            }
+        }
+        // Inside: the links are listed, not followed.
+        let Ok(Served(Reply::Json(v))) = fs_walk(&roots, &at(&root.join("sessions"))) else {
+            panic!("walk failed");
+        };
+        let mut seen: Vec<_> = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                format!(
+                    "{} {}",
+                    e["path"].as_str().unwrap(),
+                    e["kind"].as_str().unwrap()
+                )
+            })
+            .collect();
+        seen.sort();
+        assert_eq!(seen, ["a.jsonl file", "out.jsonl other", "up other"]);
+    }
+}
