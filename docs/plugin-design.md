@@ -1,6 +1,6 @@
 # Switchyard provider plugins: design (PROPOSAL)
 
-Status: **proposal, awaiting Arthur's approval** (2026-10-26). Nothing here is built. The spec's §2 and §3 stay as they are until this is approved; spec §12 records the decisions that shaped it. Reviews of the first draft of the plan: `.agent-runs/REVIEW-plugin-design-*.md` (local only).
+Status: **proposal** (2026-10-26), being built in phases under SY-44: P0 (runtime spike), P1 (the registry in Rust) and P2 (the plugin host, SY-44.3, 2026-11-02) are done; spec §12 logs what each decided. No real agent is a plugin yet. The spec's §2 and §3 stay as they are until this is approved; spec §12 records the decisions that shaped it. Reviews of the first draft of the plan: `.agent-runs/REVIEW-plugin-design-*.md` (local only).
 
 ## 1. Why
 

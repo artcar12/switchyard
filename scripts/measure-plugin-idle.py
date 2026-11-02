@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""The P2 idle budget (SY-44.3, spec §12): per-process CPU of the real engine and its Deno host over
+60 s, with the test plugin loaded and with none, in interleaved rounds. Run with `python3 -I`.
+
+    cargo build --release --locked -p switchyard-core --example plugin_idle
+    python3 -I scripts/measure-plugin-idle.py [--rounds 3] [--settle 15] [--window 60]
+
+CPU% = change in user+sys time over the window / wall time x 100 (100% = one core), per process
+(`ps`), so machine load barely moves it. RSS is one sample at the window's end. Prints figures
+only: the engine reads this machine's agent data, which never leaves it.
+"""
+import argparse
+import os
+import signal
+import subprocess
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.join(ROOT, "target", "release", "examples", "plugin_idle")
+
+
+def cputime(t):
+    # ps TIME: [[dd-]hh:]mm:ss.ss
+    days, _, t = t.rpartition("-")
+    parts = [float(p) for p in t.split(":")]
+    secs = 0.0
+    for p in parts:
+        secs = secs * 60 + p
+    return secs + (int(days) * 86400 if days else 0)
+
+
+def table():
+    out = subprocess.run(["ps", "-axo", "pid=,ppid=,time=,rss=,comm="], capture_output=True, text=True).stdout
+    rows = {}
+    for line in out.splitlines():
+        f = line.split(None, 4)
+        if len(f) == 5:
+            rows[int(f[0])] = (int(f[1]), cputime(f[2]), int(f[3]), os.path.basename(f[4]))
+    return rows
+
+
+def tree(root):
+    """The engine and its descendants: {pid: (cpu s, rss kB, name)}."""
+    rows = table()
+    keep = {root}
+    grew = True
+    while grew:
+        grew = False
+        for pid, (ppid, *_r) in rows.items():
+            if ppid in keep and pid not in keep:
+                keep.add(pid)
+                grew = True
+    return {p: rows[p][1:] for p in keep if p in rows}
+
+
+def one(plugin, settle, window):
+    args = [BIN] + ([] if plugin else ["--no-plugin"])
+    p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        time.sleep(settle)
+        if p.poll() is not None:
+            raise SystemExit(f"plugin_idle exited: {p.stderr.read()}")
+        a, t0 = tree(p.pid), time.monotonic()
+        time.sleep(window)
+        b, t1 = tree(p.pid), time.monotonic()
+    finally:
+        p.send_signal(signal.SIGTERM)
+        try:
+            p.wait(5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+    wall = t1 - t0
+    res = {"engine": 0.0, "deno": 0.0, "engine_rss": 0, "deno_rss": 0}
+    for pid, (cpu, rss, name) in b.items():
+        k = "engine" if pid == p.pid else "deno"
+        res[k] += (cpu - a.get(pid, (0.0,))[0]) / wall * 100
+        res[k + "_rss"] += rss
+    return res
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--rounds", type=int, default=3)
+    ap.add_argument("--settle", type=float, default=15)
+    ap.add_argument("--window", type=float, default=60)
+    o = ap.parse_args()
+    if not os.access(BIN, os.X_OK):
+        raise SystemExit(f"build it first: cargo build --release --locked -p switchyard-core --example plugin_idle")
+    print(f"load average at start: {' '.join(f'{x:.2f}' for x in os.getloadavg())}")
+    print("case       round  engine %  deno %  total %  engine RSS MB  deno RSS MB")
+    for r in range(1, o.rounds + 1):
+        for plugin in (True, False):
+            x = one(plugin, o.settle, o.window)
+            case = "sy_test" if plugin else "no plugin"
+            print(
+                f"{case:<10} {r:>5}  {x['engine']:>8.2f}  {x['deno']:>6.2f}  {x['engine'] + x['deno']:>7.2f}"
+                f"  {x['engine_rss'] / 1024:>13.1f}  {x['deno_rss'] / 1024:>11.1f}",
+                flush=True,
+            )
+    print(f"load average at end: {' '.join(f'{x:.2f}' for x in os.getloadavg())}")
+
+
+if __name__ == "__main__":
+    main()

@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-11-02 16:03'
+updated_date: '2026-11-02 17:15'
 labels: []
 dependencies: []
 priority: low
@@ -169,4 +169,12 @@ SY-45 (1) addendum: in classic, DJ deck and medieval hall a crowded tag row wrap
 2026-11-02: the SY-44.1 quiet rerun item is closed: run by the agent (not quiet), and Arthur chose to start P2 anyway (spec §12).
 
 2026-11-02: benchmark rule (Arthur): the Mac always has Jamf and other managed agents running; no check needs a quiet machine. CPU budgets are per-process (Switchyard's app plus Deno), panel hidden.
+
+SY-44.3 plugin host (P2), Mac, Switchyard.app built from main after the SY-44.3 merge. The first start copies the store to switchyard.db.pre-p2. Setup: copy plugins/test/sy_test from the repo into <data folder>/plugins/sy_test, and give it a data folder in config.json: plugins.sy_test.settings.data_dir set to an empty folder of yours (it reads sessions/*.json there; synthetic only).
+(1) Settings > Plugins lists sy_test as Needs approval, with what approving grants (reads under that folder, the pid-lookup line, runs sy-test-agent to resume sessions). Is the wording clear enough to decide on?
+(2) Approve: it turns On within a second or two and its rows appear in Sessions once a file is in sessions/ (one line like {"id": "a", "title": "hello"}). Revoke: it goes back to Needs approval and its rows hide.
+(3) Change any file in <data folder>/plugins/sy_test (add a blank line to plugin.ts): within 30 s, or on opening the tab, it shows Changed since approved and is not loaded; Approve again brings it back.
+(4) switchyard doctor lists the plugin runtime, sy_test's state and the pre-p2 backup.
+(5) Accept the idle budget result (spec §12, 2026-11-02 P2 budget entry) or decide what to change.
+Record per step: ok / what is wrong.
 <!-- SECTION:NOTES:END -->
