@@ -49,7 +49,9 @@ pub use procs::NON_SESSION_SUBCOMMANDS;
 pub use status::{Detail, State, Verdict, status};
 use store::{DbSlot, Head, sql_error};
 
-use crate::providers::registry::{Capability, Manifest, ReplyFormat, SettingDef, SettingKind};
+use crate::providers::registry::{
+    Build, Capability, Manifest, ReplyFormat, SettingDef, SettingKind,
+};
 
 /// This provider's id.
 pub const ID: ProviderId = ProviderId::from_static("opencode");
@@ -77,7 +79,7 @@ pub const MANIFEST: Manifest = Manifest {
     instance_wording: None,
     account_wording: None,
     archive: None,
-    build: |cfg| Box::new(Opencode::new(cfg)),
+    builder: Build::Native(|cfg| Box::new(Opencode::new(cfg))),
 };
 
 /// The DB file inside `Config::opencode_dir`.

@@ -6,12 +6,17 @@
 //! - `trust`: finding plugin folders, id conflicts, the permission hash and approvals.
 //! - `host`: the Deno process and its plugin Workers, over JSON-RPC.
 //! - `services`: the host services plugins read through.
+//! - `provider`: a plugin as a `SessionProvider`.
+//! - `active`: the plugins in effect, registered with the host and the provider registry.
 
+pub mod active;
 pub mod host;
 pub mod manifest;
+pub mod provider;
 pub mod roots;
 pub mod services;
 pub mod trust;
 
-#[cfg(test)]
-pub(crate) mod testkit;
+/// Helpers for the plugin tests (here and in `tests/plugins.rs`).
+#[doc(hidden)]
+pub mod testkit;

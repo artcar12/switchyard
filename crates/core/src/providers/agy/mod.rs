@@ -55,7 +55,9 @@ mod store;
 use copy::{CopyError, CopyFs, PairSig, RealFs, pair_sig, read_copy};
 use store::{Step, SummaryRow, TranscriptScan, read_steps, read_summaries, valid_id};
 
-use crate::providers::registry::{Capability, Manifest, ReplyFormat, SettingDef, SettingKind};
+use crate::providers::registry::{
+    Build, Capability, Manifest, ReplyFormat, SettingDef, SettingKind,
+};
 
 /// This provider's id.
 pub const ID: ProviderId = ProviderId::from_static("agy");
@@ -83,7 +85,7 @@ pub const MANIFEST: Manifest = Manifest {
     instance_wording: None,
     account_wording: None,
     archive: None,
-    build: |cfg| Box::new(Agy::new(cfg)),
+    builder: Build::Native(|cfg| Box::new(Agy::new(cfg))),
 };
 
 /// `agy` subcommands that are not sessions; process matching skips them (R1 agy.md §4 item 1a).

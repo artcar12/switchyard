@@ -2,9 +2,11 @@
 //! rest of the app may know about it. Nothing outside `providers` names an agent; it asks the
 //! registry for the manifest of a session's provider and goes by its metadata and capabilities.
 //!
-//! P1 (SY-44.2) has only the first-party Rust providers, each with a static manifest shaped like
-//! a plugin's `switchyard-plugin.json`; P2 adds manifests read from plugin folders. Registry order
-//! is `FIRST_PARTY` order, then the rest by id (`ProviderId`'s `Ord`).
+//! The first-party Rust providers have static manifests shaped like a plugin's
+//! `switchyard-plugin.json`; P2 (SY-44.3) adds the manifests of the plugins that may load
+//! (`set_plugins`, from `plugins::active`). Registry order is `FIRST_PARTY` order, then the rest
+//! by id (`ProviderId`'s `Ord`). `generation` changes whenever the plugin set does, so the engine
+//! knows to build providers again.
 //!
 //! A provider is on unless the config turns it off (`plugins.<id>.enabled`); a first-party one
 //! with no `enabled` key is on (§8). Rows of a provider that is off, or that no manifest claims,
@@ -15,6 +17,8 @@ use ts_rs::TS;
 
 use super::{FIRST_PARTY, SessionProvider, agy, claude_code, opencode};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{PoisonError, RwLock};
 
 use crate::model::{Config, OpenTarget, ProviderId, Session};
 
@@ -135,24 +139,103 @@ pub struct Manifest {
     pub account_wording: Option<fn() -> TagWording>,
     /// Archives (true) or unarchives a session through its record file (§7 `archive`).
     pub archive: Option<ArchiveFn>,
-    /// Builds the provider from the resolved config.
-    pub build: fn(&Config) -> Box<dyn SessionProvider>,
+    /// How the provider is built.
+    pub builder: Build,
+}
+
+/// How a manifest's provider is built.
+#[derive(Debug, Clone, Copy)]
+pub enum Build {
+    /// A Rust provider, from the resolved config.
+    Native(fn(&Config) -> Box<dyn SessionProvider>),
+    /// A plugin run by the plugin host (`plugins::provider`).
+    Plugin,
 }
 
 impl Manifest {
     pub fn has(&self, c: Capability) -> bool {
         self.capabilities.contains(&c)
     }
+
+    /// The provider, built from the resolved config.
+    pub fn build(&self, cfg: &Config) -> Box<dyn SessionProvider> {
+        match self.builder {
+            Build::Native(f) => f(cfg),
+            Build::Plugin => crate::plugins::provider::build(self.id, cfg),
+        }
+    }
+
+    pub fn is_plugin(&self) -> bool {
+        matches!(self.builder, Build::Plugin)
+    }
+}
+
+/// The plugins' manifests, by id, each with the key it was set with (its permission hash).
+static PLUGINS: RwLock<Vec<(&'static Manifest, String)>> = RwLock::new(Vec::new());
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Set the plugins the registry has (`plugins::active`): those that may load, each with a key
+/// that changes when it must be built again (its permission hash). A plugin whose key is
+/// unchanged keeps its manifest. Bumps `generation` when anything changed.
+pub fn set_plugins(list: Vec<(Manifest, String)>) {
+    let mut cur = PLUGINS.write().unwrap_or_else(PoisonError::into_inner);
+    let mut next: Vec<(&'static Manifest, String)> = Vec::new();
+    for (m, key) in list {
+        if FIRST_PARTY.contains(&m.id) || next.iter().any(|(n, _)| n.id == m.id) {
+            continue;
+        }
+        match cur.iter().find(|(c, k)| c.id == m.id && *k == key) {
+            Some(kept) => next.push(kept.clone()),
+            // Manifests are leaked: a plugin set changes only on an approval or a folder change.
+            None => next.push((Box::leak(Box::new(m)), key)),
+        }
+    }
+    next.sort_by_key(|(m, _)| m.id);
+    let same = next.len() == cur.len()
+        && next
+            .iter()
+            .zip(cur.iter())
+            .all(|((a, ka), (b, kb))| std::ptr::eq(*a, *b) && ka == kb);
+    if !same {
+        *cur = next;
+        GENERATION.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Changes whenever the plugin set does.
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::SeqCst)
+}
+
+/// The plugins in the registry, by id, with their keys.
+pub fn plugin_keys() -> Vec<(ProviderId, String)> {
+    PLUGINS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|(m, k)| (m.id, k.clone()))
+        .collect()
 }
 
 /// Every manifest the registry has, in registry order.
-pub fn manifests() -> &'static [Manifest] {
-    &MANIFESTS
+pub fn manifests() -> Vec<&'static Manifest> {
+    let plugins = PLUGINS.read().unwrap_or_else(PoisonError::into_inner);
+    MANIFESTS
+        .iter()
+        .chain(plugins.iter().map(|(m, _)| *m))
+        .collect()
 }
 
 /// The manifest of provider `id`; `None` when no provider claims it.
 pub fn manifest(id: ProviderId) -> Option<&'static Manifest> {
-    MANIFESTS.iter().find(|m| m.id == id)
+    MANIFESTS.iter().find(|m| m.id == id).or_else(|| {
+        PLUGINS
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(m, _)| m.id == id)
+            .map(|(m, _)| *m)
+    })
 }
 
 /// Whether provider `id` is on in `cfg`: a provider no manifest claims is off; a first-party one
@@ -163,7 +246,7 @@ pub fn enabled(cfg: &Config, id: ProviderId) -> bool {
 
 /// The manifests of the providers on in `cfg`, in registry order.
 pub fn enabled_manifests(cfg: &Config) -> impl Iterator<Item = &'static Manifest> + '_ {
-    MANIFESTS.iter().filter(|m| enabled(cfg, m.id))
+    manifests().into_iter().filter(|m| enabled(cfg, m.id))
 }
 
 /// The ids of the providers on in `cfg`, in registry order.
@@ -173,7 +256,7 @@ pub fn enabled_ids(cfg: &Config) -> Vec<ProviderId> {
 
 /// The providers on in `cfg`, built, in registry order.
 pub fn build_enabled(cfg: &Config) -> Vec<Box<dyn SessionProvider>> {
-    enabled_manifests(cfg).map(|m| (m.build)(cfg)).collect()
+    enabled_manifests(cfg).map(|m| m.build(cfg)).collect()
 }
 
 /// The process names of the providers on in `cfg` (§5 `processes`), each once.
@@ -221,18 +304,30 @@ pub fn finish(s: &mut Session) {
     if !has(Capability::Linked) {
         s.parent_id = None;
     }
-    let tag = |cap: Capability, f: Option<fn(&str) -> String>, value: Option<&str>| {
-        f.filter(|_| has(cap)).zip(value).map(|(f, v)| f(v))
+    // A Rust provider makes the tag from the value; a plugin's row carries its own (§7).
+    let tag = |cap: Capability,
+               f: Option<fn(&str) -> String>,
+               value: Option<&str>,
+               own: Option<String>| {
+        if !has(cap) {
+            return None;
+        }
+        match f {
+            Some(f) => value.map(f),
+            None => own.filter(|_| m.is_some_and(Manifest::is_plugin)),
+        }
     };
     s.instance_tag = tag(
         Capability::Instances,
         m.and_then(|m| m.instance_tag),
         s.instance.as_deref(),
+        s.instance_tag.take(),
     );
     s.account_tag = tag(
         Capability::Accounts,
         m.and_then(|m| m.account_tag),
         s.account_id.as_deref(),
+        s.account_tag.take(),
     );
 }
 
@@ -281,7 +376,7 @@ mod tests {
         assert_eq!(ids, FIRST_PARTY.to_vec());
         let cfg = config();
         for m in manifests() {
-            assert_eq!((m.build)(&cfg).provider(), m.id);
+            assert_eq!(m.build(&cfg).provider(), m.id);
             assert!(!m.name.is_empty() && !m.tag.is_empty() && m.color.starts_with('#'));
         }
     }

@@ -670,6 +670,10 @@ pub struct Engine {
     rebuilding: BTreeSet<ProviderId>,
     /// The process names the table is read for: the enabled providers' and `HOST_NAMES`.
     proc_names: Vec<&'static str>,
+    /// The registry's plugin set as last seen (`registry::generation`, `plugin_keys`): a
+    /// change builds the plugins that came, went or changed.
+    plugin_gen: u64,
+    plugin_keys: Vec<(ProviderId, String)>,
 }
 
 /// Builds the providers for a config: those of the ids given that are on in it.
@@ -753,6 +757,8 @@ impl Engine {
             rebuild_ids: BTreeSet::new(),
             rebuilding: BTreeSet::new(),
             proc_names: Vec::new(),
+            plugin_gen: registry::generation(),
+            plugin_keys: registry::plugin_keys(),
         }
         .with_proc_names()
     }
@@ -791,6 +797,30 @@ impl Engine {
         self.config = config;
         self.proc_names = proc_names(&self.config);
         self.config_status.set_current(&self.config);
+    }
+
+    /// A plugin approved, revoked, changed or gone (`plugins::active::load`) is built again, or
+    /// its slot goes.
+    fn poll_plugins(&mut self) {
+        let g = registry::generation();
+        if g == self.plugin_gen {
+            return;
+        }
+        self.plugin_gen = g;
+        let now = registry::plugin_keys();
+        let ids: BTreeSet<ProviderId> = now
+            .iter()
+            .filter(|k| !self.plugin_keys.contains(k))
+            .chain(self.plugin_keys.iter().filter(|k| !now.contains(k)))
+            .map(|(id, _)| *id)
+            .collect();
+        self.plugin_keys = now;
+        if !ids.is_empty() {
+            self.rebuild_ids.extend(ids);
+            self.providers_due = true;
+            self.rebuild_backoff = None;
+            self.proc_names = proc_names(&self.config);
+        }
     }
 
     /// The config the rows are classified with.
@@ -968,6 +998,7 @@ impl Engine {
             self.urgent = false;
         }
         self.poll_stuck();
+        self.poll_plugins();
         // A scan stuck past the index timeout (a path on a hung mount, say) doesn't hold up the
         // providers of a newer config when they can start now: it is abandoned, with its thread.
         // One at a time: while an abandoned scan still runs, the next stuck one is waited for.
@@ -1940,7 +1971,10 @@ impl Engine {
                 session: l.session.clone(),
                 status: Some(l.status),
                 owner: owner.clone(),
-                record: s.index.get(&l.session.id).and_then(|r| r.record.clone()),
+                record: caught(|| s.provider.live_keeps_record(&l.session))
+                    .unwrap_or(true)
+                    .then(|| s.index.get(&l.session.id).and_then(|r| r.record.clone()))
+                    .flatten(),
                 resume: caught(|| s.provider.resume_cmd(&l.session)).ok().flatten(),
                 prose: caught(|| s.provider.prose_source(&l.session))
                     .ok()
@@ -2014,7 +2048,7 @@ fn build_providers(cfg: &Config, ids: &BTreeSet<ProviderId>) -> Vec<Box<dyn Sess
     let c = for_providers(cfg);
     registry::enabled_manifests(&c)
         .filter(|m| ids.contains(&m.id))
-        .map(|m| (m.build)(&c))
+        .map(|m| m.build(&c))
         .collect()
 }
 

@@ -83,7 +83,7 @@ use rows::{Files, Row};
 use transcript::TranscriptScan;
 
 use crate::providers::registry::{
-    ArchiveFailure, Capability, Manifest, ReplyFormat, SettingDef, SettingKind, TagWording,
+    ArchiveFailure, Build, Capability, Manifest, ReplyFormat, SettingDef, SettingKind, TagWording,
 };
 
 /// This provider's id.
@@ -133,7 +133,7 @@ pub const MANIFEST: Manifest = Manifest {
     instance_wording: Some(instance_wording),
     account_wording: Some(account_wording),
     archive: Some(archive_record),
-    build: |cfg| Box::new(ClaudeCode::new(cfg)),
+    builder: Build::Native(|cfg| Box::new(ClaudeCode::new(cfg))),
 };
 
 /// Archive (or unarchive) a session through its desktop record (`set_archived`), with

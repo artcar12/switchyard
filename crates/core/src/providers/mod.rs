@@ -128,6 +128,9 @@ impl ProseSource {
             crate::providers::agy::ID => {
                 Ok(prose_tail::jsonl_tail(&self.path, limits, agy::prose_line)?)
             }
+            id if crate::providers::registry::manifest(id).is_some_and(|m| m.is_plugin()) => {
+                crate::plugins::provider::prose_tail(self, limits)
+            }
             _ => Ok(ProseTail::default()),
         }
     }
@@ -383,6 +386,13 @@ pub trait SessionProvider: Send {
     fn record(&self, _of: &Session) -> Option<PathBuf> {
         None
     }
+
+    /// Whether a live session takes its indexed row's record (true by default). False for a
+    /// plugin's `overlay: false` live row: it is a different record than the indexed one
+    /// (plugin design §6), so Archive must not write the indexed row's.
+    fn live_keeps_record(&self, _live: &Session) -> bool {
+        true
+    }
 }
 
 /// The first-party providers' ids, in registry order (plugin design §6): today's display order.
@@ -390,10 +400,7 @@ pub const FIRST_PARTY: [ProviderId; 3] = [claude_code::ID, opencode::ID, agy::ID
 
 /// Every provider, in display order, built from the resolved config.
 pub fn all(cfg: &Config) -> Vec<Box<dyn SessionProvider>> {
-    registry::manifests()
-        .iter()
-        .map(|m| (m.build)(cfg))
-        .collect()
+    registry::manifests().iter().map(|m| m.build(cfg)).collect()
 }
 
 /// argv[0] for `provider`: its configured path, else `default`.
