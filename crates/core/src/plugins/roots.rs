@@ -274,6 +274,11 @@ impl Roots {
     /// The canonical form of `path` when it is inside one of the roots (symlinks followed on
     /// both sides), for a service to use instead of `path`.
     pub fn check(&self, path: &Path) -> Result<PathBuf, Refusal> {
+        self.check_in(path, &self.granted())
+    }
+
+    /// `check` against `granted` (from `granted`), for a caller checking many paths at once.
+    pub fn check_in(&self, path: &Path, granted: &[PathBuf]) -> Result<PathBuf, Refusal> {
         // `..` is resolved before symlinks when a path is missing, which would let a probe
         // through a link tell what exists outside the roots: refused outright.
         if !path.is_absolute()
@@ -283,7 +288,6 @@ impl Roots {
         {
             return Err(Refusal::Outside);
         }
-        let granted = self.granted();
         match std::fs::canonicalize(path) {
             Ok(real) => {
                 if granted.iter().any(|g| real.starts_with(g)) {

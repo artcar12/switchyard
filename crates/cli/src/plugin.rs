@@ -174,6 +174,11 @@ pub fn doctor(cfg: &Config, data: &Path, out: &mut impl Write) -> io::Result<()>
         {
             let file = shadow_run::counts_file(data, id);
             match shadow_run::Counts::read(&file) {
+                Some(c) if i.hash.as_deref() != Some(c.hash.as_str()) => writeln!(
+                    out,
+                    "plugin {} shadow: counts are for an earlier version of the plugin (the app starts them again when it next runs it)",
+                    i.id
+                )?,
                 Some(c) => writeln!(out, "plugin {} shadow: {}", i.id, c.summary())?,
                 None => writeln!(
                     out,

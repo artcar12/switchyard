@@ -119,8 +119,20 @@ export interface Resume {
   cwd?: string;
 }
 
+/** What `index` is told about the host. */
+export interface IndexContext {
+  /** Where summary runs work (the summary-run dir, as given and resolved). The host drops rows
+   * whose cwd is under one; a plugin can skip them early, before reading their files. */
+  summaryRoots: string[];
+}
+
 export interface Plugin {
-  index?(scan: Scan, cursor: unknown, liveIds: string[]): IndexResult | Promise<IndexResult>;
+  index?(
+    scan: Scan,
+    cursor: unknown,
+    liveIds: string[],
+    ctx: IndexContext,
+  ): IndexResult | Promise<IndexResult>;
   live?(procs: Proc[]): LiveRow[] | Promise<LiveRow[]>;
   prose?(id: string): ProseEntry[] | Promise<ProseEntry[]>;
   resume?(session: Row): Resume | null | undefined;
@@ -180,6 +192,10 @@ export function _setHostCall(c: Call) {
 export const host = {
   fs: {
     stat: (path: string) => call("fs.stat", { path }) as Promise<Stat>,
+    /** `stat` for many paths in one call (at most 4096): each a `Stat`, or `{ error: code }`
+     * with the code `stat` would throw. */
+    statMany: (paths: string[]) =>
+      call("fs.stat_many", { paths }) as Promise<(Stat | { error: string })[]>,
     list: (path: string) => call("fs.list", { path }) as Promise<Entry[]>,
     /** A walk of `path` (files and folders below it, `depth` levels, default 8). */
     walk: (path: string, depth = 8) =>

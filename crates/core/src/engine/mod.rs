@@ -800,6 +800,9 @@ impl Engine {
         self.config = config;
         self.proc_names = proc_names(&self.config);
         self.config_status.set_current(&self.config);
+        if let Some(t) = &self.shadow {
+            t.config(&self.config);
+        }
     }
 
     /// A plugin approved, revoked, changed or gone (`plugins::active::load`) is built again, or
@@ -2475,18 +2478,22 @@ mod tests {
             hash: "h".into(),
             settings: serde_json::Map::new(),
         });
-        let (tee, rx) = crate::plugins::shadow_run::test_tee(entry);
+        let (tee, taken) = crate::plugins::shadow_run::test_tee(entry);
         rig.engine.set_shadow(tee);
         rig.engine.prime(rig.at(0));
-        let got: Vec<_> = rx.try_iter().map(|m| m.describe()).collect();
         // The prime's full scan (three rows, unfinished) and its live read; the table's one
         // process isn't an opencode process, so the shadow doesn't get it.
-        assert!(got.contains(&("index", 3, 0)), "{got:?}");
-        assert!(got.iter().any(|g| g.0 == "live" && g.2 == 0), "{got:?}");
-        // Another provider's results don't reach it.
+        let (results, rows, live, _) = taken.taken();
+        assert!(results >= 1 && rows == 3, "{results} {rows}");
+        assert!(live.is_some_and(|(_, procs)| procs == 0), "{live:?}");
+        // Another provider's results don't reach it; a new config does.
         rig.prov().claude = true;
         rig.tick(10_000);
-        assert_eq!(rx.try_iter().count(), 0);
+        assert_eq!(taken.taken(), (0, 3, None, false));
+        let mut cfg = rig.engine.config().clone();
+        cfg.projects_root = "/elsewhere".into();
+        rig.engine.set_config(cfg);
+        assert!(taken.taken().3);
     }
 
     /// Index rows sort by last use: an opened session whose `last` is newest but whose last

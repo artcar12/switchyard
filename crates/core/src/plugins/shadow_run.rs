@@ -1,23 +1,27 @@
 //! The continuous shadow (plugin design §14 P3): a first-party plugin in `State::Shadow` runs in
 //! the app next to the Rust provider for the same agent, and its rows are compared with the Rust
 //! provider's, never shown or stored. The engine tees the Rust provider's raw index deltas and
-//! live rows (with the processes the plugin's manifest matches) to a thread through a bounded
-//! queue (a full queue drops the message, counted); the thread runs the plugin's `index` and
-//! `live` on each, so at the engine's cadence.
+//! live rows (with the processes the plugin's manifest matches) to a thread, never waiting: index
+//! deltas are merged into the Rust side's rows as they come (none is ever dropped), live rows
+//! replace the last ones not yet taken, and a config the engine takes is passed on (the plugin's
+//! provider is built again with it). The thread runs the plugin's `index` once per Rust index
+//! result and its `live` once per live read, the newest only when it lags.
 //!
 //! Only settled passes are compared, so a change one side saw a moment before the other isn't a
-//! difference: an index pass where neither side's delta changed anything, and a live pass where
-//! neither side's rows changed since the last. `status_since` is left out of live rows (each side
-//! says when it first saw the status). The counts, and nothing else (no id, path or value), go to
-//! `<app data dir>/shadow/<id>.json`, written at most every `WRITE_EVERY` and when the engine
-//! goes; they add up across app runs until the plugin's code changes (its permission hash),
-//! which starts them again. `switchyard doctor` prints them.
+//! difference: an index pass where neither side's rows changed since the last pass, and a live
+//! pass where neither side's rows changed since the last. A settled pass whose rows are the ones
+//! last compared adds that comparison again without redoing it. `status_since` is left out of
+//! live rows (each side says when it first saw the status). The counts, and nothing else (no id,
+//! path or value), go to `<app data dir>/shadow/<id>.json`, written at most every `WRITE_EVERY`
+//! and when the engine's tee goes (an engine restart; an app quit loses at most the last
+//! `WRITE_EVERY`). They add up across app runs until the plugin's files change (its permission
+//! hash), which starts them again; a file that can't be read is set aside as `<id>.json.unreadable`
+//! and counting starts again. `switchyard doctor` prints them.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -31,9 +35,6 @@ use crate::providers::{IndexDelta, Scan, SessionProvider};
 
 /// The folder under the app data dir the counts go in.
 pub const SHADOW_DIR: &str = "shadow";
-
-/// Messages the queue holds before the engine's tee drops one.
-const QUEUE: usize = 32;
 
 /// How often the counts are written at most.
 const WRITE_EVERY: Duration = Duration::from_secs(30);
@@ -98,8 +99,6 @@ pub struct Counts {
     pub live: KindCounts,
     /// Plugin calls that failed (a pass not run).
     pub plugin_errors: u64,
-    /// Messages the engine dropped because the queue was full.
-    pub dropped: u64,
 }
 
 impl Counts {
@@ -112,8 +111,14 @@ impl Counts {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        // Its own temporary name: two app runs may write the same counts at once.
+        static WRITES: AtomicU64 = AtomicU64::new(0);
         let mut tmp = file.as_os_str().to_owned();
-        tmp.push(".tmp");
+        tmp.push(format!(
+            ".{}-{}.tmp",
+            std::process::id(),
+            WRITES.fetch_add(1, Ordering::Relaxed)
+        ));
         let tmp = PathBuf::from(tmp);
         std::fs::write(&tmp, serde_json::to_vec_pretty(self).unwrap_or_default())?;
         std::fs::rename(&tmp, file)
@@ -141,32 +146,70 @@ impl Counts {
             )
         };
         format!(
-            "{} over {hours:.1} h run since {}: index {}; live {}; plugin errors {}, dropped {}",
-            if self.index.clean() && self.live.clean() {
-                "clean"
-            } else {
-                "DIFFERS"
-            },
+            "{} over {hours:.1} h run since {} (updated {}): index {}; live {}; plugin errors {}",
+            self.headline(),
             crate::classify::utc_time(self.since),
+            crate::classify::utc_time(self.updated),
             kind(&self.index),
             kind(&self.live),
-            self.plugin_errors,
-            self.dropped
+            self.plugin_errors
         )
+    }
+
+    /// `DIFFERS`, `no settled passes yet` (nothing compared, so nothing to call clean), or
+    /// `clean`.
+    pub fn headline(&self) -> &'static str {
+        if !(self.index.clean() && self.live.clean()) {
+            "DIFFERS"
+        } else if self.index.settled == 0 && self.live.settled == 0 {
+            "no settled passes yet"
+        } else {
+            "clean"
+        }
     }
 }
 
-pub(crate) enum Msg {
-    Index(IndexDelta),
-    Live(Vec<LiveSession>, Vec<ProcInfo>),
+/// What the engine handed over and the thread hasn't taken yet.
+#[derive(Default)]
+struct Pending {
+    /// The Rust side's index rows, every delta applied.
+    index: BTreeMap<String, Session>,
+    /// A full delta came (the rows are whole).
+    primed: bool,
+    /// Index results since the thread last took them, and whether any changed a row.
+    index_results: u64,
+    index_changed: bool,
+    /// The newest live read not taken: rows and the matched processes.
+    live: Option<(Vec<LiveSession>, Vec<ProcInfo>)>,
+    /// A config the engine took since.
+    config: Option<Config>,
+    /// The tee is gone.
+    gone: bool,
 }
 
-/// The engine's end: hands the Rust provider's results to the shadow thread, never waiting.
+#[derive(Default)]
+struct Shared {
+    pending: Mutex<Pending>,
+    wake: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Pending> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn put(&self, f: impl FnOnce(&mut Pending)) {
+        f(&mut self.lock());
+        self.wake.notify_one();
+    }
+}
+
+/// The engine's end: hands the Rust provider's results to the shadow thread, never waiting on
+/// the plugin (only on a short lock the thread holds while it takes them).
 pub struct ShadowTee {
     id: ProviderId,
     entry: Arc<PluginEntry>,
-    tx: SyncSender<Msg>,
-    dropped: Arc<AtomicU64>,
+    shared: Arc<Shared>,
 }
 
 impl ShadowTee {
@@ -177,7 +220,20 @@ impl ShadowTee {
 
     /// A raw index delta of the Rust provider (before the engine finishes its rows).
     pub fn index(&self, d: &IndexDelta) {
-        self.send(Msg::Index(d.clone()));
+        self.shared.put(|p| {
+            if d.full {
+                p.index.clear();
+                p.primed = true;
+            }
+            for id in &d.removed {
+                p.index.remove(id);
+            }
+            for s in &d.sessions {
+                p.index.insert(s.id.clone(), s.clone());
+            }
+            p.index_results += 1;
+            p.index_changed |= !quiet(d);
+        });
     }
 
     /// The Rust provider's raw live rows, and the process table they were read from (the
@@ -185,48 +241,100 @@ impl ShadowTee {
     /// platform).
     pub fn live(&self, rows: &[LiveSession], procs: &[ProcInfo]) {
         let m = &self.entry.manifest;
-        let procs = procs.iter().filter(|p| matches(m, p)).cloned().collect();
-        self.send(Msg::Live(rows.to_vec(), procs));
+        let procs: Vec<ProcInfo> = procs.iter().filter(|p| matches(m, p)).cloned().collect();
+        let rows = rows.to_vec();
+        self.shared.put(|p| p.live = Some((rows, procs)));
     }
 
-    fn send(&self, m: Msg) {
-        match self.tx.try_send(m) {
-            Ok(()) | Err(TrySendError::Disconnected(_)) => {}
-            Err(TrySendError::Full(_)) => {
-                self.dropped.fetch_add(1, Ordering::Relaxed);
+    /// The config the engine uses from now on.
+    pub fn config(&self, cfg: &Config) {
+        let cfg = cfg.clone();
+        self.shared.put(|p| p.config = Some(cfg));
+    }
+}
+
+#[cfg(test)]
+impl ShadowTee {
+    /// Wait until the thread took what it was handed.
+    fn wait_taken(&self) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline {
+            {
+                let p = self.shared.lock();
+                if p.index_results == 0 && p.live.is_none() && p.config.is_none() {
+                    return;
+                }
             }
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 }
 
-/// A tee whose messages the test reads, for the engine's tests.
+impl Drop for ShadowTee {
+    fn drop(&mut self) {
+        self.shared.put(|p| p.gone = true);
+    }
+}
+
+/// A tee and what it was handed, for the engine's tests: (index results, index rows, live reads
+/// with their row and process counts, configs).
 #[cfg(test)]
-pub(crate) fn test_tee(entry: Arc<PluginEntry>) -> (ShadowTee, std::sync::mpsc::Receiver<Msg>) {
-    let (tx, rx) = sync_channel(QUEUE);
+pub(crate) struct TestTee(Arc<Shared>);
+
+#[cfg(test)]
+impl TestTee {
+    pub(crate) fn taken(&self) -> (u64, usize, Option<(usize, usize)>, bool) {
+        let mut p = self.0.lock();
+        let out = (
+            p.index_results,
+            p.index.len(),
+            p.live.as_ref().map(|(r, procs)| (r.len(), procs.len())),
+            p.config.is_some(),
+        );
+        p.index_results = 0;
+        p.live = None;
+        p.config = None;
+        out
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_tee(entry: Arc<PluginEntry>) -> (ShadowTee, TestTee) {
+    let shared = Arc::new(Shared::default());
     let tee = ShadowTee {
         id: entry.manifest.id,
         entry,
-        tx,
-        dropped: Arc::new(AtomicU64::new(0)),
+        shared: Arc::clone(&shared),
     };
-    (tee, rx)
-}
-
-#[cfg(test)]
-impl Msg {
-    /// ("index", rows, removed) or ("live", rows, processes).
-    pub(crate) fn describe(&self) -> (&'static str, usize, usize) {
-        match self {
-            Msg::Index(d) => ("index", d.sessions.len(), d.removed.len()),
-            Msg::Live(rows, procs) => ("live", rows.len(), procs.len()),
-        }
-    }
+    (tee, TestTee(shared))
 }
 
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// The counts to go on from: the file's when they are for this plugin's hash; a file that can't
+/// be read is set aside.
+fn starting_counts(file: &Path, hash: &str) -> Counts {
+    let had = match std::fs::read(file) {
+        Ok(bytes) => match serde_json::from_slice::<Counts>(&bytes) {
+            Ok(c) => Some(c),
+            Err(_) => {
+                let mut aside = file.as_os_str().to_owned();
+                aside.push(".unreadable");
+                let _ = std::fs::rename(file, PathBuf::from(aside));
+                None
+            }
+        },
+        Err(_) => None,
+    };
+    had.filter(|c| c.hash == hash).unwrap_or_else(|| Counts {
+        hash: hash.to_owned(),
+        since: now_ms(),
+        ..Counts::default()
+    })
 }
 
 /// Start shadowing provider `id` with the plugin `host` serves under the same id, counting into
@@ -239,44 +347,64 @@ pub fn start(
     file: PathBuf,
 ) -> std::io::Result<ShadowTee> {
     let id = entry.manifest.id;
-    let (tx, rx) = sync_channel(QUEUE);
-    let dropped = Arc::new(AtomicU64::new(0));
-    let mut plugin = PluginProvider::new(id, Arc::clone(&host), Arc::clone(&entry), cfg);
-    // On its own thread: wait out the plugin's load rather than count it as a failure.
-    plugin.load_wait = INIT_DEADLINE * 2;
-    let mut counts = Counts::read(&file)
-        .filter(|c| c.hash == entry.hash)
-        .unwrap_or_else(|| Counts {
-            hash: entry.hash.clone(),
-            since: now_ms(),
-            ..Counts::default()
-        });
-    let shared = Arc::clone(&dropped);
+    let shared = Arc::new(Shared::default());
+    let mut counts = starting_counts(&file, &entry.hash);
+    let mut run = Run {
+        plugin: provider(&host, Arc::clone(&entry), cfg),
+        host,
+        entry: Arc::clone(&entry),
+        platform,
+        rust_index: Vec::new(),
+        plugin_index: BTreeMap::new(),
+        primed: (false, false),
+        index_report: None,
+        last_live: None,
+        live_report: None,
+    };
+    let theirs = Arc::clone(&shared);
     std::thread::Builder::new()
         .name(format!("switchyard-shadow-{}", id.as_str()))
         .spawn(move || {
-            let mut run = Run {
-                plugin,
-                platform,
-                rust_index: BTreeMap::new(),
-                plugin_index: BTreeMap::new(),
-                primed: (false, false),
-                last_live: None,
-            };
             let mut since_write = Instant::now();
             let mut started = Instant::now();
             let mut dirty = false;
             loop {
-                let got = rx.recv_timeout(WRITE_EVERY);
-                let gone = matches!(got, Err(RecvTimeoutError::Disconnected));
-                if let Ok(m) = got {
-                    run.handle(m, &mut counts);
+                let (index, live, config, gone) = {
+                    let mut p = theirs.lock();
+                    while p.index_results == 0 && p.live.is_none() && p.config.is_none() && !p.gone
+                    {
+                        let (g, timeout) = theirs
+                            .wake
+                            .wait_timeout(p, WRITE_EVERY)
+                            .unwrap_or_else(PoisonError::into_inner);
+                        p = g;
+                        if timeout.timed_out() {
+                            break;
+                        }
+                    }
+                    let index = (p.index_results > 0).then(|| {
+                        let changed = std::mem::take(&mut p.index_changed);
+                        p.index_results = 0;
+                        // The rows are copied only when they changed.
+                        let rows = changed.then(|| p.index.values().cloned().collect());
+                        (p.primed, rows)
+                    });
+                    (index, p.live.take(), p.config.take(), p.gone)
+                };
+                if let Some(cfg) = config {
+                    run.rebuild(&cfg);
+                }
+                if let Some((primed, rows)) = index {
+                    run.index(primed, rows, &mut counts);
+                    dirty = true;
+                }
+                if let Some((rows, procs)) = live {
+                    run.live(rows, &procs, &mut counts);
                     dirty = true;
                 }
                 if gone || (dirty && since_write.elapsed() >= WRITE_EVERY) {
                     counts.run_ms += started.elapsed().as_millis() as u64;
                     started = Instant::now();
-                    counts.dropped += shared.swap(0, Ordering::Relaxed);
                     counts.updated = now_ms();
                     // A failed write keeps the counts for the next one.
                     let _ = counts.write(&file);
@@ -288,39 +416,35 @@ pub fn start(
                 }
             }
         })?;
-    Ok(ShadowTee {
-        id,
-        entry,
-        tx,
-        dropped,
-    })
+    Ok(ShadowTee { id, entry, shared })
+}
+
+fn provider(host: &Arc<Host>, entry: Arc<PluginEntry>, cfg: &Config) -> PluginProvider {
+    let mut p = PluginProvider::new(entry.manifest.id, Arc::clone(host), entry, cfg);
+    // On its own thread: wait out the plugin's load rather than count it as a failure.
+    p.load_wait = INIT_DEADLINE * 2;
+    p
 }
 
 /// The shadow thread's state.
 struct Run {
     plugin: PluginProvider,
+    host: Arc<Host>,
+    entry: Arc<PluginEntry>,
     platform: Arc<dyn Platform>,
-    rust_index: BTreeMap<String, Session>,
+    /// The Rust side's rows as last taken.
+    rust_index: Vec<Session>,
     plugin_index: BTreeMap<String, Session>,
     /// Whether each side's index had its full scan.
     primed: (bool, bool),
+    /// The last index comparison, while neither side changed since.
+    index_report: Option<(ShadowReport, usize)>,
     /// The last live pass, normalized: (Rust rows, plugin rows).
     last_live: Option<(LiveRows, LiveRows)>,
+    live_report: Option<(ShadowReport, usize)>,
 }
 
 type LiveRows = Vec<(Session, LiveStatus)>;
-
-fn apply(index: &mut BTreeMap<String, Session>, d: IndexDelta) {
-    if d.full {
-        index.clear();
-    }
-    for id in d.removed {
-        index.remove(&id);
-    }
-    for s in d.sessions {
-        index.insert(s.id.clone(), s);
-    }
-}
 
 fn quiet(d: &IndexDelta) -> bool {
     !d.full && d.sessions.is_empty() && d.removed.is_empty()
@@ -344,64 +468,99 @@ fn normalized(rows: Vec<LiveSession>) -> LiveRows {
     out
 }
 
+fn live_report(r: &LiveRows, p: &LiveRows) -> ShadowReport {
+    let sessions =
+        |rows: &LiveRows| -> Vec<Session> { rows.iter().map(|(s, _)| s.clone()).collect() };
+    let mut report = compare(&sessions(r), &sessions(p));
+    let status: BTreeMap<&str, LiveStatus> = p.iter().map(|(s, st)| (s.id.as_str(), *st)).collect();
+    let off = r
+        .iter()
+        .filter(|(s, st)| status.get(s.id.as_str()).is_some_and(|p| p != st))
+        .count();
+    if off > 0 {
+        report.fields.insert("status".into(), off);
+        // A row that differs only in its status counts as differing too.
+        report.differ = report.differ.max(off);
+    }
+    report
+}
+
 impl Run {
-    fn handle(&mut self, m: Msg, counts: &mut Counts) {
-        match m {
-            Msg::Index(rust) => {
-                let rust_quiet = quiet(&rust);
-                self.primed.0 |= rust.full;
-                apply(&mut self.rust_index, rust);
-                let plugin = match self.plugin.index(Scan::Changed) {
-                    Ok(d) => d,
-                    Err(_) => {
-                        counts.plugin_errors += 1;
-                        return;
-                    }
-                };
-                counts.index.passes += 1;
-                let plugin_quiet = quiet(&plugin);
-                self.primed.1 |= plugin.full;
-                apply(&mut self.plugin_index, plugin);
-                if self.primed.0 && self.primed.1 && rust_quiet && plugin_quiet {
-                    let r: Vec<Session> = self.rust_index.values().cloned().collect();
-                    let p: Vec<Session> = self.plugin_index.values().cloned().collect();
-                    counts.index.add(&compare(&r, &p), r.len());
-                }
-            }
-            Msg::Live(rust, procs) => {
-                let plugin = match self.plugin.live(&*self.platform, &procs) {
-                    Ok(rows) => rows,
-                    Err(_) => {
-                        counts.plugin_errors += 1;
-                        self.last_live = None;
-                        return;
-                    }
-                };
-                counts.live.passes += 1;
-                let now = (normalized(rust), normalized(plugin));
-                let settled = self.last_live.as_ref() == Some(&now);
-                if settled {
-                    let (r, p) = &now;
-                    let sessions = |rows: &LiveRows| -> Vec<Session> {
-                        rows.iter().map(|(s, _)| s.clone()).collect()
-                    };
-                    let mut report = compare(&sessions(r), &sessions(p));
-                    let status: BTreeMap<&str, LiveStatus> =
-                        p.iter().map(|(s, st)| (s.id.as_str(), *st)).collect();
-                    let off = r
-                        .iter()
-                        .filter(|(s, st)| status.get(s.id.as_str()).is_some_and(|p| p != st))
-                        .count();
-                    if off > 0 {
-                        report.fields.insert("status".into(), off);
-                        // A row that differs only in its status counts as differing too.
-                        report.differ = report.differ.max(off);
-                    }
-                    counts.live.add(&report, r.len());
-                }
-                self.last_live = Some(now);
-            }
+    /// The engine took another config: the plugin's provider is built again with it (the
+    /// host's entry, with its settings, as it is now), and its side starts over.
+    fn rebuild(&mut self, cfg: &Config) {
+        let entry = self
+            .host
+            .entry(self.entry.manifest.id.as_str())
+            .unwrap_or_else(|| Arc::clone(&self.entry));
+        self.plugin = provider(&self.host, entry, cfg);
+        self.plugin_index.clear();
+        self.primed.1 = false;
+        self.index_report = None;
+        self.last_live = None;
+        self.live_report = None;
+    }
+
+    /// One index pass: `rows` are the Rust side's rows when they changed since the last pass.
+    fn index(&mut self, primed: bool, rows: Option<Vec<Session>>, counts: &mut Counts) {
+        self.primed.0 = primed;
+        let rust_changed = rows.is_some();
+        if let Some(rows) = rows {
+            self.rust_index = rows;
         }
+        let d = match self.plugin.index(Scan::Changed) {
+            Ok(d) => d,
+            Err(_) => {
+                counts.plugin_errors += 1;
+                self.index_report = None;
+                return;
+            }
+        };
+        counts.index.passes += 1;
+        let plugin_changed = !quiet(&d);
+        if d.full {
+            self.plugin_index.clear();
+            self.primed.1 = true;
+        }
+        for id in d.removed {
+            self.plugin_index.remove(&id);
+        }
+        for s in d.sessions {
+            self.plugin_index.insert(s.id.clone(), s);
+        }
+        if rust_changed || plugin_changed || !(self.primed.0 && self.primed.1) {
+            self.index_report = None;
+            return;
+        }
+        let (report, rows) = self.index_report.get_or_insert_with(|| {
+            let p: Vec<Session> = self.plugin_index.values().cloned().collect();
+            (compare(&self.rust_index, &p), self.rust_index.len())
+        });
+        counts.index.add(report, *rows);
+    }
+
+    fn live(&mut self, rust: Vec<LiveSession>, procs: &[ProcInfo], counts: &mut Counts) {
+        let plugin = match self.plugin.live(&*self.platform, procs) {
+            Ok(rows) => rows,
+            Err(_) => {
+                counts.plugin_errors += 1;
+                self.last_live = None;
+                self.live_report = None;
+                return;
+            }
+        };
+        counts.live.passes += 1;
+        let now = (normalized(rust), normalized(plugin));
+        if self.last_live.as_ref() != Some(&now) {
+            self.last_live = Some(now);
+            self.live_report = None;
+            return;
+        }
+        let (r, p) = &now;
+        let (report, rows) = self
+            .live_report
+            .get_or_insert_with(|| (live_report(r, p), r.len()));
+        counts.live.add(report, *rows);
     }
 }
 
@@ -478,8 +637,11 @@ mod tests {
                 } else {
                     Scan::Changed
                 };
+                // One pass each: the thread takes a result before the next comes.
                 tee.index(&rust.index(scan).unwrap());
+                tee.wait_taken();
                 tee.live(&rust.live(&*fixture, &procs).unwrap(), &procs);
+                tee.wait_taken();
             }
             drop(tee);
             let deadline = Instant::now() + Duration::from_secs(60);
@@ -520,6 +682,7 @@ mod tests {
             both: 3,
             ..ShadowReport::default()
         };
+        assert!(c.summary().starts_with("no settled passes yet"));
         c.index.add(&r, 3);
         assert!(
             c.summary().starts_with("clean over 2.0 h"),

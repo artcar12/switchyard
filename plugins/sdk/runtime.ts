@@ -47,7 +47,9 @@ function withResume<T extends Row>(plugin: Plugin, rows: T[]): (T & { resume?: u
   return rows.map((row) => {
     let resume;
     try {
-      resume = resumeOf(plugin, row);
+      // A live row's `if_unindexed` fields stand in for the indexed row it may not have yet.
+      const unindexed = (row as { if_unindexed?: Partial<Row> }).if_unindexed;
+      resume = resumeOf(plugin, unindexed ? { ...unindexed, ...row } : row);
     } catch {
       resume = undefined;
     }
@@ -77,6 +79,7 @@ async function handle(plugin: Plugin, method: string, p: Record<string, unknown>
         p.scan as "changed" | "full" | "live",
         p.cursor ?? null,
         (p.live_ids as string[]) ?? [],
+        { summaryRoots: (p.summary_roots as string[]) ?? [] },
       );
       return {
         full: Boolean(r.full),

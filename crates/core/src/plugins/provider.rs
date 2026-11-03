@@ -213,15 +213,10 @@ pub fn process_view(
 /// retitled script is matched by its new argv[0]), and its `argv` pattern, if any, matches the
 /// whole argv joined by spaces.
 pub fn matches(m: &super::manifest::PluginManifest, p: &ProcInfo) -> bool {
-    let base = |s: &str| s.rsplit('/').next().unwrap_or(s).to_owned();
-    let argv0 = p.args.first().map(|a| base(a));
-    let exe = p
-        .exe
-        .as_ref()
-        .and_then(|e| e.path.file_name())
-        .map(|n| n.to_string_lossy().into_owned());
+    let argv0 = p.args.first().map(|a| a.rsplit('/').next().unwrap_or(a));
+    let exe = p.exe.as_ref().and_then(|e| e.path.file_name());
     m.processes.iter().any(|e| {
-        let named = argv0.as_deref() == Some(e.name.as_str()) || exe.as_deref() == Some(&e.name);
+        let named = argv0 == Some(e.name.as_str()) || exe.is_some_and(|n| n == e.name.as_str());
         named
             && e.argv
                 .as_deref()
@@ -486,12 +481,22 @@ impl SessionProvider for PluginProvider {
         };
         let (host, id) = (Arc::clone(&self.host), self.id);
         let live_ids = self.live_ids.clone();
+        let summary_roots: Vec<String> = self
+            .summary_roots
+            .iter()
+            .map(|r| r.display().to_string())
+            .collect();
         Box::new(move || {
             let reply = host.call(
                 id.as_str(),
                 Ctx::Index,
                 "index",
-                json!({"scan": scan, "cursor": cursor, "live_ids": live_ids}),
+                json!({
+                    "scan": scan,
+                    "cursor": cursor,
+                    "live_ids": live_ids,
+                    "summary_roots": summary_roots,
+                }),
                 INDEX_DEADLINE,
             );
             Box::new(JobOut {

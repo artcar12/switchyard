@@ -8,6 +8,30 @@ import { trimWhitespace } from "switchyard:sdk";
 /** `app_data_dir` of the CLI's rows (the desktop app writes `antigravity`). */
 export const CLI_APP_DATA_DIR = "antigravity-cli";
 
+/** Python's `str.split()` whitespace: Unicode White_Space and U+001C to U+001F. */
+const PY_SPACE = /[\t\n\v\f\r \x1c-\x1f\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/g;
+
+/** Text cut short for a row the host clips to `n` code points (whitespace collapsed, then
+ * `n - 1` and an ellipsis): whitespace collapsed and at most `n + 2` code points kept, which
+ * clips to the same text (a cut can end in one space, which the host's collapse drops), so a
+ * long prompt never crosses the wire whole. */
+export function preclip(t: string | null, n: number): string | null {
+  if (t === null) return null;
+  const c = t.split(PY_SPACE).filter((w) => w !== "").join(" ");
+  if (c.length <= n) return c;
+  let out = "";
+  let k = 0;
+  for (const ch of c) {
+    if (k++ === n + 2) break;
+    out += ch;
+  }
+  return out;
+}
+
+/** The host's clip lengths (`TITLE_CLIP`, `PROMPT_CLIP`). */
+export const TITLE_CLIP = 120;
+export const PROMPT_CLIP = 280;
+
 /** One `conversation_summaries` row, as the reader uses it. */
 export interface SummaryRow {
   id: string;

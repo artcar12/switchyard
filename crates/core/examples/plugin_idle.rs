@@ -17,11 +17,11 @@ use serde_json::json;
 use switchyard_core::engine::Engine;
 use switchyard_core::model::{CONFIG_FILE, Config, Paths, ProviderId, app_data_dir, read_config};
 use switchyard_core::platform::native;
-use switchyard_core::plugins::{active, shadow_run};
 use switchyard_core::plugins::host::{Host, Runtime};
 use switchyard_core::plugins::manifest::PluginManifest;
 use switchyard_core::plugins::testkit::{Tmp, test_plugin};
 use switchyard_core::plugins::trust::{self, PluginDirs};
+use switchyard_core::plugins::{active, shadow_run};
 use switchyard_core::store::PluginApproval;
 
 const ID: ProviderId = ProviderId::from_static("sy_test");

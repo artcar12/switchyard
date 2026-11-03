@@ -35,6 +35,8 @@ pub const SQL_TIME_MAX: std::time::Duration = std::time::Duration::from_secs(10)
 pub const SQL_TIME_MAX: std::time::Duration = std::time::Duration::from_secs(1);
 /// Most pids in one `proc.lookup`, and the longest ancestor chain it walks.
 pub const LOOKUP_MAX: usize = 256;
+/// The most paths one `fs.stat_many` takes.
+pub const STAT_MANY_MAX: usize = 4096;
 pub const ANCESTORS_MAX: usize = 64;
 
 /// A service's answer: JSON, or JSON plus raw bytes (a binary frame).
@@ -191,6 +193,7 @@ pub fn handle(host: &Host, entry: &PluginEntry, method: &str, p: &Value) -> Out 
             let md = std::fs::metadata(&path).map_err(|e| ServiceError::io(&e))?;
             json(Value::Object(stat_json(&md)))
         }
+        "fs.stat_many" => fs_stat_many(&read_roots(entry), p),
         "fs.list" => fs_list(&read_roots(entry), p),
         "fs.walk" => fs_walk(&read_roots(entry), p),
         "fs.read" => fs_read(&read_roots(entry), p),
@@ -218,6 +221,39 @@ pub fn handle(host: &Host, entry: &PluginEntry, method: &str, p: &Value) -> Out 
         }
         _ => Err(ServiceError::new("invalid", format!("no service {method}"))),
     }
+}
+
+/// `fs.stat` for many paths in one call (one round trip for a reader that stats every
+/// session's file each pass): each answer is a stat, or `{"error": code}`.
+fn fs_stat_many(roots: &Roots, p: &Value) -> Out {
+    let paths = p["paths"]
+        .as_array()
+        .ok_or_else(|| ServiceError::invalid("paths must be a list"))?;
+    if paths.len() > STAT_MANY_MAX {
+        return Err(ServiceError::new(
+            "too_large",
+            format!("at most {STAT_MANY_MAX} paths"),
+        ));
+    }
+    let granted = roots.granted();
+    let mut out = Vec::with_capacity(paths.len());
+    for v in paths {
+        let one = v
+            .as_str()
+            .ok_or_else(|| ServiceError::invalid("paths must be strings"))
+            .and_then(|p| {
+                roots.check_in(Path::new(p), &granted).map_err(|r| match r {
+                    Refusal::Outside => ServiceError::outside(),
+                    Refusal::NotFound => ServiceError::new("not_found", "not found"),
+                })
+            })
+            .and_then(|path| std::fs::metadata(&path).map_err(|e| ServiceError::io(&e)));
+        out.push(match one {
+            Ok(md) => Value::Object(stat_json(&md)),
+            Err(e) => json!({ "error": e.code }),
+        });
+    }
+    json(Value::Array(out))
 }
 
 fn fs_list(roots: &Roots, p: &Value) -> Out {

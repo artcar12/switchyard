@@ -37,12 +37,15 @@ import {
   maxOpt,
   noFacts,
   parseLine,
+  preclip,
+  PROMPT_CLIP,
   type Step,
   steps,
   STEPS_SQL,
   SUMMARIES_SQL,
   type SummaryRow,
   summaryRows,
+  TITLE_CLIP,
   validId,
 } from "./records.ts";
 import { status } from "./status.ts";
@@ -66,6 +69,10 @@ const NON_SESSION_SUBCOMMANDS = [
 
 /** The most bytes one `fs.read` returns. */
 const READ_MAX = 32 * 1024 * 1024;
+/** The most paths one `fs.statMany` takes. */
+const STAT_MANY = 4096;
+/** The most pids one `proc.lookup` takes. */
+const LOOKUP_MAX = 256;
 
 async function dataDir(): Promise<string> {
   const s = await host.settings();
@@ -142,19 +149,31 @@ function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
   return out;
 }
 
+type StatOr = Stat | { error: string };
+
+/** Each path's stat, many per host call. */
+async function statAll(paths: string[]): Promise<StatOr[]> {
+  const out: StatOr[] = [];
+  for (let i = 0; i < paths.length; i += STAT_MANY) {
+    out.push(...await host.fs.statMany(paths.slice(i, i + STAT_MANY)));
+  }
+  return out;
+}
+
 /** Read what was appended since the last read (from the start if the file was replaced or
  * shrank). A missing file reads as no facts. True when the facts may have changed; a file whose
- * inode and size are unchanged is only stat'ed. Works on `t` in place. */
-async function updateScan(t: TranscriptScan, path: string): Promise<boolean> {
-  let st: Stat;
-  try {
-    st = await host.fs.stat(path);
-  } catch (e) {
-    if (!missing(e)) throw e;
+ * inode and size are unchanged is only stat'ed (`got`, the stat taken for the whole pass). Works
+ * on `t` in place. */
+async function updateScan(t: TranscriptScan, path: string, got: StatOr): Promise<boolean> {
+  if ("error" in got) {
+    if (got.error !== "not_found" && got.error !== "outside") {
+      throw new HostError(got.error, `${path}: ${got.error}`);
+    }
     const had = !isNoScan(t);
     Object.assign(t, noScan());
     return had;
   }
+  const st = got;
   if (st.kind !== "file") throw new HostError("not_regular", "not a file");
   if (st.ino === t.ino && st.size === t.seen_len) return false;
   if (st.ino !== t.ino || st.size < t.offset) Object.assign(t, noScan(), { ino: st.ino });
@@ -208,15 +227,15 @@ function sessionRow(row: SummaryRow, facts: Facts | null): Row {
   const f = facts ?? noFacts();
   return {
     id: row.id,
-    title: row.title,
+    title: preclip(row.title, TITLE_CLIP),
     cwd: row.workspace,
     kind: "cli",
     open_via: "terminal",
     archivable: false,
     dormant_eligible: false,
-    first_prompt: f.first_prompt,
-    last_prompt: f.last_prompt,
-    last_reply: f.last_reply,
+    first_prompt: preclip(f.first_prompt, PROMPT_CLIP),
+    last_prompt: preclip(f.last_prompt, PROMPT_CLIP),
+    last_reply: preclip(f.last_reply, PROMPT_CLIP),
     created: f.created,
     last: row.last_modified ?? row.last_user_input,
     last_message: f.last_message,
@@ -227,7 +246,11 @@ function sessionRow(row: SummaryRow, facts: Facts | null): Row {
 
 /** One index scan: the summaries (when the pair changed, or on a full scan), then each
  * session's transcript from where its last read stopped. The state is only kept on success. */
-async function index(scan: string, cursor: unknown): Promise<IndexResult> {
+/** `path` is `root` or below it (whole components). */
+const under = (path: string, root: string) =>
+  path === root || path.startsWith(root.endsWith("/") ? root : `${root}/`);
+
+async function index(scan: string, cursor: unknown, summaryRoots: string[]): Promise<IndexResult> {
   const known = indexState !== null &&
     typeof cursor === "object" && cursor !== null &&
     (cursor as { token?: unknown }).token === indexState.token;
@@ -247,7 +270,12 @@ async function index(scan: string, cursor: unknown): Promise<IndexResult> {
   if (next.db === null || !samePair(next.db, sig)) {
     try {
       const rows = summaryRows(await query(db, SUMMARIES_SQL));
-      next.rows = new Map(rows.filter((r) => r.top_level).map((r) => [r.id, r]));
+      // Summary runs' rows are no sessions (the host drops them too): their files aren't read.
+      const summaryRun = (r: SummaryRow) =>
+        r.workspace !== null && summaryRoots.some((root) => under(r.workspace!, root));
+      next.rows = new Map(
+        rows.filter((r) => r.top_level && !summaryRun(r)).map((r) => [r.id, r]),
+      );
       next.db = sig;
     } catch (e) {
       // agy not installed, the store was removed, or agy hasn't created the table yet.
@@ -257,10 +285,12 @@ async function index(scan: string, cursor: unknown): Promise<IndexResult> {
     }
     changed = true;
   }
-  for (const id of next.rows.keys()) {
+  const ids = [...next.rows.keys()];
+  const stats = await statAll(ids.map((id) => transcript(root, id)));
+  for (const [i, id] of ids.entries()) {
     const t = cloneScan(prev.transcripts.get(id) ?? noScan());
     try {
-      if (await updateScan(t, transcript(root, id))) changed = true;
+      if (await updateScan(t, transcript(root, id), stats[i])) changed = true;
     } catch {
       // An unreadable transcript keeps what was read from it.
       Object.assign(t, prev.transcripts.get(id) ?? noScan());
@@ -387,7 +417,10 @@ async function liveSessions(procs: Proc[]): Promise<LiveRow[]> {
     return [];
   }
   // The view may be a few seconds old: the process must still be the same one.
-  const looked = await host.proc.lookup(cands.map((p) => p.pid));
+  const looked = [];
+  for (let i = 0; i < cands.length; i += LOOKUP_MAX) {
+    looked.push(...await host.proc.lookup(cands.slice(i, i + LOOKUP_MAX).map((p) => p.pid)));
+  }
   const alive: { proc: Proc; start: ProcStart }[] = [];
   for (const [i, p] of cands.entries()) {
     const l = looked[i];
@@ -495,7 +528,7 @@ async function prose(id: string): Promise<ProseEntry[]> {
 }
 
 export default definePlugin({
-  index: (scan, cursor) => index(scan, cursor),
+  index: (scan, cursor, _liveIds, ctx) => index(scan, cursor, ctx?.summaryRoots ?? []),
   live: (procs) => liveSessions(procs),
   prose,
   /** `agy --conversation=<uuid>`, run in the session's workspace (R1 §5). */
