@@ -158,12 +158,12 @@ pub fn doctor(cfg: &Config, data: &Path, out: &mut impl Write) -> io::Result<()>
     };
     let dirs = active::dirs(Some(data.to_path_buf()));
     let all = trust::resolve(trust::discover(&dirs), &approvals, cfg);
-    if all.is_empty()
+    if !all.iter().any(|i| i.origin == trust::Origin::ThirdParty)
         && let Some(d) = &dirs.third_party
     {
         writeln!(
             out,
-            "plugins: none (third-party plugins go in {})",
+            "plugins: no third-party ones (they go in {})",
             d.display()
         )?;
     }

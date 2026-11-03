@@ -790,12 +790,10 @@ impl Engine {
         }
         let running = self.slots.iter().map(|s| s.kind);
         let ids = changed_providers(&self.config, &config, running);
-        // The shadow takes a config only when one side of it reads it differently: the Rust
-        // provider is built again, or the plugin's own settings changed.
-        let shadow = self.shadow.as_ref().and_then(|t| {
-            let rust = ids.contains(&t.id());
-            (rust || self.config.plugin(t.id()) != config.plugin(t.id())).then_some(rust)
-        });
+        // The shadow takes a config only when the Rust provider is built again with it (the
+        // plugin shares its id, so its settings are among the provider's inputs): both sides then
+        // read with the same config.
+        let shadow = self.shadow.as_ref().is_some_and(|t| ids.contains(&t.id()));
         if !ids.is_empty() {
             self.rebuild_ids.extend(ids);
             self.providers_due = true;
@@ -806,8 +804,8 @@ impl Engine {
         self.config = config;
         self.proc_names = proc_names(&self.config);
         self.config_status.set_current(&self.config);
-        if let (Some(t), Some(rust)) = (&self.shadow, shadow) {
-            t.config(&self.config, rust);
+        if let Some(t) = self.shadow.as_ref().filter(|_| shadow) {
+            t.config(&self.config);
         }
     }
 
@@ -2173,7 +2171,7 @@ thread_local! {
 
 /// `catch_unwind`, for a panic the engine reports itself. The panic hook (`quiet_caught_panics`)
 /// prints such a panic only the first time at its place in the code.
-fn caught<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
+pub(crate) fn caught<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
     let _ = CATCHING.try_with(|n| n.set(n.get() + 1));
     let out = catch_unwind(AssertUnwindSafe(f));
     let _ = CATCHING.try_with(|n| n.set(n.get().saturating_sub(1)));

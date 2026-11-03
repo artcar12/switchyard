@@ -1322,7 +1322,7 @@ mod tests {
         assert!(text.contains("process table: "), "{text}");
         assert!(text.contains("plugin runtime: "), "{text}");
         assert!(
-            text.contains("plugins: none (third-party plugins go in "),
+            text.contains("plugins: no third-party ones (they go in "),
             "{text}"
         );
         assert!(

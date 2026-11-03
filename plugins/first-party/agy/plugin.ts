@@ -160,7 +160,7 @@ async function statAll(paths: string[]): Promise<StatOr[]> {
   let chunk: string[] = [];
   let bytes = 0;
   for (const p of paths) {
-    const n = enc.encode(p).length + 8;
+    const n = enc.encode(JSON.stringify(p)).length + 1;
     if (chunk.length > 0 && (chunk.length === STAT_MANY || bytes + n > STAT_BYTES)) {
       out.push(...await host.fs.statMany(chunk));
       chunk = [];

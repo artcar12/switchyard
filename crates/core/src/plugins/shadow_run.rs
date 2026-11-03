@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use super::host::{Host, INIT_DEADLINE, PluginEntry};
 use super::provider::{PluginProvider, matches};
 use super::shadow::{ShadowReport, compare};
+use crate::engine::caught;
 use crate::model::{Config, LiveSession, LiveStatus, ProviderId, Session};
 use crate::platform::{Platform, ProcInfo};
 use crate::providers::{IndexDelta, Scan, SessionProvider};
@@ -163,11 +164,13 @@ impl Counts {
         )
     }
 
-    /// `DIFFERS`, `no settled passes yet` (nothing compared, so nothing to call clean), or
+    /// `DIFFERS`, `PANICKED` (a host bug, whatever the counts say), `no settled passes yet` (nothing compared, so nothing to call clean), or
     /// `clean`.
     pub fn headline(&self) -> &'static str {
         if !(self.index.clean() && self.live.clean()) {
             "DIFFERS"
+        } else if self.panics > 0 {
+            "PANICKED"
         } else if self.index.settled == 0 && self.live.settled == 0 {
             "no settled passes yet"
         } else {
@@ -188,8 +191,8 @@ struct Pending {
     index_changed: bool,
     /// The newest live read not taken: rows and the matched processes.
     live: Option<(Vec<LiveSession>, Vec<ProcInfo>)>,
-    /// A config the engine took since, and whether the Rust provider is built again with it.
-    config: Option<(Config, bool)>,
+    /// A config the engine builds the Rust provider again with, taken since.
+    config: Option<Config>,
     /// The tee is gone.
     gone: bool,
 }
@@ -253,17 +256,13 @@ impl ShadowTee {
         self.shared.put(|p| p.live = Some((rows, procs)));
     }
 
-    /// The config the engine uses from now on; `rust`: the Rust provider is built again with it,
-    /// so its side isn't whole until the new provider's full scan.
-    pub fn config(&self, cfg: &Config, rust: bool) {
+    /// The config the engine builds the Rust provider again with: the plugin's provider is built
+    /// with it too, and the Rust side isn't whole until the new provider's full scan.
+    pub fn config(&self, cfg: &Config) {
         let cfg = cfg.clone();
         self.shared.put(|p| {
-            // A config before an earlier one was taken still rebuilds the Rust side if either did.
-            let rust = rust || p.config.as_ref().is_some_and(|c| c.1);
-            p.config = Some((cfg, rust));
-            if rust {
-                p.primed = false;
-            }
+            p.config = Some(cfg);
+            p.primed = false;
         });
     }
 }
@@ -367,6 +366,7 @@ pub fn start(
     let mut run = Run {
         plugin: provider(&host, Arc::clone(&entry), cfg),
         cfg: cfg.clone(),
+        stale: false,
         host,
         entry: Arc::clone(&entry),
         platform,
@@ -413,32 +413,44 @@ pub fn start(
                 if let Some(e) = &now
                     && e.hash != counts.hash
                 {
+                    counts.run_ms += started.elapsed().as_millis() as u64;
+                    started = Instant::now();
+                    counts.updated = now_ms();
                     let _ = counts.write(&file);
                     counts = starting_counts(&file, &e.hash);
-                    run.rebuild(&run.cfg.clone());
+                    run.stale = true;
+                    dirty = true;
                 }
-                if let Some((cfg, rust)) = config {
-                    run.rebuild(&cfg);
-                    if rust {
-                        run.primed.0 = false;
-                    }
+                // The Rust side's rows are kept whatever happens to the plugin's side.
+                let indexed = index.is_some();
+                let rust_changed = index
+                    .map(|(primed, rows)| run.take_rust(primed, rows))
+                    .unwrap_or(false);
+                let had_live = live.is_some();
+                if let Some(cfg) = config {
+                    run.cfg = cfg;
+                    run.primed.0 = false;
+                    run.stale = true;
                 }
-                if now.is_some() && (index.is_some() || live.is_some()) {
+                if now.is_some() {
                     // A panic here is a host bug: it's counted and the plugin's side starts over,
                     // rather than the counts stopping while they still read clean.
-                    let pass = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        if let Some((primed, rows)) = index {
-                            run.index(primed, rows, &mut counts);
+                    let pass = caught(|| {
+                        if run.stale {
+                            run.rebuild();
+                        }
+                        if indexed {
+                            run.index(rust_changed, &mut counts);
                         }
                         if let Some((rows, procs)) = live {
                             run.live(rows, &procs, &mut counts);
                         }
-                    }));
+                    });
                     if pass.is_err() {
                         counts.panics += 1;
-                        run.rebuild(&run.cfg.clone());
+                        run.stale = true;
                     }
-                    dirty = true;
+                    dirty |= indexed || had_live || pass.is_err();
                 }
                 if gone || (dirty && since_write.elapsed() >= WRITE_EVERY) {
                     counts.run_ms += started.elapsed().as_millis() as u64;
@@ -467,8 +479,10 @@ fn provider(host: &Arc<Host>, entry: Arc<PluginEntry>, cfg: &Config) -> PluginPr
 /// The shadow thread's state.
 struct Run {
     plugin: PluginProvider,
-    /// The config the plugin's provider was built with.
+    /// The config the plugin's provider is (or is to be) built with.
     cfg: Config,
+    /// The plugin's provider is to be built again before its next pass.
+    stale: bool,
     host: Arc<Host>,
     entry: Arc<PluginEntry>,
     platform: Arc<dyn Platform>,
@@ -526,16 +540,16 @@ fn live_report(r: &LiveRows, p: &LiveRows) -> ShadowReport {
 }
 
 impl Run {
-    /// The engine took another config: the plugin's provider is built again with it (the
-    /// host's entry, with its settings, as it is now), and its side starts over.
-    fn rebuild(&mut self, cfg: &Config) {
+    /// Build the plugin's provider again with `cfg` and the host's entry (with its settings) as
+    /// they are now; its side starts over.
+    fn rebuild(&mut self) {
         let entry = self
             .host
             .entry(self.entry.manifest.id.as_str())
             .unwrap_or_else(|| Arc::clone(&self.entry));
         self.entry = Arc::clone(&entry);
-        self.plugin = provider(&self.host, entry, cfg);
-        self.cfg = cfg.clone();
+        self.stale = false;
+        self.plugin = provider(&self.host, entry, &self.cfg);
         self.plugin_index.clear();
         self.primed.1 = false;
         self.index_report = None;
@@ -543,13 +557,21 @@ impl Run {
         self.live_report = None;
     }
 
-    /// One index pass: `rows` are the Rust side's rows when they changed since the last pass.
-    fn index(&mut self, primed: bool, rows: Option<Vec<Session>>, counts: &mut Counts) {
+    /// The Rust side of an index pass: `rows` when they changed since the last. Whether they did.
+    fn take_rust(&mut self, primed: bool, rows: Option<Vec<Session>>) -> bool {
         self.primed.0 = primed;
-        let rust_changed = rows.is_some();
-        if let Some(rows) = rows {
-            self.rust_index = rows;
+        match rows {
+            Some(rows) => {
+                self.rust_index = rows;
+                self.index_report = None;
+                true
+            }
+            None => false,
         }
+    }
+
+    /// One index pass of the plugin, compared when neither side changed.
+    fn index(&mut self, rust_changed: bool, counts: &mut Counts) {
         let d = match self.plugin.index(Scan::Changed) {
             Ok(d) => d,
             Err(_) => {
