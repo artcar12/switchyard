@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """The P2 idle budget (SY-44.3, spec §12): per-process CPU of the real engine and its Deno host over
 60 s, with the test plugin loaded and with none, in interleaved rounds. Run with `python3 -I`.
+`--shadow` (SY-44.4) measures the agy plugin running as the app's continuous shadow instead of the
+test plugin.
 
     cargo build --release --locked -p switchyard-core --example plugin_idle
-    python3 -I scripts/measure-plugin-idle.py [--rounds 3] [--settle 15] [--window 60]
+    python3 -I scripts/measure-plugin-idle.py [--shadow] [--rounds 3] [--settle 15] [--window 60]
 
 CPU% = change in user+sys time over the window / wall time x 100 (100% = one core), per process
 (`ps`), so machine load barely moves it. RSS is one sample at the window's end. Prints figures
@@ -53,8 +55,8 @@ def tree(root):
     return {p: rows[p][1:] for p in keep if p in rows}
 
 
-def one(plugin, settle, window):
-    args = [BIN] + ([] if plugin else ["--no-plugin"])
+def one(flag, settle, window):
+    args = [BIN] + ([flag] if flag else [])
     p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     try:
         time.sleep(settle)
@@ -83,17 +85,18 @@ def main():
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--settle", type=float, default=15)
     ap.add_argument("--window", type=float, default=60)
+    ap.add_argument("--shadow", action="store_true")
     o = ap.parse_args()
     if not os.access(BIN, os.X_OK):
         raise SystemExit(f"build it first: cargo build --release --locked -p switchyard-core --example plugin_idle")
     print(f"load average at start: {' '.join(f'{x:.2f}' for x in os.getloadavg())}")
-    print("case       round  engine %  deno %  total %  engine RSS MB  deno RSS MB")
+    print("case        round  engine %  deno %  total %  engine RSS MB  deno RSS MB")
     for r in range(1, o.rounds + 1):
-        for plugin in (True, False):
-            x = one(plugin, o.settle, o.window)
-            case = "sy_test" if plugin else "no plugin"
+        cases = (("agy shadow", "--shadow") if o.shadow else ("sy_test", None), ("no plugin", "--no-plugin"))
+        for case, flag in cases:
+            x = one(flag, o.settle, o.window)
             print(
-                f"{case:<10} {r:>5}  {x['engine']:>8.2f}  {x['deno']:>6.2f}  {x['engine'] + x['deno']:>7.2f}"
+                f"{case:<11} {r:>5}  {x['engine']:>8.2f}  {x['deno']:>6.2f}  {x['engine'] + x['deno']:>7.2f}"
                 f"  {x['engine_rss'] / 1024:>13.1f}  {x['deno_rss'] / 1024:>11.1f}",
                 flush=True,
             )
