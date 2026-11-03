@@ -384,6 +384,7 @@ pub fn start(
             let mut since_write = Instant::now();
             let mut started = Instant::now();
             let mut dirty = false;
+            let mut was_on = true;
             loop {
                 let (index, live, config, gone) = {
                     let mut p = theirs.lock();
@@ -435,8 +436,12 @@ pub fn start(
                 let had_live = live.is_some();
                 if now.is_none() {
                     // Time with the plugin off isn't run time.
+                    if was_on {
+                        counts.run_ms += started.elapsed().as_millis() as u64;
+                    }
                     started = Instant::now();
                 }
+                was_on = now.is_some();
                 if now.is_some() {
                     // A panic here is a host bug: it's counted and the plugin's side starts over,
                     // rather than the counts stopping while they still read clean.

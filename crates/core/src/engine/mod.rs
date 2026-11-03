@@ -688,6 +688,7 @@ type ProviderFactory =
 type Rebuilt = (
     BTreeSet<ProviderId>,
     Vec<(Box<dyn SessionProvider>, Result<IndexResult, String>)>,
+    Config,
 );
 
 impl Engine {
@@ -1265,12 +1266,6 @@ impl Engine {
         let cfg = self.config.clone();
         let ids = std::mem::take(&mut self.rebuild_ids);
         self.rebuilding.clone_from(&ids);
-        // The shadow takes the config the Rust provider is built with, when it is (the plugin
-        // shares its id, so its settings are among the provider's inputs): both sides then read
-        // with the same config.
-        if let Some(t) = self.shadow.as_ref().filter(|t| ids.contains(&t.id())) {
-            t.config(&cfg);
-        }
         let job: IndexJob = Box::new(move || {
             let built = make(&cfg, &ids)
                 .into_iter()
@@ -1281,7 +1276,7 @@ impl Engine {
                     (provider, scan)
                 })
                 .collect();
-            Box::new((ids, built) as Rebuilt)
+            Box::new((ids, built, cfg) as Rebuilt)
         });
         self.say("[engine] providers rebuilt for the new config; indexing again");
         let jobs = vec![(REBUILD, job)];
@@ -1297,11 +1292,18 @@ impl Engine {
     /// store keeps them). A job that panicked (making the providers) leaves the old ones in
     /// place and is tried again after a pause.
     fn apply_rebuild(&mut self, result: Result<IndexResult, String>, now: Instant) -> bool {
-        let (ids, built) = match result.map(|r| r.downcast::<Rebuilt>()) {
+        let (ids, built, cfg) = match result.map(|r| r.downcast::<Rebuilt>()) {
             Ok(Ok(rebuilt)) => *rebuilt,
             Ok(Err(_)) => return self.rebuild_failed("not a rebuild's result".into(), now),
             Err(panic) => return self.rebuild_failed(panic, now),
         };
+        // The shadow takes the config the Rust provider was built with, once it is (the plugin
+        // shares its id, so its settings are among the provider's inputs), before the new
+        // provider's first scan reaches it: both sides then read with the same config. A rebuild
+        // that failed leaves both on the old one.
+        if let Some(t) = self.shadow.as_ref().filter(|t| ids.contains(&t.id())) {
+            t.config(&cfg);
+        }
         self.rebuild_backoff = None;
         self.rebuilding.clear();
         self.clear((ENGINE, "providers"));
@@ -1570,6 +1572,8 @@ impl Engine {
         // A rebuild is lost with it: build the providers again at the next tick.
         if self.pending.take().is_some_and(|p| p.rebuild) {
             self.providers_due = true;
+            let ids = std::mem::take(&mut self.rebuilding);
+            self.rebuild_ids.extend(ids);
         }
         self.worker = None;
         self.last_index = Some(now);
@@ -2467,21 +2471,27 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_shadow_tee_gets_the_shadowed_providers_raw_results_only() {
+    fn shadow_tee_for_opencode() -> (
+        crate::plugins::shadow_run::ShadowTee,
+        crate::plugins::shadow_run::TestTee,
+    ) {
         use crate::plugins::host::PluginEntry;
         use crate::plugins::manifest::PluginManifest;
-        let mut rig = Rig::new();
         let mut m = crate::plugins::manifest::tests::sample();
         m["id"] = serde_json::json!("opencode");
         m["processes"] = serde_json::json!(["opencode"]);
-        let entry = Arc::new(PluginEntry {
+        crate::plugins::shadow_run::test_tee(Arc::new(PluginEntry {
             manifest: PluginManifest::parse(&m.to_string(), false).unwrap(),
             dir: PathBuf::from("/synthetic/plugin"),
             hash: "h".into(),
             settings: serde_json::Map::new(),
-        });
-        let (tee, taken) = crate::plugins::shadow_run::test_tee(entry);
+        }))
+    }
+
+    #[test]
+    fn the_shadow_tee_gets_the_shadowed_providers_raw_results_only() {
+        let mut rig = Rig::new();
+        let (tee, taken) = shadow_tee_for_opencode();
         rig.engine.set_shadow(tee);
         rig.engine.prime(rig.at(0));
         // The prime's full scan (three rows, unfinished) and its live read; the table's one
@@ -3661,6 +3671,9 @@ mod tests {
     #[test]
     fn a_rebuild_that_panics_keeps_the_providers_and_is_tried_again_after_a_pause() {
         let mut r = Rig::new();
+        // A shadow of the fake (opencode) provider takes the new config only once it is built.
+        let (tee, taken) = shadow_tee_for_opencode();
+        r.engine.set_shadow(tee);
         r.tick(0);
         let next = Arc::new(Mutex::new(ProvState::default()));
         next.lock().unwrap().next_delta = delta(true, vec![session("x", 5)], &[]);
@@ -3677,6 +3690,10 @@ mod tests {
         assert_eq!(tries.load(Ordering::Relaxed), 1);
         assert_eq!(r.ids(), ["b", "c", "a"], "the old providers stay");
         assert!(
+            !taken.taken().3,
+            "no config for the shadow while the old provider stays"
+        );
+        assert!(
             r.engine.errors().iter().any(|e| e.contains("can't build")),
             "{:?}",
             r.engine.errors()
@@ -3687,6 +3704,10 @@ mod tests {
         r.tick(100 + pause);
         assert_eq!(tries.load(Ordering::Relaxed), 2, "tried again");
         assert_eq!(r.ids(), ["x"]);
+        assert!(
+            taken.taken().3,
+            "the shadow has the config the provider was built with"
+        );
         assert!(r.engine.errors().is_empty(), "{:?}", r.engine.errors());
     }
 
