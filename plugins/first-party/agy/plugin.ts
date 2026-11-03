@@ -69,8 +69,10 @@ const NON_SESSION_SUBCOMMANDS = [
 
 /** The most bytes one `fs.read` returns. */
 const READ_MAX = 32 * 1024 * 1024;
-/** The most paths one `fs.statMany` takes. */
+/** The most paths one `fs.statMany` takes, and the most path bytes sent in one (a host call is
+ * at most 1 MiB, with room for the framing). */
 const STAT_MANY = 4096;
+const STAT_BYTES = 768 * 1024;
 /** The most pids one `proc.lookup` takes. */
 const LOOKUP_MAX = 256;
 
@@ -154,9 +156,20 @@ type StatOr = Stat | { error: string };
 /** Each path's stat, many per host call. */
 async function statAll(paths: string[]): Promise<StatOr[]> {
   const out: StatOr[] = [];
-  for (let i = 0; i < paths.length; i += STAT_MANY) {
-    out.push(...await host.fs.statMany(paths.slice(i, i + STAT_MANY)));
+  const enc = new TextEncoder();
+  let chunk: string[] = [];
+  let bytes = 0;
+  for (const p of paths) {
+    const n = enc.encode(p).length + 8;
+    if (chunk.length > 0 && (chunk.length === STAT_MANY || bytes + n > STAT_BYTES)) {
+      out.push(...await host.fs.statMany(chunk));
+      chunk = [];
+      bytes = 0;
+    }
+    chunk.push(p);
+    bytes += n;
   }
+  if (chunk.length > 0) out.push(...await host.fs.statMany(chunk));
   return out;
 }
 
@@ -425,7 +438,11 @@ async function liveSessions(procs: Proc[]): Promise<LiveRow[]> {
   for (const [i, p] of cands.entries()) {
     const l = looked[i];
     if (!l?.running || l.start === null) continue;
-    if (p.start !== null && !(await host.proc.sameStart(p.start, l.start))) continue;
+    const same = p.start === null ||
+      ((p.start.epoch_ms !== null || p.start.ticks !== null) &&
+        p.start.epoch_ms === l.start.epoch_ms && p.start.ticks === l.start.ticks) ||
+      await host.proc.sameStart(p.start, l.start);
+    if (!same) continue;
     alive.push({ proc: p, start: l.start });
   }
   const root = await dataDir();
