@@ -10,16 +10,24 @@
 //!   matched by `id` and compared on the fields they list only, as the host fills them (the
 //!   `Session` JSON the API carries: `project` from the cwd, `open_via`, …), with `status` for
 //!   live rows. `procs` is the process table `live` is given (`pid`, `ppid`, `args`, `exe`,
-//!   `cwd`, and `open_files` for a plugin that asks for them; synthetic), filtered to what the
-//!   manifest matches as in the app. It is the whole machine for the case: pid lookups,
-//!   ancestors and open files come from it, never from the machine running the test.
+//!   `cwd`, `start` as RFC 3339 text or epoch ms, and `open_files` for a plugin that asks for
+//!   them; synthetic), filtered to what the manifest matches as in the app. It is the whole
+//!   machine for the case: pid lookups, ancestors and open files come from it, never from the
+//!   machine running the test. `"runs": [{"name", "procs", "live", "index"}, …]` adds more
+//!   process tables for the same data, each run with a fresh provider (an index, then `live`)
+//!   on the same plugin host.
+//!
+//! The case folder is copied to a scratch folder first, and the case runs there: `{{CASE}}` (the
+//! scratch case folder) and `{{DATA}}` (its `data/`) are replaced in every text file, and
+//! `expected.json` and `settings.json` too, so a fixture can name absolute paths; each `X.db.sql`
+//! is built into the SQLite file `X.db`.
 //!
 //! The manifest is read strictly: unknown fields are an error here, and ignored in the app.
 //! Fixtures are synthetic, so differences are reported with their values.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Map, Value, json};
 
@@ -78,15 +86,32 @@ fn case_settings(m: &PluginManifest, case: &Path) -> Result<Map<String, Value>, 
         .collect())
 }
 
-/// A case's process table as the platform: nothing about the real machine reaches a case.
-struct Fixture {
+/// A run's process table: the processes and their open files.
+#[derive(Default, Clone)]
+struct Table {
     procs: Vec<ProcInfo>,
     open: BTreeMap<u32, Vec<PathBuf>>,
 }
 
+/// A case's process table as the platform: nothing about the real machine reaches a case. Each
+/// run swaps the table in.
+#[derive(Default)]
+struct Fixture(Mutex<Table>);
+
 impl Fixture {
-    fn get(&self, pid: u32) -> Option<&ProcInfo> {
-        self.procs.iter().find(|p| p.pid == pid)
+    fn table(&self) -> Table {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set(&self, t: Table) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = t;
+    }
+
+    fn get(&self, pid: u32) -> Option<ProcInfo> {
+        self.table().procs.into_iter().find(|p| p.pid == pid)
     }
 }
 
@@ -98,23 +123,96 @@ impl Platform for Fixture {
         self.get(pid)?.start
     }
     fn process_table(&self) -> Option<Vec<ProcInfo>> {
-        Some(self.procs.clone())
+        Some(self.table().procs)
     }
     fn parent_pid(&self, pid: u32) -> Option<u32> {
         Some(self.get(pid)?.ppid)
     }
     fn arguments(&self, pid: u32) -> Option<Vec<String>> {
-        Some(self.get(pid)?.args.clone())
+        Some(self.get(pid)?.args)
     }
     fn exe(&self, pid: u32) -> Option<ProcPath> {
-        self.get(pid)?.exe.clone()
+        self.get(pid)?.exe
     }
     fn cwd(&self, pid: u32) -> Option<ProcPath> {
-        self.get(pid)?.cwd.clone()
+        self.get(pid)?.cwd
     }
     fn open_files(&self, pid: u32) -> Option<Vec<PathBuf>> {
-        self.open.get(&pid).cloned()
+        self.table().open.get(&pid).cloned()
     }
+}
+
+/// A fixture's process start: RFC 3339 text or epoch ms.
+fn start_of(v: &Value) -> Result<Option<ProcStart>, String> {
+    let epoch_ms = match v {
+        Value::Null => return Ok(None),
+        Value::String(s) => crate::providers::agy::store::ts_ms(s),
+        v => v.as_i64(),
+    };
+    let epoch_ms =
+        epoch_ms.ok_or_else(|| format!("a proc start must be RFC 3339 or epoch ms: {v}"))?;
+    Ok(Some(ProcStart {
+        epoch_ms: Some(epoch_ms),
+        ticks: None,
+    }))
+}
+
+fn table_of(procs: &Value) -> Result<Table, String> {
+    let mut t = Table::default();
+    for v in procs.as_array().into_iter().flatten() {
+        let p = proc_of(v)?;
+        let files: Vec<PathBuf> = v["open_files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(PathBuf::from)
+            .collect();
+        if !files.is_empty() {
+            t.open.insert(p.pid, files);
+        }
+        t.procs.push(p);
+    }
+    Ok(t)
+}
+
+/// Copy a case folder to `to`, `{{CASE}}` and `{{DATA}}` replaced in text files, each
+/// `X.db.sql` built into `X.db`.
+fn stage(from: &Path, to: &Path, case: &Path) -> Result<(), String> {
+    let err = |p: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", p.display());
+    std::fs::create_dir_all(to).map_err(|e| err(to, &e))?;
+    for e in std::fs::read_dir(from).map_err(|e| err(from, &e))? {
+        let e = e.map_err(|e| err(from, &e))?;
+        let (src, name) = (e.path(), e.file_name());
+        let ft = e.file_type().map_err(|e| err(&src, &e))?;
+        if ft.is_dir() {
+            stage(&src, &to.join(&name), case)?;
+            continue;
+        }
+        if !ft.is_file() {
+            continue;
+        }
+        let bytes = std::fs::read(&src).map_err(|e| err(&src, &e))?;
+        let bytes = match String::from_utf8(bytes) {
+            Ok(text) => substitute(&text, case).into_bytes(),
+            Err(e) => e.into_bytes(),
+        };
+        let name = name.to_string_lossy();
+        if let Some(db) = name.strip_suffix(".sql").filter(|n| n.ends_with(".db")) {
+            let sql = String::from_utf8(bytes).map_err(|e| err(&src, &e))?;
+            rusqlite::Connection::open(to.join(db))
+                .and_then(|c| c.execute_batch(&sql))
+                .map_err(|e| err(&src, &e))?;
+        } else {
+            std::fs::write(to.join(&*name), bytes).map_err(|e| err(&src, &e))?;
+        }
+    }
+    Ok(())
+}
+
+fn substitute(text: &str, case: &Path) -> String {
+    text.replace("{{DATA}}", &case.join("data").display().to_string())
+        .replace("{{CASE}}", &case.display().to_string())
 }
 
 fn proc_of(v: &Value) -> Result<ProcInfo, String> {
@@ -133,7 +231,7 @@ fn proc_of(v: &Value) -> Result<ProcInfo, String> {
             .as_u64()
             .and_then(|p| u32::try_from(p).ok())
             .unwrap_or(1),
-        start: None,
+        start: start_of(&v["start"])?,
         args: v["args"]
             .as_array()
             .into_iter()
@@ -188,7 +286,12 @@ fn run_case(
     case: &Path,
 ) -> Result<Vec<String>, String> {
     let expected = read_json(&case.join("expected.json"))?;
+    let expected: Value = serde_json::from_str(&substitute(&expected.to_string(), case))
+        .map_err(|e| format!("expected.json: {e}"))?;
     let settings = case_settings(m, case)?;
+    let settings: Map<String, Value> =
+        serde_json::from_str(&substitute(&Value::Object(settings).to_string(), case))
+            .map_err(|e| format!("settings.json: {e}"))?;
     let mut cfg = Config::defaults(&Paths {
         home: case.to_path_buf(),
         claude_config_dir: None,
@@ -197,56 +300,55 @@ fn run_case(
     });
     cfg.projects_root = case.join("projects");
     cfg.plugin_mut(m.id).settings = settings.clone();
-    let mut procs = Vec::new();
-    let mut open = BTreeMap::new();
-    for v in expected["procs"].as_array().into_iter().flatten() {
-        let p = proc_of(v)?;
-        let files: Vec<PathBuf> = v["open_files"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(PathBuf::from)
-            .collect();
-        if !files.is_empty() {
-            open.insert(p.pid, files);
-        }
-        procs.push(p);
-    }
-    let fixture = Arc::new(Fixture {
-        procs: procs.clone(),
-        open,
-    });
+    let mut runs = vec![json!({
+        "name": "",
+        "procs": expected["procs"],
+        "live": expected["live"],
+        "index": expected["index"],
+    })];
+    runs.extend(expected["runs"].as_array().into_iter().flatten().cloned());
+    let fixture = Arc::new(Fixture::default());
     let host = Host::new(
         Runtime::find(cache.to_path_buf()),
         Arc::clone(&fixture) as Arc<dyn Platform>,
         Arc::new(|_: &str| {}),
     );
-    let r = run_with(
-        &host, &fixture, m, dir, hash, &cfg, settings, &expected, &procs,
-    );
-    host.shutdown();
-    r
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_with(
-    host: &Arc<Host>,
-    fixture: &Fixture,
-    m: &PluginManifest,
-    dir: &Path,
-    hash: &str,
-    cfg: &Config,
-    settings: Map<String, Value>,
-    expected: &Value,
-    procs: &[ProcInfo],
-) -> Result<Vec<String>, String> {
     host.register(PluginEntry {
         manifest: m.clone(),
         dir: dir.to_path_buf(),
         hash: hash.to_owned(),
         settings,
     });
+    let mut diffs = Vec::new();
+    for run in &runs {
+        let r = table_of(&run["procs"]).and_then(|t| run_with(&host, &fixture, t, m, &cfg, run));
+        let name = run["name"].as_str().unwrap_or_default();
+        let tag = |d: String| {
+            if name.is_empty() {
+                d
+            } else {
+                format!("{name}: {d}")
+            }
+        };
+        match r {
+            Ok(d) => diffs.extend(d.into_iter().map(tag)),
+            Err(e) => diffs.push(tag(e)),
+        }
+    }
+    host.shutdown();
+    Ok(diffs)
+}
+
+fn run_with(
+    host: &Arc<Host>,
+    fixture: &Fixture,
+    table: Table,
+    m: &PluginManifest,
+    cfg: &Config,
+    run: &Value,
+) -> Result<Vec<String>, String> {
+    let procs = table.procs.clone();
+    fixture.set(table);
     let entry = host.entry(m.id.as_str()).ok_or("not registered")?;
     let mut p = PluginProvider::new(m.id, Arc::clone(host), entry, cfg);
     // One-shot: wait out the load rather than report it as still loading.
@@ -258,11 +360,11 @@ fn run_with(
         .iter()
         .map(|s| serde_json::to_value(s).unwrap_or(Value::Null))
         .collect();
-    if let Some(want) = expected["index"].as_array() {
+    if let Some(want) = run["index"].as_array() {
         diffs.extend(diff_rows("index", want, &rows));
     }
-    if let Some(want) = expected["live"].as_array() {
-        let live = p.live(fixture, procs).map_err(|e| format!("live: {e}"))?;
+    if let Some(want) = run["live"].as_array() {
+        let live = p.live(fixture, &procs).map_err(|e| format!("live: {e}"))?;
         let rows: Vec<Value> = live
             .iter()
             .map(|l| serde_json::to_value(l).unwrap_or(Value::Null))
@@ -290,14 +392,26 @@ pub fn run(dir: &Path, fixtures: &Path, cache: PathBuf) -> Result<Vec<CaseReport
             fixtures.display()
         ));
     }
+    let scratch = cache.join("cases");
     let mut out = Vec::new();
     for case in cases {
-        let case = std::fs::canonicalize(&case).unwrap_or(case);
         let name = case
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let diffs = run_case(&cache, &m, &dir, &hash, &case).unwrap_or_else(|e| vec![e]);
+        let staged = scratch.join(&name);
+        let _ = std::fs::remove_dir_all(&staged);
+        let diffs = std::fs::create_dir_all(&staged)
+            .map_err(|e| format!("{}: {e}", staged.display()))
+            .and_then(|()| {
+                std::fs::canonicalize(&staged).map_err(|e| format!("{}: {e}", staged.display()))
+            })
+            .and_then(|staged| {
+                stage(&case, &staged, &staged)?;
+                run_case(&cache, &m, &dir, &hash, &staged)
+            })
+            .unwrap_or_else(|e| vec![e]);
+        let _ = std::fs::remove_dir_all(&staged);
         out.push(CaseReport { name, diffs });
     }
     Ok(out)
@@ -340,6 +454,218 @@ mod tests {
                 r#"index "y": expected, not reported"#,
             ]
         );
+    }
+
+    #[test]
+    fn the_agy_plugin_passes_its_cases() {
+        if deno().is_none() {
+            return;
+        }
+        let cache = Tmp::new("conf-agy");
+        let r = run(
+            &plugins_dir().join("first-party/agy"),
+            &plugins_dir().join("test/fixtures/agy"),
+            cache.path().join("rt"),
+        )
+        .unwrap();
+        assert!(r.len() >= 7, "{r:?}");
+        for c in &r {
+            assert_eq!(c.diffs, Vec::<String>::new(), "{}", c.name);
+        }
+    }
+
+    /// Every agy case through the Rust reader and through the plugin: the same rows, field for
+    /// field (`status_since` aside: each side says when it first saw the status).
+    #[test]
+    fn the_agy_plugin_reads_what_the_rust_reader_reads() {
+        use crate::plugins::shadow::compare;
+        use crate::providers::agy::Agy;
+        if deno().is_none() {
+            return;
+        }
+        let dir = std::fs::canonicalize(plugins_dir().join("first-party/agy")).unwrap();
+        let m = PluginManifest::read(&dir, true).unwrap();
+        let hash = crate::plugins::trust::permission_hash(&dir, &m).unwrap();
+        let cache = Tmp::new("parity-agy");
+        let fixtures = plugins_dir().join("test/fixtures/agy");
+        let mut cases: Vec<PathBuf> = std::fs::read_dir(&fixtures)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        cases.sort();
+        let mut runs_seen = 0;
+        for case in cases {
+            let name = case.file_name().unwrap().to_string_lossy().into_owned();
+            let staged = cache.path().join(&name);
+            std::fs::create_dir_all(&staged).unwrap();
+            let staged = std::fs::canonicalize(&staged).unwrap();
+            stage(&case, &staged, &staged).unwrap();
+            let expected = read_json(&staged.join("expected.json")).unwrap();
+            let settings = case_settings(&m, &staged).unwrap();
+            let mut cfg = Config::defaults(&Paths {
+                home: staged.clone(),
+                claude_config_dir: None,
+                xdg_config_home: None,
+                xdg_data_home: None,
+            });
+            cfg.projects_root = staged.join("projects");
+            cfg.agy_dir = staged.join("data");
+            cfg.plugin_mut(m.id).settings = settings.clone();
+            let fixture = Arc::new(Fixture::default());
+            let host = Host::new(
+                Runtime::find(cache.path().join("rt")),
+                Arc::clone(&fixture) as Arc<dyn Platform>,
+                Arc::new(|_: &str| {}),
+            );
+            host.register(PluginEntry {
+                manifest: m.clone(),
+                dir: dir.clone(),
+                hash: hash.clone(),
+                settings,
+            });
+            let mut runs = vec![json!({"procs": expected["procs"]})];
+            runs.extend(expected["runs"].as_array().into_iter().flatten().cloned());
+            for run in &runs {
+                let what = format!("{name} | {}", run["name"]);
+                let table = table_of(&run["procs"]).unwrap();
+                let procs = table.procs.clone();
+                fixture.set(table);
+                let mut rust = Agy::new(&cfg);
+                let entry = host.entry(m.id.as_str()).unwrap();
+                let mut plugin = PluginProvider::new(m.id, Arc::clone(&host), entry, &cfg);
+                plugin.load_wait = crate::plugins::host::INIT_DEADLINE * 2;
+                let (ri, pi) = (
+                    rust.index(Scan::Full).unwrap(),
+                    plugin.index(Scan::Full).unwrap(),
+                );
+                assert!(!ri.sessions.is_empty(), "{what}");
+                let r = compare(&ri.sessions, &pi.sessions);
+                assert!(r.clean(), "{what}: index {r:?}");
+                let (rl, pl) = (
+                    rust.live(&*fixture, &procs).unwrap(),
+                    plugin.live(&*fixture, &procs).unwrap(),
+                );
+                let statuses =
+                    |l: &[crate::model::LiveSession]| -> Vec<(String, crate::model::LiveStatus)> {
+                        l.iter().map(|x| (x.session.id.clone(), x.status)).collect()
+                    };
+                assert_eq!(statuses(&rl), statuses(&pl), "{what}");
+                let rows = |l: Vec<crate::model::LiveSession>| -> Vec<crate::model::Session> {
+                    l.into_iter()
+                        .map(|x| crate::model::Session {
+                            status_since: None,
+                            ..x.session
+                        })
+                        .collect()
+                };
+                let r = compare(&rows(rl), &rows(pl));
+                assert!(r.clean(), "{what}: live {r:?}");
+                runs_seen += 1;
+            }
+            host.shutdown();
+        }
+        assert!(runs_seen >= 30, "{runs_seen}");
+    }
+
+    /// The agy plugin's incremental reads against the Rust reader's: transcript appends (a line
+    /// still being written included), a replaced transcript, and summaries changed only in the
+    /// WAL, then a removed row.
+    #[test]
+    fn the_agy_plugin_reads_changes_as_the_rust_reader_does() {
+        use crate::plugins::shadow::compare;
+        use crate::providers::agy::Agy;
+        use std::io::Write as _;
+        if deno().is_none() {
+            return;
+        }
+        let dir = std::fs::canonicalize(plugins_dir().join("first-party/agy")).unwrap();
+        let m = PluginManifest::read(&dir, true).unwrap();
+        let hash = crate::plugins::trust::permission_hash(&dir, &m).unwrap();
+        let cache = Tmp::new("incr-agy");
+        let staged = cache.path().join("case");
+        std::fs::create_dir_all(&staged).unwrap();
+        let staged = std::fs::canonicalize(&staged).unwrap();
+        stage(
+            &plugins_dir().join("test/fixtures/agy/idle-final"),
+            &staged,
+            &staged,
+        )
+        .unwrap();
+        let settings = case_settings(&m, &staged).unwrap();
+        let mut cfg = Config::defaults(&Paths {
+            home: staged.clone(),
+            claude_config_dir: None,
+            xdg_config_home: None,
+            xdg_data_home: None,
+        });
+        cfg.projects_root = staged.join("projects");
+        cfg.agy_dir = staged.join("data");
+        cfg.plugin_mut(m.id).settings = settings.clone();
+        let host = Host::new(
+            Runtime::find(cache.path().join("rt")),
+            Arc::new(Fixture::default()) as Arc<dyn Platform>,
+            Arc::new(|_: &str| {}),
+        );
+        host.register(PluginEntry {
+            manifest: m.clone(),
+            dir,
+            hash,
+            settings,
+        });
+        let mut rust = Agy::new(&cfg);
+        let entry = host.entry(m.id.as_str()).unwrap();
+        let mut plugin = PluginProvider::new(m.id, Arc::clone(&host), entry, &cfg);
+        plugin.load_wait = crate::plugins::host::INIT_DEADLINE * 2;
+        let mut step = |what: &str, upserts: usize, removed: usize| {
+            let scan = if what == "first" {
+                Scan::Full
+            } else {
+                Scan::Changed
+            };
+            let (r, p) = (rust.index(scan).unwrap(), plugin.index(scan).unwrap());
+            assert_eq!(
+                (r.full, r.sessions.len(), r.removed.len()),
+                (what == "first", upserts, removed),
+                "{what}"
+            );
+            assert_eq!((p.full, &p.removed), (r.full, &r.removed), "{what}");
+            let c = compare(&r.sessions, &p.sessions);
+            assert!(c.clean(), "{what}: {c:?}");
+        };
+        step("first", 1, 0);
+        step("unchanged", 0, 0);
+        let id = "556bfe30-006e-4e8c-aca8-3c06ee06f97e";
+        let t = staged.join(format!(
+            "data/brain/{id}/.system_generated/logs/transcript.jsonl"
+        ));
+        let mut f = std::fs::OpenOptions::new().append(true).open(&t).unwrap();
+        let prompt = r#"{"type":"USER_INPUT","created_at":"2026-10-07T19:40:00Z","content":"<USER_REQUEST>one more</USER_REQUEST>"}"#;
+        let (head, tail) = prompt.split_at(30);
+        f.write_all(head.as_bytes()).unwrap();
+        step("a line still being written", 0, 0);
+        f.write_all(format!("{tail}\n").as_bytes()).unwrap();
+        f.write_all(b"not json\n").unwrap();
+        f.write_all(
+            br#"{"type":"PLANNER_RESPONSE","created_at":"2026-10-07T19:40:05Z","content":"done"}"#,
+        )
+        .unwrap();
+        f.write_all(b"\n").unwrap();
+        step("appended", 1, 0);
+        std::fs::write(&t, format!("{prompt}\n")).unwrap();
+        step("replaced, shorter", 1, 0);
+        let db = rusqlite::Connection::open(staged.join("data/conversation_summaries.db")).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+            .unwrap();
+        db.execute("UPDATE conversation_summaries SET title = 'Renamed'", [])
+            .unwrap();
+        assert!(staged.join("data/conversation_summaries.db-wal").exists());
+        step("renamed in the WAL", 1, 0);
+        db.execute("DELETE FROM conversation_summaries", [])
+            .unwrap();
+        step("removed", 0, 1);
+        drop(db);
+        host.shutdown();
     }
 
     #[test]

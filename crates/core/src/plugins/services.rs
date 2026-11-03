@@ -161,11 +161,17 @@ fn kind(ft: std::fs::FileType) -> &'static str {
     }
 }
 
+/// A stat as the SDK's `Stat`: kind, size, mtime in ms, and for "did it change" checks the inode
+/// and the mtime to the nanosecond (as text: it doesn't fit a JSON number exactly).
 fn stat_json(md: &std::fs::Metadata) -> Map<String, Value> {
+    use std::os::unix::fs::MetadataExt as _;
     let mut m = Map::new();
     m.insert("kind".into(), json!(kind(md.file_type())));
     m.insert("size".into(), json!(md.len()));
     m.insert("mtime_ms".into(), mtime_ms(md));
+    m.insert("ino".into(), json!(md.ino()));
+    let ns = i128::from(md.mtime()) * 1_000_000_000 + i128::from(md.mtime_nsec());
+    m.insert("mtime_ns".into(), json!(ns.to_string()));
     m
 }
 
@@ -378,6 +384,10 @@ fn run_query(
             "too_large",
             format!("the query ran over {} s", SQL_TIME_MAX.as_secs()),
         ),
+        // A copy caught mid-write reads as corrupt: `sqlite_query` copies it again.
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase) => {
+            ServiceError::new(CORRUPT, format!("sqlite: {e}"))
+        }
         _ => ServiceError::invalid(format!("sqlite: {e}")),
     };
     let mut stmt = c.prepare(sql).map_err(sql_err)?;
@@ -448,6 +458,12 @@ fn sqlite_query(roots: &Roots, p: &Value) -> Out {
         let mut err = None;
         let r = read_copy(&RealFs, &path, &tmp, |c| match run_query(c, sql, &params) {
             Ok(v) => Ok(v),
+            // Torn: handed back as SQLite's own error, so the copy is taken again (agy's reader
+            // does the same).
+            Err(e) if e.code == CORRUPT => Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                None,
+            )),
             Err(e) => {
                 err = Some(e);
                 Ok(Value::Null)
@@ -465,8 +481,17 @@ fn sqlite_query(roots: &Roots, p: &Value) -> Out {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let c = Connection::open_with_flags(&path, flags)
         .map_err(|e| ServiceError::new("io", format!("sqlite: {e}")))?;
-    json(run_query(&c, sql, &params)?)
+    json(run_query(&c, sql, &params).map_err(|e| {
+        if e.code == CORRUPT {
+            ServiceError::invalid(e.message)
+        } else {
+            e
+        }
+    })?)
 }
+
+/// `run_query`'s code for a database that reads as corrupt; never sent to a plugin.
+const CORRUPT: &str = "corrupt";
 
 fn pid_param(v: &Value) -> Result<u32, ServiceError> {
     v.as_u64()

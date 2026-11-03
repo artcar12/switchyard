@@ -38,7 +38,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::claude_code::{Projects, clip, project_of};
 use super::{
     IndexDelta, IndexJob, IndexResult, LiveSince, Owner, ProseEntry, ProseRole, ProseSource,
-    ProviderError, ResumeCmd, Scan, SessionProvider, program, resume_in_cwd,
+    ProviderError, ResumeCmd, Scan, SessionProvider, program, realish, resume_in_cwd, under,
 };
 use crate::classify::base_class;
 use crate::constants::{PROMPT_CLIP, TITLE_CLIP};
@@ -50,7 +50,7 @@ use crate::platform::{Platform, ProcInfo, ProcStart, same_start};
 
 pub(crate) mod copy;
 mod status;
-mod store;
+pub(crate) mod store;
 
 use copy::{CopyError, CopyFs, PairSig, RealFs, pair_sig, read_copy};
 use store::{Step, SummaryRow, TranscriptScan, read_steps, read_summaries, valid_id};
@@ -212,35 +212,6 @@ impl Ctx {
             waiting_for: None,
         }
     }
-}
-
-/// `path` with symlinks resolved as far as it exists: the deepest existing ancestor is
-/// `realpath`ed and the rest appended (macOS `/tmp` → `/private/tmp`, also for a run dir that is
-/// gone).
-fn realish(path: &Path) -> PathBuf {
-    let mut rest = Vec::new();
-    let mut p = path;
-    loop {
-        if let Ok(real) = fs::canonicalize(p) {
-            return rest.iter().rev().fold(real, |acc, c| acc.join(c));
-        }
-        match (p.parent(), p.file_name()) {
-            (Some(parent), Some(name)) => {
-                rest.push(name.to_owned());
-                p = parent;
-            }
-            _ => return path.to_path_buf(),
-        }
-    }
-}
-
-/// Whether `path` is under one of `roots` (as given, or resolved).
-fn under(path: &Path, roots: &[PathBuf]) -> bool {
-    if roots.iter().any(|r| path.starts_with(r)) {
-        return true;
-    }
-    let real = realish(path);
-    roots.iter().any(|r| real.starts_with(r))
 }
 
 /// The index's incremental state, taken by a job while it runs.

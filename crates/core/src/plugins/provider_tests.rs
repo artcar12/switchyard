@@ -186,7 +186,7 @@ fn live_gets_only_matched_processes_and_their_ancestors() {
         ),
         proc(50, 1, &["unrelated", "--private"], "/usr/bin/unrelated"),
     ];
-    let view = process_view(&p.entry, &crate::platform::native(), &table);
+    let view = process_view(&p.entry, &crate::platform::native(), &table, &[]);
     let pids: Vec<u64> = view.iter().map(|v| v["pid"].as_u64().unwrap()).collect();
     assert_eq!(pids, [20, 30, 10, 1], "{view:?}");
     let text = serde_json::to_string(&view).unwrap();

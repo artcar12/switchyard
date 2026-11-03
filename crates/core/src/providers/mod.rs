@@ -403,6 +403,35 @@ pub fn all(cfg: &Config) -> Vec<Box<dyn SessionProvider>> {
     registry::manifests().iter().map(|m| m.build(cfg)).collect()
 }
 
+/// `path` with symlinks resolved as far as it exists: the deepest existing ancestor is
+/// `realpath`ed and the rest appended (macOS `/tmp` → `/private/tmp`, also for a run dir that is
+/// gone).
+pub(crate) fn realish(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut p = path;
+    loop {
+        if let Ok(real) = fs::canonicalize(p) {
+            return rest.iter().rev().fold(real, |acc, c| acc.join(c));
+        }
+        match (p.parent(), p.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                p = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+/// Whether `path` is under one of `roots` (as given, or resolved).
+pub(crate) fn under(path: &Path, roots: &[PathBuf]) -> bool {
+    if roots.iter().any(|r| path.starts_with(r)) {
+        return true;
+    }
+    let real = realish(path);
+    roots.iter().any(|r| real.starts_with(r))
+}
+
 /// argv[0] for `provider`: its configured path, else `default`.
 pub(crate) fn program(cfg: &Config, provider: ProviderId, default: &str) -> String {
     cfg.provider_paths

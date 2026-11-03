@@ -1,0 +1,74 @@
+{
+ "index": [
+  {
+   "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+   "kind": "cli",
+   "cwd": "{{CASE}}/projects/demo",
+   "project": "demo",
+   "open_via": "terminal",
+   "title": "Execute Shell Command Hello",
+   "turns": 5,
+   "created": 1791401093000,
+   "last": 1791401573149,
+   "last_message": 1791401569000,
+   "pid": null,
+   "status_since": null,
+   "first_prompt": "Run this exact shell command with your terminal tool: echo hello > hello.txt"
+  }
+ ],
+ "runs": [
+  {
+   "name": "lock held (conversation open, nothing running)",
+   "procs": [
+    {
+     "pid": 4242,
+     "args": [
+      "agy"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:32:07Z",
+     "open_files": [
+      "{{DATA}}/presence/556bfe30-006e-4e8c-aca8-3c06ee06f97e.lock"
+     ]
+    }
+   ],
+   "live": [
+    {
+     "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+     "status": "idle",
+     "waiting_for": null,
+     "pid": 4242,
+     "title": "Execute Shell Command Hello",
+     "first_prompt": "Run this exact shell command with your terminal tool: echo hello > hello.txt"
+    }
+   ]
+  },
+  {
+   "name": "lock held (conversation open, nothing running) (second instance, by argv)",
+   "procs": [
+    {
+     "pid": 4343,
+     "args": [
+      "/usr/local/bin/agy",
+      "--conversation=556bfe30-006e-4e8c-aca8-3c06ee06f97e"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:32:07Z"
+    }
+   ],
+   "live": [
+    {
+     "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+     "status": "idle",
+     "waiting_for": null,
+     "pid": 4343
+    }
+   ]
+  },
+  {
+   "name": "lock free",
+   "procs": [],
+   "live": []
+  }
+ ]
+}

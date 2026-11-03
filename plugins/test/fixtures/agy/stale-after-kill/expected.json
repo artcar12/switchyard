@@ -1,0 +1,74 @@
+{
+ "index": [
+  {
+   "id": "cef676d6-88d7-4adc-a5c0-3535ebfcadc8",
+   "kind": "cli",
+   "cwd": "{{CASE}}/projects/demo",
+   "project": "demo",
+   "open_via": "terminal",
+   "title": "Execute Shell Command Crash Test",
+   "turns": 1,
+   "created": 1791402015000,
+   "last": 1791402017721,
+   "last_message": 1791402015000,
+   "pid": null,
+   "status_since": null,
+   "first_prompt": "Run this exact shell command with your terminal tool: echo crash-test > crash.txt"
+  }
+ ],
+ "runs": [
+  {
+   "name": "lock free (no process has it open)",
+   "procs": [],
+   "live": []
+  },
+  {
+   "name": "reopened: lock held by a process started after step 2 was created (before agy repairs the step)",
+   "procs": [
+    {
+     "pid": 4242,
+     "args": [
+      "agy"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T20:21:18Z",
+     "open_files": [
+      "{{DATA}}/presence/cef676d6-88d7-4adc-a5c0-3535ebfcadc8.lock"
+     ]
+    }
+   ],
+   "live": [
+    {
+     "id": "cef676d6-88d7-4adc-a5c0-3535ebfcadc8",
+     "status": "idle",
+     "waiting_for": null,
+     "pid": 4242,
+     "title": "Execute Shell Command Crash Test",
+     "first_prompt": "Run this exact shell command with your terminal tool: echo crash-test > crash.txt"
+    }
+   ]
+  },
+  {
+   "name": "reopened: lock held by a process started after step 2 was created (before agy repairs the step) (second instance, by argv)",
+   "procs": [
+    {
+     "pid": 4343,
+     "args": [
+      "/usr/local/bin/agy",
+      "--conversation=cef676d6-88d7-4adc-a5c0-3535ebfcadc8"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T20:21:18Z"
+    }
+   ],
+   "live": [
+    {
+     "id": "cef676d6-88d7-4adc-a5c0-3535ebfcadc8",
+     "status": "idle",
+     "waiting_for": null,
+     "pid": 4343
+    }
+   ]
+  }
+ ]
+}

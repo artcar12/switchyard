@@ -1,0 +1,50 @@
+{
+ "index": [
+  {
+   "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+   "title": "Execute Shell Command Hello"
+  },
+  {
+   "id": "0b7c2a4e-5d1f-4a8e-9c3b-6e2f1a0d9b47",
+   "title": "Second top-level",
+   "turns": 0,
+   "created": null,
+   "last": 1791401400000,
+   "first_prompt": null
+  }
+ ],
+ "runs": [
+  {
+   "name": "a sub-agent's conversation open is no session",
+   "procs": [
+    {
+     "pid": 20,
+     "args": [
+      "agy"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z",
+     "open_files": [
+      "{{DATA}}/presence/9a1d3c5e-7f20-4b6a-8c4d-2e0f6a8b1c33.lock"
+     ]
+    }
+   ],
+   "live": []
+  },
+  {
+   "name": "a desktop conversation by argv is no session",
+   "procs": [
+    {
+     "pid": 21,
+     "args": [
+      "agy",
+      "--conversation=7e5a1c3d-9b2f-4d6e-8a0c-3f1b5d7e9a24"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z"
+    }
+   ],
+   "live": []
+  }
+ ]
+}

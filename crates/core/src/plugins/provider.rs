@@ -12,6 +12,11 @@
 //!   with `overlay` true (the default) is laid over the indexed row with its id; with `overlay`
 //!   false it replaces it, and the record-only fields (archive state, the desktop summary, the
 //!   owner) are cleared (§6).
+//! - A live row's `if_unindexed` fields are used only when no indexed row has its id: `live`
+//!   can't see the index, so that is how it says what the index would otherwise supply.
+//! - Summary runs (spec §2) are the host's rule, the same for every plugin: a row whose cwd is
+//!   under `Config::summary_dir` (as given or resolved) is dropped, and a process working there
+//!   never reaches `live`.
 //! - Resume runs the manifest's `cli.program` (or the user's `program_path` for it) with the
 //!   arguments the plugin gives: never another program.
 //!
@@ -137,16 +142,23 @@ fn plugin_row(v: &Value) -> Result<(String, PluginRow), String> {
 /// The process view `live` gets (§5 Host services): each process a manifest entry matches, with
 /// its argv, executable, cwd and (with `open_files`) open files, and its ancestors with pid,
 /// ppid, start and executable only.
+/// A process whose cwd is under one of `skip` (the summary-run dir) is left out.
 pub fn process_view(
     entry: &PluginEntry,
     platform: &dyn Platform,
     procs: &[ProcInfo],
+    skip: &[PathBuf],
 ) -> Vec<Value> {
     let m = &entry.manifest;
     let by_pid: HashMap<u32, &ProcInfo> = procs.iter().map(|p| (p.pid, p)).collect();
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
-    for p in procs.iter().filter(|p| matches(m, p)) {
+    let skipped = |p: &ProcInfo| {
+        p.cwd
+            .as_ref()
+            .is_some_and(|c| crate::providers::under(&c.path, skip))
+    };
+    for p in procs.iter().filter(|p| matches(m, p) && !skipped(p)) {
         seen.insert(p.pid);
         let mut v = json!({
             "pid": p.pid,
@@ -238,6 +250,8 @@ pub struct PluginProvider {
     program: Option<String>,
     projects: Projects,
     cfg: Config,
+    /// `Config::summary_dir`, as given and resolved: rows and processes there are summary runs.
+    summary_roots: Vec<PathBuf>,
     cursor: Option<Value>,
     /// The indexed rows, by id.
     rows: HashMap<String, PluginRow>,
@@ -287,6 +301,7 @@ impl PluginProvider {
             entry,
             program,
             projects: Projects::new(cfg),
+            summary_roots: summary_roots(&cfg.summary_dir),
             cfg: cfg.clone(),
             cursor: None,
             rows: HashMap::new(),
@@ -336,7 +351,10 @@ impl PluginProvider {
             .map(|t| pytext::clip(Some(t), TITLE_CLIP))
             .filter(|t| !t.is_empty());
         for p in [&mut s.first_prompt, &mut s.last_prompt, &mut s.last_reply] {
-            *p = p.as_deref().map(|t| pytext::clip(Some(t), PROMPT_CLIP));
+            *p = p
+                .as_deref()
+                .map(|t| pytext::clip(Some(t), PROMPT_CLIP))
+                .filter(|t| !t.is_empty());
         }
         if s.project.is_none() {
             s.project = project_of(s.cwd.as_deref(), &self.projects);
@@ -349,6 +367,13 @@ impl PluginProvider {
         // The engine's `Rules` and `registry::finish` do the rest, as for every provider.
         s.class = crate::classify::base_class(&self.cfg, s.project.as_deref(), &s.account);
         Ok(s)
+    }
+
+    /// Whether a session is a summary run's: its cwd is under the summary-run dir.
+    fn summary_run(&self, s: &Session) -> bool {
+        s.cwd
+            .as_deref()
+            .is_some_and(|c| crate::providers::under(std::path::Path::new(c), &self.summary_roots))
     }
 
     fn rows_of(&mut self, v: &Value, key: &str) -> Vec<(String, PluginRow)> {
@@ -376,7 +401,7 @@ impl SessionProvider for PluginProvider {
         self.host
             .load_for(self.id.as_str(), Ctx::Main, self.load_wait)
             .map_err(|e| ProviderError::Format(format!("plugin {}: {e}", self.id)))?;
-        let view = process_view(&self.entry, platform, procs);
+        let view = process_view(&self.entry, platform, procs, &self.summary_roots);
         let v = self.call(Ctx::Main, "live", json!({"procs": view}), LIVE_DEADLINE)?;
         if let Some(u) = v["live_uses_procs"].as_bool() {
             self.uses_procs = u;
@@ -416,7 +441,13 @@ impl SessionProvider for PluginProvider {
                         fields.remove(*k);
                     }
                 }
-                None => {}
+                None => {
+                    if let Some(u) = r["if_unindexed"].as_object() {
+                        for (k, v) in u.iter().filter(|(k, _)| ROW_KEYS.contains(&k.as_str())) {
+                            fields.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
             }
             // An `overlay: false` row's own fields replace the indexed row's, record-only ones
             // included (§6): the plugin may say this process's own state.
@@ -427,6 +458,7 @@ impl SessionProvider for PluginProvider {
                 self.resume.insert(id.clone(), r);
             }
             match self.session(&id, &fields) {
+                Ok(session) if self.summary_run(&session) => {}
                 Ok(session) => out.push(LiveSession { session, status }),
                 Err(e) => fault(&mut self.live_faults, format!("live: {e}")),
             }
@@ -490,7 +522,7 @@ impl SessionProvider for PluginProvider {
             .map(|f| pytext::clip(Some(f), 300))
             .collect();
         let rows = self.rows_of(&v, "upserts");
-        let removed: Vec<String> = if full {
+        let mut removed: Vec<String> = if full {
             Vec::new()
         } else {
             v["removals"]
@@ -512,6 +544,14 @@ impl SessionProvider for PluginProvider {
         let mut sessions = Vec::new();
         for (id, row) in rows {
             match self.session(&id, &row.fields) {
+                // A summary run's row is no session; one that became one is gone.
+                Ok(s) if self.summary_run(&s) => {
+                    if self.rows.remove(&id).is_some() && !full {
+                        removed.push(id.clone());
+                    }
+                    self.resume.remove(&id);
+                    continue;
+                }
                 Ok(s) => sessions.push(s),
                 Err(e) => {
                     fault(&mut self.faults, e);
@@ -572,6 +612,16 @@ impl SessionProvider for PluginProvider {
     fn live_keeps_record(&self, live: &Session) -> bool {
         !self.replaced.contains(&live.id)
     }
+}
+
+/// The summary-run dir as given and resolved.
+fn summary_roots(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut roots = vec![dir.to_path_buf()];
+    let real = crate::providers::realish(dir);
+    if real != dir {
+        roots.push(real);
+    }
+    roots
 }
 
 /// The most faults kept from one index or one live call.

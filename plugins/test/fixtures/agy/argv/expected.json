@@ -1,0 +1,256 @@
+{
+ "index": [
+  {
+   "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e"
+  }
+ ],
+ "runs": [
+  {
+   "name": "not session processes, though they hold the lock",
+   "procs": [
+    {
+     "pid": 1,
+     "args": [
+      "agy",
+      "models"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z",
+     "open_files": [
+      "{{DATA}}/presence/556bfe30-006e-4e8c-aca8-3c06ee06f97e.lock"
+     ]
+    },
+    {
+     "pid": 2,
+     "args": [
+      "agy",
+      "mcp",
+      "serve"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z",
+     "open_files": [
+      "{{DATA}}/presence/556bfe30-006e-4e8c-aca8-3c06ee06f97e.lock"
+     ]
+    },
+    {
+     "pid": 3,
+     "args": [
+      "agentapi"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z",
+     "open_files": [
+      "{{DATA}}/presence/556bfe30-006e-4e8c-aca8-3c06ee06f97e.lock"
+     ]
+    },
+    {
+     "pid": 4,
+     "args": [
+      "/bin/zsh",
+      "-c",
+      "agy"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z",
+     "open_files": [
+      "{{DATA}}/presence/556bfe30-006e-4e8c-aca8-3c06ee06f97e.lock"
+     ]
+    },
+    {
+     "pid": 5,
+     "args": [
+      "/opt/agy/",
+      "remote-control"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z",
+     "open_files": [
+      "{{DATA}}/presence/556bfe30-006e-4e8c-aca8-3c06ee06f97e.lock"
+     ]
+    }
+   ],
+   "live": []
+  },
+  {
+   "name": "--conversation <id>",
+   "procs": [
+    {
+     "pid": 10,
+     "args": [
+      "agy",
+      "--conversation",
+      "556bfe30-006e-4e8c-aca8-3c06ee06f97e"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z"
+    }
+   ],
+   "live": [
+    {
+     "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+     "pid": 10,
+     "status": "waiting",
+     "waiting_for": "permission"
+    }
+   ]
+  },
+  {
+   "name": "-conversation=<id>",
+   "procs": [
+    {
+     "pid": 11,
+     "args": [
+      "agy",
+      "-conversation=556bfe30-006e-4e8c-aca8-3c06ee06f97e"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z"
+    }
+   ],
+   "live": [
+    {
+     "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+     "pid": 11,
+     "status": "waiting",
+     "waiting_for": "permission"
+    }
+   ]
+  },
+  {
+   "name": "an id unfit for a path",
+   "procs": [
+    {
+     "pid": 12,
+     "args": [
+      "agy",
+      "--conversation=../556bfe30-006e-4e8c-aca8-3c06ee06f97e"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z"
+    }
+   ],
+   "live": []
+  },
+  {
+   "name": "--conversation as the last argument",
+   "procs": [
+    {
+     "pid": 13,
+     "args": [
+      "agy",
+      "--model",
+      "x",
+      "--conversation"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z"
+    }
+   ],
+   "live": []
+  },
+  {
+   "name": "the lock beats argv",
+   "procs": [
+    {
+     "pid": 14,
+     "args": [
+      "agy",
+      "--conversation=0b7c2a4e-5d1f-4a8e-9c3b-6e2f1a0d9b47"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z",
+     "open_files": [
+      "{{DATA}}/presence/556bfe30-006e-4e8c-aca8-3c06ee06f97e.lock"
+     ]
+    }
+   ],
+   "live": [
+    {
+     "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+     "pid": 14,
+     "status": "waiting",
+     "waiting_for": "permission"
+    }
+   ]
+  },
+  {
+   "name": "the lock holder before a second instance",
+   "procs": [
+    {
+     "pid": 16,
+     "args": [
+      "agy",
+      "--conversation=556bfe30-006e-4e8c-aca8-3c06ee06f97e"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z"
+    },
+    {
+     "pid": 15,
+     "args": [
+      "agy"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z",
+     "open_files": [
+      "{{DATA}}/presence/556bfe30-006e-4e8c-aca8-3c06ee06f97e.lock"
+     ]
+    }
+   ],
+   "live": [
+    {
+     "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+     "pid": 15,
+     "status": "waiting",
+     "waiting_for": "permission"
+    }
+   ]
+  },
+  {
+   "name": "a conversation the index doesn't have yet",
+   "procs": [
+    {
+     "pid": 17,
+     "args": [
+      "agy",
+      "--conversation=0b7c2a4e-5d1f-4a8e-9c3b-6e2f1a0d9b47"
+     ],
+     "cwd": "{{CASE}}/projects/other",
+     "start": "2026-10-07T19:24:20Z"
+    }
+   ],
+   "live": [
+    {
+     "id": "0b7c2a4e-5d1f-4a8e-9c3b-6e2f1a0d9b47",
+     "pid": 17,
+     "status": "idle",
+     "project": "other",
+     "cwd": "{{CASE}}/projects/other",
+     "title": null,
+     "turns": 0,
+     "kind": "cli"
+    }
+   ]
+  },
+  {
+   "name": "lock files that aren't presence locks",
+   "procs": [
+    {
+     "pid": 18,
+     "args": [
+      "agy"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z",
+     "open_files": [
+      "{{DATA}}/brain/556bfe30-006e-4e8c-aca8-3c06ee06f97e.lock",
+      "{{DATA}}/presence/not-an-id!.lock",
+      "{{DATA}}/presence/556bfe30-006e-4e8c-aca8-3c06ee06f97e.lck"
+     ]
+    }
+   ],
+   "live": []
+  }
+ ]
+}

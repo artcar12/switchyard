@@ -88,6 +88,10 @@ export interface Row {
 export interface LiveRow extends Row {
   status: LiveStatus;
   overlay?: boolean;
+  /** Fields for a session the index doesn't have (yet): used only when no indexed row has this
+   * id, under the row's own fields. `live` runs in its own context and can't see the index, so a
+   * plugin says here what it would otherwise take from the indexed row. */
+  if_unindexed?: Partial<Row>;
 }
 
 export type Scan = "changed" | "full" | "live";
@@ -134,6 +138,9 @@ export interface Stat {
   kind: "file" | "dir" | "other";
   size: number;
   mtime_ms: number | null;
+  /** The inode, and the mtime to the nanosecond as decimal text, for "did it change" checks. */
+  ino: number;
+  mtime_ns: string;
 }
 
 export interface Entry extends Stat {
@@ -211,6 +218,17 @@ export const host = {
   /** The plugin's effective read roots now (canonical, glob matches included). */
   roots: () => call("roots.list", {}) as Promise<string[]>,
 };
+
+/** Unicode White_Space, the set Rust's `str::trim` strips (JavaScript's `trim` also strips
+ * U+FEFF and keeps U+0085). */
+const WS = "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+const TRIM = new RegExp(`^[${WS}]+|[${WS}]+$`, "g");
+
+/** `s` with leading and trailing whitespace removed as Rust's `str::trim` does, so a port of a
+ * Rust reader keeps its text byte for byte. */
+export function trimWhitespace(s: string): string {
+  return s.replace(TRIM, "");
+}
 
 type Listener = (roots: string[]) => void;
 const rootListeners: Listener[] = [];

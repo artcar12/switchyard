@@ -1,0 +1,218 @@
+{
+ "index": [
+  {
+   "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+   "kind": "cli",
+   "cwd": "{{CASE}}/projects/demo",
+   "project": "demo",
+   "open_via": "terminal",
+   "title": "Execute Shell Command Hello",
+   "turns": 1,
+   "created": 1791401093000,
+   "last": 1791401094236,
+   "last_message": 1791401093000,
+   "pid": null,
+   "status_since": null,
+   "first_prompt": "Run this exact shell command with your terminal tool: echo hello > hello.txt"
+  }
+ ],
+ "runs": [
+  {
+   "name": "lock held by the agy process that started the conversation",
+   "procs": [
+    {
+     "pid": 4242,
+     "args": [
+      "agy"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z",
+     "open_files": [
+      "{{DATA}}/presence/556bfe30-006e-4e8c-aca8-3c06ee06f97e.lock"
+     ]
+    }
+   ],
+   "live": [
+    {
+     "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+     "status": "waiting",
+     "waiting_for": "permission",
+     "pid": 4242,
+     "title": "Execute Shell Command Hello",
+     "first_prompt": "Run this exact shell command with your terminal tool: echo hello > hello.txt"
+    }
+   ]
+  },
+  {
+   "name": "lock held by the agy process that started the conversation (second instance, by argv)",
+   "procs": [
+    {
+     "pid": 4343,
+     "args": [
+      "/usr/local/bin/agy",
+      "--conversation=556bfe30-006e-4e8c-aca8-3c06ee06f97e"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:20Z"
+    }
+   ],
+   "live": [
+    {
+     "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+     "status": "waiting",
+     "waiting_for": "permission",
+     "pid": 4343
+    }
+   ]
+  },
+  {
+   "name": "tolerance: holder started 1.5 s after step 2 was created (19:24:54.182Z) = same run",
+   "procs": [
+    {
+     "pid": 4242,
+     "args": [
+      "agy"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:55.682Z",
+     "open_files": [
+      "{{DATA}}/presence/556bfe30-006e-4e8c-aca8-3c06ee06f97e.lock"
+     ]
+    }
+   ],
+   "live": [
+    {
+     "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+     "status": "waiting",
+     "waiting_for": "permission",
+     "pid": 4242,
+     "title": "Execute Shell Command Hello",
+     "first_prompt": "Run this exact shell command with your terminal tool: echo hello > hello.txt"
+    }
+   ]
+  },
+  {
+   "name": "tolerance: holder started 1.5 s after step 2 was created (19:24:54.182Z) = same run (second instance, by argv)",
+   "procs": [
+    {
+     "pid": 4343,
+     "args": [
+      "/usr/local/bin/agy",
+      "--conversation=556bfe30-006e-4e8c-aca8-3c06ee06f97e"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:55.682Z"
+    }
+   ],
+   "live": [
+    {
+     "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+     "status": "waiting",
+     "waiting_for": "permission",
+     "pid": 4343
+    }
+   ]
+  },
+  {
+   "name": "stale guard: holder started 2.5 s after step 2 was created = step left by a crashed run",
+   "procs": [
+    {
+     "pid": 4242,
+     "args": [
+      "agy"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:56.682Z",
+     "open_files": [
+      "{{DATA}}/presence/556bfe30-006e-4e8c-aca8-3c06ee06f97e.lock"
+     ]
+    }
+   ],
+   "live": [
+    {
+     "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+     "status": "idle",
+     "waiting_for": null,
+     "pid": 4242,
+     "title": "Execute Shell Command Hello",
+     "first_prompt": "Run this exact shell command with your terminal tool: echo hello > hello.txt"
+    }
+   ]
+  },
+  {
+   "name": "stale guard: holder started 2.5 s after step 2 was created = step left by a crashed run (second instance, by argv)",
+   "procs": [
+    {
+     "pid": 4343,
+     "args": [
+      "/usr/local/bin/agy",
+      "--conversation=556bfe30-006e-4e8c-aca8-3c06ee06f97e"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:24:56.682Z"
+    }
+   ],
+   "live": [
+    {
+     "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+     "status": "idle",
+     "waiting_for": null,
+     "pid": 4343
+    }
+   ]
+  },
+  {
+   "name": "chosen: holder started minutes after the waiting step (stale step from a crashed run)",
+   "procs": [
+    {
+     "pid": 4242,
+     "args": [
+      "agy"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:30:00Z",
+     "open_files": [
+      "{{DATA}}/presence/556bfe30-006e-4e8c-aca8-3c06ee06f97e.lock"
+     ]
+    }
+   ],
+   "live": [
+    {
+     "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+     "status": "idle",
+     "waiting_for": null,
+     "pid": 4242,
+     "title": "Execute Shell Command Hello",
+     "first_prompt": "Run this exact shell command with your terminal tool: echo hello > hello.txt"
+    }
+   ]
+  },
+  {
+   "name": "chosen: holder started minutes after the waiting step (stale step from a crashed run) (second instance, by argv)",
+   "procs": [
+    {
+     "pid": 4343,
+     "args": [
+      "/usr/local/bin/agy",
+      "--conversation=556bfe30-006e-4e8c-aca8-3c06ee06f97e"
+     ],
+     "cwd": "{{CASE}}/projects/demo",
+     "start": "2026-10-07T19:30:00Z"
+    }
+   ],
+   "live": [
+    {
+     "id": "556bfe30-006e-4e8c-aca8-3c06ee06f97e",
+     "status": "idle",
+     "waiting_for": null,
+     "pid": 4343
+    }
+   ]
+  },
+  {
+   "name": "lock free",
+   "procs": [],
+   "live": []
+  }
+ ]
+}
