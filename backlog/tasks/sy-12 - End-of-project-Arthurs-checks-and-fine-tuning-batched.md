@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-11-03 13:27'
+updated_date: '2026-11-03 14:32'
 labels: []
 dependencies: []
 priority: low
@@ -181,4 +181,8 @@ Record per step: ok / what is wrong.
 SY-44.3 (6), a decision rather than a click: cli.program is checked against a denylist of shells, interpreters and launchers (spec §12, 2026-11-02 entry), which can't be complete, so the approval screen naming the program is the real check. Before third-party plugins are announced: keep that, or switch to an allowlist of agent CLIs, or make resume arguments a fixed shape.
 
 2026-11-03: SY-44.3 (5) answered: Arthur raised the idle budget to 3% (spec §12); P3 started.
+
+SY-44.4 agy shadow soak (AC #4 of SY-44.4), Mac. Setup: build Switchyard.app from main after the SY-44.4 merge, with scripts/fetch-deno.sh run in that checkout first (the app needs Deno to run the shadow; it reads the agy plugin from the source tree). Start it; the app log has '[plugins] agy: shadow running, counts in <file>'. Use agy as usual for 3 days, at least 20 agy sessions in that time.
+After 3 days run: switchyard doctor, and read the line 'plugin agy shadow:'. It is good when: it starts with 'clean'; index and live both say 0 differ; index 'most rows' is at least 20; the run time is near 72 h (it only counts while the app runs); plugin errors and panics are 0 or close to it. 'no settled passes yet' means nothing was compared (Deno missing, or the app hardly ran). If it says DIFFERS, paste that line back (counts and field names only, no session data). 'counts are for an earlier version' or a reset 'since' date means the plugin's files changed (a new build of main does that), which starts the counts again.
+Then tell the agent: soak ok, or the doctor line. That checks SY-44.4 AC #4.
 <!-- SECTION:NOTES:END -->

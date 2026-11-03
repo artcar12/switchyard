@@ -739,3 +739,28 @@ Load average 2.14 at the start, 3.75 at the end (context only). A 10 s trial win
 ### What it means
 
 The 2% budget is missed: 2.58 to 2.71% with one plugin. The engine alone is 1.55 to 1.68%, already above P0's 1.0 to 1.4%, so most of the total is not the plugin. The plugin adds about 1.0 point: Deno 0.7% (P0's shape B measured 0.83 to 0.92% with three plugins) and 0.3% on the engine side (framing, the host services, merging rows). Index on change only, as P0 measured, would take about a third off Deno. Arthur's call before P3 (SY-12).
+
+## P3: agy shadow idle (SY-44.4; measured 2026-11-03, Mac, agent shell)
+
+Same Intel Mac (Jamf running as always). Code: `crates/core/examples/plugin_idle.rs --shadow` and `scripts/measure-plugin-idle.py --shadow`.
+
+### Method
+
+As P2, but `--shadow` loads the first-party plugins as the app does (agy in shadow state) and runs the continuous shadow beside the Rust agy reader on this machine's agy data, at the engine's cadence (live every 500 ms, index every 2 s). The counts go to a temp file and only the CPU and memory figures are printed. Rounds alternate shadow and no plugin.
+
+### Result
+
+| Case | Round | Engine | Deno | Total | RSS engine / Deno |
+|---|---|---|---|---|---|
+| agy shadow | 1 | 6.91% | 0.57% | 7.47% | 127.9 / 97.1 MB |
+| no plugin | 1 | 2.36% | | 2.36% | 116.8 MB |
+| agy shadow | 2 | 7.14% | 0.60% | 7.74% | 131.4 / 95.5 MB |
+| no plugin | 2 | 2.35% | | 2.35% | 111.7 MB |
+| agy shadow | 3 | 7.12% | 0.57% | 7.69% | 124.4 / 98.8 MB |
+| no plugin | 3 | 2.38% | | 2.38% | 114.9 MB |
+
+Load average 4.33 at the start, 3.08 at the end (context only). The first version of the plugin made one host call per transcript stat and measured 14.83 to 15.74% (Deno 6.1 to 6.5%); `fs.stat_many` brought Deno down to about 0.6%.
+
+### What it means
+
+The shadow phase is exempt from the 3% budget, and it costs about 5.3 points over the engine alone, nearly all on the engine side: two readers of the same store, the comparison, and the host services the plugin calls. Deno itself is 0.6%, in line with P2. When the plugin becomes authoritative the Rust reader and the comparison go, so P6 measures the plugin alone against 3%. A real-data sanity run of the shadow (counts only) was clean: 9 of 10 index passes and 59 of 60 live passes settled, no differences, no plugin errors.
