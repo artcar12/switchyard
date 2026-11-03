@@ -421,16 +421,21 @@ pub fn start(
                     run.stale = true;
                     dirty = true;
                 }
-                // The Rust side's rows are kept whatever happens to the plugin's side.
+                if let Some(cfg) = config {
+                    run.cfg = cfg;
+                    run.primed.0 = false;
+                    run.stale = true;
+                }
+                // The Rust side's rows are kept whatever happens to the plugin's side (after the
+                // config, so the new provider's full delta taken with it primes them).
                 let indexed = index.is_some();
                 let rust_changed = index
                     .map(|(primed, rows)| run.take_rust(primed, rows))
                     .unwrap_or(false);
                 let had_live = live.is_some();
-                if let Some(cfg) = config {
-                    run.cfg = cfg;
-                    run.primed.0 = false;
-                    run.stale = true;
+                if now.is_none() {
+                    // Time with the plugin off isn't run time.
+                    started = Instant::now();
                 }
                 if now.is_some() {
                     // A panic here is a host bug: it's counted and the plugin's side starts over,

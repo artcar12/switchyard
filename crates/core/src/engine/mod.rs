@@ -790,10 +790,6 @@ impl Engine {
         }
         let running = self.slots.iter().map(|s| s.kind);
         let ids = changed_providers(&self.config, &config, running);
-        // The shadow takes a config only when the Rust provider is built again with it (the
-        // plugin shares its id, so its settings are among the provider's inputs): both sides then
-        // read with the same config.
-        let shadow = self.shadow.as_ref().is_some_and(|t| ids.contains(&t.id()));
         if !ids.is_empty() {
             self.rebuild_ids.extend(ids);
             self.providers_due = true;
@@ -804,9 +800,6 @@ impl Engine {
         self.config = config;
         self.proc_names = proc_names(&self.config);
         self.config_status.set_current(&self.config);
-        if let Some(t) = self.shadow.as_ref().filter(|_| shadow) {
-            t.config(&self.config);
-        }
     }
 
     /// A plugin approved, revoked, changed or gone (`plugins::active::load`) is built again, or
@@ -1272,6 +1265,12 @@ impl Engine {
         let cfg = self.config.clone();
         let ids = std::mem::take(&mut self.rebuild_ids);
         self.rebuilding.clone_from(&ids);
+        // The shadow takes the config the Rust provider is built with, when it is (the plugin
+        // shares its id, so its settings are among the provider's inputs): both sides then read
+        // with the same config.
+        if let Some(t) = self.shadow.as_ref().filter(|t| ids.contains(&t.id())) {
+            t.config(&cfg);
+        }
         let job: IndexJob = Box::new(move || {
             let built = make(&cfg, &ids)
                 .into_iter()
@@ -2497,6 +2496,7 @@ mod tests {
         let mut cfg = rig.engine.config().clone();
         cfg.projects_root = "/elsewhere".into();
         rig.engine.set_config(cfg);
+        rig.tick(10_000);
         assert!(taken.taken().3);
     }
 
