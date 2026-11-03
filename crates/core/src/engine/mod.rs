@@ -701,6 +701,29 @@ impl Engine {
         engine
     }
 
+    /// As `new`, with `provider` in place of the Rust reader for its id: the P6 projection
+    /// `examples/plugin_idle --plugin-alone` measures (SY-44.10). A config change that builds
+    /// that id again builds the Rust reader back. `provider` goes last, and only when its id is
+    /// enabled in `config`, as its Rust reader would be.
+    #[doc(hidden)]
+    pub fn replacing(
+        config: &Config,
+        platform: impl Platform + 'static,
+        provider: Box<dyn SessionProvider>,
+    ) -> Engine {
+        let id = provider.provider();
+        let mut all: BTreeSet<ProviderId> = registry::manifests().iter().map(|m| m.id).collect();
+        all.remove(&id);
+        let mut providers = build_providers(config, &all);
+        if registry::enabled_manifests(&for_providers(config)).any(|m| m.id == id) {
+            providers.push(provider);
+        }
+        let mut engine = Self::with_providers(platform, providers);
+        engine.config = config.clone();
+        engine.proc_names = proc_names(config);
+        engine
+    }
+
     pub fn with_providers(
         platform: impl Platform + 'static,
         providers: Vec<Box<dyn SessionProvider>>,

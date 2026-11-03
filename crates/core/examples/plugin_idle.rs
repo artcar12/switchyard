@@ -6,19 +6,22 @@
 //! `--no-plugin` runs the engine alone, for the baseline. `--shadow` (SY-44.4) runs the
 //! first-party agy plugin as the app does in P3: in shadow state, beside the Rust agy reader,
 //! reading this machine's agy store at the engine's cadence (`plugins::shadow_run`), its counts
-//! in a scratch file. Nothing is printed but counts: the test plugin reads a synthetic data dir,
-//! and the real agent data stays inside the engine and the shadow.
+//! in a scratch file. `--plugin-alone` (SY-44.10) is the P6 projection: the agy plugin is the
+//! engine's agy provider in place of the Rust reader, with no shadow and no comparison. Nothing
+//! is printed but counts: the test plugin reads a synthetic data dir, and the real agent data
+//! stays inside the engine and the plugins.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use serde_json::json;
-use switchyard_core::engine::Engine;
+use switchyard_core::engine::{Engine, Row};
 use switchyard_core::model::{CONFIG_FILE, Config, Paths, ProviderId, app_data_dir, read_config};
 use switchyard_core::platform::native;
-use switchyard_core::plugins::host::{Host, Runtime};
+use switchyard_core::plugins::host::{Host, INIT_DEADLINE, Runtime};
 use switchyard_core::plugins::manifest::PluginManifest;
+use switchyard_core::plugins::provider::PluginProvider;
 use switchyard_core::plugins::testkit::{Tmp, test_plugin};
 use switchyard_core::plugins::trust::{self, PluginDirs};
 use switchyard_core::plugins::{active, shadow_run};
@@ -35,7 +38,12 @@ fn copy_dir(from: &Path, to: &Path) {
 
 fn main() {
     let shadow = std::env::args().any(|a| a == "--shadow");
-    let plugin = !shadow && !std::env::args().any(|a| a == "--no-plugin");
+    let alone = std::env::args().any(|a| a == "--plugin-alone");
+    assert!(
+        !(shadow && alone),
+        "--shadow and --plugin-alone measure different things"
+    );
+    let plugin = !shadow && !alone && !std::env::args().any(|a| a == "--no-plugin");
     let paths = Paths::from_env().expect("no HOME");
     let file = app_data_dir(&paths).join(CONFIG_FILE);
     let mut cfg: Config = read_config(&file, &paths).unwrap_or_else(|_| Config::defaults(&paths));
@@ -84,8 +92,9 @@ fn main() {
         eprintln!("plugins ready: {ready}");
         assert_eq!(ready, 1, "sy_test didn't load");
     }
-    let mut engine = Engine::new(&cfg, native());
-    if shadow {
+    // The first-party plugins as the app loads them: agy in shadow state, registered with the
+    // host only.
+    let first_party = || {
         let host = Host::new(
             Runtime::find(tmp.path().join("rt")),
             Arc::new(native()),
@@ -102,11 +111,26 @@ fn main() {
             .find(|i| i.shadow())
             .expect("agy isn't in shadow state");
         let entry = a.host.entry(&i.id).expect("not registered");
-        let file = shadow_run::counts_file(tmp.path(), entry.manifest.id);
+        (a, entry)
+    };
+    let mut engine = if alone {
+        let (a, entry) = first_party();
+        eprintln!("plugin alone: {}", entry.manifest.id.as_str());
+        let mut p = PluginProvider::new(entry.manifest.id, Arc::clone(&a.host), entry, &cfg);
+        // Wait out the Worker's first load rather than fail the first live read.
+        p.load_wait = INIT_DEADLINE * 2;
+        Engine::replacing(&cfg, native(), Box::new(p))
+    } else {
+        Engine::new(&cfg, native())
+    };
+    if shadow {
+        let (a, entry) = first_party();
+        let id = entry.manifest.id;
+        let file = shadow_run::counts_file(tmp.path(), id);
         let tee = shadow_run::start(Arc::clone(&a.host), entry, &cfg, Arc::new(native()), file)
             .expect("no shadow thread");
         engine.set_shadow(tee);
-        eprintln!("shadow: {}", i.id);
+        eprintln!("shadow: {}", id.as_str());
     }
     let first = engine.prime(std::time::Instant::now());
     eprintln!(
@@ -115,6 +139,26 @@ fn main() {
         first.sessions.len(),
         engine.errors().len()
     );
+    // Once, 10 s in (inside the settle time), counts by provider, so a run can show the agy rows
+    // came through.
+    let start = std::time::Instant::now();
+    let mut told = false;
     let stop = AtomicBool::new(false);
-    engine.run(&stop, |_, _| {});
+    engine.run(&stop, |snap, _| {
+        if told || start.elapsed() < std::time::Duration::from_secs(10) {
+            return;
+        }
+        told = true;
+        let agy = |rows: &mut dyn Iterator<Item = &Row>| {
+            rows.filter(|r| r.session.provider.as_str() == "agy")
+                .count()
+        };
+        eprintln!(
+            "after 10 s: {} live ({} agy), {} sessions ({} agy)",
+            snap.live.len(),
+            agy(&mut snap.live.iter()),
+            snap.sessions.len(),
+            agy(&mut snap.sessions.iter().map(|r| &**r))
+        );
+    });
 }

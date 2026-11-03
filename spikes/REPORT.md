@@ -764,3 +764,68 @@ Load average 4.33 at the start, 3.08 at the end (context only). The first versio
 ### What it means
 
 The shadow phase is exempt from the 3% budget, and it costs about 5.3 points over the engine alone, nearly all on the engine side: two readers of the same store, the comparison, and the host services the plugin calls. Deno itself is 0.6%, in line with P2. When the plugin becomes authoritative the Rust reader and the comparison go, so P6 measures the plugin alone against 3%. A real-data sanity run of the shadow (counts only) was clean: 9 of 10 index passes and 59 of 60 live passes settled, no differences, no plugin errors.
+
+## SY-44.10: where the agy shadow's engine-side CPU goes (measured 2026-11-03, Mac, agent shell)
+
+Same Intel Mac (Jamf running as always). Code: `crates/core/examples/plugin_idle.rs` (new `--plugin-alone`: the agy plugin as the engine's agy provider through `Engine::replacing`, no Rust agy reader, no shadow), `scripts/measure-plugin-idle.py` (new `--together`: a round's cases run at the same time; `--bin`: another commit's build). Profiles: `sample <pid> 60` on the engine, call stacks bucketed by frame (symbols only, no data).
+
+### Why `--together`
+
+Two `sample` runs of the engine alone, one minute apart, differed 3x in the Claude index alone (1093 vs 3154 busy samples), because an active Claude session's transcript is parsed again at each 2 s index. That swing is bigger than the plugin's whole cost, so cases measured one after the other compare different minutes of the data. Run at the same time, both cases see the same changes. Per-process CPU is barely affected by the other process.
+
+### P3's 7%, and P2 to P3's engine alone (AC #4)
+
+Each pair ran at the same time, 3 rounds, 60 s, engine process only:
+
+| Pair | Round 1 | Round 2 | Round 3 |
+|---|---|---|---|
+| shadow, P3-measured commit (c3a1660) / today's before the fix | 4.30 / 4.36% | 4.36 / 4.61% | 5.61 / 5.73% |
+| engine alone, P2-measured commit (3bd5aa6) / today's | 2.62 / 2.58% | 2.65 / 2.60% | 2.78 / 2.63% |
+
+The code didn't move either figure. The engine-only code changes since P2 are the shadow tee, and it does nothing without a shadow. P2's 1.55 to 1.68%, P3's 2.35% and today's 2.3 to 2.8% are the same code reading different minutes of this machine's Claude and agy data. The engine alone is mostly the Claude reader (index about 40%, live about 20% of its busy samples). P3's shadow figure of 7% was taken at a busier time than today's 4.3 to 5.7%.
+
+### The split (AC #1)
+
+The engine's busy samples over 60 s, shadow and engine alone sampled at the same time, before the fix:
+
+| Bucket | Shadow | Engine alone |
+|---|---|---|
+| `fs.stat_many`: `Roots::check_in`, a `canonicalize` per transcript (about 500 every 2 s) | 631 | |
+| shadow's process view: `open_files` of the matched agy processes, each live pass | 361 | |
+| framing: host call and reply, service queue, pipes | 118 | |
+| comparison (`compare`, `normalized`, settled checks) | 48 | 5 |
+| `proc.lookup` / ancestors | 24 | |
+| `fs.stat` | 16 | |
+| Rust agy reader (live + index) | 514 | 496 |
+| Claude reader (index + live) | 855 | 930 |
+| other providers, process table, engine | 157 | 145 |
+| total | 2734 | 1576 |
+
+The shadow's extra (about 1160 samples) is 54% the stat_many root check, 31% the plugin's own `open_files` (the same call the Rust agy live read makes, made again), 10% framing and 4% the comparison. The SQLite stat/copy/stat-again and the transcript reads cost nothing at idle: the plugin copies the summaries DB only when its pair signature changes and reads a transcript only when it grew. None of these showed in the profile with agy idle. `sample` weighs syscalls more heavily than `ps` time does, so use the shares and not the absolute figures.
+
+### The fix (AC #3)
+
+`Roots::check_in` checks a path that starts with a granted root (as written) with one `fstatat(AT_SYMLINK_NOFOLLOW_ANY)` (macOS 11+). That call fails on a symlink in any component, and a symlink as the last component is refused by its mode. Anything else (a link, a missing file, another OS) goes through `canonicalize` as before, so the answers don't change. Each check is one lookup instead of one per component. Measured with the shadow beside the engine alone, 3 rounds at the same time:
+
+| Case | Engine | Deno | Engine alone, same window |
+|---|---|---|---|
+| shadow, before | 4.45 to 4.54% | 0.61 to 0.65% | 2.59 to 2.73% |
+| shadow, after | 3.99 to 4.34% | 0.61 to 0.65% | 2.48 to 2.79% |
+
+The shadow's extra over the engine alone went from 1.78 to 1.86 points down to 1.51 to 1.57. After the fix, `check_in` takes 236 samples where the Rust reader's own stats take about 125: `fs.stat_many` still stats each path twice (the `fstatat` and then `metadata`). Returning the first stat would take about another 0.1 point. That's left for P4, since `stat_json` takes a `Metadata`.
+
+### agy as the only agy reader (AC #2)
+
+`--plugin-alone --together`, 3 rounds, after the fix:
+
+| Round | agy alone: engine / Deno / total | no plugin, same window |
+|---|---|---|
+| 1 | 2.84 / 0.57 / 3.41% | 2.36% |
+| 2 | 3.09 / 0.61 / 3.71% | 2.49% |
+| 3 | 3.14 / 0.63 / 3.77% | 2.34% |
+
+The plugin costs 1.05 to 1.43 points over the Rust reader, about half on the engine side and half Deno. Engine side, from a profile of the same run: the Rust agy reader's 409 busy samples go, and the plugin's 749 come in (`open_files` view 314, host services 338, framing 97). Engine RSS falls from about 120 to 70 MB without the Rust agy reader. Load average 1.7 to 4.8, for context only.
+
+### What it means
+
+Against 3% of one core, agy as a plugin measures 3.41 to 3.77%. It doesn't fit, and the reason is the baseline: the engine with no plugin at all is already at 2.3 to 2.8% on this machine's data, mostly the Claude reader's 2 s index and 500 ms live read. That leaves 0.2 to 0.7 points for every plugin, and agy alone needs 1.1 to 1.4. P4 and P5 move the opencode and Claude readers into Deno too, so P6 can't fit 3% at today's cadence with any plugin cost cut short of a design change: index on a change notification instead of every 2 s (P0 measured a third off Deno), a slower live read, or a higher budget. That's Arthur's call before P4 (SY-12). The fix above stands either way, since P4 and P5 stat through the same service.

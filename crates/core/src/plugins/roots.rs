@@ -248,6 +248,44 @@ fn lexical(path: &Path) -> PathBuf {
     out
 }
 
+/// `path` (absolute, no `..`) when it is already canonical (up to case and Unicode form) and under one of `granted`: it starts
+/// with a granted root and one `fstatat` that refuses a symlink anywhere in the path finds it
+/// (macOS 11+, `AT_SYMLINK_NOFOLLOW_ANY`). That's one lookup where `canonicalize` takes one per
+/// component, for a reader that stats every session's file each pass (SY-44.10). `None` sends
+/// the caller to `canonicalize`: a symlink on the way, a missing file, another OS.
+#[cfg(target_os = "macos")]
+fn canonical_under(path: &Path, granted: &[PathBuf]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    /// `<sys/fcntl.h>`; not in the `libc` crate.
+    const AT_SYMLINK_NOFOLLOW_ANY: libc::c_int = 0x0800;
+    // `components` drops `.` and repeated separators, so this is the path as it resolves (a
+    // trailing `/` is dropped too, but the lookup below is given `path` as written).
+    let clean: PathBuf = path.components().collect();
+    if !granted.iter().any(|g| clean.starts_with(g)) {
+        return None;
+    }
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `c` is a NUL-terminated path and `st` has room for a `stat`.
+    let ok = unsafe {
+        libc::fstatat(
+            libc::AT_FDCWD,
+            c.as_ptr(),
+            st.as_mut_ptr(),
+            AT_SYMLINK_NOFOLLOW_ANY,
+        )
+    } == 0;
+    // A link as the last component isn't refused, it's stat'ed itself: `canonicalize` follows it.
+    // SAFETY: read only when the call returned 0, so it filled `st`.
+    let link = ok && unsafe { st.assume_init() }.st_mode & libc::S_IFMT == libc::S_IFLNK;
+    (ok && !link).then_some(clean)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn canonical_under(_: &Path, _: &[PathBuf]) -> Option<PathBuf> {
+    None
+}
+
 impl Roots {
     /// The canonical directories these roots grant now (glob matches, subpaths applied; ones
     /// that don't exist are left out).
@@ -272,7 +310,9 @@ impl Roots {
     }
 
     /// The canonical form of `path` when it is inside one of the roots (symlinks followed on
-    /// both sides), for a service to use instead of `path`.
+    /// both sides), for a service to use instead of `path`. On a file system that ignores case
+    /// or Unicode form, a path with no symlinks may come back spelled as given below its root
+    /// (`canonical_under`): it names the same file, but it isn't a key to compare by.
     pub fn check(&self, path: &Path) -> Result<PathBuf, Refusal> {
         self.check_in(path, &self.granted())
     }
@@ -287,6 +327,9 @@ impl Roots {
                 .any(|c| matches!(c, std::path::Component::ParentDir))
         {
             return Err(Refusal::Outside);
+        }
+        if let Some(real) = canonical_under(path, granted) {
+            return Ok(real);
         }
         match std::fs::canonicalize(path) {
             Ok(real) => {
@@ -430,6 +473,63 @@ mod tests {
         for p in ["sessions/up/../x", "sessions/up/../nothing"] {
             assert_eq!(roots.check(&root.join(p)), Err(Refusal::Outside), "{p}");
         }
+    }
+
+    #[test]
+    fn a_canonical_path_takes_one_lookup_and_a_link_still_canonicalizes() {
+        let t = Tmp::new("fast");
+        // Canonical from the start (the temp dir is under a symlink on macOS), so the one-lookup
+        // path is the one taken.
+        let root = std::fs::canonicalize(&t.0).unwrap().join("data");
+        std::fs::create_dir_all(root.join("sessions/deep")).unwrap();
+        std::fs::create_dir_all(root.join("cookies")).unwrap();
+        std::fs::write(root.join("sessions/deep/a.jsonl"), "{}").unwrap();
+        std::fs::write(root.join("cookies/c"), "secret").unwrap();
+        std::os::unix::fs::symlink(root.join("cookies/c"), root.join("sessions/escape")).unwrap();
+        std::os::unix::fs::symlink(root.join("cookies"), root.join("sessions/up")).unwrap();
+        std::os::unix::fs::symlink(root.join("sessions/deep"), root.join("sessions/side")).unwrap();
+        let roots = Roots {
+            specs: vec![RootSpec {
+                path: root.clone(),
+                subs: Some(vec!["sessions".into()]),
+            }],
+        };
+        let granted = roots.granted();
+        let a = root.join("sessions/deep/a.jsonl");
+        assert_eq!(roots.check(&a), Ok(a.clone()));
+        let spelled = PathBuf::from(format!("{}//sessions/./deep/a.jsonl", root.display()));
+        assert_eq!(roots.check(&spelled), Ok(a.clone()));
+        if cfg!(target_os = "macos") {
+            assert_eq!(canonical_under(&a, &granted), Some(a.clone()));
+        }
+        for p in [
+            "sessions/escape",
+            "sessions/up/c",
+            "sessions/side/a.jsonl",
+            "sessions/x",
+        ] {
+            assert_eq!(canonical_under(&root.join(p), &granted), None, "{p}");
+        }
+        assert_eq!(canonical_under(&root.join("cookies/c"), &granted), None);
+        assert_eq!(roots.check(&root.join("cookies/c")), Err(Refusal::Outside));
+        assert_eq!(
+            roots.check(&root.join("sessions/escape")),
+            Err(Refusal::Outside)
+        );
+        assert_eq!(
+            roots.check(&root.join("sessions/up/c")),
+            Err(Refusal::Outside)
+        );
+        // A link that stays inside resolves the long way, to its target.
+        assert_eq!(roots.check(&root.join("sessions/side/a.jsonl")), Ok(a));
+        assert_eq!(
+            roots.check(&root.join("sessions/x")),
+            Err(Refusal::NotFound)
+        );
+        assert_eq!(
+            roots.check(&root.join("sessions/gone/x")),
+            Err(Refusal::Outside)
+        );
     }
 
     #[test]
