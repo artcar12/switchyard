@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-11-02 18:44'
+updated_date: '2026-11-03 13:27'
 labels: []
 dependencies: []
 priority: low
@@ -179,4 +179,6 @@ SY-44.3 plugin host (P2), Mac, Switchyard.app built from main after the SY-44.3 
 Record per step: ok / what is wrong.
 
 SY-44.3 (6), a decision rather than a click: cli.program is checked against a denylist of shells, interpreters and launchers (spec §12, 2026-11-02 entry), which can't be complete, so the approval screen naming the program is the real check. Before third-party plugins are announced: keep that, or switch to an allowlist of agent CLIs, or make resume arguments a fixed shape.
+
+2026-11-03: SY-44.3 (5) answered: Arthur raised the idle budget to 3% (spec §12); P3 started.
 <!-- SECTION:NOTES:END -->
