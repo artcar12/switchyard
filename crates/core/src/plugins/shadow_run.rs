@@ -99,6 +99,8 @@ pub struct Counts {
     pub live: KindCounts,
     /// Plugin calls that failed (a pass not run).
     pub plugin_errors: u64,
+    /// Passes the shadow thread panicked in (a host bug; the plugin's side started over).
+    pub panics: u64,
 }
 
 impl Counts {
@@ -120,8 +122,12 @@ impl Counts {
             WRITES.fetch_add(1, Ordering::Relaxed)
         ));
         let tmp = PathBuf::from(tmp);
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).unwrap_or_default())?;
-        std::fs::rename(&tmp, file)
+        let wrote = std::fs::write(&tmp, serde_json::to_vec_pretty(self).unwrap_or_default())
+            .and_then(|()| std::fs::rename(&tmp, file));
+        if wrote.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        wrote
     }
 
     /// One line for `doctor`.
@@ -146,13 +152,14 @@ impl Counts {
             )
         };
         format!(
-            "{} over {hours:.1} h run since {} (updated {}): index {}; live {}; plugin errors {}",
+            "{} over {hours:.1} h run since {} (updated {}): index {}; live {}; plugin errors {}, panics {}",
             self.headline(),
             crate::classify::utc_time(self.since),
             crate::classify::utc_time(self.updated),
             kind(&self.index),
             kind(&self.live),
-            self.plugin_errors
+            self.plugin_errors,
+            self.panics
         )
     }
 
@@ -181,8 +188,8 @@ struct Pending {
     index_changed: bool,
     /// The newest live read not taken: rows and the matched processes.
     live: Option<(Vec<LiveSession>, Vec<ProcInfo>)>,
-    /// A config the engine took since.
-    config: Option<Config>,
+    /// A config the engine took since, and whether the Rust provider is built again with it.
+    config: Option<(Config, bool)>,
     /// The tee is gone.
     gone: bool,
 }
@@ -246,10 +253,18 @@ impl ShadowTee {
         self.shared.put(|p| p.live = Some((rows, procs)));
     }
 
-    /// The config the engine uses from now on.
-    pub fn config(&self, cfg: &Config) {
+    /// The config the engine uses from now on; `rust`: the Rust provider is built again with it,
+    /// so its side isn't whole until the new provider's full scan.
+    pub fn config(&self, cfg: &Config, rust: bool) {
         let cfg = cfg.clone();
-        self.shared.put(|p| p.config = Some(cfg));
+        self.shared.put(|p| {
+            // A config before an earlier one was taken still rebuilds the Rust side if either did.
+            let rust = rust || p.config.as_ref().is_some_and(|c| c.1);
+            p.config = Some((cfg, rust));
+            if rust {
+                p.primed = false;
+            }
+        });
     }
 }
 
@@ -351,6 +366,7 @@ pub fn start(
     let mut counts = starting_counts(&file, &entry.hash);
     let mut run = Run {
         plugin: provider(&host, Arc::clone(&entry), cfg),
+        cfg: cfg.clone(),
         host,
         entry: Arc::clone(&entry),
         platform,
@@ -391,15 +407,37 @@ pub fn start(
                     });
                     (index, p.live.take(), p.config.take(), p.gone)
                 };
-                if let Some(cfg) = config {
+                // The plugin as the host has it now: turned off, nothing is counted; its files
+                // changed, the counts start again for the new version.
+                let now = run.host.entry(id.as_str());
+                if let Some(e) = &now
+                    && e.hash != counts.hash
+                {
+                    let _ = counts.write(&file);
+                    counts = starting_counts(&file, &e.hash);
+                    run.rebuild(&run.cfg.clone());
+                }
+                if let Some((cfg, rust)) = config {
                     run.rebuild(&cfg);
+                    if rust {
+                        run.primed.0 = false;
+                    }
                 }
-                if let Some((primed, rows)) = index {
-                    run.index(primed, rows, &mut counts);
-                    dirty = true;
-                }
-                if let Some((rows, procs)) = live {
-                    run.live(rows, &procs, &mut counts);
+                if now.is_some() && (index.is_some() || live.is_some()) {
+                    // A panic here is a host bug: it's counted and the plugin's side starts over,
+                    // rather than the counts stopping while they still read clean.
+                    let pass = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if let Some((primed, rows)) = index {
+                            run.index(primed, rows, &mut counts);
+                        }
+                        if let Some((rows, procs)) = live {
+                            run.live(rows, &procs, &mut counts);
+                        }
+                    }));
+                    if pass.is_err() {
+                        counts.panics += 1;
+                        run.rebuild(&run.cfg.clone());
+                    }
                     dirty = true;
                 }
                 if gone || (dirty && since_write.elapsed() >= WRITE_EVERY) {
@@ -429,6 +467,8 @@ fn provider(host: &Arc<Host>, entry: Arc<PluginEntry>, cfg: &Config) -> PluginPr
 /// The shadow thread's state.
 struct Run {
     plugin: PluginProvider,
+    /// The config the plugin's provider was built with.
+    cfg: Config,
     host: Arc<Host>,
     entry: Arc<PluginEntry>,
     platform: Arc<dyn Platform>,
@@ -493,7 +533,9 @@ impl Run {
             .host
             .entry(self.entry.manifest.id.as_str())
             .unwrap_or_else(|| Arc::clone(&self.entry));
+        self.entry = Arc::clone(&entry);
         self.plugin = provider(&self.host, entry, cfg);
+        self.cfg = cfg.clone();
         self.plugin_index.clear();
         self.primed.1 = false;
         self.index_report = None;
@@ -550,6 +592,13 @@ impl Run {
             }
         };
         counts.live.passes += 1;
+        if self.primed != (true, true) {
+            // A live row the plugin hasn't indexed yet is filled from its own read, so live
+            // passes are compared only once both sides' indexes are whole.
+            self.last_live = None;
+            self.live_report = None;
+            return;
+        }
         let now = (normalized(rust), normalized(plugin));
         if self.last_live.as_ref() != Some(&now) {
             self.last_live = Some(now);

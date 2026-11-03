@@ -790,6 +790,12 @@ impl Engine {
         }
         let running = self.slots.iter().map(|s| s.kind);
         let ids = changed_providers(&self.config, &config, running);
+        // The shadow takes a config only when one side of it reads it differently: the Rust
+        // provider is built again, or the plugin's own settings changed.
+        let shadow = self.shadow.as_ref().and_then(|t| {
+            let rust = ids.contains(&t.id());
+            (rust || self.config.plugin(t.id()) != config.plugin(t.id())).then_some(rust)
+        });
         if !ids.is_empty() {
             self.rebuild_ids.extend(ids);
             self.providers_due = true;
@@ -800,8 +806,8 @@ impl Engine {
         self.config = config;
         self.proc_names = proc_names(&self.config);
         self.config_status.set_current(&self.config);
-        if let Some(t) = &self.shadow {
-            t.config(&self.config);
+        if let (Some(t), Some(rust)) = (&self.shadow, shadow) {
+            t.config(&self.config, rust);
         }
     }
 
