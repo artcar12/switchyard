@@ -42,6 +42,7 @@ fn info(
         State::NeedsApproval => (PluginState::NeedsApproval, None),
         State::Changed => (PluginState::Changed, None),
         State::Disabled => (PluginState::Disabled, None),
+        State::Shadow => (PluginState::Shadow, None),
         State::Conflict(m) => (PluginState::Conflict, Some(m)),
         State::Invalid(m) => (PluginState::Invalid, Some(m)),
         State::Incompatible(m) => (PluginState::Incompatible, Some(m)),

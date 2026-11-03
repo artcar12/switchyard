@@ -24,7 +24,7 @@ impl Active {
     /// A plugin's state, with what the host learned since (an `initialize` that answered another
     /// protocol, a refused import).
     pub fn state(&self, i: &Installed) -> State {
-        if i.ready()
+        if (i.ready() || i.shadow())
             && let Some(why) = self.host.blocked(&i.id)
         {
             return match why.strip_prefix("incompatible: ") {
@@ -139,7 +139,7 @@ pub fn registry_manifest(m: &PluginManifest) -> Manifest {
 }
 
 /// Find, resolve and register the plugins: those that may load go to `host` and the registry,
-/// the rest leave both.
+/// shadows to `host` only, the rest leave both.
 pub fn load(
     cfg: &Config,
     approvals: &[(String, PluginApproval)],
@@ -151,6 +151,22 @@ pub fn load(
     let kept = registry::plugin_keys();
     let mut list = Vec::new();
     let mut ready = Vec::new();
+    let mut shadows = Vec::new();
+    for i in installed.iter().filter(|i| i.shadow()) {
+        let (Some(m), Some(hash)) = (&i.manifest, &i.hash) else {
+            continue;
+        };
+        host.register(PluginEntry {
+            manifest: m.clone(),
+            dir: i.dir.clone(),
+            hash: hash.clone(),
+            settings: cfg
+                .plugin(m.id)
+                .map(|p| p.settings.clone())
+                .unwrap_or_default(),
+        });
+        shadows.push(m.id.as_str().to_owned());
+    }
     for i in installed.iter().filter(|i| i.ready()) {
         let (Some(m), Some(hash)) = (&i.manifest, &i.hash) else {
             continue;
@@ -177,6 +193,11 @@ pub fn load(
     }
     for (id, _) in registry::plugin_keys() {
         if !ready.iter().any(|r| r == id.as_str()) {
+            host.unregister(id.as_str());
+        }
+    }
+    for id in crate::providers::FIRST_PARTY {
+        if !shadows.iter().any(|s| s == id.as_str()) {
             host.unregister(id.as_str());
         }
     }

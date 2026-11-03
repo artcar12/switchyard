@@ -8,6 +8,7 @@ import { SectionHead } from './parts';
 
 export const STATE_LABELS: Record<PluginState, string> = {
   ready: 'On', needs_approval: 'Needs approval', changed: 'Changed since approved', disabled: 'Off in the config',
+  shadow: 'Shadow',
   conflict: 'Conflict', invalid: 'Invalid', incompatible: 'Incompatible',
 };
 
@@ -18,7 +19,7 @@ export function actions(p: PluginInfo): { approve: boolean; revoke: boolean } {
   return { approve: (p.state === 'needs_approval' || p.state === 'changed') && !!p.hash, revoke: p.approved };
 }
 
-const pillClass = (s: PluginState) => (s === 'ready' ? 'idle' : s === 'needs_approval' || s === 'changed' ? 'waiting' : s === 'disabled' ? 'unknown' : 'error');
+const pillClass = (s: PluginState) => (s === 'ready' ? 'idle' : s === 'needs_approval' || s === 'changed' ? 'waiting' : s === 'disabled' || s === 'shadow' ? 'unknown' : 'error');
 
 export function Plugins() {
   const ver = useStore(dataVersion);

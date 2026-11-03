@@ -674,6 +674,8 @@ pub struct Engine {
     /// change builds the plugins that came, went or changed.
     plugin_gen: u64,
     plugin_keys: Vec<(ProviderId, String)>,
+    /// The continuous shadow's tee (`set_shadow`), if a plugin shadows a provider.
+    shadow: Option<crate::plugins::shadow_run::ShadowTee>,
 }
 
 /// Builds the providers for a config: those of the ids given that are on in it.
@@ -759,6 +761,7 @@ impl Engine {
             proc_names: Vec::new(),
             plugin_gen: registry::generation(),
             plugin_keys: registry::plugin_keys(),
+            shadow: None,
         }
         .with_proc_names()
     }
@@ -899,6 +902,13 @@ impl Engine {
     /// The handle that asks this engine for an index scan at once.
     pub fn reindex(&self) -> Reindex {
         self.reindex.clone()
+    }
+
+    /// Tee the shadowed provider's raw index deltas and live rows to the continuous shadow
+    /// (`plugins::shadow_run`). Set it before the first index scan, so its first delta is the full
+    /// one.
+    pub fn set_shadow(&mut self, tee: crate::plugins::shadow_run::ShadowTee) {
+        self.shadow = Some(tee);
     }
 
     /// Take requests from `reindex` (one the caller keeps across engine restarts). Set it before
@@ -1672,6 +1682,11 @@ impl Engine {
         };
         match delta {
             Ok(d) => {
+                if let Some(t) = &self.shadow
+                    && t.id() == self.slots[i].provider.provider()
+                {
+                    t.index(&d);
+                }
                 self.slots[i].backoff = None;
                 self.clear((self.slots[i].name, "index"));
                 self.index_faults(i);
@@ -1782,6 +1797,11 @@ impl Engine {
             let key = (slot.name, "live");
             match guarded(|| provider.live(platform, procs)) {
                 Ok(mut rows) => {
+                    if let Some(t) = &self.shadow
+                        && t.id() == slot.provider.provider()
+                    {
+                        t.live(&rows, &self.procs);
+                    }
                     slot.live_ok = Some(now);
                     self.clear(key);
                     for l in &mut rows {
@@ -2439,6 +2459,34 @@ mod tests {
             exe: None,
             cwd: None,
         }
+    }
+
+    #[test]
+    fn the_shadow_tee_gets_the_shadowed_providers_raw_results_only() {
+        use crate::plugins::host::PluginEntry;
+        use crate::plugins::manifest::PluginManifest;
+        let mut rig = Rig::new();
+        let mut m = crate::plugins::manifest::tests::sample();
+        m["id"] = serde_json::json!("opencode");
+        m["processes"] = serde_json::json!(["opencode"]);
+        let entry = Arc::new(PluginEntry {
+            manifest: PluginManifest::parse(&m.to_string(), false).unwrap(),
+            dir: PathBuf::from("/synthetic/plugin"),
+            hash: "h".into(),
+            settings: serde_json::Map::new(),
+        });
+        let (tee, rx) = crate::plugins::shadow_run::test_tee(entry);
+        rig.engine.set_shadow(tee);
+        rig.engine.prime(rig.at(0));
+        let got: Vec<_> = rx.try_iter().map(|m| m.describe()).collect();
+        // The prime's full scan (three rows, unfinished) and its live read; the table's one
+        // process isn't an opencode process, so the shadow doesn't get it.
+        assert!(got.contains(&("index", 3, 0)), "{got:?}");
+        assert!(got.iter().any(|g| g.0 == "live" && g.2 == 0), "{got:?}");
+        // Another provider's results don't reach it.
+        rig.prov().claude = true;
+        rig.tick(10_000);
+        assert_eq!(rx.try_iter().count(), 0);
     }
 
     /// Index rows sort by last use: an opened session whose `last` is newest but whose last

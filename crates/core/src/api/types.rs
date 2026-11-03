@@ -481,6 +481,8 @@ pub enum PluginState {
     Changed,
     /// Turned off in the config.
     Disabled,
+    /// First-party, for an agent a Rust provider serves: runs beside it, never shown or stored.
+    Shadow,
     /// Its id is a first-party plugin's or another folder's: never loaded.
     Conflict,
     /// Its manifest or folder can't be used, or it imports from outside its folder.

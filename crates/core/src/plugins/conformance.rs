@@ -46,12 +46,12 @@ pub struct CaseReport {
     pub diffs: Vec<String>,
 }
 
-fn read_json(p: &Path) -> Result<Value, String> {
+pub(crate) fn read_json(p: &Path) -> Result<Value, String> {
     let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))
 }
 
-fn case_settings(m: &PluginManifest, case: &Path) -> Result<Map<String, Value>, String> {
+pub(crate) fn case_settings(m: &PluginManifest, case: &Path) -> Result<Map<String, Value>, String> {
     let file = case.join("settings.json");
     if file.is_file() {
         let v = read_json(&file)?;
@@ -88,15 +88,15 @@ fn case_settings(m: &PluginManifest, case: &Path) -> Result<Map<String, Value>, 
 
 /// A run's process table: the processes and their open files.
 #[derive(Default, Clone)]
-struct Table {
-    procs: Vec<ProcInfo>,
+pub(crate) struct Table {
+    pub(crate) procs: Vec<ProcInfo>,
     open: BTreeMap<u32, Vec<PathBuf>>,
 }
 
 /// A case's process table as the platform: nothing about the real machine reaches a case. Each
 /// run swaps the table in.
 #[derive(Default)]
-struct Fixture(Mutex<Table>);
+pub(crate) struct Fixture(Mutex<Table>);
 
 impl Fixture {
     fn table(&self) -> Table {
@@ -106,7 +106,7 @@ impl Fixture {
             .clone()
     }
 
-    fn set(&self, t: Table) {
+    pub(crate) fn set(&self, t: Table) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = t;
     }
 
@@ -157,7 +157,7 @@ fn start_of(v: &Value) -> Result<Option<ProcStart>, String> {
     }))
 }
 
-fn table_of(procs: &Value) -> Result<Table, String> {
+pub(crate) fn table_of(procs: &Value) -> Result<Table, String> {
     let mut t = Table::default();
     for v in procs.as_array().into_iter().flatten() {
         let p = proc_of(v)?;
@@ -178,7 +178,7 @@ fn table_of(procs: &Value) -> Result<Table, String> {
 
 /// Copy a case folder to `to`, `{{CASE}}` and `{{DATA}}` replaced in text files, each
 /// `X.db.sql` built into `X.db`.
-fn stage(from: &Path, to: &Path, case: &Path) -> Result<(), String> {
+pub(crate) fn stage(from: &Path, to: &Path, case: &Path) -> Result<(), String> {
     let err = |p: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", p.display());
     std::fs::create_dir_all(to).map_err(|e| err(to, &e))?;
     for e in std::fs::read_dir(from).map_err(|e| err(from, &e))? {

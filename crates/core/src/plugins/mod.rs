@@ -19,6 +19,7 @@ pub mod provider;
 pub mod roots;
 pub mod services;
 pub mod shadow;
+pub mod shadow_run;
 pub mod trust;
 
 /// Helpers for the plugin tests (here and in `tests/plugins.rs`).

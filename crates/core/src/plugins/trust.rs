@@ -55,6 +55,9 @@ pub enum State {
     Changed,
     /// Turned off in the config.
     Disabled,
+    /// First-party, for an agent a Rust provider serves: runs beside it as a shadow, its rows
+    /// compared and never shown or stored (plugin design §14 P3).
+    Shadow,
     /// Its id is taken (a first-party id, or another third-party folder's).
     Conflict(String),
     /// Its manifest or folder can't be used.
@@ -80,6 +83,11 @@ pub struct Installed {
 impl Installed {
     pub fn ready(&self) -> bool {
         self.state == State::Ready
+    }
+
+    /// Loads into the host as a shadow (never into the registry).
+    pub fn shadow(&self) -> bool {
+        self.state == State::Shadow
     }
 }
 
@@ -263,7 +271,7 @@ pub fn discover(dirs: &PluginDirs) -> Vec<Installed> {
 /// approval and its hash (§10), and `plugins.<id>.enabled`. A third-party plugin is on once
 /// approved with its current hash in its current folder, unless the config turns it off; with
 /// no matching approval it is off whatever the config says. A first-party plugin is on unless
-/// the config turns it off.
+/// the config turns it off; one whose agent a Rust provider serves is a shadow.
 pub fn resolve(
     mut found: Vec<Installed>,
     approvals: &[(String, PluginApproval)],
@@ -325,6 +333,12 @@ pub fn resolve(
             == Some(false);
         if off {
             f.state = State::Disabled;
+        } else if f.origin == Origin::FirstParty
+            && crate::providers::FIRST_PARTY
+                .iter()
+                .any(|p| p.as_str() == f.id)
+        {
+            f.state = State::Shadow;
         }
     }
     found
@@ -483,6 +497,32 @@ pub(crate) mod tests {
         assert!(conflict(&got[2].1), "{got:?}");
         assert!(conflict(&got[3].1) && conflict(&got[4].1), "{got:?}");
         assert_eq!(got[5], ("e/lone".into(), State::NeedsApproval));
+    }
+
+    #[test]
+    fn a_first_party_plugin_for_a_rust_served_agent_is_a_shadow() {
+        let t = Tmp::new("shadow");
+        let first = t.0.join("first");
+        write_plugin(&first.join("agy"), "agy", serde_json::json!({}));
+        write_plugin(&first.join("mine"), "mine", serde_json::json!({}));
+        let dirs = PluginDirs {
+            first_party: Some(first),
+            third_party: None,
+        };
+        let got = states(&resolve(discover(&dirs), &[], &config()));
+        assert_eq!(
+            got,
+            [
+                ("agy/agy".into(), State::Shadow),
+                ("mine/mine".into(), State::Ready)
+            ]
+        );
+        let mut cfg = config();
+        cfg.plugin_mut(crate::providers::agy::ID).enabled = Some(false);
+        assert_eq!(
+            resolve(discover(&dirs), &[], &cfg)[0].state,
+            State::Disabled
+        );
     }
 
     #[test]

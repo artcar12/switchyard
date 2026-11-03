@@ -41,7 +41,8 @@ use switchyard_core::api::Ctx;
 use switchyard_core::engine::{ConfigStatus, Engine, Flips, Reindex, SharedClasses, Snapshot};
 use switchyard_core::model::{CONFIG_FILE, Config, ConfigWatch, Paths, config_migrate};
 use switchyard_core::platform::native;
-use switchyard_core::plugins::active;
+use switchyard_core::plugins::host::Runtime as PluginRuntime;
+use switchyard_core::plugins::{active, shadow_run};
 use switchyard_core::providers::panic_message;
 use switchyard_core::store::Store;
 use tauri::{AppHandle, Manager, Runtime};
@@ -179,6 +180,7 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
     load_plugins(app, &config);
     let mut engine = Engine::new(&config, native());
     engine.set_log(|line| log!("{line}"));
+    attach_shadow(app, &mut engine, &config);
     if let Some(status) = status {
         engine.set_config_status(status);
     }
@@ -274,6 +276,43 @@ fn load_plugins<R: Runtime>(app: &AppHandle<R>, config: &Config) {
     let a = active::load(config, &approvals(app), active::dirs(Some(dir)), host);
     for i in &a.installed {
         log!("[plugins] {}: {:?}", i.id, a.state(i));
+    }
+}
+
+/// Start the continuous shadow (`plugins::shadow_run`) for a first-party plugin in shadow state,
+/// before the engine's first scan. One at a time (P3 has agy only); none without Deno, where the
+/// plugin couldn't run and every pass would count as a failure.
+fn attach_shadow<R: Runtime>(app: &AppHandle<R>, engine: &mut Engine, config: &Config) {
+    let (Some(a), Ok(dir)) = (active::get(), app.path().app_data_dir()) else {
+        return;
+    };
+    let Some(i) = a.installed.iter().find(|i| i.shadow()) else {
+        return;
+    };
+    if PluginRuntime::find_deno().is_none() {
+        log!("[plugins] {}: no deno found, so no shadow", i.id);
+        return;
+    }
+    let Some(entry) = a.host.entry(&i.id) else {
+        return;
+    };
+    let file = shadow_run::counts_file(&dir, entry.manifest.id);
+    match shadow_run::start(
+        Arc::clone(&a.host),
+        entry,
+        config,
+        Arc::new(native()),
+        file.clone(),
+    ) {
+        Ok(tee) => {
+            log!(
+                "[plugins] {}: shadow running, counts in {}",
+                i.id,
+                file.display()
+            );
+            engine.set_shadow(tee);
+        }
+        Err(e) => log!("[plugins] {}: no shadow thread: {e}", i.id),
     }
 }
 

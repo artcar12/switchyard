@@ -24,7 +24,7 @@ use switchyard_core::plugins::host::{Host, PluginEntry, Runtime};
 use switchyard_core::plugins::manifest::PluginManifest;
 use switchyard_core::plugins::provider::PluginProvider;
 use switchyard_core::plugins::trust::{self, State};
-use switchyard_core::plugins::{active, conformance, shadow};
+use switchyard_core::plugins::{active, conformance, shadow, shadow_run};
 use switchyard_core::providers::{Scan, SessionProvider, registry};
 use switchyard_core::store::{DB_FILE, P2_BACKUP, PluginApproval, Store, read_plugin_approvals};
 
@@ -73,6 +73,7 @@ fn state_text(s: &State) -> String {
         State::NeedsApproval => "needs approval".into(),
         State::Changed => "changed since it was approved: needs approval again".into(),
         State::Disabled => "turned off in config.json".into(),
+        State::Shadow => "shadow: runs beside the built-in reader, never shown".into(),
         State::Conflict(m) => format!("conflict: {m}"),
         State::Invalid(m) => format!("invalid: {m}"),
         State::Incompatible(m) => format!("incompatible: {m}"),
@@ -168,6 +169,20 @@ pub fn doctor(cfg: &Config, data: &Path, out: &mut impl Write) -> io::Result<()>
     }
     for i in &all {
         writeln!(out, "plugin {}: {}", i.id, state_text(&i.state))?;
+        if i.shadow()
+            && let Some(id) = ProviderId::new(&i.id)
+        {
+            let file = shadow_run::counts_file(data, id);
+            match shadow_run::Counts::read(&file) {
+                Some(c) => writeln!(out, "plugin {} shadow: {}", i.id, c.summary())?,
+                None => writeln!(
+                    out,
+                    "plugin {} shadow: no counts yet ({})",
+                    i.id,
+                    file.display()
+                )?,
+            }
+        }
     }
     let mut kept = db.as_os_str().to_owned();
     kept.push(format!(".{P2_BACKUP}"));
