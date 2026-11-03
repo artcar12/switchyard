@@ -1571,6 +1571,11 @@ impl Engine {
     fn thread_lost(&mut self, now: Instant) {
         // A rebuild is lost with it: build the providers again at the next tick.
         if self.pending.take().is_some_and(|p| p.rebuild) {
+            // Its ids are due again, after a pause as a failed rebuild's are.
+            let pause = self
+                .rebuild_backoff
+                .map_or(INDEX_BACKOFF_MIN, |(_, p)| (p * 2).min(INDEX_BACKOFF_MAX));
+            self.rebuild_backoff = Some((now + pause, pause));
             self.providers_due = true;
             let ids = std::mem::take(&mut self.rebuilding);
             self.rebuild_ids.extend(ids);
