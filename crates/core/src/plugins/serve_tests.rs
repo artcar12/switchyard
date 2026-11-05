@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::model::Paths;
-use crate::plugins::conformance::{Fixture, case_settings, cases, stage, stage_pair};
+use crate::plugins::conformance::{CaseKind, Fixture, case_settings, cases, stage, stage_pair};
 use crate::plugins::host::Runtime;
 use crate::plugins::shadow_run::manifest_differences;
 use crate::plugins::testkit::{Tmp, deno, plugins_dir};
@@ -136,7 +136,7 @@ fn the_opencode_plugin_answers_what_the_rust_provider_does() {
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode");
     let mut seen = 0;
     for (case, pair) in cases(&fixtures).unwrap() {
-        assert!(pair, "{case}");
+        assert_eq!(pair, CaseKind::Pair, "{case}");
         let (host, served, cfg, _) = rig(cache.path(), "opencode", &case, |m, staged| {
             stage_pair(m, &fixtures, &case, staged).unwrap();
         });

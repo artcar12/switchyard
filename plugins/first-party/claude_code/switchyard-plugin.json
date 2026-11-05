@@ -1,0 +1,51 @@
+{
+  "id": "claude_code",
+  "name": "Claude Code",
+  "tag": "CC",
+  "color": "#d97757",
+  "version": "0.1.0",
+  "protocol": 1,
+  "entry": "plugin.ts",
+  "inputs": ["reader"],
+  "capabilities": [
+    "resume",
+    "native_open",
+    "archive",
+    "instances",
+    "accounts",
+    "dormant",
+    "needs_action",
+    "summaries",
+    "linked"
+  ],
+  "processes": ["Claude", "claude-desktop"],
+  "cli": { "program": "claude" },
+  "summary": {
+    "args": "-p --output-format json --tools \"\" --no-session-persistence --strict-mcp-config",
+    "reply": "json-envelope"
+  },
+  "native_open": { "schemes": ["claude"] },
+  "worktree_dirs": [".claude/worktrees"],
+  "ext_labels": { "host_session_id": "Desktop ID" },
+  "settings": {
+    "claude_dir": {
+      "type": "path",
+      "grants_read": ["sessions", "projects"],
+      "default": "${CLAUDE_CONFIG_DIR:-~/.claude}"
+    },
+    "data_root": {
+      "type": "path",
+      "grants_read": ["Claude*/claude-code-sessions", "Claude*/local-agent-mode-sessions"],
+      "grants_write": ["Claude*/claude-code-sessions", "Claude*/local-agent-mode-sessions"],
+      "default": {
+        "macos": "~/Library/Application Support",
+        "linux": "${XDG_CONFIG_HOME:-~/.config}"
+      }
+    },
+    "data_dirs": {
+      "type": "paths",
+      "grants_read": ["claude-code-sessions", "local-agent-mode-sessions"],
+      "grants_write": ["claude-code-sessions", "local-agent-mode-sessions"]
+    }
+  }
+}

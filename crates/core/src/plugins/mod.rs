@@ -14,6 +14,7 @@
 //!   provider, behind `plugins.<id>.capabilities_from_plugin` (P6 prep).
 
 pub mod active;
+pub(crate) mod claude_cases;
 pub mod conformance;
 pub mod host;
 pub mod manifest;

@@ -36,6 +36,9 @@
 //! case names (`error`, `interrupted`, any other `ok`).
 //!
 //! The manifest is read strictly: unknown fields are an error here, and ignored in the app.
+//! A fixtures dir may also hold Claude reader cases (`crates/core/tests/fixtures/claude`): each
+//! `X.json` with a `rule` is one (`super::claude_cases`).
+//!
 //! Fixtures are synthetic, so differences are reported with their values.
 
 use std::collections::BTreeMap;
@@ -103,7 +106,7 @@ pub(crate) fn case_settings(m: &PluginManifest, case: &Path) -> Result<Map<Strin
 #[derive(Default, Clone)]
 pub(crate) struct Table {
     pub(crate) procs: Vec<ProcInfo>,
-    open: BTreeMap<u32, Vec<PathBuf>>,
+    pub(crate) open: BTreeMap<u32, Vec<PathBuf>>,
 }
 
 /// A case's process table as the platform: nothing about the real machine reaches a case. Each
@@ -535,8 +538,19 @@ fn run_with(
     Ok(diffs)
 }
 
-/// The cases under `fixtures`, by name: folders with `expected.json` (false) and R1 pairs (true).
-pub(crate) fn cases(fixtures: &Path) -> Result<Vec<(String, bool)>, String> {
+/// What kind of case a name under a fixtures dir is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum CaseKind {
+    /// A folder with `expected.json`.
+    Folder,
+    /// An R1 pair (`X.sql`, `X.expected.json`).
+    Pair,
+    /// A Claude reader case (`X.json`, `super::claude_cases`).
+    Claude,
+}
+
+/// The cases under `fixtures`, by name.
+pub(crate) fn cases(fixtures: &Path) -> Result<Vec<(String, CaseKind)>, String> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(fixtures)
         .map_err(|e| format!("{}: {e}", fixtures.display()))?
@@ -545,11 +559,15 @@ pub(crate) fn cases(fixtures: &Path) -> Result<Vec<(String, bool)>, String> {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
         if p.join("expected.json").is_file() {
-            out.push((name, false));
+            out.push((name, CaseKind::Folder));
         } else if let Some(stem) = name.strip_suffix(".expected.json")
             && fixtures.join(format!("{stem}.sql")).is_file()
         {
-            out.push((stem.to_owned(), true));
+            out.push((stem.to_owned(), CaseKind::Pair));
+        } else if let Some(stem) = name.strip_suffix(".json")
+            && super::claude_cases::is_case(&p)
+        {
+            out.push((stem.to_owned(), CaseKind::Claude));
         }
     }
     out.sort();
@@ -565,13 +583,13 @@ pub fn run(dir: &Path, fixtures: &Path, cache: PathBuf) -> Result<Vec<CaseReport
     if cases.is_empty() {
         return Err(format!(
             "no cases in {} (each is a folder with expected.json, or an X.sql and \
-             X.expected.json pair)",
+             X.expected.json pair, or a Claude reader case X.json)",
             fixtures.display()
         ));
     }
     let scratch = cache.join("cases");
     let mut out = Vec::new();
-    for (name, pair) in cases {
+    for (name, kind) in cases {
         let staged = scratch.join(&name);
         let _ = std::fs::remove_dir_all(&staged);
         let diffs = std::fs::create_dir_all(&staged)
@@ -580,10 +598,15 @@ pub fn run(dir: &Path, fixtures: &Path, cache: PathBuf) -> Result<Vec<CaseReport
                 std::fs::canonicalize(&staged).map_err(|e| format!("{}: {e}", staged.display()))
             })
             .and_then(|staged| {
-                if pair {
-                    stage_pair(&m, fixtures, &name, &staged)?;
-                } else {
-                    stage(&fixtures.join(&name), &staged, &staged)?;
+                match kind {
+                    CaseKind::Pair => stage_pair(&m, fixtures, &name, &staged)?,
+                    CaseKind::Folder => stage(&fixtures.join(&name), &staged, &staged)?,
+                    CaseKind::Claude => {
+                        let file = fixtures.join(format!("{name}.json"));
+                        return super::claude_cases::run_case(
+                            &cache, &m, &dir, &hash, &file, &staged,
+                        );
+                    }
                 }
                 run_case(&cache, &m, &dir, &hash, &staged)
             })
@@ -966,8 +989,8 @@ mod tests {
             opencode_fixtures(),
             plugins_dir().join("test/fixtures/opencode"),
         ] {
-            for (name, pair) in cases(&f).unwrap() {
-                all.push((f.clone(), name, pair));
+            for (name, kind) in cases(&f).unwrap() {
+                all.push((f.clone(), name, kind == CaseKind::Pair));
             }
         }
         let mut runs_seen = 0;
@@ -1104,6 +1127,187 @@ mod tests {
         step("removed", 0, 1);
         drop(db);
         rig.host.shutdown();
+    }
+
+    fn claude_fixtures(sub: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/claude")
+            .join(sub)
+    }
+
+    /// Every Claude reader case (ccsession's expectations) and divergence, steps included,
+    /// through the claude_code plugin (SY-44.6 AC 1).
+    #[test]
+    fn the_claude_code_plugin_passes_the_reader_cases() {
+        if deno().is_none() {
+            return;
+        }
+        let cache = Tmp::new("conf-claude");
+        for (sub, n) in [("reader", 24), ("divergences", 5)] {
+            let r = run(
+                &plugins_dir().join("first-party/claude_code"),
+                &claude_fixtures(sub),
+                cache.path().join("rt"),
+            )
+            .unwrap();
+            assert_eq!(r.len(), n, "{sub}: {r:?}");
+            let failed: Vec<String> = r
+                .iter()
+                .filter(|c| !c.diffs.is_empty())
+                .map(|c| format!("{}:\n  {}", c.name, c.diffs.join("\n  ")))
+                .collect();
+            assert!(failed.is_empty(), "{sub}:\n{}", failed.join("\n"));
+        }
+    }
+
+    /// `procs` plus two Claude desktop main processes: the default instance (pid 100, the parent
+    /// of every process in `procs`) and `Claude-personal` (pid 90, by `--user-data-dir`), each
+    /// with a helper that isn't a main process.
+    fn desktop_mains(home: &Path, procs: &[ProcInfo]) -> Vec<ProcInfo> {
+        let root = home.join("Library/Application Support");
+        let main = |pid: u32, extra: &[String]| {
+            let (exe, argv0) = if cfg!(target_os = "linux") {
+                (
+                    "/usr/bin/claude-desktop".to_owned(),
+                    "claude-desktop".to_owned(),
+                )
+            } else {
+                let e = "/Applications/Claude.app/Contents/MacOS/Claude".to_owned();
+                (e.clone(), e)
+            };
+            let mut args = vec![argv0];
+            args.extend(extra.iter().cloned());
+            ProcInfo {
+                pid,
+                ppid: 1,
+                start: Some(crate::platform::ProcStart {
+                    epoch_ms: Some(1_700_000_000_000),
+                    ticks: Some(1),
+                }),
+                args,
+                exe: Some(crate::platform::ProcPath {
+                    path: PathBuf::from(exe),
+                    deleted: false,
+                }),
+                cwd: None,
+            }
+        };
+        let personal = format!("--user-data-dir={}", root.join("Claude-personal").display());
+        let mut out = vec![
+            main(90, std::slice::from_ref(&personal)),
+            main(91, &[personal, "--type=renderer".into()]),
+            main(100, &[]),
+            main(101, &["--type=gpu-process".into()]),
+        ];
+        out.extend(procs.iter().map(|p| ProcInfo {
+            ppid: 100,
+            ..p.clone()
+        }));
+        out
+    }
+
+    /// Every Claude case through the Rust reader and through the plugin, on the same files and
+    /// process table: the same index rows, live rows and statuses field for field, the same
+    /// owners, and the same deltas for each step.
+    #[test]
+    fn the_claude_code_plugin_reads_what_the_rust_reader_reads() {
+        use crate::plugins::claude_cases as cc;
+        use crate::plugins::shadow::compare;
+        use crate::providers::claude_code::ClaudeCode;
+        if deno().is_none() {
+            return;
+        }
+        let dir = std::fs::canonicalize(plugins_dir().join("first-party/claude_code")).unwrap();
+        let m = PluginManifest::read(&dir, true).unwrap();
+        let hash = crate::plugins::trust::permission_hash(&dir, &m).unwrap();
+        let cache = Tmp::new("parity-claude");
+        let mut seen = (0, 0);
+        let mut running = 0;
+        for sub in ["reader", "divergences"] {
+            let fixtures = claude_fixtures(sub);
+            for (name, kind) in cases(&fixtures).unwrap() {
+                assert_eq!(kind, CaseKind::Claude, "{name}");
+                let file = fixtures.join(format!("{name}.json"));
+                let home = cache.path().join(sub).join(&name);
+                std::fs::create_dir_all(&home).unwrap();
+                let home = std::fs::canonicalize(&home).unwrap();
+                let laid = cc::lay(&file, &home, &m).unwrap();
+                let (host, fixture) =
+                    cc::host_for(&cache.path().join("rt"), &m, &dir, &hash, &laid.settings);
+                let procs = cc::table().procs;
+                let mut rust = ClaudeCode::new(&laid.cfg);
+                let mut plugin = cc::provider(&host, &m, &laid.cfg).unwrap();
+                let (ri, pi) = (
+                    rust.index(Scan::Changed).unwrap(),
+                    plugin.index(Scan::Changed).unwrap(),
+                );
+                let r = compare(&ri.sessions, &pi.sessions);
+                assert!(r.clean(), "{name}: index {r:?}");
+                let (rl, pl) = (
+                    rust.live(&*fixture, &procs).unwrap(),
+                    plugin.live(&*fixture, &procs).unwrap(),
+                );
+                let statuses =
+                    |l: &[crate::model::LiveSession]| -> Vec<(String, crate::model::LiveStatus)> {
+                        let mut v: Vec<_> =
+                            l.iter().map(|x| (x.session.id.clone(), x.status)).collect();
+                        v.sort_by(|a, b| a.0.cmp(&b.0));
+                        v
+                    };
+                assert_eq!(statuses(&rl), statuses(&pl), "{name}");
+                let rows = |l: &[crate::model::LiveSession]| -> Vec<crate::model::Session> {
+                    l.iter().map(|x| x.session.clone()).collect()
+                };
+                let r = compare(&rows(&rl), &rows(&pl));
+                assert!(r.clean(), "{name}: live {r:?}");
+                // Owners, against the case's process table.
+                let all: Vec<&crate::model::Session> = ri
+                    .sessions
+                    .iter()
+                    .chain(rl.iter().map(|l| &l.session))
+                    .collect();
+                let pall: Vec<&crate::model::Session> = pi
+                    .sessions
+                    .iter()
+                    .chain(pl.iter().map(|l| &l.session))
+                    .collect();
+                assert_eq!(
+                    rust.owners(&all, &procs),
+                    plugin.owners(&pall, &procs),
+                    "{name}: owners"
+                );
+                // And with two desktop instances running, the live process under the default one.
+                let mains = desktop_mains(&home, &procs);
+                fixture.set(Table {
+                    procs: mains.clone(),
+                    ..Table::default()
+                });
+                let (ro, po) = (rust.owners(&all, &mains), plugin.owners(&pall, &mains));
+                assert_eq!(ro, po, "{name}: owners with instances running");
+                running += ro.iter().flatten().filter(|o| o.pid.is_some()).count();
+                fixture.set(cc::table());
+                seen.0 += 1;
+                // The steps, on these two providers.
+                for n in 0..cc::steps(&laid) {
+                    cc::apply_step(&laid, n).unwrap();
+                    let (rd, pd) = (
+                        rust.index(Scan::Changed).unwrap(),
+                        plugin.index(Scan::Changed).unwrap(),
+                    );
+                    assert_eq!(
+                        (rd.full, &rd.removed),
+                        (pd.full, &pd.removed),
+                        "{name} step {n}"
+                    );
+                    let r = compare(&rd.sessions, &pd.sessions);
+                    assert!(r.clean(), "{name} step {n}: {r:?}");
+                    seen.1 += 1;
+                }
+                host.shutdown();
+            }
+        }
+        assert_eq!(seen, (29, 9));
+        assert!(running >= 10, "{running} owners with a running instance");
     }
 
     #[test]
