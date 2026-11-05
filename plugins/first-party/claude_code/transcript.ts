@@ -656,7 +656,7 @@ export class TranscriptScan {
   }
 }
 
-const dec = new TextDecoder();
+const dec = new TextDecoder("utf-8", { ignoreBOM: true });
 
 /** Feed `scan` the complete lines in `bytes` (the file from `scan.offset`): a partial last line
  * waits for the next read. The bytes of each line are decoded as Rust's `from_utf8_lossy`. */

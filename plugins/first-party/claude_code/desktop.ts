@@ -144,8 +144,6 @@ export async function readDesktopIndex(
   const idx = new DesktopIndex();
   const used = new Set<string>();
   const failed: string[] = [];
-  // Faulted records this read skipped or saw throw.
-  const faulted = new Set<string>();
   const cached = (f: string) => {
     const hit = cache.get(f);
     if (hit?.entry) idx.insert(hit.entry[0], hit.entry[1]);
@@ -176,7 +174,6 @@ export async function readDesktopIndex(
         }
         if (faults.get(f)?.[0] === sig) {
           // Its read threw at this signature: as it was, until it changes.
-          faulted.add(f);
           cached(f);
           continue;
         }
@@ -194,12 +191,12 @@ export async function readDesktopIndex(
           if (!(e instanceof HostError)) {
             // A bug in the reader (Rust's panic): skipped until its signature changes.
             faults.set(f, [sig, e instanceof Error ? e.message : String(e)]);
-            faulted.add(f);
             cached(f);
             continue;
           }
           entry = undefined;
         }
+        faults.delete(f);
         if (entry === undefined) {
           // The cache keeps its old signature, so the record is read again next scan.
           failures.records.push(f);
@@ -215,16 +212,27 @@ export async function readDesktopIndex(
   // Records under a dir that couldn't be listed: as they were.
   const kept = [...cache.keys()]
     .filter((p) => !used.has(p) && failed.some((d) => p.startsWith(d.endsWith("/") ? d : d + "/")))
-    .sort();
+    .sort(cmpPaths);
   for (const p of kept) {
     cached(p);
     used.add(p);
   }
   for (const p of [...cache.keys()]) if (!used.has(p)) cache.delete(p);
-  const inFailed = (p: string) => failed.some((d) => p.startsWith(d.endsWith("/") ? d : d + "/"));
-  for (const p of [...faults.keys()]) if (!faulted.has(p) && !inFailed(p)) faults.delete(p);
+  // A fault is kept while its record is in use, as in Rust.
+  for (const p of [...faults.keys()]) if (!used.has(p)) faults.delete(p);
   failures.unreadable.push(...failed);
   return idx;
+}
+
+/** Rust's `PathBuf` order: component by component, each in byte order. */
+function cmpPaths(a: string, b: string): number {
+  const x = a.split("/").filter((c) => c !== "");
+  const y = b.split("/").filter((c) => c !== "");
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const c = cmpBytes(x[i], y[i]);
+    if (c !== 0) return c;
+  }
+  return x.length - y.length;
 }
 
 const U32_MAX = 4294967295;

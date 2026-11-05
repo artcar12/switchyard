@@ -125,11 +125,28 @@ fn io(p: &Path, e: &dyn std::fmt::Display) -> String {
     format!("{}: {e}", p.display())
 }
 
+/// `home` joined with a case's relative path. A case comes from a fixtures dir that may ship with
+/// a third-party plugin, so an absolute path or one with `..` (anything that could land outside
+/// `home`) is refused.
+fn under(home: &Path, rel: &str) -> Result<PathBuf, String> {
+    let ok = !rel.is_empty()
+        && Path::new(rel)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if ok {
+        Ok(home.join(rel))
+    } else {
+        Err(format!(
+            "{rel:?}: a case path must be relative, without `..`"
+        ))
+    }
+}
+
 /// ccsession's `run_case` layout: `dirs`, then `files`.
 fn lay_out(case: &Json, home: &Path) -> Result<(), String> {
     if let Some(Json::Arr(dirs)) = case.get("dirs") {
         for d in dirs {
-            let p = home.join(d.as_str().ok_or("dirs: text expected")?);
+            let p = under(home, d.as_str().ok_or("dirs: text expected")?)?;
             std::fs::create_dir_all(&p).map_err(|e| io(&p, &e))?;
         }
     }
@@ -137,7 +154,7 @@ fn lay_out(case: &Json, home: &Path) -> Result<(), String> {
         return Err("a case without files".into());
     };
     for (rel, content) in files {
-        let path = home.join(rel);
+        let path = under(home, rel)?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| io(dir, &e))?;
         }
@@ -302,7 +319,7 @@ pub(crate) fn apply_step(laid: &Laid, n: usize) -> Result<(), String> {
         .get("path")
         .and_then(Json::as_str)
         .ok_or("a step needs a path")?;
-    let file = laid.home.join(rel);
+    let file = under(&laid.home, rel)?;
     let before = std::fs::metadata(&file)
         .and_then(|m| m.modified())
         .map_err(|e| io(&file, &e))?;

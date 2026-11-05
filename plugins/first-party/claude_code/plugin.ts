@@ -38,7 +38,7 @@ import {
   type Meta,
   readDesktopIndex,
 } from "./desktop.ts";
-import { absent, glob1, readAll, statAll, under } from "./files.ts";
+import { absent, cmpBytes, glob1, readAll, statAll, under } from "./files.ts";
 import { type LiveCache, type LiveFailures, readLive } from "./live.ts";
 import { owners } from "./owner.ts";
 import {
@@ -243,6 +243,18 @@ function shareOf(st: IndexState): Shared {
 }
 
 async function index(scan: string, cursor: unknown, liveIds: string[], ctx: IndexContext): Promise<IndexResult> {
+  try {
+    return await indexOnce(scan, cursor, liveIds, ctx);
+  } catch (e) {
+    // An incremental scan changes the kept state in place before it builds the rows. When the
+    // call fails after that, the next one starts over with a full scan (the host keeps the old
+    // cursor), as the Rust reader's index job goes back to its starting files after a panic.
+    indexState = null;
+    throw e;
+  }
+}
+
+async function indexOnce(scan: string, cursor: unknown, liveIds: string[], ctx: IndexContext): Promise<IndexResult> {
   const known = indexState !== null && typeof cursor === "object" && cursor !== null &&
     (cursor as { token?: unknown }).token === TOKEN;
   const full = scan === "full" || !known;
@@ -275,8 +287,8 @@ async function index(scan: string, cursor: unknown, liveIds: string[], ctx: Inde
   // failures (a record half written, a dir that can't be listed) keep what the index had and
   // aren't faults.
   st.faults = [...faults.transcripts, ...faults.records]
-    .map(([p, [, m]]) => `${p}: panicked: ${m}`)
-    .sort();
+    .sort(([a], [b]) => cmpBytes(a, b))
+    .map(([p, [, m]]) => `${p}: panicked: ${m}`);
   const byHost = desk.byHost();
   let ids: string[];
   const removals: string[] = [];
@@ -388,7 +400,7 @@ async function findTranscript(claudeDir: string, id: string): Promise<string | n
   return i < 0 ? null : `${dirs[i]}/${id}.jsonl`;
 }
 
-const lossy = new TextDecoder();
+const lossy = new TextDecoder("utf-8", { ignoreBOM: true });
 
 /** ccsessiond `prose` over the session's transcript: user prompts and assistant prose, without
  * tool calls, results, thinking, command or system entries, or API error notices. */
