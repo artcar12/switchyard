@@ -301,7 +301,12 @@ fn granted_file(m: &PluginManifest, ext: &str) -> Option<String> {
 
 /// Stage R1 pair `name` (module docs) into `to`: the store built, and `expected.json` in this
 /// runner's own form.
-fn stage_pair(m: &PluginManifest, fixtures: &Path, name: &str, to: &Path) -> Result<(), String> {
+pub(crate) fn stage_pair(
+    m: &PluginManifest,
+    fixtures: &Path,
+    name: &str,
+    to: &Path,
+) -> Result<(), String> {
     let err = |p: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", p.display());
     let db = granted_file(m, ".db").ok_or("R1 pairs need a path setting that grants a .db file")?;
     let log = granted_file(m, ".log");

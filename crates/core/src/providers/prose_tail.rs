@@ -44,6 +44,20 @@ pub struct ProseTail {
     pub total: usize,
 }
 
+impl ProseTail {
+    /// The tail of `all` (every turn, oldest first) within `limits`: the newest `turns`, each
+    /// clipped to `turn_chars` (a plugin's `prose` answers every turn).
+    pub fn of(all: Vec<ProseEntry>, limits: TailLimits) -> ProseTail {
+        let total = all.len();
+        let entries = all
+            .into_iter()
+            .skip(total.saturating_sub(limits.turns))
+            .map(|e| clip(e, limits.turn_chars))
+            .collect();
+        ProseTail { entries, total }
+    }
+}
+
 /// Turns of one line of a transcript, handed to `out` in order.
 pub(crate) type ParseLine = fn(&[u8], &mut dyn FnMut(ProseEntry));
 

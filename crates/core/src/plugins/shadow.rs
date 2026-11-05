@@ -52,10 +52,33 @@ fn fields(s: &Session) -> BTreeMap<String, Value> {
 
 /// Compare the Rust provider's rows with the plugin's, by id.
 pub fn compare(rust: &[Session], plugin: &[Session]) -> ShadowReport {
-    let by_id = |rows: &[Session]| -> BTreeMap<String, BTreeMap<String, Value>> {
-        rows.iter().map(|s| (s.id.clone(), fields(s))).collect()
+    compare_with(rust, plugin, |_| None, |_| None)
+}
+
+/// `compare`, each row with one more field from its own side (`extra` of the Rust row, of the
+/// plugin's), compared as a field of that name: what a capability call answers for the row, such
+/// as its resume command (P6 prep). `None` leaves the field out on that side.
+pub fn compare_with(
+    rust: &[Session],
+    plugin: &[Session],
+    rust_extra: impl Fn(&Session) -> Option<(&'static str, Value)>,
+    plugin_extra: impl Fn(&Session) -> Option<(&'static str, Value)>,
+) -> ShadowReport {
+    let by_id = |rows: &[Session],
+                 extra: &dyn Fn(&Session) -> Option<(&'static str, Value)>|
+     -> BTreeMap<String, BTreeMap<String, Value>> {
+        rows.iter()
+            .map(|s| {
+                let mut f = fields(s);
+                if let Some((k, v)) = extra(s) {
+                    f.insert(k.to_owned(), v);
+                }
+                (s.id.clone(), f)
+            })
+            .collect()
     };
-    let (r, p) = (by_id(rust), by_id(plugin));
+    let (rust_extra, plugin_extra) = (&rust_extra, &plugin_extra);
+    let (r, p) = (by_id(rust, rust_extra), by_id(plugin, plugin_extra));
     let mut out = ShadowReport {
         duplicates: rust.len() - r.len() + plugin.len() - p.len(),
         ..ShadowReport::default()

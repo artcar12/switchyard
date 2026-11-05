@@ -162,6 +162,12 @@ impl Host for AppHost<'_> {
         self.opener.ok_or_else(OpenError::unavailable)?.open(row)
     }
 
+    fn open_link(&self, row: &Row, url: &str) -> Result<OpenResponse, OpenError> {
+        self.opener
+            .ok_or_else(OpenError::unavailable)?
+            .open_link(row, url)
+    }
+
     fn open_config(&self) -> Result<(), OpenError> {
         self.opener
             .ok_or_else(OpenError::unavailable)?

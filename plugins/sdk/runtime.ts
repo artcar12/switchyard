@@ -102,7 +102,12 @@ async function handle(plugin: Plugin, method: string, p: Record<string, unknown>
       return { sessions: withResume(plugin, rows), live_uses_procs: usesProcs(plugin) };
     }
     case "prose":
-      return { entries: plugin.prose ? await plugin.prose(String(p.id)) : [] };
+      // `null`: no `prose` at all, so a host serving in place of a Rust provider falls back.
+      return { entries: plugin.prose ? await plugin.prose(String(p.id)) : null };
+    case "resume":
+      // Open's resume when the plugin serves its agent's capabilities (P6 prep): the same
+      // checked answer `index` and `live` attach to rows, for the session the host names.
+      return { resume: resumeOf(plugin, p.session as Row) ?? null };
     case "open_native": {
       const r = plugin.openNative ? await plugin.openNative(p.session as Row) : null;
       return { link: r?.link ?? null };

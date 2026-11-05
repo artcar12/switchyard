@@ -12,12 +12,15 @@
 //! - Times are UTC, to the minute. The text is deterministic for the same sessions and turns.
 
 use crate::model::{ItemSession, Outcome, Session};
-use crate::providers::{ProseEntry, ProseRole, TailLimits};
+use crate::providers::{ProseEntry, ProseRole, ProseSource, ProseTail, ProviderError, TailLimits};
 
 use super::Source;
 
 /// Sessions a prompt covers at most.
 pub const MAX_SESSIONS: usize = 30;
+
+/// How a session's turns are read (`plugins::serve::prose_tail` with the run's config).
+pub type ProseRead<'a> = dyn Fn(&ProseSource, TailLimits) -> Result<ProseTail, ProviderError> + 'a;
 
 /// How much of each session's prose is read.
 pub const TURN_LIMITS: TailLimits = TailLimits {
@@ -55,7 +58,7 @@ pub struct Prompt {
 
 /// The prompt for `project` from `sources` (newest first), within `max_chars` characters (see
 /// the module docs).
-pub fn build(project: &str, sources: &[Source], max_chars: usize) -> Prompt {
+pub fn build(project: &str, sources: &[Source], max_chars: usize, read: &ProseRead<'_>) -> Prompt {
     let head = format!(
         "{INSTRUCTIONS}\nProject: {}\n\n<sessions>\n",
         one_line(project)
@@ -81,7 +84,7 @@ pub fn build(project: &str, sources: &[Source], max_chars: usize) -> Prompt {
         room -= chars(&meta);
         let mut turns_text = String::new();
         if room > 40 {
-            turns_text = turns(src, room);
+            turns_text = turns(src, room, read);
         }
         let block = format!("{open}{meta}{turns_text}{CLOSE}");
         budget = budget.saturating_sub(chars(&block));
@@ -149,11 +152,11 @@ fn details(s: &Session) -> String {
 }
 
 /// The session's newest turns that fit in `room` characters, oldest first, under a heading.
-fn turns(src: &Source, room: usize) -> String {
+fn turns(src: &Source, room: usize, read: &ProseRead<'_>) -> String {
     let Some(prose) = &src.prose else {
         return String::new();
     };
-    let tail = match prose.read_tail(TURN_LIMITS) {
+    let tail = match read(prose, TURN_LIMITS) {
         Ok(t) => t,
         // Never the error's text: it may quote a path or the transcript.
         Err(_) => return cut("turns: (couldn't be read)\n", room),
@@ -322,7 +325,7 @@ mod tests {
             src("b", "Older", 2_000_000),
             src("c", "Oldest", 1_000_000),
         ];
-        let all = build("garden", &sources, 100_000);
+        let all = build("garden", &sources, 100_000, &|p, l| p.read_tail(l));
         assert_eq!(all.sessions, 3);
         let ids: Vec<&str> = all.sent.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, ["a", "b", "c"]);
@@ -337,13 +340,13 @@ mod tests {
         assert!(all.text.ends_with("</session>\n</sessions>\n"));
         // A budget that holds the instructions and a bit more: the newest session, cut.
         let limit = chars(INSTRUCTIONS) + 160;
-        let small = build("garden", &sources, limit);
+        let small = build("garden", &sources, limit, &|p, l| p.read_tail(l));
         assert!(chars(&small.text) <= limit, "{}", chars(&small.text));
         assert_eq!(small.sessions, 1);
         assert_eq!(small.sent.len(), 1);
         assert!(small.text.contains("Newest") && !small.text.contains("Older"));
         // Too small for any session: the instructions alone.
-        let tiny = build("garden", &sources, 10);
+        let tiny = build("garden", &sources, 10, &|p, l| p.read_tail(l));
         assert_eq!(tiny.sessions, 0);
         assert!(tiny.text.ends_with("<sessions>\n</sessions>\n"));
     }

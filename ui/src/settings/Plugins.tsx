@@ -19,6 +19,13 @@ export function actions(p: PluginInfo): { approve: boolean; revoke: boolean } {
   return { approve: (p.state === 'needs_approval' || p.state === 'changed') && !!p.hash, revoke: p.approved };
 }
 
+/** What a first-party plugin serves in place of the Rust provider beside it, when its
+ * `capabilities_from_plugin` switch is on (SY-44.7.1); `null` when the Rust provider serves. */
+export function servesLine(p: PluginInfo): string | null {
+  if (!p.serves.length) return null;
+  return `Serves ${p.serves.join(', ')} in place of the built-in provider (capabilities_from_plugin is on). The rows stay the built-in provider's, and it answers when a call fails.`;
+}
+
 const pillClass = (s: PluginState) => (s === 'ready' ? 'idle' : s === 'needs_approval' || s === 'changed' ? 'waiting' : s === 'disabled' || s === 'shadow' ? 'unknown' : 'error');
 
 export function Plugins() {
@@ -67,6 +74,7 @@ export function Plugins() {
                     {p.restarts > 0 && <span class="faint xsmall">restarted {p.restarts}×</span>}
                   </div>
                   {p.message && <span class="muted xsmall">{p.message}</span>}
+                  {servesLine(p) && <span class="muted xsmall">{servesLine(p)}</span>}
                   {!p.first_party && p.grants.length > 0 && (
                     <div class="xsmall">
                       <span class="faint">{p.state === 'needs_approval' || p.state === 'changed' ? 'Approving lets it:' : p.approved ? 'Approved to:' : 'Asks to:'}</span>

@@ -415,9 +415,15 @@ fn plan(cfg: &Config, sources: &[Source]) -> Result<(ProviderId, Template), RunE
         // The config's (user template or the default it was resolved with), else the
         // manifest's: a plugin registered after the config was resolved has no entry yet.
         // An empty template turns summaries off for that provider.
-        let text = match cfg.summary_templates.get(&p) {
-            Some(t) => t.clone(),
-            None => registry::manifest(p)?.summary_template.to_owned(),
+        // With the plugin serving `p` (P6 prep), its manifest's template replaces the built-in
+        // one; a user template stays the user's.
+        let user = cfg.plugin(p).and_then(|c| c.summary_template.clone());
+        let text = match (user, crate::plugins::serve::summary(cfg, p)) {
+            (None, Some((t, _))) => t,
+            _ => match cfg.summary_templates.get(&p) {
+                Some(t) => t.clone(),
+                None => registry::manifest(p)?.summary_template.to_owned(),
+            },
         };
         (!text.trim().is_empty()).then_some((p, text))
     };
@@ -470,7 +476,8 @@ fn run(
         live,
     } = turn;
     let max = usize::try_from(cfg.max_input_chars).unwrap_or(usize::MAX);
-    let prompt = prompt::build(&job.key, &job.sources, max);
+    let read = |p: &ProseSource, l| crate::plugins::serve::prose_tail(cfg, p, l);
+    let prompt = prompt::build(&job.key, &job.sources, max, &read);
     let failed =
         |what: &str, e: &io::Error| RunError::new(500, "run_failed", format!("{what}: {e}"));
     remove_stale(&cfg.summary_dir, runner.wait, live);
@@ -557,7 +564,10 @@ fn run(
             ),
         ));
     }
-    let format = registry::manifest(provider).map_or(ReplyFormat::Text, |m| m.summary_reply);
+    let format = match crate::plugins::serve::summary(cfg, provider) {
+        Some((_, f)) => f,
+        None => registry::manifest(provider).map_or(ReplyFormat::Text, |m| m.summary_reply),
+    };
     let r = reply::parse(&stdout, &prompt.sent, format)?;
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let decisions = r

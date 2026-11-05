@@ -154,7 +154,7 @@ export function mockTransport(): Transport {
     id, name, version: '0.1.0', tag: null, color: null, first_party: false, dir: `/plugins/${id}`,
     state: approved ? 'ready' : 'needs_approval', message: null, hash: `hash-${id}`,
     grants: ['reads your session transcripts and every other file under: /agent-data', 'can tell whether any process id is running'],
-    schemes: [], restarts: 0, approved,
+    schemes: [], restarts: 0, approved, serves: [],
   });
   const plugins: PluginInfo[] = empty ? [] : [plugin('kettle', 'Kettle', true), plugin('teapot', 'Teapot', false)];
   const pluginList = (): PluginsResponse => ({ plugins: plugins.map((x) => ({ ...x })), folder: '/plugins', runtime_error: null });

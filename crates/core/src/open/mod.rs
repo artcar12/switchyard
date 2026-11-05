@@ -319,6 +319,32 @@ impl Opener {
         r
     }
 
+    /// Open a plugin's deep link for `row` (P6 prep, `plugins::serve::native_link`: its scheme
+    /// already checked against the manifest): macOS `open <link>`, Linux `xdg-open <link>`.
+    pub fn open_link(&self, row: &Row, url: &str) -> Result<OpenResponse, OpenError> {
+        let instance = row.session.instance.clone();
+        let r = match self.os {
+            Os::Linux => self.xdg_open_link(url, instance),
+            Os::Mac => self
+                .run_opener(&Cmd::new("/usr/bin/open").arg(url))
+                .map_err(|(code, err)| {
+                    OpenError::new(502, "send_failed", failure("open", code, &err))
+                })
+                .map(|()| OpenResponse {
+                    ok: true,
+                    via: OpenVia::Desktop,
+                    instance,
+                    launched: None,
+                    pending: None,
+                }),
+        };
+        match &r {
+            Ok(o) => (self.log)(&format!("[open] {:?}: opened a plugin link", o.via)),
+            Err(e) => (self.log)(&format!("[open] refused {} {}", e.status, e.code)),
+        }
+        r
+    }
+
     fn claude_open(
         &self,
         data_dir: &str,

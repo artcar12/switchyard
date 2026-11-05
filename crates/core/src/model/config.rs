@@ -165,6 +165,13 @@ pub struct PluginConfig {
     /// Host-owned, as `program_path`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary_template: Option<String>,
+    /// P6 prep (SY-44.7.1): a first-party agent's capabilities that go through a call (prose,
+    /// resume, summaries, native open; `plugins::serve` lists them) served by its plugin, running
+    /// in shadow beside the Rust provider, instead of by the Rust provider, which stays the
+    /// fallback (a plugin not loaded or blocked, a call that fails). Off when missing or false. Host-owned, as `program_path`: it
+    /// rebuilds nothing, and is read per call (`plugins::serve`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capabilities_from_plugin: Option<bool>,
 }
 
 /// A tag the user can put on sessions and projects.

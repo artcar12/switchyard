@@ -17,6 +17,13 @@
 //! `WRITE_EVERY`). They add up across app runs until the plugin's files change (its permission
 //! hash), which starts them again; a file that can't be read is set aside as `<id>.json.unreadable`
 //! and counting starts again. `switchyard doctor` prints them.
+//!
+//! P6 prep (SY-44.7.1) compares what the capability calls answer too, as counts: each indexed
+//! row's resume command (Rust's `resume_cmd` against the plugin's resume arguments with its
+//! program), as the index field `resume`; a sample of sessions' turns (at most `PROSE_SAMPLE` per
+//! settled index pass, newest first, each session again only once its `last` moves: Rust's
+//! `ProseSource::read_tail` against the plugin's `prose`, both within the summaries' limits); and
+//! the manifests (`manifest_differences`: the field names that differ, never values).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -28,17 +35,33 @@ use serde::{Deserialize, Serialize};
 
 use super::host::{Host, INIT_DEADLINE, PluginEntry};
 use super::provider::{PluginProvider, matches};
-use super::shadow::{ShadowReport, compare};
+use super::shadow::{ShadowReport, compare, compare_with};
 use crate::engine::caught;
 use crate::model::{Config, LiveSession, LiveStatus, ProviderId, Session};
 use crate::platform::{Platform, ProcInfo};
-use crate::providers::{IndexDelta, Scan, SessionProvider};
+use crate::providers::registry;
+use crate::providers::{
+    IndexDelta, ProseSource, ProseTail, ResumeCmd, Scan, SessionProvider, TailLimits,
+};
 
 /// The folder under the app data dir the counts go in.
 pub const SHADOW_DIR: &str = "shadow";
 
 /// How often the counts are written at most.
 const WRITE_EVERY: Duration = Duration::from_secs(30);
+
+/// Sessions whose turns one settled index pass compares at most.
+const PROSE_SAMPLE: usize = 5;
+
+/// The turns compared: as a summary reads them.
+const PROSE_LIMITS: TailLimits = crate::summaries::prompt::TURN_LIMITS;
+
+/// What the Rust provider answers for an indexed row's capability calls (`ShadowTee::index`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RustCalls {
+    pub resume: Option<ResumeCmd>,
+    pub prose: Option<ProseSource>,
+}
 
 /// The counts file for plugin `id`.
 pub fn counts_file(data_dir: &Path, id: ProviderId) -> PathBuf {
@@ -85,6 +108,19 @@ impl KindCounts {
     }
 }
 
+/// The turns compared (P6 prep).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProseCounts {
+    /// Sessions whose turns both sides read.
+    pub checked: u64,
+    /// Of those, the ones whose turns differ (any turn's role, text or time, or the count).
+    pub differ: u64,
+    /// Reads that failed on the plugin's side, and on the Rust side.
+    pub plugin_errors: u64,
+    pub rust_errors: u64,
+}
+
 /// What the shadow found so far, as counts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -98,6 +134,11 @@ pub struct Counts {
     pub run_ms: u64,
     pub index: KindCounts,
     pub live: KindCounts,
+    /// Sessions' turns compared (P6 prep).
+    pub prose: ProseCounts,
+    /// The manifest fields that differ between the Rust provider's and the plugin's, as the
+    /// running plugin has them (`manifest_differences`).
+    pub manifest: Vec<String>,
     /// Plugin calls that failed (a pass not run).
     pub plugin_errors: u64,
     /// Passes the shadow thread panicked in (a host bug; the plugin's side started over).
@@ -152,13 +193,23 @@ impl Counts {
                 k.most_rows
             )
         };
+        let p = &self.prose;
         format!(
-            "{} over {hours:.1} h run since {} (updated {}): index {}; live {}; plugin errors {}, panics {}",
+            "{} over {hours:.1} h run since {} (updated {}): index {}; live {}; prose {} checked, {} differ (errors: plugin {}, rust {}); manifest {}; plugin errors {}, panics {}",
             self.headline(),
             crate::classify::utc_time(self.since),
             crate::classify::utc_time(self.updated),
             kind(&self.index),
             kind(&self.live),
+            p.checked,
+            p.differ,
+            p.plugin_errors,
+            p.rust_errors,
+            if self.manifest.is_empty() {
+                "same".to_owned()
+            } else {
+                format!("differs in {}", self.manifest.join(", "))
+            },
             self.plugin_errors,
             self.panics
         )
@@ -167,7 +218,10 @@ impl Counts {
     /// `DIFFERS`, `PANICKED` (a host bug, whatever the counts say), `no settled passes yet` (nothing compared, so nothing to call clean), or
     /// `clean`.
     pub fn headline(&self) -> &'static str {
-        if !(self.index.clean() && self.live.clean()) {
+        if !(self.index.clean() && self.live.clean())
+            || self.prose.differ > 0
+            || !self.manifest.is_empty()
+        {
             "DIFFERS"
         } else if self.panics > 0 {
             "PANICKED"
@@ -184,6 +238,8 @@ impl Counts {
 struct Pending {
     /// The Rust side's index rows, every delta applied.
     index: BTreeMap<String, Session>,
+    /// What the Rust provider answers for those rows' capability calls, by id.
+    calls: BTreeMap<String, RustCalls>,
     /// A full delta came (the rows are whole).
     primed: bool,
     /// Index results since the thread last took them, and whether any changed a row.
@@ -228,18 +284,24 @@ impl ShadowTee {
         self.id
     }
 
-    /// A raw index delta of the Rust provider (before the engine finishes its rows).
-    pub fn index(&self, d: &IndexDelta) {
+    /// A raw index delta of the Rust provider (before the engine finishes its rows), with what
+    /// the provider answers for each of its rows' capability calls (`calls`, run here, on the
+    /// engine's thread: the Rust provider is the engine's).
+    pub fn index(&self, d: &IndexDelta, calls: &dyn Fn(&Session) -> RustCalls) {
+        let answered: Vec<RustCalls> = d.sessions.iter().map(calls).collect();
         self.shared.put(|p| {
             if d.full {
                 p.index.clear();
+                p.calls.clear();
                 p.primed = true;
             }
             for id in &d.removed {
                 p.index.remove(id);
+                p.calls.remove(id);
             }
-            for s in &d.sessions {
+            for (s, c) in d.sessions.iter().zip(answered) {
                 p.index.insert(s.id.clone(), s.clone());
+                p.calls.insert(s.id.clone(), c);
             }
             p.index_results += 1;
             p.index_changed |= !quiet(d);
@@ -371,7 +433,10 @@ pub fn start(
         entry: Arc::clone(&entry),
         platform,
         rust_index: Vec::new(),
+        rust_calls: BTreeMap::new(),
         plugin_index: BTreeMap::new(),
+        prose_seen: BTreeMap::new(),
+        manifest: manifest_differences(&entry.manifest),
         primed: (false, false),
         index_report: None,
         last_live: None,
@@ -403,7 +468,8 @@ pub fn start(
                         let changed = std::mem::take(&mut p.index_changed);
                         p.index_results = 0;
                         // The rows are copied only when they changed.
-                        let rows = changed.then(|| p.index.values().cloned().collect());
+                        let rows =
+                            changed.then(|| (p.index.values().cloned().collect(), p.calls.clone()));
                         (p.primed, rows)
                     });
                     (index, p.live.take(), p.config.take(), p.gone)
@@ -496,9 +562,14 @@ struct Run {
     host: Arc<Host>,
     entry: Arc<PluginEntry>,
     platform: Arc<dyn Platform>,
-    /// The Rust side's rows as last taken.
+    /// The Rust side's rows as last taken, and its answers for their capability calls.
     rust_index: Vec<Session>,
+    rust_calls: BTreeMap<String, RustCalls>,
     plugin_index: BTreeMap<String, Session>,
+    /// Sessions whose turns were compared, with their `last` then.
+    prose_seen: BTreeMap<String, Option<i64>>,
+    /// `manifest_differences` for the plugin's manifest the provider was built with.
+    manifest: Vec<String>,
     /// Whether each side's index had its full scan.
     primed: (bool, bool),
     /// The last index comparison, while neither side changed since.
@@ -509,6 +580,75 @@ struct Run {
 }
 
 type LiveRows = Vec<(Session, LiveStatus)>;
+
+/// The Rust side's rows and its answers for their calls, as the thread takes them.
+type RustRows = (Vec<Session>, BTreeMap<String, RustCalls>);
+
+/// A resume command as a value to compare (`null`: none).
+fn resume_json(r: Option<&ResumeCmd>) -> serde_json::Value {
+    match r {
+        None => serde_json::Value::Null,
+        Some(r) => serde_json::json!({ "argv": r.argv, "cwd": r.cwd }),
+    }
+}
+
+/// The fields of the plugin's manifest `m` that differ from the Rust provider's for the same id
+/// (registry metadata, capabilities, program, default summary template and reply format, process
+/// names, worktree dirs, `ext` labels): names only. Empty when no Rust provider has the id.
+pub fn manifest_differences(m: &super::manifest::PluginManifest) -> Vec<String> {
+    use std::collections::BTreeSet;
+    let Some(r) = registry::manifest(m.id).filter(|r| !r.is_plugin()) else {
+        return Vec::new();
+    };
+    let set = |v: Vec<String>| -> BTreeSet<String> { v.into_iter().collect() };
+    let caps = |c: &[registry::Capability]| -> BTreeSet<String> {
+        c.iter()
+            .map(|c| serde_json::to_string(c).unwrap_or_default())
+            .collect()
+    };
+    let mut procs: Vec<String> = m.processes.iter().map(|p| p.name.clone()).collect();
+    procs.dedup();
+    let checks: [(&str, bool); 10] = [
+        ("name", r.name == m.name),
+        ("tag", r.tag == m.tag),
+        ("color", r.color.eq_ignore_ascii_case(&m.color)),
+        (
+            "capabilities",
+            caps(r.capabilities) == caps(&m.capabilities),
+        ),
+        (
+            "cli_program",
+            r.cli_program == m.cli_program.as_deref().unwrap_or(""),
+        ),
+        (
+            "summary_template",
+            r.summary_template == m.summary_template(),
+        ),
+        ("summary_reply", r.summary_reply == m.summary_reply),
+        (
+            "processes",
+            set(r.processes.iter().map(|p| (*p).to_owned()).collect()) == set(procs),
+        ),
+        (
+            "worktree_dirs",
+            set(r.worktree_dirs.iter().map(|d| (*d).to_owned()).collect())
+                == set(m.worktree_dirs.clone()),
+        ),
+        (
+            "ext_labels",
+            r.ext_labels
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect::<BTreeMap<_, _>>()
+                == m.ext_labels,
+        ),
+    ];
+    checks
+        .into_iter()
+        .filter(|(_, same)| !same)
+        .map(|(f, _)| f.to_owned())
+        .collect()
+}
 
 fn quiet(d: &IndexDelta) -> bool {
     !d.full && d.sessions.is_empty() && d.removed.is_empty()
@@ -559,8 +699,10 @@ impl Run {
             .unwrap_or_else(|| Arc::clone(&self.entry));
         self.entry = Arc::clone(&entry);
         self.stale = false;
+        self.manifest = manifest_differences(&entry.manifest);
         self.plugin = provider(&self.host, entry, &self.cfg);
         self.plugin_index.clear();
+        self.prose_seen.clear();
         self.primed.1 = false;
         self.index_report = None;
         self.last_live = None;
@@ -568,11 +710,14 @@ impl Run {
     }
 
     /// The Rust side of an index pass: `rows` when they changed since the last. Whether they did.
-    fn take_rust(&mut self, primed: bool, rows: Option<Vec<Session>>) -> bool {
+    fn take_rust(&mut self, primed: bool, rows: Option<RustRows>) -> bool {
         self.primed.0 = primed;
         match rows {
-            Some(rows) => {
+            Some((rows, calls)) => {
                 self.rust_index = rows;
+                self.rust_calls = calls;
+                let ids = &self.rust_calls;
+                self.prose_seen.retain(|id, _| ids.contains_key(id));
                 self.index_report = None;
                 true
             }
@@ -606,11 +751,78 @@ impl Run {
             self.index_report = None;
             return;
         }
-        let (report, rows) = self.index_report.get_or_insert_with(|| {
+        if self.index_report.is_none() {
             let p: Vec<Session> = self.plugin_index.values().cloned().collect();
-            (compare(&self.rust_index, &p), self.rust_index.len())
-        });
-        counts.index.add(report, *rows);
+            let calls = &self.rust_calls;
+            let plugin = &self.plugin;
+            let report = compare_with(
+                &self.rust_index,
+                &p,
+                |s| Some(("resume", resume_json(calls.get(&s.id)?.resume.as_ref()))),
+                |s| Some(("resume", resume_json(plugin.resume_cmd(s).as_ref()))),
+            );
+            self.index_report = Some((report, self.rust_index.len()));
+        }
+        if let Some((report, rows)) = &self.index_report {
+            counts.index.add(report, *rows);
+        }
+        counts.manifest.clone_from(&self.manifest);
+        self.sample_prose(counts);
+    }
+
+    /// Compare the turns of up to `PROSE_SAMPLE` sessions both sides index, newest first, that
+    /// weren't compared since their `last` moved.
+    fn sample_prose(&mut self, counts: &mut Counts) {
+        let mut due: Vec<(&str, Option<i64>)> = self
+            .rust_index
+            .iter()
+            .filter(|s| {
+                self.plugin_index.contains_key(&s.id) && self.prose_seen.get(&s.id) != Some(&s.last)
+            })
+            .map(|s| (s.id.as_str(), s.last))
+            .collect();
+        due.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        let due: Vec<(String, Option<i64>)> = due
+            .into_iter()
+            .take(PROSE_SAMPLE)
+            .map(|(id, last)| (id.to_owned(), last))
+            .collect();
+        for (id, last) in due {
+            self.prose_seen.insert(id.clone(), last);
+            let src = self.rust_calls.get(&id).and_then(|c| c.prose.clone());
+            let rust = match src.as_ref().map(|s| s.read_tail(PROSE_LIMITS)) {
+                None => ProseTail::default(),
+                Some(Ok(t)) => t,
+                Some(Err(_)) => {
+                    counts.prose.rust_errors += 1;
+                    continue;
+                }
+            };
+            let plugin = match self.plugin.prose_for_shadow(&id) {
+                Ok(all) => ProseTail::of(all, PROSE_LIMITS),
+                Err(_) => {
+                    counts.prose.plugin_errors += 1;
+                    continue;
+                }
+            };
+            counts.prose.checked += 1;
+            // Turns only: the Rust reader counts a line too long to read in `total` (and skips it),
+            // which a plugin's every-turn answer can't show. A mismatch is read again once on
+            // both sides: a turn written between the two reads isn't a difference.
+            let again = || {
+                let r = src.as_ref().map(|s| s.read_tail(PROSE_LIMITS));
+                let p = self.plugin.prose_for_shadow(&id);
+                match (r, p) {
+                    (None, Ok(p)) => Some(ProseTail::of(p, PROSE_LIMITS).entries.is_empty()),
+                    (Some(Ok(r)), Ok(p)) => {
+                        Some(r.entries == ProseTail::of(p, PROSE_LIMITS).entries)
+                    }
+                    _ => None,
+                }
+            };
+            let differ = rust.entries != plugin.entries && again() != Some(true);
+            counts.prose.differ += u64::from(differ);
+        }
     }
 
     fn live(&mut self, rust: Vec<LiveSession>, procs: &[ProcInfo], counts: &mut Counts) {
@@ -719,7 +931,11 @@ mod tests {
                     Scan::Changed
                 };
                 // One pass each: the thread takes a result before the next comes.
-                tee.index(&rust.index(scan).unwrap());
+                let d = rust.index(scan).unwrap();
+                tee.index(&d, &|s| RustCalls {
+                    resume: rust.resume_cmd(s),
+                    prose: rust.prose_source(s),
+                });
                 tee.wait_taken();
                 tee.live(&rust.live(&*fixture, &procs).unwrap(), &procs);
                 tee.wait_taken();

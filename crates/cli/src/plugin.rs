@@ -169,6 +169,13 @@ pub fn doctor(cfg: &Config, data: &Path, out: &mut impl Write) -> io::Result<()>
     }
     for i in &all {
         writeln!(out, "plugin {}: {}", i.id, state_text(&i.state))?;
+        if let Some(line) = i
+            .manifest
+            .as_ref()
+            .and_then(|m| switchyard_core::plugins::serve::doctor_line(cfg, m, i.shadow()))
+        {
+            writeln!(out, "plugin {}: {line}", i.id)?;
+        }
         if i.shadow()
             && let Some(id) = ProviderId::new(&i.id)
         {

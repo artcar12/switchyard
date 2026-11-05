@@ -36,4 +36,9 @@ approved: boolean,
 /**
  * Times its contexts were restarted since the app started.
  */
-restarts: number, };
+restarts: number, 
+/**
+ * What it serves in place of the Rust provider beside it (P6 prep: its agent's
+ * `capabilities_from_plugin` is on and it runs); empty when the Rust provider serves.
+ */
+serves: Array<string>, };

@@ -10,6 +10,8 @@
 //! - `active`: the plugins in effect, registered with the host and the provider registry.
 //! - `conformance`: `switchyard plugin test`, a plugin against fixture cases.
 //! - `shadow`: a plugin reader compared with a Rust provider, as counts.
+//! - `serve`: a first-party plugin serving its agent's capabilities in place of the Rust
+//!   provider, behind `plugins.<id>.capabilities_from_plugin` (P6 prep).
 
 pub mod active;
 pub mod conformance;
@@ -17,6 +19,7 @@ pub mod host;
 pub mod manifest;
 pub mod provider;
 pub mod roots;
+pub mod serve;
 pub mod services;
 pub mod shadow;
 pub mod shadow_run;

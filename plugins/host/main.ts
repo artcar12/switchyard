@@ -2,7 +2,8 @@
 // Worker with no permissions at all. It only routes: the Rust host talks JSON-RPC 2.0 over
 // newline-delimited stdio, and each message to or from a plugin carries two routing members,
 // `plugin` (its id) and `ctx` ("main" for live, prose, resume and the optional calls; "index" for
-// index, so a long scan never blocks live).
+// index, so a long scan never blocks live; "serve" for calls made in place of a Rust provider
+// and the shadow's prose sample).
 //
 // Rust to this host: `host.load` {plugin, ctx, entry} starts a Worker whose bootstrap imports the
 // plugin's entry and the SDK runtime; `host.unload` {plugin, ctx} terminates it (a hung plugin

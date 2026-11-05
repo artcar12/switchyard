@@ -37,7 +37,7 @@ use crate::model::{
 };
 use crate::platform::{Platform, ProcInfo};
 use crate::providers::claude_code::{Projects, project_of, pytext};
-use crate::providers::prose_tail::{ProseTail, TailLimits, clip};
+use crate::providers::prose_tail::{ProseTail, TailLimits};
 use crate::providers::{
     IndexDelta, IndexJob, IndexResult, Owner, ProseEntry, ProseRole, ProseSource, ProviderError,
     ResumeCmd, Scan, SessionProvider,
@@ -290,6 +290,19 @@ pub fn build(id: ProviderId, cfg: &Config) -> Box<dyn SessionProvider> {
 }
 
 impl PluginProvider {
+    /// Every turn of session `id` from the plugin's `prose`, on the serve context: the shadow's
+    /// comparison (`shadow_run`), kept off the contexts whose answers it compares.
+    pub(crate) fn prose_for_shadow(&self, id: &str) -> Result<Vec<ProseEntry>, ProviderError> {
+        let v = self.call(Ctx::Serve, "prose", json!({"id": id}), PROSE_DEADLINE)?;
+        if v["entries"].is_null() {
+            return Err(ProviderError::Format(format!(
+                "plugin {}: it has no prose",
+                self.id
+            )));
+        }
+        Ok(prose_entries(&v))
+    }
+
     pub fn new(id: ProviderId, host: Arc<Host>, entry: Arc<PluginEntry>, cfg: &Config) -> Self {
         // Settings come from the config the provider is built with (a settings change builds it
         // again): the host reloads the plugin only when they differ.
@@ -512,7 +525,7 @@ impl SessionProvider for PluginProvider {
         let roots = super::services::read_roots(&self.entry).granted();
         if self.last_roots.as_ref().is_some_and(|r| *r != roots) {
             let list: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
-            for ctx in [Ctx::Index, Ctx::Main] {
+            for ctx in Ctx::ALL {
                 self.host.notify(
                     self.id.as_str(),
                     ctx,
@@ -753,7 +766,7 @@ fn blank(id: &str, provider: ProviderId, account: &str, open_via: OpenTarget) ->
     }
 }
 
-fn prose_entries(v: &Value) -> Vec<ProseEntry> {
+pub(super) fn prose_entries(v: &Value) -> Vec<ProseEntry> {
     v["entries"]
         .as_array()
         .into_iter()
@@ -787,14 +800,7 @@ pub fn prose_tail(src: &ProseSource, limits: TailLimits) -> Result<ProseTail, Pr
             PROSE_DEADLINE,
         )
         .map_err(|e| ProviderError::Format(format!("plugin {}: {e}", src.provider)))?;
-    let all = prose_entries(&v);
-    let total = all.len();
-    let entries = all
-        .into_iter()
-        .skip(total.saturating_sub(limits.turns))
-        .map(|e| clip(e, limits.turn_chars))
-        .collect();
-    Ok(ProseTail { entries, total })
+    Ok(ProseTail::of(prose_entries(&v), limits))
 }
 
 /// A plugin in the registry that the host doesn't serve (it went between a rebuild's start and

@@ -69,6 +69,15 @@ fn info(
             .unwrap_or_default(),
         restarts: a.host.restarts(&i.id),
         approved: approved.contains(&i.id),
+        serves: m
+            .filter(|m| crate::plugins::serve::serving(&ctx.config(), m.id).is_some())
+            .map(|m| {
+                crate::plugins::serve::serves(m)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
 }
 

@@ -64,24 +64,31 @@ pub const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// Longer in unit tests, where dozens of Deno processes start at once on a busy machine.
 pub const INIT_DEADLINE: Duration = Duration::from_secs(if cfg!(test) { 45 } else { 15 });
 
-/// A plugin context: `main` or `index` (§5 Runtime).
+/// A plugin context: `main` or `index` (§5 Runtime), or `serve`: a first-party plugin's calls
+/// made in place of its Rust provider and the shadow's prose sample (`plugins::serve`, P6
+/// prep), kept apart so a slow one never unloads the contexts the shadow compares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Ctx {
     Main,
     Index,
+    Serve,
 }
 
 impl Ctx {
+    pub const ALL: [Ctx; 3] = [Ctx::Main, Ctx::Index, Ctx::Serve];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Ctx::Main => "main",
             Ctx::Index => "index",
+            Ctx::Serve => "serve",
         }
     }
     fn parse(s: &str) -> Option<Ctx> {
         match s {
             "main" => Some(Ctx::Main),
             "index" => Some(Ctx::Index),
+            "serve" => Some(Ctx::Serve),
             _ => None,
         }
     }
@@ -590,10 +597,11 @@ impl Host {
         lock(&self.plugins).get(id).cloned()
     }
 
-    /// Why plugin `id` can't run, if it is marked incompatible or refused.
+    /// Why plugin `id` can't run, if it is marked incompatible or refused. A refusal stays until
+    /// a load succeeds, whatever its expiry (`ensure` tries again after it).
     pub fn blocked(&self, id: &str) -> Option<String> {
         let h = lock(&self.health);
-        [Ctx::Main, Ctx::Index].iter().find_map(|c| {
+        Ctx::ALL.iter().find_map(|c| {
             let h = h.get(&(id.to_owned(), *c))?;
             h.incompatible
                 .clone()
@@ -602,10 +610,20 @@ impl Host {
         })
     }
 
+    /// Whether plugin `id` is marked incompatible (on any context): unlike a refusal, it isn't
+    /// tried again until its folder changes.
+    pub fn incompatible(&self, id: &str) -> bool {
+        let h = lock(&self.health);
+        Ctx::ALL.iter().any(|c| {
+            h.get(&(id.to_owned(), *c))
+                .is_some_and(|h| h.incompatible.is_some())
+        })
+    }
+
     /// Restarts of plugin `id`'s contexts so far.
     pub fn restarts(&self, id: &str) -> u64 {
         let h = lock(&self.health);
-        [Ctx::Main, Ctx::Index]
+        Ctx::ALL
             .iter()
             .filter_map(|c| h.get(&(id.to_owned(), *c)))
             .map(|h| h.restarts)
@@ -616,7 +634,7 @@ impl Host {
         let Some(p) = lock(&self.proc).clone() else {
             return;
         };
-        for ctx in [Ctx::Main, Ctx::Index] {
+        for ctx in Ctx::ALL {
             if lock(&p.loaded).remove(&(id.to_owned(), ctx)) {
                 let _ = p.write(
                     &json!({"jsonrpc": "2.0", "method": "host.unload",
@@ -944,6 +962,11 @@ impl Host {
 
     fn say(&self, line: &str) {
         (self.log)(line);
+    }
+
+    /// A line for the host's log (never session text).
+    pub fn log(&self, line: &str) {
+        self.say(line);
     }
 
     fn send(

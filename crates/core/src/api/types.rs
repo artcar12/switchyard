@@ -517,6 +517,9 @@ pub struct PluginInfo {
     /// Times its contexts were restarted since the app started.
     #[ts(type = "number")]
     pub restarts: u64,
+    /// What it serves in place of the Rust provider beside it (P6 prep: its agent's
+    /// `capabilities_from_plugin` is on and it runs); empty when the Rust provider serves.
+    pub serves: Vec<String>,
 }
 
 /// GET /api/plugins

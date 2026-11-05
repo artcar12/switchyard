@@ -1947,7 +1947,11 @@ impl Engine {
             Ok(d) => {
                 let id = self.slots[i].provider.provider();
                 if let Some(t) = self.shadows.iter().find(|t| t.id() == id) {
-                    t.index(&d);
+                    let provider = &self.slots[i].provider;
+                    t.index(&d, &|s| crate::plugins::shadow_run::RustCalls {
+                        resume: caught(|| provider.resume_cmd(s)).ok().flatten(),
+                        prose: caught(|| provider.prose_source(s)).ok().flatten(),
+                    });
                 }
                 self.slots[i].backoff = None;
                 self.clear((self.slots[i].name, "index"));

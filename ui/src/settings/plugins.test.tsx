@@ -5,7 +5,7 @@ import { render } from 'preact';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { PluginInfo } from '../api';
 import { dataVersion } from '../state';
-import { actions, Plugins } from './Plugins';
+import { actions, Plugins, servesLine } from './Plugins';
 
 const root = document.createElement('div');
 document.body.appendChild(root);
@@ -16,7 +16,7 @@ const button = (id: string, label: string) => [...item(id).querySelectorAll('but
 
 const info = (o: Partial<PluginInfo>): PluginInfo => ({
   id: 'p', name: 'P', version: null, tag: null, color: null, first_party: false, dir: '/p', state: 'ready', message: null,
-  hash: 'h', grants: [], schemes: [], restarts: 0, approved: false, ...o,
+  hash: 'h', grants: [], schemes: [], restarts: 0, approved: false, serves: [], ...o,
 });
 
 describe('the Plugins tab', () => {
@@ -29,6 +29,12 @@ describe('the Plugins tab', () => {
     expect(actions(info({ state: 'conflict' }))).toEqual({ approve: false, revoke: false });
     expect(actions(info({ state: 'needs_approval', hash: null }))).toEqual({ approve: false, revoke: false });
     expect(actions(info({ state: 'ready', first_party: true, approved: true }))).toEqual({ approve: false, revoke: false });
+  });
+
+  it('says what a first-party plugin serves in place of its Rust provider, only when it does', () => {
+    expect(servesLine(info({ first_party: true, state: 'shadow' }))).toBeNull();
+    expect(servesLine(info({ first_party: true, state: 'shadow', serves: ['prose', 'resume'] })))
+      .toBe("Serves prose, resume in place of the built-in provider (capabilities_from_plugin is on). The rows stay the built-in provider's, and it answers when a call fails.");
   });
 
   it('lists each plugin with its state and grants, and approve and revoke change them', async () => {

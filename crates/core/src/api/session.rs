@@ -40,18 +40,20 @@ pub(super) fn session_detail(ctx: &Ctx, row: &Row, with_prose: bool) -> SessionD
     let key = project_key(row.session.project.as_deref());
     let meta = ctx.all_meta();
     let source = row.prose.as_ref().filter(|_| with_prose);
-    let (prose, prose_omitted, prose_error) = match source.map(|p| p.read_tail(LIMITS)) {
-        None => (Vec::new(), 0, None),
-        Some(Ok(tail)) => {
-            let (turns, omitted) = bounded(tail.entries, tail.total);
-            (turns, omitted, None)
-        }
-        Some(Err(e)) => (
-            Vec::new(),
-            0,
-            Some(format!("could not read the session's turns: {e}")),
-        ),
-    };
+    let cfg = ctx.config();
+    let (prose, prose_omitted, prose_error) =
+        match source.map(|p| crate::plugins::serve::prose_tail(&cfg, p, LIMITS)) {
+            None => (Vec::new(), 0, None),
+            Some(Ok(tail)) => {
+                let (turns, omitted) = bounded(tail.entries, tail.total);
+                (turns, omitted, None)
+            }
+            Some(Err(e)) => (
+                Vec::new(),
+                0,
+                Some(format!("could not read the session's turns: {e}")),
+            ),
+        };
     let classes = Classes::of(ctx);
     let class_override = key.as_deref().and_then(|k| classes.flip(k));
     // A flip just stored or cleared applies before the engine's next tick does.

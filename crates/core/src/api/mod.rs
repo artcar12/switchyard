@@ -125,6 +125,11 @@ pub trait Host {
         Err(OpenError::unavailable())
     }
 
+    /// Open a plugin's deep link for a session (`Opener::open_link`; P6 prep).
+    fn open_link(&self, _row: &Row, _url: &str) -> Result<OpenResponse, OpenError> {
+        Err(OpenError::unavailable())
+    }
+
     /// Open the config file in the default editor (`Opener::open_config`).
     fn open_config(&self) -> Result<(), OpenError> {
         Err(OpenError::unavailable())
@@ -173,6 +178,10 @@ pub trait Host {
 impl Host for Opener {
     fn open(&self, row: &Row) -> Result<OpenResponse, OpenError> {
         Opener::open(self, row)
+    }
+
+    fn open_link(&self, row: &Row, url: &str) -> Result<OpenResponse, OpenError> {
+        Opener::open_link(self, row, url)
     }
 
     fn open_config(&self) -> Result<(), OpenError> {
@@ -602,7 +611,29 @@ fn open(ctx: &Ctx, reference: &str) -> ApiResponse {
         Ok(None) => return coded(404, "not_found", format!("no such session: {reference}")),
         Err(e) => return e,
     };
-    match ctx.host.open(row) {
+    // P6 prep: with a plugin serving the row's provider, its deep link and resume command
+    // replace the Rust provider's (which stay the fallback; `plugins::serve`).
+    let cfg = ctx.config();
+    let opened = match crate::plugins::serve::native_link(&cfg, row) {
+        Some(Ok(link)) => ctx.host.open_link(row, &link),
+        Some(Err(())) => Err(OpenError::new(
+            409,
+            "not_openable",
+            "the agent's plugin has no link for this session",
+        )),
+        None => {
+            let resume = crate::plugins::serve::resume(&cfg, row);
+            if resume == row.resume {
+                ctx.host.open(row)
+            } else {
+                ctx.host.open(&Row {
+                    resume,
+                    ..row.clone()
+                })
+            }
+        }
+    };
+    match opened {
         Ok(r) => ok(&r),
         Err(e) => refused(&e),
     }

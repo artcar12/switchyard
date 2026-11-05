@@ -1,0 +1,172 @@
+//! The plugin-served path against the Rust providers (P6 prep): over every agy fixture and the
+//! opencode R1 pairs, the first-party plugin's answers for each indexed session (resume, prose,
+//! summary template and reply format) are the Rust provider's, neither gives a native link, and
+//! the manifests agree. Real Deno; skipped without it unless `SWITCHYARD_REQUIRE_DENO=1`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::*;
+use crate::model::Paths;
+use crate::plugins::conformance::{Fixture, case_settings, cases, stage, stage_pair};
+use crate::plugins::host::Runtime;
+use crate::plugins::shadow_run::manifest_differences;
+use crate::plugins::testkit::{Tmp, deno, plugins_dir};
+use crate::providers::{Scan, SessionProvider};
+
+const LIMITS: TailLimits = crate::summaries::prompt::TURN_LIMITS;
+
+/// The plugin `name` served from `host`, its config, over a case staged by `stage_it`.
+fn rig(
+    cache: &Path,
+    name: &str,
+    case: &str,
+    stage_it: impl FnOnce(&PluginManifest, &Path),
+) -> (Arc<Host>, Served, Config, PathBuf) {
+    let dir = std::fs::canonicalize(plugins_dir().join("first-party").join(name)).unwrap();
+    let m = PluginManifest::read(&dir, true).unwrap();
+    let hash = crate::plugins::trust::permission_hash(&dir, &m).unwrap();
+    let staged = cache.join(case);
+    std::fs::create_dir_all(&staged).unwrap();
+    let staged = std::fs::canonicalize(&staged).unwrap();
+    stage_it(&m, &staged);
+    let settings = case_settings(&m, &staged).unwrap();
+    let mut cfg = Config::defaults(&Paths {
+        home: staged.clone(),
+        claude_config_dir: None,
+        xdg_config_home: None,
+        xdg_data_home: None,
+    });
+    cfg.projects_root = staged.join("projects");
+    cfg.agy_dir = staged.join("data");
+    cfg.opencode_dir = staged.join("data");
+    cfg.plugin_mut(m.id).settings = settings.clone();
+    cfg.plugin_mut(m.id).capabilities_from_plugin = Some(true);
+    // A program path the user set is used by both sides.
+    cfg.provider_paths
+        .insert(m.id, PathBuf::from(format!("/opt/bin/{name}")));
+    let host = Host::new(
+        Runtime::find(cache.join("rt")),
+        Arc::new(Fixture::default()) as Arc<dyn crate::platform::Platform>,
+        Arc::new(|_: &str| {}),
+    );
+    host.register(PluginEntry {
+        manifest: m,
+        dir,
+        hash,
+        settings,
+    });
+    // Loaded up front: a served call waits only `LOAD_WAIT` for it, and falls back after.
+    host.load_for(name, Ctx::Serve, Duration::from_secs(120))
+        .unwrap();
+    let entry = host.entry(name).unwrap();
+    let served = Served::new(Arc::clone(&host), entry).unwrap();
+    (host, served, cfg, staged)
+}
+
+/// Every session `rust` indexes: the plugin's resume and turns are the Rust provider's.
+fn same_answers(
+    what: &str,
+    rust: &mut dyn SessionProvider,
+    served: &Served,
+    cfg: &Config,
+) -> usize {
+    let d = rust.index(Scan::Full).unwrap();
+    assert!(!d.sessions.is_empty(), "{what}");
+    for s in &d.sessions {
+        assert_eq!(
+            served.resume(cfg, s).unwrap(),
+            rust.resume_cmd(s),
+            "{what}: resume"
+        );
+        let r = rust
+            .prose_source(s)
+            .map(|p| p.read_tail(LIMITS).unwrap())
+            .unwrap_or_default();
+        assert_eq!(
+            served.prose_tail(&s.id, LIMITS).unwrap(),
+            r,
+            "{what}: prose"
+        );
+        assert_eq!(served.native_link(s).unwrap(), None, "{what}: link");
+    }
+    d.sessions.len()
+}
+
+fn same_manifest(served: &Served) {
+    let m = &served.entry.manifest;
+    assert_eq!(manifest_differences(m), Vec::<String>::new());
+    let r = registry::manifest(m.id).unwrap();
+    assert_eq!(
+        served.summary(),
+        Some((r.summary_template.to_owned(), r.summary_reply))
+    );
+}
+
+#[test]
+fn the_agy_plugin_answers_what_the_rust_provider_does() {
+    if deno().is_none() {
+        return;
+    }
+    let cache = Tmp::new("serve-agy");
+    let fixtures = plugins_dir().join("test/fixtures/agy");
+    let mut seen = 0;
+    for (case, _) in cases(&fixtures).unwrap() {
+        if case == "argv" {
+            continue;
+        }
+        let (host, served, cfg, _) = rig(cache.path(), "agy", &case, |_, staged| {
+            stage(&fixtures.join(&case), staged, staged).unwrap();
+        });
+        same_manifest(&served);
+        let mut rust = crate::providers::agy::Agy::new(&cfg);
+        seen += same_answers(&case, &mut rust, &served, &cfg);
+        host.shutdown();
+    }
+    assert!(seen >= 5, "{seen}");
+}
+
+#[test]
+fn the_opencode_plugin_answers_what_the_rust_provider_does() {
+    if deno().is_none() {
+        return;
+    }
+    let cache = Tmp::new("serve-opencode");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode");
+    let mut seen = 0;
+    for (case, pair) in cases(&fixtures).unwrap() {
+        assert!(pair, "{case}");
+        let (host, served, cfg, _) = rig(cache.path(), "opencode", &case, |m, staged| {
+            stage_pair(m, &fixtures, &case, staged).unwrap();
+        });
+        same_manifest(&served);
+        let mut rust = crate::providers::opencode::Opencode::new(&cfg);
+        seen += same_answers(&case, &mut rust, &served, &cfg);
+        host.shutdown();
+    }
+    assert!(seen >= 5, "{seen}");
+}
+
+/// A session the plugin can't resume (no cwd) is an answer, not a failure.
+#[test]
+fn no_resume_from_the_plugin_is_an_answer() {
+    if deno().is_none() {
+        return;
+    }
+    let cache = Tmp::new("serve-none");
+    let fixtures = plugins_dir().join("test/fixtures/agy");
+    let (host, served, cfg, _) = rig(cache.path(), "agy", "idle-final", |_, staged| {
+        stage(&fixtures.join("idle-final"), staged, staged).unwrap();
+    });
+    let mut s = crate::model::tests::sample_session();
+    s.provider = crate::providers::agy::ID;
+    s.id = "0e4a43d6-3c51-4a35-9a59-5d2fbd2a8f61".into();
+    s.cwd = None;
+    assert_eq!(served.resume(&cfg, &s).unwrap(), None);
+    s.cwd = Some("/somewhere".into());
+    let r = served.resume(&cfg, &s).unwrap().unwrap();
+    assert_eq!(r.argv[0], "/opt/bin/agy");
+    assert_eq!(r.cwd, PathBuf::from("/somewhere"));
+    host.shutdown();
+}
