@@ -12,6 +12,9 @@
 // A plugin has no file, network or process access of its own: it reads agent data through
 // `host` (below), which checks every path against the plugin's effective read roots.
 
+export * as pyjson from "./pyjson.ts";
+export * as pytext from "./pytext.ts";
+
 export const PROTOCOL = 1;
 export const SDK_VERSION = "0.1.0";
 
@@ -37,6 +40,15 @@ export interface Proc {
 }
 
 export type LiveStatus = "waiting" | "busy" | "idle" | "error" | "unknown";
+
+/** A pull request a session mentions. */
+export interface Pr {
+  number: number | null;
+  url: string | null;
+  repo: string | null;
+  state: string | null;
+  branch: string | null;
+}
 export type OpenVia = "native" | "terminal" | "none";
 
 /** A session row. Only `id` is required; the host fills the rest (project from cwd, class,
@@ -45,12 +57,17 @@ export interface Row {
   id: string;
   title?: string | null;
   cwd?: string | null;
+  /** Left out: the host attributes it from `cwd` (and `mentions`). Sent, null included: kept as
+   * sent, so send it only when the plugin decides the project itself. */
   project?: string | null;
   branch?: string | null;
   kind?: "code" | "cowork" | "cli";
   open_via?: OpenVia;
   archivable?: boolean;
   dormant_eligible?: boolean;
+  /** The app instance (a desktop data dir's name). When set, it decides the row's `account`
+   * label (the user's `instance_accounts` entry for it, else this name), whatever `account`
+   * says. */
   instance?: string | null;
   account_id?: string | null;
   instance_tag?: string | null;
@@ -79,6 +96,19 @@ export interface Row {
   started?: number | null;
   status_since?: number | null;
   waiting_for?: string | null;
+  prs?: Pr[];
+  /** How `project` was found; the host works it out from the project when left out. */
+  project_source?: "cwd" | "mentions" | "none";
+  /** Anything JSON naming who owns the session (Claude: its desktop instance's data dir). The
+   * host hands it back to `owner` (design §6); a row without one has no owner. */
+  owner?: unknown;
+  /** The title, prompts and reply are as the plugin wants them shown: the host neither clips
+   * them nor turns an empty one into none. */
+  raw?: boolean;
+  /** For a row whose cwd gives no project (`project` null): repo names under the projects root
+   * that the session's tool calls touched, with counts, in first-mention order. The host takes
+   * the one mentioned most (the first on a tie) whose folder exists, if it has at least 3. */
+  mentions?: [string, number][];
 }
 
 /** A session with a running process. With `overlay` true (the default) it is laid over the
@@ -105,6 +135,9 @@ export interface IndexResult {
   cursor?: unknown;
   /** Files skipped, as "<path>: <why>" (never session text). */
   faults?: string[];
+  /** Anything JSON for `live` (and `prose`, `owner`) to see as `LiveContext.shared`: they run in
+   * another context and can't see the index. Left out, the last one stays. */
+  shared?: unknown;
 }
 
 export interface ProseEntry {
@@ -120,6 +153,13 @@ export interface Resume {
 }
 
 /** What `index` is told about the host. */
+/** Where projects are: the projects root and the worktree folders folded into their repo (the
+ * host's project rule, `projectOf`). */
+export interface Projects {
+  root: string;
+  worktree_dirs: string[];
+}
+
 export interface IndexContext {
   /** Where summary runs work (the summary-run dir, as given and resolved). The host drops rows
    * whose cwd is under one; a plugin can skip them early, before reading their files. */
@@ -130,6 +170,7 @@ export interface IndexContext {
    * `host.roots()` gives them; a change under a root inside another lists both (an inner root not
    * there yet is listed once the host watches it, within about 2 s). */
   changed: string[] | null;
+  projects: Projects;
 }
 
 /** What `live` is told about the host. */
@@ -140,6 +181,28 @@ export interface LiveContext {
   /** Where summary runs work (as in `IndexContext`): a process whose project is under one is a
    * summary run's. */
   summaryRoots: string[];
+  projects: Projects;
+  /** What the last index result shared (`IndexResult.shared`), or null before any. */
+  shared: unknown;
+}
+
+/** What `owner` is asked: each session's owner value and pid (live sessions have one). */
+export interface OwnerAsk {
+  owner: unknown;
+  pid: number | null;
+}
+
+/** An owner: the instance's data dir and, when it runs, its main process. */
+export interface Owner {
+  data_dir: string;
+  pid: number | null;
+}
+
+/** What `owner` is told about the host. */
+export interface OwnerContext {
+  /** `$HOME`, to expand a `~` an agent's argv may carry. */
+  home: string | null;
+  shared: unknown;
 }
 
 export interface Plugin {
@@ -150,9 +213,15 @@ export interface Plugin {
     ctx: IndexContext,
   ): IndexResult | Promise<IndexResult>;
   live?(procs: Proc[], ctx: LiveContext): LiveRow[] | Promise<LiveRow[]>;
-  prose?(id: string): ProseEntry[] | Promise<ProseEntry[]>;
+  prose?(id: string, ctx: { shared: unknown }): ProseEntry[] | Promise<ProseEntry[]>;
   resume?(session: Row): Resume | null | undefined;
   openNative?(session: Row): { link: string } | null | Promise<{ link: string } | null>;
+  /** Who owns each session (design §6), against the process view `live` gets. */
+  owner?(
+    sessions: OwnerAsk[],
+    procs: Proc[],
+    ctx: OwnerContext,
+  ): (Owner | null)[] | Promise<(Owner | null)[]>;
   /** Whether `live` finds its sessions in the process table (so the host reads it every 2 s). */
   liveUsesProcs?: boolean | (() => boolean);
 }
@@ -274,4 +343,21 @@ export function onRootsChanged(f: Listener) {
 /** @internal */
 export function _rootsChanged(roots: string[]) {
   for (const f of rootListeners) f(roots);
+}
+
+/** The host's project rule (ccsession `project_of`): the first path segment under the projects
+ * root, with `<repo>/<worktree dir>/<x>` folded back into its repo; null for the root itself or
+ * outside it. */
+export function projectOf(cwd: string | null | undefined, projects: Projects): string | null {
+  if (!cwd) return null;
+  for (const d of projects.worktree_dirs) {
+    const sep = `/${d.replace(/^\/+|\/+$/g, "")}/`;
+    const at = cwd.indexOf(sep);
+    if (at >= 0) cwd = cwd.slice(0, at);
+  }
+  cwd = cwd.replace(/\/+$/, "");
+  const root = projects.root.replace(/\/+$/, "") + "/";
+  if (!cwd.startsWith(root)) return null;
+  const first = cwd.slice(root.length).split("/")[0];
+  return first === "" ? null : first;
 }

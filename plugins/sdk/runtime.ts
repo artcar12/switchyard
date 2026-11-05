@@ -7,6 +7,7 @@ import {
   _setHostCall,
   HostError,
   type LiveRow,
+  type OwnerAsk,
   type Plugin,
   PROTOCOL,
   type Row,
@@ -57,6 +58,20 @@ function withResume<T extends Row>(plugin: Plugin, rows: T[]): (T & { resume?: u
   });
 }
 
+// What the last index result shared (`IndexResult.shared`), as the host last sent it here, with
+// its version; this context keeps it until another comes.
+let shared: unknown = null;
+let sharedVersion: number | null = null;
+
+function takeShared(p: Record<string, unknown>) {
+  if ("shared" in p && typeof p.shared_version === "number") {
+    shared = p.shared;
+    sharedVersion = p.shared_version;
+  }
+}
+
+const NO_PROJECTS = { root: "", worktree_dirs: [] };
+
 function usesProcs(plugin: Plugin): boolean {
   const v = plugin.liveUsesProcs;
   return typeof v === "function" ? Boolean(v()) : Boolean(v);
@@ -68,7 +83,7 @@ async function handle(plugin: Plugin, method: string, p: Record<string, unknown>
       return {
         protocol: PROTOCOL,
         sdk_version: SDK_VERSION,
-        methods: ["index", "live", "prose", "resume", "openNative"].filter(
+        methods: ["index", "live", "prose", "resume", "openNative", "owner"].filter(
           (m) => typeof (plugin as Record<string, unknown>)[m] === "function",
         ),
         live_uses_procs: usesProcs(plugin),
@@ -82,32 +97,52 @@ async function handle(plugin: Plugin, method: string, p: Record<string, unknown>
         {
           summaryRoots: (p.summary_roots as string[]) ?? [],
           changed: (p.changed as string[] | null) ?? null,
+          projects: (p.projects as never) ?? NO_PROJECTS,
         },
       );
-      return {
+      const out: Record<string, unknown> = {
         full: Boolean(r.full),
         upserts: withResume(plugin, r.upserts ?? []),
         removals: r.removals ?? [],
         cursor: r.cursor ?? null,
         faults: r.faults ?? [],
       };
+      if (r.shared !== undefined) out.shared = r.shared;
+      return out;
     }
     case "live": {
+      takeShared(p);
       const rows: LiveRow[] = plugin.live
         ? await plugin.live((p.procs as never) ?? [], {
           now: typeof p.now === "number" ? p.now : Date.now(),
           summaryRoots: (p.summary_roots as string[]) ?? [],
+          projects: (p.projects as never) ?? NO_PROJECTS,
+          shared,
         })
         : [];
-      return { sessions: withResume(plugin, rows), live_uses_procs: usesProcs(plugin) };
+      return {
+        sessions: withResume(plugin, rows),
+        live_uses_procs: usesProcs(plugin),
+        shared_version: sharedVersion,
+      };
     }
     case "prose":
       // `null`: no `prose` at all, so a host serving in place of a Rust provider falls back.
-      return { entries: plugin.prose ? await plugin.prose(String(p.id)) : null };
+      return { entries: plugin.prose ? await plugin.prose(String(p.id), { shared }) : null };
     case "resume":
       // Open's resume when the plugin serves its agent's capabilities (P6 prep): the same
       // checked answer `index` and `live` attach to rows, for the session the host names.
       return { resume: resumeOf(plugin, p.session as Row) ?? null };
+    case "owner": {
+      const asked = (p.sessions as OwnerAsk[]) ?? [];
+      const got = plugin.owner
+        ? await plugin.owner(asked, (p.procs as never) ?? [], {
+          home: typeof p.home === "string" ? p.home : null,
+          shared,
+        })
+        : [];
+      return { owners: asked.map((_, i) => got[i] ?? null) };
+    }
     case "open_native": {
       const r = plugin.openNative ? await plugin.openNative(p.session as Row) : null;
       return { link: r?.link ?? null };

@@ -855,11 +855,6 @@ impl PluginManifest {
         if (has(Capability::Resume) || has(Capability::Summaries)) && cli_program.is_none() {
             c.bad("`resume` and `summaries` need `cli.program`");
         }
-        if has(Capability::Archive) {
-            // §7: the plugin names the record and the key, Rust writes it inside the write roots;
-            // the protocol has no archive call before P5.
-            c.bad("the `archive` capability isn't served to plugins yet (P5)");
-        }
 
         let worktree_dirs = c.strings("worktree_dirs");
         for d in &worktree_dirs {
@@ -953,6 +948,14 @@ impl PluginManifest {
                 }
             }
             Some(_) => c.bad("`settings` must be an object"),
+        }
+        // §7: the plugin names the record, Rust writes it, only inside the write roots. While a
+        // first-party plugin shadows its Rust provider (P5), the Rust provider still archives.
+        if capabilities.contains(&Capability::Archive)
+            && write.is_empty()
+            && !settings.iter().any(|s| s.grants_write.any())
+        {
+            c.bad("the `archive` capability needs write roots (`write` or a setting's `grants_write`)");
         }
 
         if !c.errors.is_empty() {

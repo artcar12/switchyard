@@ -286,6 +286,21 @@ fn canonical_under(_: &Path, _: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
+impl RootSpec {
+    /// The folders this spec grants under one match of its path: the match itself, or each
+    /// subpath under it, a subpath's own glob components expanded (`Claude*/claude-code-sessions`
+    /// under a data root).
+    fn bases(&self, root: PathBuf) -> Vec<PathBuf> {
+        match &self.subs {
+            None => vec![root],
+            Some(subs) => subs
+                .iter()
+                .flat_map(|s| expand_glob(&root.join(s)))
+                .collect(),
+        }
+    }
+}
+
 impl Roots {
     /// The canonical directories these roots grant now (glob matches, subpaths applied; ones
     /// that don't exist are left out).
@@ -293,10 +308,7 @@ impl Roots {
         let mut out = Vec::new();
         for spec in &self.specs {
             for root in expand_glob(&spec.path) {
-                let bases: Vec<PathBuf> = match &spec.subs {
-                    None => vec![root],
-                    Some(subs) => subs.iter().map(|s| root.join(s)).collect(),
-                };
+                let bases = spec.bases(root);
                 for b in bases {
                     if let Ok(c) = std::fs::canonicalize(&b)
                         && !out.contains(&c)
@@ -316,10 +328,7 @@ impl Roots {
         let mut out = Vec::new();
         for spec in &self.specs {
             for root in expand_glob(&spec.path) {
-                let bases: Vec<PathBuf> = match &spec.subs {
-                    None => vec![root],
-                    Some(subs) => subs.iter().map(|s| root.join(s)).collect(),
-                };
+                let bases = spec.bases(root);
                 for b in bases {
                     if !out.contains(&b) {
                         out.push(b);
@@ -550,6 +559,47 @@ mod tests {
         assert_eq!(
             roots.check(&root.join("sessions/gone/x")),
             Err(Refusal::Outside)
+        );
+    }
+
+    #[test]
+    fn a_subpath_grant_may_glob_its_own_components() {
+        let t = Tmp::new("glob-sub");
+        for d in [
+            "Claude/claude-code-sessions",
+            "Claude-2/claude-code-sessions",
+            "Claude-2/x",
+        ] {
+            std::fs::create_dir_all(t.0.join(d)).unwrap();
+            std::fs::write(t.0.join(d).join("r.json"), "").unwrap();
+        }
+        let roots = Roots {
+            specs: vec![RootSpec {
+                path: t.0.clone(),
+                subs: Some(vec!["Claude*/claude-code-sessions".into()]),
+            }],
+        };
+        assert!(
+            roots
+                .check(&t.0.join("Claude/claude-code-sessions/r.json"))
+                .is_ok()
+        );
+        assert!(
+            roots
+                .check(&t.0.join("Claude-2/claude-code-sessions/r.json"))
+                .is_ok()
+        );
+        assert_eq!(
+            roots.check(&t.0.join("Claude-2/x/r.json")),
+            Err(Refusal::Outside)
+        );
+        assert_eq!(roots.granted().len(), 2);
+        assert_eq!(
+            roots.candidates(),
+            vec![
+                t.0.join("Claude/claude-code-sessions"),
+                t.0.join("Claude-2/claude-code-sessions")
+            ]
         );
     }
 

@@ -90,6 +90,8 @@ const ROW_KEYS: &[&str] = &[
     "status_since",
     "waiting_for",
     "last_prompt_at",
+    "prs",
+    "project_source",
 ];
 
 /// Fields only a record holds: an `overlay: false` live row doesn't take them from the indexed
@@ -107,6 +109,7 @@ const RECORD_ONLY: &[&str] = &[
     "instance_tag",
     "account_tag",
     "host_session_id",
+    "prs",
 ];
 
 /// A row as the plugin sent it: its fields, and the resume arguments it attached.
@@ -114,7 +117,18 @@ const RECORD_ONLY: &[&str] = &[
 struct PluginRow {
     fields: Map<String, Value>,
     resume: Option<(Vec<String>, Option<String>)>,
+    /// `owner`: opaque to the host, handed back to the plugin's `owner` (design §6).
+    owner: Option<Value>,
+    /// `raw`: the plugin clipped the title, prompts and reply itself, so they are taken as given
+    /// (an empty one stays empty, a live title stays whole).
+    raw: bool,
+    /// `mentions`: repo names the session's tool calls touched, with counts, in first-mention
+    /// order, for the host's project rule when the cwd gives no project (`attribute`).
+    mentions: Vec<(String, u32)>,
 }
+
+/// The most `mentions` one row may carry.
+const MENTIONS_MAX: usize = 4096;
 
 fn plugin_row(v: &Value) -> Result<(String, PluginRow), String> {
     let o = v.as_object().ok_or("a row isn't an object")?;
@@ -136,7 +150,30 @@ fn plugin_row(v: &Value) -> Result<(String, PluginRow), String> {
             .collect::<Option<Vec<_>>>()?;
         Some((args, r["cwd"].as_str().map(str::to_owned)))
     });
-    Ok((id.to_owned(), PluginRow { fields, resume }))
+    let owner = o.get("owner").filter(|v| !v.is_null()).cloned();
+    let raw = o.get("raw").and_then(Value::as_bool).unwrap_or(false);
+    let mentions = o
+        .get("mentions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(MENTIONS_MAX)
+        .filter_map(|m| {
+            let name = m.get(0)?.as_str()?;
+            let n = u32::try_from(m.get(1)?.as_u64()?).unwrap_or(u32::MAX);
+            Some((name.to_owned(), n))
+        })
+        .collect();
+    Ok((
+        id.to_owned(),
+        PluginRow {
+            fields,
+            resume,
+            owner,
+            raw,
+            mentions,
+        },
+    ))
 }
 
 /// The process view `live` gets (§5 Host services): each process a manifest entry matches, with
@@ -272,6 +309,15 @@ pub struct PluginProvider {
     /// The effective read roots at the last index call: `roots.changed` goes to the loaded
     /// contexts when they differ (a context loading later starts from the roots as they are).
     last_roots: Option<Vec<PathBuf>>,
+    /// What the last index result shared with `live` (`IndexResult.shared`), with its version:
+    /// `live` runs in its own context and can't see the index, so the index hands it what it
+    /// needs (Claude: the desktop records and the facts its overlay reads). Sent to the main
+    /// context with a `live` call only when that context doesn't hold this version yet.
+    shared: Option<(u64, Value)>,
+    /// The version the main context said it holds, after the last `live` call.
+    shared_held: Option<u64>,
+    /// The owner values of the last live rows, by id (an `overlay: false` row's own).
+    live_owners: HashMap<String, Value>,
 }
 
 fn now_ms() -> i64 {
@@ -337,6 +383,9 @@ impl PluginProvider {
             changed: None,
             clock: None,
             last_roots: None,
+            shared: None,
+            shared_held: None,
+            live_owners: HashMap::new(),
         }
     }
 
@@ -353,7 +402,8 @@ impl PluginProvider {
     }
 
     /// A `Session` from a plugin row's fields: the plugin's values over the host's defaults.
-    fn session(&self, id: &str, fields: &Map<String, Value>) -> Result<Session, String> {
+    /// `raw`: the title, prompts and reply are taken as the plugin gave them (`PluginRow::raw`).
+    fn session(&self, id: &str, fields: &Map<String, Value>, raw: bool) -> Result<Session, String> {
         let open_via = if self.program.is_some() {
             OpenTarget::Terminal
         } else {
@@ -362,7 +412,12 @@ impl PluginProvider {
         let mut base = serde_json::to_value(blank(id, self.id, &self.cfg.cli_account, open_via))
             .map_err(|e| e.to_string())?;
         for (k, v) in fields {
-            if !v.is_null() || !matches!(k.as_str(), "kind" | "open_via" | "outcome" | "turns") {
+            if !v.is_null()
+                || !matches!(
+                    k.as_str(),
+                    "kind" | "open_via" | "outcome" | "turns" | "prs" | "project_source"
+                )
+            {
                 base[k] = v.clone();
             }
         }
@@ -371,25 +426,40 @@ impl PluginProvider {
         let mut s: Session =
             serde_json::from_value(base).map_err(|e| format!("row {id:?}: {e}"))?;
         s.last_prompt_at = last_prompt_at;
-        s.title = s
-            .title
-            .as_deref()
-            .map(|t| pytext::clip(Some(t), TITLE_CLIP))
-            .filter(|t| !t.is_empty());
-        for p in [&mut s.first_prompt, &mut s.last_prompt, &mut s.last_reply] {
-            *p = p
+        if !raw {
+            s.title = s
+                .title
                 .as_deref()
-                .map(|t| pytext::clip(Some(t), PROMPT_CLIP))
+                .map(|t| pytext::clip(Some(t), TITLE_CLIP))
                 .filter(|t| !t.is_empty());
+            for p in [&mut s.first_prompt, &mut s.last_prompt, &mut s.last_reply] {
+                *p = p
+                    .as_deref()
+                    .map(|t| pytext::clip(Some(t), PROMPT_CLIP))
+                    .filter(|t| !t.is_empty());
+            }
         }
-        if s.project.is_none() {
+        // A session of a desktop instance belongs to that instance's account (the user's
+        // `instance_accounts`, else the instance's own name), as the Claude reader has it.
+        if let Some(i) = fields.get("instance").and_then(Value::as_str) {
+            s.account = self
+                .cfg
+                .instance_accounts
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| i.to_owned());
+        }
+        // A plugin that names the project (null included) keeps it; else the cwd's.
+        if !fields.contains_key("project") {
             s.project = project_of(s.cwd.as_deref(), &self.projects);
         }
-        s.project_source = if s.project.is_some() {
-            ProjectSource::Cwd
-        } else {
-            ProjectSource::None
-        };
+        if !fields.get("project_source").is_some_and(|v| !v.is_null()) {
+            s.project_source = if s.project.is_some() {
+                ProjectSource::Cwd
+            } else {
+                ProjectSource::None
+            };
+        }
         // The engine's `Rules` and `registry::finish` do the rest, as for every provider.
         s.class = crate::classify::base_class(&self.cfg, s.project.as_deref(), &s.account);
         Ok(s)
@@ -400,6 +470,61 @@ impl PluginProvider {
         s.cwd
             .as_deref()
             .is_some_and(|c| crate::providers::under(std::path::Path::new(c), &self.summary_roots))
+    }
+
+    /// `{root, worktree_dirs}`: where projects are, for a plugin that works out a project itself
+    /// (the SDK's `projectOf`, the host's rule).
+    fn projects_json(&self) -> Value {
+        json!({"root": self.projects.root, "worktree_dirs": self.projects.worktree_dirs})
+    }
+
+    fn shared_version(&self) -> Option<u64> {
+        self.shared.as_ref().map(|(n, _)| *n)
+    }
+
+    /// The version a `live` reply says its context holds.
+    fn held(&self, reply: &Value) -> Option<u64> {
+        reply["shared_version"].as_u64()
+    }
+
+    /// Put what the index shared into `params` (always its version; the value itself when the
+    /// main context may not hold it, or `force`). Whether the value went.
+    fn share(&self, params: &mut Value, force: bool) -> bool {
+        let Some((version, value)) = &self.shared else {
+            return false;
+        };
+        params["shared_version"] = json!(version);
+        if force || self.shared_held != Some(*version) {
+            params["shared"] = value.clone();
+            return true;
+        }
+        false
+    }
+
+    /// The project rule's second half (the Claude reader's `attribute_project`), for a row whose
+    /// plugin found no project from its cwd but sent `mentions`: the repo its tool calls touched
+    /// most (the first mentioned on a tie) whose folder exists under the projects root, with at
+    /// least `MIN_PATH_MENTIONS`; else none. The result goes into the row's fields, so a live row
+    /// laid over it keeps it.
+    fn attribute(&self, row: &mut PluginRow) {
+        if row.mentions.is_empty() || row.fields.get("project").is_some_and(|p| !p.is_null()) {
+            return;
+        }
+        let root = std::path::Path::new(&self.projects.root);
+        let mut best: Option<&(String, u32)> = None;
+        for m in &row.mentions {
+            if root.join(&m.0).is_dir() && best.is_none_or(|b| m.1 > b.1) {
+                best = Some(m);
+            }
+        }
+        let (project, source) = match best {
+            Some((p, n)) if *n >= crate::constants::MIN_PATH_MENTIONS => {
+                (json!(p), ProjectSource::Mentions)
+            }
+            _ => (Value::Null, ProjectSource::None),
+        };
+        row.fields.insert("project".into(), project);
+        row.fields.insert("project_source".into(), json!(source));
     }
 
     fn rows_of(&mut self, v: &Value, key: &str) -> Vec<(String, PluginRow)> {
@@ -434,20 +559,30 @@ impl SessionProvider for PluginProvider {
             .map(|r| r.display().to_string())
             .collect();
         let now = self.clock.unwrap_or_else(now_ms);
-        let v = self.call(
-            Ctx::Main,
-            "live",
-            json!({"procs": view, "now": now, "summary_roots": summary_roots}),
-            LIVE_DEADLINE,
-        )?;
+        let mut params = json!({
+            "procs": view,
+            "now": now,
+            "summary_roots": summary_roots,
+            "projects": self.projects_json(),
+        });
+        let sent = self.share(&mut params, false);
+        let mut v = self.call(Ctx::Main, "live", params.clone(), LIVE_DEADLINE)?;
+        // A context that doesn't hold what it was last sent (it was loaded again since): the
+        // same call again, with it.
+        if !sent && self.shared.is_some() && self.held(&v) != self.shared_version() {
+            self.share(&mut params, true);
+            v = self.call(Ctx::Main, "live", params, LIVE_DEADLINE)?;
+        }
+        self.shared_held = self.held(&v);
         if let Some(u) = v["live_uses_procs"].as_bool() {
             self.uses_procs = u;
         }
         self.live_faults.clear();
         let mut out = Vec::new();
         let mut replaced = BTreeSet::new();
-        let raw = v["sessions"].as_array().cloned().unwrap_or_default();
-        for r in raw.iter().take(ROWS_MAX) {
+        let mut owners = HashMap::new();
+        let rows = v["sessions"].as_array().cloned().unwrap_or_default();
+        for r in rows.iter().take(ROWS_MAX) {
             // A bad row is a fault and skipped; the rest still count.
             let (id, row) = match plugin_row(r) {
                 Ok(x) => x,
@@ -465,9 +600,16 @@ impl SessionProvider for PluginProvider {
             };
             let overlay = r["overlay"].as_bool().unwrap_or(true);
             let mut fields = Map::new();
+            let mut raw = row.raw;
+            let mut owner = row.owner.clone();
             match self.rows.get(&id) {
-                Some(indexed) if overlay => fields.clone_from(&indexed.fields),
+                Some(indexed) if overlay => {
+                    fields.clone_from(&indexed.fields);
+                    raw |= indexed.raw;
+                    owner = owner.or_else(|| indexed.owner.clone());
+                }
                 Some(indexed) => {
+                    raw |= indexed.raw;
                     replaced.insert(id.clone());
                     for (k, v) in &indexed.fields {
                         if !RECORD_ONLY.contains(&k.as_str()) {
@@ -483,6 +625,9 @@ impl SessionProvider for PluginProvider {
                         for (k, v) in u.iter().filter(|(k, _)| ROW_KEYS.contains(&k.as_str())) {
                             fields.insert(k.clone(), v.clone());
                         }
+                        if owner.is_none() {
+                            owner = u.get("owner").filter(|v| !v.is_null()).cloned();
+                        }
                     }
                 }
             }
@@ -494,12 +639,18 @@ impl SessionProvider for PluginProvider {
             if let Some(r) = row.resume {
                 self.resume.insert(id.clone(), r);
             }
-            match self.session(&id, &fields) {
+            match self.session(&id, &fields, raw) {
                 Ok(session) if self.summary_run(&session) => {}
-                Ok(session) => out.push(LiveSession { session, status }),
+                Ok(session) => {
+                    if let Some(o) = owner {
+                        owners.insert(id.clone(), o);
+                    }
+                    out.push(LiveSession { session, status });
+                }
                 Err(e) => fault(&mut self.live_faults, format!("live: {e}")),
             }
         }
+        self.live_owners = owners;
         self.replaced = replaced;
         self.live_ids = out.iter().map(|l| l.session.id.clone()).collect();
         Ok(out)
@@ -555,6 +706,7 @@ impl SessionProvider for PluginProvider {
             Scan::Live => "live",
         };
         let (host, id) = (Arc::clone(&self.host), self.id);
+        let projects = self.projects_json();
         let live_ids = self.live_ids.clone();
         let summary_roots: Vec<String> = self
             .summary_roots
@@ -572,6 +724,7 @@ impl SessionProvider for PluginProvider {
                     "live_ids": live_ids,
                     "summary_roots": summary_roots,
                     "changed": changed,
+                    "projects": projects,
                 }),
                 INDEX_DEADLINE,
             );
@@ -623,8 +776,9 @@ impl SessionProvider for PluginProvider {
             self.resume.remove(id);
         }
         let mut sessions = Vec::new();
-        for (id, row) in rows {
-            match self.session(&id, &row.fields) {
+        for (id, mut row) in rows {
+            self.attribute(&mut row);
+            match self.session(&id, &row.fields, row.raw) {
                 // A summary run's row is no session; one that became one is gone.
                 Ok(s) if self.summary_run(&s) => {
                     if self.rows.remove(&id).is_some() && !full {
@@ -645,6 +799,10 @@ impl SessionProvider for PluginProvider {
             self.rows.insert(id, row);
         }
         self.cursor = Some(v.get("cursor").cloned().unwrap_or(Value::Null));
+        if let Some(shared) = v.get("shared").filter(|s| !s.is_null()) {
+            let version = self.shared_version().map_or(1, |n| n + 1);
+            self.shared = Some((version, shared.clone()));
+        }
         Ok(IndexDelta {
             full,
             sessions,
@@ -674,8 +832,62 @@ impl SessionProvider for PluginProvider {
         })
     }
 
-    fn owner(&self, _of: &Session, _procs: &[ProcInfo]) -> Option<Owner> {
-        None
+    fn owner(&self, of: &Session, procs: &[ProcInfo]) -> Option<Owner> {
+        self.owners(&[of], procs).pop().flatten()
+    }
+
+    /// The plugin's `owner` for each session whose row carries an owner value (a live session's
+    /// own, else its indexed row's), against one process view; `None` for the rest, and for
+    /// every session when the call fails.
+    fn owners(&self, of: &[&Session], procs: &[ProcInfo]) -> Vec<Option<Owner>> {
+        let values: Vec<Option<&Value>> = of
+            .iter()
+            .map(|s| {
+                // A live session's owner is the one its live row settled on (the indexed row's,
+                // unless the live row replaced it): none stays none.
+                if s.pid.is_some() && self.live_ids.contains(&s.id) {
+                    return self.live_owners.get(&s.id);
+                }
+                self.rows.get(&s.id)?.owner.as_ref()
+            })
+            .collect();
+        let asked: Vec<Value> = of
+            .iter()
+            .zip(&values)
+            .filter_map(|(s, v)| Some(json!({"owner": (*v)?, "pid": s.pid})))
+            .collect();
+        if asked.is_empty() {
+            return vec![None; of.len()];
+        }
+        let view = process_view(
+            &self.entry,
+            self.host.platform(),
+            procs,
+            &self.summary_roots,
+        );
+        let home = std::env::var("HOME").ok();
+        let reply = self.call(
+            Ctx::Main,
+            "owner",
+            json!({"sessions": asked, "procs": view, "home": home}),
+            LIVE_DEADLINE,
+        );
+        let answers = reply
+            .ok()
+            .and_then(|v| v["owners"].as_array().cloned())
+            .unwrap_or_default();
+        let mut answers = answers.into_iter();
+        values
+            .iter()
+            .map(|v| {
+                v.as_ref()?;
+                let a = answers.next()?;
+                Some(Owner {
+                    pid: a["pid"].as_u64().and_then(|p| u32::try_from(p).ok()),
+                    data_dir: Some(PathBuf::from(a["data_dir"].as_str()?)),
+                })
+            })
+            .collect()
     }
 
     fn resume_cmd(&self, s: &Session) -> Option<ResumeCmd> {
