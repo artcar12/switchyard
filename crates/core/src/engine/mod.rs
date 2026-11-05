@@ -4210,9 +4210,11 @@ mod tests {
 
     // Index on change (SY-44.11), over a real watch of a temp dir and the real clock.
 
+    #[cfg(target_os = "macos")]
     /// A temp dir (canonical: FSEvents reports real paths), removed on drop.
     struct Tmp(PathBuf);
 
+    #[cfg(target_os = "macos")]
     impl Tmp {
         fn new(tag: &str) -> Tmp {
             static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -4227,12 +4229,14 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     impl Drop for Tmp {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
+    #[cfg(target_os = "macos")]
     impl Rig {
         /// A rig whose reader lists `roots`, primed now.
         fn watching(roots: Vec<PathBuf>) -> Rig {

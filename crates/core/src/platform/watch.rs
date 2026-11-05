@@ -88,7 +88,7 @@ fn local(root: &Path) -> bool {
 #[cfg(target_os = "linux")]
 fn local(root: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
-    const REMOTE: &[i64] = &[
+    const REMOTE: &[u32] = &[
         0x6969,     // NFS
         0xff534d42, // CIFS
         0xfe534d42, // SMB2
@@ -105,7 +105,10 @@ fn local(root: &Path) -> bool {
         return false;
     }
     // SAFETY: filled by the call above, which returned 0.
-    let kind = unsafe { st.assume_init() }.f_type as i64;
+    // `f_type`'s type differs by target (i64, i32, u32); the magics are 32-bit, so compare the
+    // low 32 bits (a negative i32 such as CIFS's matches too).
+    #[allow(clippy::unnecessary_cast)]
+    let kind = unsafe { st.assume_init() }.f_type as u32;
     !REMOTE.contains(&kind)
 }
 
