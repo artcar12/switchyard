@@ -309,6 +309,27 @@ impl Roots {
         out
     }
 
+    /// What to watch for changes to these roots (SY-44.11): each glob match and subpath as
+    /// written, ones not there yet included (the engine looks for them every 2 s), not
+    /// canonicalized (the watch resolves them).
+    pub fn candidates(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for spec in &self.specs {
+            for root in expand_glob(&spec.path) {
+                let bases: Vec<PathBuf> = match &spec.subs {
+                    None => vec![root],
+                    Some(subs) => subs.iter().map(|s| root.join(s)).collect(),
+                };
+                for b in bases {
+                    if !out.contains(&b) {
+                        out.push(b);
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The canonical form of `path` when it is inside one of the roots (symlinks followed on
     /// both sides), for a service to use instead of `path`. On a file system that ignores case
     /// or Unicode form, a path with no symlinks may come back spelled as given below its root

@@ -1,27 +1,31 @@
 //! Index on change (SY-44.11, spec §12 2026-11-05): each reader's read roots are watched
 //! (`platform::watch`), and a watched reader indexes only after a change under them, plus a
-//! fallback index every `index_fallback_secs` (default 60 s). A change is indexed once its events
-//! go quiet for `SETTLE`, or `MAX_WAIT` after the first if they don't, and at most once per
-//! `CHANGE_GAP`: a burst of writes is one index (FSEvents sends one at once and the rest a latency
-//! later). A reader
-//! that can't be watched (it lists no roots, a root isn't there yet, the watch couldn't start or
-//! was lost) indexes every `INDEX_POLL` as before, so nothing waits on a watch that isn't there:
-//! - a root that isn't there yet is looked for every `INDEX_POLL` and watched once it is;
-//! - a watch that couldn't start (too many watches, a file system that doesn't send changes) is
-//!   tried again after `RETRY`;
-//! - a lost watch (a root moved or deleted) is started again at the next check.
+//! fallback index that reads everything every `index_fallback_secs` (default 60 s). A change is
+//! indexed once its events go quiet for `SETTLE`, or `MAX_WAIT` after the first if they don't,
+//! and at most once per `CHANGE_GAP`: a burst of writes is one index (FSEvents, as measured
+//! here, sends the first batch at once and the rest a latency later).
 //!
-//! Arming a watch counts as a change: something written between the reader's last index and the
-//! watch's start would otherwise wait for the fallback. The roots are asked for again when the
-//! reader is replaced and every fallback period (a plugin's glob roots can match new folders).
+//! A reader that can't be watched indexes every `INDEX_POLL` as before, so nothing waits on a
+//! watch that isn't there: it lists no roots, none is there yet, a root is refused (a file system
+//! that doesn't send changes; tried again after `RETRY`), the watch couldn't start or was lost,
+//! or it is still starting.
+//!
+//! The roots are asked for every `INDEX_POLL` (a few stats): a root not there yet is watched once
+//! it appears, a new glob match or desktop data dir once it shows up, and a root link pointed
+//! elsewhere starts a new watch. A file root is watched through its folder. Arming a watch
+//! counts as a change: something written between the reader's last index and the watch's start
+//! would otherwise wait for the fallback.
 //!
 //! Watches start and stop on threads of their own (`Watching::Arming`, `Running`): FSEvents waits
-//! on `fseventsd` for both, which can take over 100 ms, and the tick never waits.
+//! on `fseventsd` for both, which can take over 100 ms, and the tick never waits. Each watch's
+//! events carry its generation, so a watch still stopping (or one started for roots since
+//! replaced) marks nothing.
 //!
 //! The states go to a status file (`Engine::set_watch_status`) that `switchyard doctor` reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -42,6 +46,9 @@ pub(super) const WATCH_LATENCY: Duration = Duration::from_millis(300);
 
 /// A change is indexed once no event came for this long (past the watcher's latency, so the
 /// batch FSEvents holds back joins the first)...
+/// How long after a merged result a watched reader's next change index waits: an index that
+/// ran longer than `CHANGE_GAP` still leaves the engine a rest.
+pub(super) const REST: Duration = Duration::from_secs(1);
 pub(super) const SETTLE: Duration = Duration::from_millis(400);
 
 /// ...or this long after its first event, if events keep coming (an agent streaming a turn).
@@ -50,12 +57,20 @@ pub(super) const MAX_WAIT: Duration = Duration::from_secs(1);
 /// How long a watch that couldn't start waits before it is tried again.
 pub(super) const RETRY: Duration = Duration::from_secs(60);
 
+/// How long a watch may take to start before it counts as failed (`fseventsd` not answering).
+pub(super) const START_MAX: Duration = Duration::from_secs(30);
+
+/// Each watch's generation: its sink marks changes only while it is its reader's current watch.
+static GENERATION: AtomicU64 = AtomicU64::new(1);
+
 /// The changes seen per reader since its last index, shared with the watches' sinks.
 #[derive(Clone, Default)]
 pub(super) struct Changes(Arc<Mutex<BTreeMap<ProviderId, Seen>>>);
 
 #[derive(Default)]
 pub(super) struct Seen {
+    /// The generation of the reader's current watch (0: none).
+    generation: u64,
     /// The roots something changed under.
     roots: BTreeSet<PathBuf>,
     /// Something changed that a root doesn't say (a watch armed, lost or restarted): read all.
@@ -110,21 +125,32 @@ impl Changes {
         }
     }
 
-    /// The loss `id`'s watch reported, if any, cleared.
+    /// The loss `id`'s current watch reported, if any, cleared.
     fn take_lost(&self, id: ProviderId) -> Option<String> {
         self.lock().get_mut(&id)?.lost.take()
     }
 
-    /// Forget `id` (its reader went).
+    /// Forget `id` (its reader went): a late event of its watch marks nothing.
     pub(super) fn forget(&self, id: ProviderId) {
         self.lock().remove(&id);
     }
 
-    fn sink(&self, id: ProviderId, roots: Vec<PathBuf>) -> watch::Sink {
+    /// Make `generation` `id`'s current watch: events of any other mark nothing.
+    fn current(&self, id: ProviderId, generation: u64) {
+        let mut map = self.lock();
+        let seen = map.entry(id).or_default();
+        seen.generation = generation;
+        seen.lost = None;
+    }
+
+    /// The sink of watch `generation` over `roots` (`roots[i]` is what `Changed(i)` names).
+    fn sink(&self, id: ProviderId, generation: u64, roots: Vec<PathBuf>) -> watch::Sink {
         let changes = self.clone();
         Arc::new(move |event| {
             let mut map = changes.lock();
-            let seen = map.entry(id).or_default();
+            let Some(seen) = map.get_mut(&id).filter(|s| s.generation == generation) else {
+                return;
+            };
             let now = Instant::now();
             seen.first.get_or_insert(now);
             seen.latest = Some(now);
@@ -159,6 +185,30 @@ impl Drop for Running {
     }
 }
 
+/// The folders to watch for `wanted`: those there (a file root through its folder), sorted and
+/// without repeats, as given and canonical; and those not there yet.
+fn split(wanted: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
+    let mut there = Vec::new();
+    let mut missing = Vec::new();
+    for r in wanted {
+        match std::fs::metadata(r) {
+            Ok(m) if m.is_dir() => there.push(r.clone()),
+            Ok(_) => match r.parent() {
+                Some(p) => there.push(p.to_path_buf()),
+                None => missing.push(r.clone()),
+            },
+            Err(_) => missing.push(r.clone()),
+        }
+    }
+    there.sort();
+    there.dedup();
+    let real = there
+        .iter()
+        .map(|r| std::fs::canonicalize(r).unwrap_or_else(|_| r.clone()))
+        .collect();
+    (there, real, missing)
+}
+
 /// A reader's watch.
 #[derive(Default)]
 pub(super) enum Watching {
@@ -167,21 +217,26 @@ pub(super) enum Watching {
     Unsynced,
     /// It lists no roots (a test fake, a plugin with no read roots): every `INDEX_POLL`.
     NoRoots,
-    /// Watched: the roots there are, and those not there yet (looked for every `INDEX_POLL`).
+    /// Watched: the folders there are (as given and as watched, canonical), and the roots not
+    /// there yet (watched once they appear).
     On {
+        wanted: Vec<PathBuf>,
         roots: Vec<PathBuf>,
-        missing: Vec<PathBuf>,
-        /// `roots` as watched (canonical): a root link pointed elsewhere starts a new watch.
         real: Vec<PathBuf>,
+        missing: Vec<PathBuf>,
         _watch: Running,
     },
-    /// Starting on a thread of its own (polled every `INDEX_POLL` meanwhile): `wanted` split as
-    /// in `On`, and the watch or why it couldn't start.
+    /// Starting on a thread of its own (polled every `INDEX_POLL` meanwhile), as `On` will be,
+    /// with the watch's generation, when it started, and the failure before it if any (the
+    /// same failure again changes nothing).
     Arming {
         wanted: Vec<PathBuf>,
         roots: Vec<PathBuf>,
-        missing: Vec<PathBuf>,
         real: Vec<PathBuf>,
+        missing: Vec<PathBuf>,
+        generation: u64,
+        at: Instant,
+        before: Option<(String, Option<SystemTime>)>,
         started: Receiver<Result<Watch, String>>,
     },
     /// Not watched (every `INDEX_POLL`): why, and when to try again.
@@ -202,37 +257,43 @@ impl Watching {
 #[derive(Default)]
 pub(super) struct SlotWatch {
     pub(super) state: Watching,
-    /// When the roots were last asked for (`refresh`).
+    /// When the roots were last asked for.
     asked: Option<Instant>,
-    /// When the missing roots were last looked for.
-    looked: Option<Instant>,
     /// Since when the state is what `status` says.
     since: Option<SystemTime>,
 }
 
 impl SlotWatch {
-    /// Bring the watch up to date at `now`: ask for the roots when due (`roots` is the reader's
-    /// `watch_roots`, called only then), look for missing ones, start a lost watch again. True
-    /// when the state changed (the status file is written again).
+    /// Bring the watch up to date at `now`: pick up a watch that started, ask for the roots
+    /// every `INDEX_POLL` (`roots` is the reader's `watch_roots`, called only then) and watch
+    /// them when they changed, start a lost watch again. True when the state changed (the
+    /// status file is written again).
     pub(super) fn check(
         &mut self,
         id: ProviderId,
         changes: &Changes,
-        fallback: Duration,
         now: Instant,
         roots: impl FnOnce() -> Option<Vec<PathBuf>>,
     ) -> bool {
-        if let Watching::Arming { started, .. } = &self.state {
+        if let Watching::Arming { started, at, .. } = &self.state {
             let got = match started.try_recv() {
                 Ok(got) => got,
-                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Empty) if now.saturating_duration_since(*at) < START_MAX => {
+                    return false;
+                }
+                Err(TryRecvError::Empty) => Err(format!(
+                    "the watch didn't start within {} s",
+                    START_MAX.as_secs()
+                )),
                 Err(TryRecvError::Disconnected) => Err("the watch's thread stopped".into()),
             };
             let Watching::Arming {
                 wanted,
                 roots,
-                missing,
                 real,
+                missing,
+                generation,
+                before,
                 ..
             } = std::mem::take(&mut self.state)
             else {
@@ -240,28 +301,46 @@ impl SlotWatch {
             };
             return match got {
                 Ok(w) => {
+                    changes.current(id, generation);
                     // Whatever was written before the watch started is read by the next index.
                     changes.all(id);
                     self.since = Some(SystemTime::now());
                     self.state = Watching::On {
+                        wanted,
                         roots,
-                        missing,
                         real,
+                        missing,
                         _watch: Running(Some(w)),
                     };
                     true
                 }
-                Err(why) => self.refused(wanted, why, now + RETRY),
+                Err(why) => {
+                    // A root gone since it was looked at is looked for at the poll cadence.
+                    let retry = if why.contains("isn't there yet") {
+                        now
+                    } else {
+                        now + RETRY
+                    };
+                    match before {
+                        Some((was, since)) if was == why => {
+                            self.since = since;
+                            self.state = Watching::Off {
+                                roots: wanted,
+                                why,
+                                retry,
+                            };
+                            false
+                        }
+                        _ => self.refused(wanted, why, retry),
+                    }
+                }
             };
         }
-        if let Some(why) = changes.take_lost(id) {
-            let roots = match &self.state {
-                Watching::On { roots, missing, .. } => {
-                    roots.iter().chain(missing).cloned().collect()
-                }
-                _ => Vec::new(),
-            };
+        if let Some(why) = changes.take_lost(id)
+            && let Watching::On { wanted, .. } = &self.state
+        {
             // Polled until the next check starts it again (the root may be back by then).
+            let roots = wanted.clone();
             self.state = Watching::Off {
                 roots,
                 why,
@@ -270,45 +349,20 @@ impl SlotWatch {
             self.since = Some(SystemTime::now());
             return true;
         }
-        let ask = match &self.state {
-            Watching::Unsynced => true,
-            Watching::Off { retry, .. } => now >= *retry,
-            _ => self
-                .asked
-                .is_none_or(|t| now.saturating_duration_since(t) >= fallback),
-        };
-        if ask {
-            self.asked = Some(now);
-            let wanted = roots();
-            return self.arm(id, changes, wanted, now);
+        let due = self
+            .asked
+            .is_none_or(|t| now.saturating_duration_since(t) >= INDEX_POLL);
+        if !matches!(self.state, Watching::Unsynced) && !due {
+            return false;
         }
-        if let Watching::On { missing, .. } = &self.state {
-            let look = self
-                .looked
-                .is_none_or(|t| now.saturating_duration_since(t) >= INDEX_POLL);
-            if look && !missing.is_empty() {
-                self.looked = Some(now);
-                if missing.iter().any(|m| m.exists()) {
-                    let roots = self.roots();
-                    return self.arm(id, changes, Some(roots), now);
-                }
-            }
-        }
-        false
+        self.asked = Some(now);
+        let wanted = roots();
+        self.arm(id, changes, wanted, now)
     }
 
-    /// Every root the reader listed, there or not.
-    fn roots(&self) -> Vec<PathBuf> {
-        match &self.state {
-            Watching::On { roots, missing, .. } => roots.iter().chain(missing).cloned().collect(),
-            Watching::Off { roots, .. } => roots.clone(),
-            Watching::Arming { wanted, .. } => wanted.clone(),
-            _ => Vec::new(),
-        }
-    }
-
-    /// Watch `wanted` (`None`: the reader has none). Kept as it is when the roots didn't change
-    /// and the watch runs. True when the state changed.
+    /// Watch `wanted` (`None`: the reader has none). Kept as it is when the folders are the
+    /// same and the watch runs (or is starting), and when it failed the same way and isn't due
+    /// to be tried again. True when the state changed.
     fn arm(
         &mut self,
         id: ProviderId,
@@ -326,44 +380,48 @@ impl SlotWatch {
         };
         wanted.sort();
         wanted.dedup();
-        let (there, missing): (Vec<PathBuf>, Vec<PathBuf>) =
-            wanted.iter().cloned().partition(|r| r.exists());
-        let real: Vec<PathBuf> = there
-            .iter()
-            .map(|r| std::fs::canonicalize(r).unwrap_or_else(|_| r.clone()))
-            .collect();
-        // The same roots, watched or being started: kept as they are.
+        if let Watching::Off { roots, retry, .. } = &self.state
+            && *roots == wanted
+            && now < *retry
+        {
+            return false;
+        }
+        let (there, real, missing) = split(&wanted);
         if let Watching::On {
             roots: r,
-            missing: m,
             real: was,
+            missing: m,
             ..
         }
         | Watching::Arming {
             roots: r,
-            missing: m,
             real: was,
+            missing: m,
             ..
         } = &self.state
             && *r == there
-            && *m == missing
             && *was == real
+            && *m == missing
         {
             return false;
         }
-        self.looked = Some(now);
         if there.is_empty() {
             let why = match missing.first() {
                 Some(m) => format!("{} isn't there yet", m.display()),
                 None => "no folders to watch".into(),
             };
-            // Looked for again at the poll cadence.
-            return self.refused(wanted, why, now + INDEX_POLL);
+            // Looked for again at the next ask (every `INDEX_POLL`).
+            return self.refused(wanted, why, now);
         }
-        // Started on a thread (`Watch::new` checks each root, then starts the stream); the next
-        // checks pick it up. A watch started for a state since replaced is dropped there.
+        let before = match &self.state {
+            Watching::Off { roots, why, .. } if *roots == wanted => Some((why.clone(), self.since)),
+            _ => None,
+        };
+        // Started on a thread (`Watch::new` checks each folder, then starts the stream); a
+        // later check picks it up. One started for a state since replaced is dropped there.
+        let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
-        let sink = changes.sink(id, there.clone());
+        let sink = changes.sink(id, generation, there.clone());
         let start = there.clone();
         let spawned = std::thread::Builder::new()
             .name("switchyard-watch-start".into())
@@ -373,13 +431,21 @@ impl SlotWatch {
         if let Err(e) = spawned {
             return self.refused(wanted, format!("can't start a watch: {e}"), now + RETRY);
         }
-        // Not watched until it runs: the reader polls meanwhile.
+        // Not watched until it runs: the reader polls meanwhile, and the old watch's events
+        // stop counting.
+        changes.current(id, generation);
         let changed = self.state.on();
+        if changed {
+            self.since = Some(SystemTime::now());
+        }
         self.state = Watching::Arming {
             wanted,
             roots: there,
-            missing,
             real,
+            missing,
+            generation,
+            at: now,
+            before,
             started: rx,
         };
         changed

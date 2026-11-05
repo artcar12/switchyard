@@ -517,6 +517,10 @@ struct Slot {
     kind: ProviderId,
     /// When its last index job was made or merged (its own cadence: `Engine::next_index`).
     last_index: Option<Instant>,
+    /// When its last index that read everything (`index_changed(None)`) was made, and when its
+    /// last result merged.
+    last_full: Option<Instant>,
+    last_merge: Option<Instant>,
     /// Its read roots' watch (`watching`).
     watch: watching::SlotWatch,
 }
@@ -533,6 +537,8 @@ impl Slot {
             backoff: None,
             read_full: false,
             last_index: None,
+            last_full: None,
+            last_merge: None,
             watch: watching::SlotWatch::default(),
         }
     }
@@ -1020,6 +1026,8 @@ impl Engine {
         self.stamp();
         for slot in &mut self.slots {
             slot.last_index = None;
+            slot.last_full = None;
+            slot.last_merge = None;
         }
         self.snapshot()
     }
@@ -1149,19 +1157,23 @@ impl Engine {
         })
     }
 
-    /// When slot `s`'s next index is due (`None`: now). Watched: once a change's events settled
-    /// and `CHANGE_GAP` after its last index, else on the fallback timer. Not watched: every `INDEX_POLL`.
-    /// A paused one, not before its pause ends.
+    /// When slot `s`'s next index is due (`None`: now). Watched: once a change's events settled,
+    /// `CHANGE_GAP` after its last index and `REST` after its last merge, and on the fallback
+    /// timer from its last index that read everything. Not watched: every `INDEX_POLL`. A paused
+    /// one, not before its pause ends.
     fn next_index(&self, s: &Slot) -> Option<Instant> {
         // Not indexed since the prime: due now, or when its pause ends.
         let Some(last) = s.last_index else {
             return s.backoff.map(|(until, _)| until);
         };
         let at = if s.watch.state.on() {
+            let fall = s.last_full.unwrap_or(last) + self.fallback();
+            let gap = (last + watching::CHANGE_GAP)
+                .max(s.last_merge.map_or(last, |m| m + watching::REST));
             match self.changes.ready(s.kind) {
-                Some(None) => last + watching::CHANGE_GAP,
-                Some(Some(t)) => t.max(last + watching::CHANGE_GAP),
-                None => last + self.fallback(),
+                Some(None) => gap.min(fall),
+                Some(Some(t)) => t.max(gap).min(fall),
+                None => fall,
             }
         } else {
             last + INDEX_POLL
@@ -1188,7 +1200,8 @@ impl Engine {
         }
     }
 
-    /// The fallback index period of a watched reader (`index_fallback_secs`).
+    /// The fallback index period of a watched reader (`index_fallback_secs`); the counter-check
+    /// of a dropped event.
     fn fallback(&self) -> Duration {
         Duration::from_secs(u64::from(self.config.index_fallback_secs.max(1)))
     }
@@ -1199,18 +1212,14 @@ impl Engine {
         if !self.watching {
             return;
         }
-        let fallback = self.fallback();
-        let mut changed = self.watch_written.is_none() && self.watch_status.is_some();
         let mut lines = Vec::new();
         for slot in &mut self.slots {
             let provider = &slot.provider;
-            let before = slot.watch.state.on();
-            changed |= slot
-                .watch
-                .check(slot.kind, &self.changes, fallback, now, || {
-                    guarded(|| Ok(provider.watch_roots())).ok().flatten()
-                });
-            if before != slot.watch.state.on() {
+            let changed = slot.watch.check(slot.kind, &self.changes, now, || {
+                guarded(|| Ok(provider.watch_roots())).ok().flatten()
+            });
+            // A reader with no roots is the quiet default: nothing to say.
+            if changed && !matches!(slot.watch.state, watching::Watching::NoRoots) {
                 let line = match slot.watch.status(slot.name) {
                     ReaderWatch {
                         state,
@@ -1238,9 +1247,9 @@ impl Engine {
         for line in lines {
             self.say(&line);
         }
-        if changed {
-            self.write_watch_status();
-        }
+        // Compared with what was written last: a fallback period edited in the config file
+        // shows too.
+        self.write_watch_status();
     }
 
     /// Write the status file (`set_watch_status`), when it differs from the last written.
@@ -1680,14 +1689,22 @@ impl Engine {
             // during the scan marks the reader again.
             let watched = slot.watch.state.on();
             let for_change = watched && self.changes.dirty(slot.kind);
+            let fallback_due = slot.last_full.is_none_or(|t| now >= t + self.fallback());
             let taken = if watched {
                 self.changes.take(slot.kind)
             } else {
                 None
             };
-            let changed = if for_change && !all { taken } else { None };
+            let changed = if for_change && !all && !fallback_due {
+                taken
+            } else {
+                None
+            };
             let slot = &mut self.slots[i];
             slot.last_index = Some(now);
+            if changed.is_none() {
+                slot.last_full = Some(now);
+            }
             let provider = &mut slot.provider;
             if let Err(p) = caught(|| provider.index_changed(changed)) {
                 self.index_failed(i, ProviderError::Panicked(panic_message(&*p)), now);
@@ -1916,6 +1933,7 @@ impl Engine {
         if !self.slots[i].watch.state.on() {
             self.slots[i].last_index = Some(now);
         }
+        self.slots[i].last_merge = Some(now);
         let delta = match result {
             Ok(r) => {
                 let provider = &mut self.slots[i].provider;
@@ -4303,6 +4321,29 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn the_fallback_reads_everything_while_changes_keep_coming() {
+        let dir = Tmp::new("busy");
+        let mut r = Rig::watching(vec![dir.0.clone()]);
+        r.engine.config.index_fallback_secs = 3;
+        r.started();
+        let armed = r.indexes();
+        r.run_for(2500, |r| r.indexes() > armed);
+        let from = r.prov().changed_calls.len();
+        // A write every 400 ms for 7 s: change indexes, and the fallback's read-all among them.
+        let start = Instant::now();
+        let mut i = 0;
+        while start.elapsed() < Duration::from_secs(7) {
+            std::fs::write(dir.0.join(format!("f{i}")), "x").unwrap();
+            i += 1;
+            r.run_for(400, |_| false);
+        }
+        let calls = r.prov().changed_calls[from..].to_vec();
+        assert!(calls.iter().any(Option::is_some), "{calls:?}");
+        assert!(calls.iter().any(Option::is_none), "{calls:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn a_root_not_there_yet_is_polled_then_watched_once_it_appears() {
         let dir = Tmp::new("later");
         let later = dir.0.join("later");
@@ -4331,29 +4372,19 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_root_that_isnt_a_folder_polls_and_says_why() {
+    fn a_file_root_watches_its_folder() {
         let dir = Tmp::new("file");
         let file = dir.0.join("db");
         std::fs::write(&file, "").unwrap();
-        let mut r = Rig::watching(vec![file]);
-        // The fake clock stands still while the watch's thread finds the root refused.
-        let start = Instant::now();
-        while r.state().state != "polling" && start.elapsed() < Duration::from_secs(3) {
-            r.tick(1);
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let mut r = Rig::watching(vec![file.clone()]);
+        r.started();
         let st = r.state();
-        assert_eq!(st.state, "polling");
-        assert!(
-            st.why.as_deref().unwrap().contains("isn't a folder"),
-            "{st:?}"
-        );
-        // The old cadence, on the fake clock: INDEX_POLL after the last.
+        assert_eq!(st.state, "watching", "{st:?}");
+        r.run_for(2100, |_| false);
         let n = r.indexes();
-        r.tick(1000);
-        assert_eq!(r.indexes(), n);
-        r.tick(INDEX_POLL.as_millis() as u64 + 10);
-        assert_eq!(r.indexes(), n + 1);
+        std::fs::write(&file, "x").unwrap();
+        let took = r.run_for(2000, |r| r.indexes() > n);
+        assert!(r.indexes() > n && took < Duration::from_secs(2), "{took:?}");
     }
 
     #[cfg(target_os = "macos")]
