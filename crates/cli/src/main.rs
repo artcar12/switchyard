@@ -99,6 +99,11 @@ struct Cli {
     #[arg(long, requires = "once")]
     prime_only: bool,
 
+    /// Read with the provider plugin in DIR in place of the built-in reader for its agent (with
+    /// --once): `scripts/diff-ccsessiond.sh --reader ts` (SY-44.6). Not for everyday use.
+    #[arg(long, requires = "once", value_name = "DIR", hide = true)]
+    plugin_reader: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -240,7 +245,39 @@ fn run(cli: &Cli, paths: &Paths, out: &mut impl Write) -> io::Result<u8> {
         }
         None if cli.once => {
             let cfg = &Config::defaults(paths);
-            let mut engine = Engine::new(cfg, native());
+            let mut loaded = None;
+            let mut engine = match &cli.plugin_reader {
+                None => Engine::new(cfg, native()),
+                Some(dir) => {
+                    let who = "switchyard --plugin-reader";
+                    let Some(l) = plugin::load(dir, cfg, who, &mut io::stderr().lock())? else {
+                        return Ok(2);
+                    };
+                    let plugin::Loaded {
+                        host,
+                        mut provider,
+                        cache,
+                    } = l;
+                    // It replaces a built-in reader that is on: anything else would print the
+                    // other readers' rows as if the plugin had read them.
+                    let id = provider.provider();
+                    let built_in = switchyard_core::providers::registry::manifest(id)
+                        .is_some_and(|m| !m.is_plugin());
+                    if !built_in || !switchyard_core::providers::registry::enabled(cfg, id) {
+                        host.shutdown();
+                        let _ = std::fs::remove_dir_all(&cache);
+                        eprintln!(
+                            "{who}: {} replaces no built-in reader that is on",
+                            id.as_str()
+                        );
+                        return Ok(2);
+                    }
+                    // Wait out the Worker's first load rather than fail the first live read.
+                    provider.load_wait = switchyard_core::plugins::host::INIT_DEADLINE * 2;
+                    loaded = Some((host, cache));
+                    Engine::replacing(cfg, native(), Box::new(provider))
+                }
+            };
             let primed = engine.prime(Instant::now());
             let indexed = if cli.prime_only {
                 Ok(false)
@@ -248,6 +285,15 @@ fn run(cli: &Cli, paths: &Paths, out: &mut impl Write) -> io::Result<u8> {
                 engine.index_now(Instant::now())
             };
             let errors = engine.errors();
+            let snapshot = if cli.prime_only {
+                primed
+            } else {
+                engine.snapshot()
+            };
+            if let Some((host, cache)) = loaded {
+                host.shutdown();
+                let _ = std::fs::remove_dir_all(cache);
+            }
             for e in &errors {
                 eprintln!("switchyard: {e}");
             }
@@ -260,11 +306,6 @@ fn run(cli: &Cli, paths: &Paths, out: &mut impl Write) -> io::Result<u8> {
                 };
                 return Err(io::Error::other(e));
             }
-            let snapshot = if cli.prime_only {
-                primed
-            } else {
-                engine.snapshot()
-            };
             once(&snapshot, cli.json, out).map(|()| 0)
         }
         // Unreachable through the parser (arg_required_else_help), kept for completeness.
@@ -1008,6 +1049,9 @@ mod tests {
                 .prime_only
         );
         assert!(parse(&["--prime-only"]).is_err());
+        let c = parse(&["--once", "--json", "--plugin-reader", "dir"]).unwrap();
+        assert_eq!(c.plugin_reader.as_deref(), Some(Path::new("dir")));
+        assert!(parse(&["--plugin-reader", "dir"]).is_err());
         assert!(matches!(
             parse(&["doctor"]).unwrap().command,
             Some(Command::Doctor { config: None })

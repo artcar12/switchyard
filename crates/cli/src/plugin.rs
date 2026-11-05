@@ -372,6 +372,69 @@ pub fn run(
     }
 }
 
+/// A plugin loaded from its dir outside the app's plugin set (not approved, not in any state):
+/// its host, its provider and the host's runtime cache dir, which the caller removes.
+pub(crate) struct Loaded {
+    pub host: Arc<Host>,
+    pub provider: PluginProvider,
+    pub cache: PathBuf,
+}
+
+/// Load the plugin in `dir` for `plugin shadow` and `--once --plugin-reader`. None after saying
+/// why on `err`, each message prefixed with `who`.
+pub(crate) fn load(
+    dir: &Path,
+    cfg: &Config,
+    who: &str,
+    err: &mut impl Write,
+) -> io::Result<Option<Loaded>> {
+    let pdir = match std::fs::canonicalize(dir) {
+        Ok(d) => d,
+        Err(e) => {
+            writeln!(err, "{who}: {}: {e}", dir.display())?;
+            return Ok(None);
+        }
+    };
+    let m = match PluginManifest::read(&pdir, false) {
+        Ok(m) => m,
+        Err(e) => {
+            writeln!(err, "{who}: {e}")?;
+            return Ok(None);
+        }
+    };
+    let hash = match trust::permission_hash(&pdir, &m) {
+        Ok(h) => h,
+        Err(e) => {
+            writeln!(err, "{who}: {e}")?;
+            return Ok(None);
+        }
+    };
+    let cache =
+        std::env::temp_dir().join(format!("switchyard-plugin-shadow-{}", std::process::id()));
+    let host = Host::new(
+        Runtime::find(cache.clone()),
+        Arc::new(switchyard_core::platform::native()),
+        Arc::new(|_: &str| {}),
+    );
+    let settings = cfg
+        .plugin(m.id)
+        .map(|p| p.settings.clone())
+        .unwrap_or_default();
+    host.register(PluginEntry {
+        manifest: m.clone(),
+        dir: pdir,
+        hash,
+        settings,
+    });
+    let entry = host.entry(m.id.as_str()).expect("just registered");
+    let provider = PluginProvider::new(m.id, Arc::clone(&host), entry, cfg);
+    Ok(Some(Loaded {
+        host,
+        provider,
+        cache,
+    }))
+}
+
 fn run_shadow(
     dir: &Path,
     of: &str,
@@ -386,47 +449,14 @@ fn run_shadow(
         writeln!(err, "switchyard plugin shadow: {of:?} is no Rust provider")?;
         return Ok(1);
     };
-    let pdir = match std::fs::canonicalize(dir) {
-        Ok(d) => d,
-        Err(e) => {
-            writeln!(err, "switchyard plugin shadow: {}: {e}", dir.display())?;
-            return Ok(1);
-        }
+    let Some(loaded) = load(dir, &ctx.cfg, "switchyard plugin shadow", err)? else {
+        return Ok(1);
     };
-    let m = match PluginManifest::read(&pdir, false) {
-        Ok(m) => m,
-        Err(e) => {
-            writeln!(err, "switchyard plugin shadow: {e}")?;
-            return Ok(1);
-        }
-    };
-    let hash = match trust::permission_hash(&pdir, &m) {
-        Ok(h) => h,
-        Err(e) => {
-            writeln!(err, "switchyard plugin shadow: {e}")?;
-            return Ok(1);
-        }
-    };
-    let cache =
-        std::env::temp_dir().join(format!("switchyard-plugin-shadow-{}", std::process::id()));
-    let host = Host::new(
-        Runtime::find(cache.clone()),
-        Arc::new(switchyard_core::platform::native()),
-        Arc::new(|_: &str| {}),
-    );
-    let settings = ctx
-        .cfg
-        .plugin(m.id)
-        .map(|p| p.settings.clone())
-        .unwrap_or_default();
-    host.register(PluginEntry {
-        manifest: m.clone(),
-        dir: pdir,
-        hash,
-        settings,
-    });
-    let entry = host.entry(m.id.as_str()).expect("just registered");
-    let mut plugin = PluginProvider::new(m.id, Arc::clone(&host), entry, &ctx.cfg);
+    let Loaded {
+        host,
+        provider: mut plugin,
+        cache,
+    } = loaded;
     let mut native = rust.build(&ctx.cfg);
     let (r, p) = (native.index(Scan::Full), plugin.index(Scan::Full));
     host.shutdown();

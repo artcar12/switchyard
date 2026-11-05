@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-11-05 19:14'
+updated_date: '2026-11-05 23:26'
 labels: []
 dependencies: []
 priority: low
@@ -193,4 +193,10 @@ Then tell the agent: soak ok, or the doctor line. That checks SY-44.4 AC #4.
 SY-44.5 opencode shadow soak (AC #4 of SY-44.5), Mac. It can run together with the agy soak: the app now runs one shadow per first-party plugin. Setup: build Switchyard.app from main after the SY-44.5 merge, with scripts/fetch-deno.sh run in that checkout first (the app needs Deno for the shadows). Start it; the app log has '[plugins] opencode: shadow running, counts in <file>'. Use opencode as usual for 3 days, at least 20 opencode sessions indexed in that time.
 After 3 days run: switchyard doctor, and read the line 'plugin opencode shadow:'. Good means the same as for agy: it starts with 'clean'; index and live both say 0 differ; index 'most rows' is at least 20; the run time is near 72 h; plugin errors and panics are 0 or close to it. If it says DIFFERS, paste that line back (counts and field names only, no session data). A live difference on a project you open through a symlink (other than /tmp, /var, /etc) is expected: the plugin compares paths without resolving links (spec §12, SY-44.5).
 Then tell the agent: soak ok, or the doctor line. That checks SY-44.5 AC #4.
+
+SY-44.6 claude_code shadow soak (ACs #4 and #5 of SY-44.6), Mac, 7 days. It runs together with the agy and opencode soaks: the app runs one shadow per first-party plugin. Setup: build Switchyard.app from main after the SY-44.6 merge, with scripts/fetch-deno.sh run in that checkout first. Start it; the app log should have a '[plugins] claude_code: shadow' line.
+After 7 days run: switchyard doctor, and read the line 'plugin claude_code shadow:'. Good means: it starts with 'clean'; index and live both say 0 differ; index 'most rows' is at least 200, with desktop and CLI sessions both in use during the week; the run time is near 168 h; plugin errors and panics are 0 or close to it. If it says DIFFERS, paste the line (counts and field names only).
+Then tell the agent: soak ok, or the doctor line. That checks SY-44.6 ACs #4 and #5.
+
+2026-11-05, SY-44.6 AC #2 (diff-ccsessiond): the TS reader's diff is identical to the Rust reader's, but neither is clean against ccsession v0.5.1 any more: about 380 rows differ on first_prompt, last_prompt and turns, from the deliberate prompt changes in SY-42 and SY-43. Proposed: add a normalisation to diff-ccsessiond for those rules (or re-pin the oracle), then rerun both readers. Your call whether AC #2 counts as met on parity with the Rust reader meanwhile.
 <!-- SECTION:NOTES:END -->

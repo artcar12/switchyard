@@ -4,6 +4,7 @@
 #
 #   scripts/diff-ccsessiond.sh [--use-running] [--port N] [--show-values] [--ts-tolerance MS]
 #                              [--settle S] [--keep DIR] [--no-build] [--ccsession DIR]
+#                              [--reader rust|ts]
 #
 # Steps: build `switchyard` (release); start a throwaway oracle (below) and wait until its first
 # full index has landed; read the oracle (A: /v1/live + /v1/sessions); run
@@ -11,6 +12,11 @@
 # index passes) and read the oracle again (B); stop the oracle; normalise and compare. Exit 0 when
 # the rows match apart from the documented differences below, 1 when anything else differs, 2 when
 # the harness itself failed.
+#
+# --reader ts reads Switchyard's side with the claude_code TypeScript plugin
+# (plugins/first-party/claude_code) in place of the Rust reader: `switchyard --once --json
+# --plugin-reader <that dir>` (SY-44.6). The default, rust, is the built-in reader. Everything
+# else (the oracle, the normalisations, the exit codes) is the same either way.
 #
 # Output: counts per side, ids only on one side (8-character prefixes), and per field the number
 # of rows that differ (with their id prefixes). --show-values prints full ids and both sides'
@@ -93,7 +99,7 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/.." && pwd)
 ccsession="$HOME/Projects/ccsession"
-use_running=0 port="" show=() tol=0 settle=5 keep="" build=1
+use_running=0 port="" show=() tol=0 settle=5 keep="" build=1 reader=rust
 need() { [ $# -ge 2 ] || { echo "diff-ccsessiond: $1 needs a value" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -105,6 +111,8 @@ while [ $# -gt 0 ]; do
     --keep) need "$@"; keep=$2; shift ;;
     --no-build) build=0 ;;
     --ccsession) need "$@"; ccsession=$2; shift ;;
+    --reader) need "$@"; reader=$2; shift
+      case "$reader" in rust|ts) ;; *) echo "diff-ccsessiond: --reader is rust or ts" >&2; exit 2 ;; esac ;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) echo "diff-ccsessiond: unknown argument $1" >&2; exit 2 ;;
   esac
@@ -195,10 +203,11 @@ fi
 # before that it needs --full.
 sy_args=(--once --json)
 "$sy" --help 2>/dev/null | grep -q -- '--prime-only' || sy_args+=(--full)
+if [ "$reader" = ts ]; then sy_args+=(--plugin-reader "$repo/plugins/first-party/claude_code"); fi
 start=$(date +%s)
 "$sy" "${sy_args[@]}" > "$tmp/switchyard.json" 2> "$tmp/switchyard.err" \
   || { cat "$tmp/switchyard.err" >&2; exit 2; }
-echo "switchyard: ${sy_args[*]} took $(( $(date +%s) - start )) s" \
+echo "switchyard ($reader reader): --once --json took $(( $(date +%s) - start )) s" \
      "($(wc -l < "$tmp/switchyard.err" | tr -d ' ') stderr lines)" >&2
 sleep "$settle"
 "${helper[@]}" fetch --port "$port" --token-file "$token" --out "$tmp/oracle-b.json" || exit 2
