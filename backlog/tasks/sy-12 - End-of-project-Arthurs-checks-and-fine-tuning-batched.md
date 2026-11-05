@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-11-03 15:43'
+updated_date: '2026-11-05 13:31'
 labels: []
 dependencies: []
 priority: low
@@ -187,4 +187,6 @@ After 3 days run: switchyard doctor, and read the line 'plugin agy shadow:'. It 
 Then tell the agent: soak ok, or the doctor line. That checks SY-44.4 AC #4.
 
 2026-11-03, SY-44.10 decision (blocks P4): agy as a plugin alone measures 3.41-3.77% against the 3% idle budget. The engine with no plugin is already 2.3-2.8% on this machine's data (mostly the Claude reader's 2 s index). Pick one: index on change notification, a slower cadence, or a higher budget. Read spikes/REPORT.md, section SY-44.10, 'What it means'. Record the choice in spec §12.
+
+2026-11-05: SY-44.10 decision answered: index on change (spec §12), SY-44.11, before P4.
 <!-- SECTION:NOTES:END -->
