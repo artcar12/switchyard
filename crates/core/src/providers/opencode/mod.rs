@@ -536,6 +536,12 @@ fn read_session(
 }
 
 impl SessionProvider for Opencode {
+    /// The folder of `opencode.db` (its `-wal` is beside it; the log folder under it is only
+    /// read by `live`).
+    fn watch_roots(&self) -> Option<Vec<PathBuf>> {
+        Some(vec![self.cfg.opencode_dir.clone()])
+    }
+
     fn provider(&self) -> ProviderId {
         crate::providers::opencode::ID
     }

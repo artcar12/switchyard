@@ -25,6 +25,7 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 mod start;
+pub mod watch;
 
 pub use start::{Recorded, matches_recorded, recorded_matches, same_start};
 

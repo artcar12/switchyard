@@ -150,6 +150,8 @@ fn archive_writes_the_record_and_the_next_tick_shows_it() {
 fn without_a_request_the_change_waits_for_the_index_poll() {
     let home = Home::new("poll");
     let mut engine = engine(&home.0);
+    // The poll cadence of a reader that isn't watched (index on change: `tests/index_on_change.rs`).
+    engine.set_watching(false);
     let t0 = Instant::now();
     engine.prime(t0);
     engine.tick(t0);

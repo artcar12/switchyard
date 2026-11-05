@@ -191,7 +191,7 @@ The host owns all OS work so plugins never reimplement it per OS:
 - read-only SQLite, including the stat, copy, stat-again copy agy needs (`providers/agy/copy.rs`);
 - two same-start checks, kept apart because they are different rules: `same_start(a, b)` compares two host reads exactly (ticks on Linux, epoch ms on macOS, `ProcStart.epoch_ms`; agy and opencode today), and `matches_recorded(pid, text)` compares an agent-written start (Claude's `procStart`: whole seconds within 2 s on macOS, exact ticks on Linux). Merging them would let agy accept a pid reused within 2 s, or fail every Claude live session on macOS;
 - JSONL tail (`providers/prose_tail.rs`), with the same FIFO-safe opening (`providers/mod.rs:237 open_regular`);
-- change notifications for the effective read roots, glob matches included;
+- change notifications for the effective read roots, glob matches included (SY-44.11): the host watches them (FSEvents on macOS, inotify on Linux; a file root through its folder) and calls `index` only after a change under them, plus a fallback call every `index_fallback_secs` (60 s); `IndexContext.changed` lists the roots that changed, or is null when the host doesn't know (the first call, the fallback, a watch that failed), and `onRootsChanged` hears when a glob's matches come or go. A plugin whose roots can't be watched is called every 2 s as before;
 - the plugin's settings.
 
 Every service canonicalizes paths and refuses anything outside the plugin's effective read roots, symlinks included.

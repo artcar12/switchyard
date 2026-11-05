@@ -105,6 +105,9 @@ pub struct Config {
     pub tags: Vec<TagDef>,
     /// Upper bound on the text one summary run sends.
     pub max_input_chars: u32,
+    /// Seconds between fallback indexes of a reader whose folders are watched (it indexes on
+    /// change otherwise; SY-44.11). A reader that can't be watched indexes every 2 s.
+    pub index_fallback_secs: u32,
 
     // Resolved at load from `plugins` (each provider's settings and their defaults); not keys of
     // the file. The Rust providers read them until they become plugins (SY-44 P6).
@@ -236,6 +239,7 @@ impl Config {
             plugins: BTreeMap::new(),
             tags: Vec::new(),
             max_input_chars: 30_000,
+            index_fallback_secs: 60,
             claude_dir: PathBuf::new(),
             agy_dir: PathBuf::new(),
             claude_data_dirs: None,

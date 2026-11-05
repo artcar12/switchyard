@@ -350,6 +350,19 @@ pub trait SessionProvider: Send {
     /// Merge a finished `index_job`'s result back and say what changed (as `index`).
     fn apply_index(&mut self, result: IndexResult) -> Result<IndexDelta, ProviderError>;
 
+    /// The folders whose changes can change this provider's index (SY-44.11): the engine indexes
+    /// it after a change under one of them, and on the fallback timer, instead of every
+    /// `INDEX_POLL`. A folder not there yet is checked again until it is. `None` (the default):
+    /// index every `INDEX_POLL`, as before.
+    fn watch_roots(&self) -> Option<Vec<PathBuf>> {
+        None
+    }
+
+    /// Before an `index_job`: the `watch_roots` changes have been seen under since the last one,
+    /// or `None` when that isn't known (a timer or fallback index, a full scan). Plugins pass it
+    /// on with the index call.
+    fn index_changed(&mut self, _changed: Option<Vec<PathBuf>>) {}
+
     /// Files the index scans skip because reading them panicked, as "<path>: <panic>", each until
     /// it changes. The rest of the index goes on without them.
     fn index_faults(&self) -> Vec<String> {

@@ -1,5 +1,6 @@
 //! The P2 idle budget run (SY-44.3, spec §12): the real engine, as the app runs it (this
-//! machine's config and agent data, today's cadence: live every 500 ms, index every 2 s), with
+//! machine's config and agent data, today's cadence: live every 500 ms, each reader indexed on a
+//! change under its folders or every 60 s, SY-44.11; `--no-watch` indexes every 2 s), with
 //! the test plugin `sy_test` approved and loaded, and no window. `scripts/measure-plugin-idle.py`
 //! starts it and takes the CPU time of this process and its Deno host over 60 s.
 //!
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use serde_json::json;
-use switchyard_core::engine::{Engine, Row};
+use switchyard_core::engine::{Engine, Row, WATCH_FILE, WatchStatus};
 use switchyard_core::model::{CONFIG_FILE, Config, Paths, ProviderId, app_data_dir, read_config};
 use switchyard_core::platform::native;
 use switchyard_core::plugins::host::{Host, INIT_DEADLINE, Runtime};
@@ -39,6 +40,8 @@ fn copy_dir(from: &Path, to: &Path) {
 fn main() {
     let shadow = std::env::args().any(|a| a == "--shadow");
     let alone = std::env::args().any(|a| a == "--plugin-alone");
+    // Every reader indexed every 2 s, as before SY-44.11 (index on change off).
+    let no_watch = std::env::args().any(|a| a == "--no-watch");
     assert!(
         !(shadow && alone),
         "--shadow and --plugin-alone measure different things"
@@ -132,6 +135,11 @@ fn main() {
         engine.set_shadow(tee);
         eprintln!("shadow: {}", id.as_str());
     }
+    let watch_file = tmp.path().join(WATCH_FILE);
+    engine.set_watch_status(watch_file.clone());
+    if no_watch {
+        engine.set_watching(false);
+    }
     let first = engine.prime(std::time::Instant::now());
     eprintln!(
         "primed: {} live, {} sessions, {} errors",
@@ -140,7 +148,7 @@ fn main() {
         engine.errors().len()
     );
     // Once, 10 s in (inside the settle time), counts by provider, so a run can show the agy rows
-    // came through.
+    // came through, and how each reader is indexed.
     let start = std::time::Instant::now();
     let mut told = false;
     let stop = AtomicBool::new(false);
@@ -160,5 +168,14 @@ fn main() {
             snap.sessions.len(),
             agy(&mut snap.sessions.iter().map(|r| &**r))
         );
+        // How each reader is indexed (state and folder counts only; the reasons name paths).
+        if let Some(w) = WatchStatus::read(&watch_file) {
+            let line: Vec<String> = w
+                .readers
+                .iter()
+                .map(|r| format!("{} {} {}", r.reader, r.state, r.folders))
+                .collect();
+            eprintln!("readers: {}", line.join(", "));
+        }
     });
 }

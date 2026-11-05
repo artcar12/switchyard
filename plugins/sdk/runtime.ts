@@ -79,7 +79,10 @@ async function handle(plugin: Plugin, method: string, p: Record<string, unknown>
         p.scan as "changed" | "full" | "live",
         p.cursor ?? null,
         (p.live_ids as string[]) ?? [],
-        { summaryRoots: (p.summary_roots as string[]) ?? [] },
+        {
+          summaryRoots: (p.summary_roots as string[]) ?? [],
+          changed: (p.changed as string[] | null) ?? null,
+        },
       );
       return {
         full: Boolean(r.full),

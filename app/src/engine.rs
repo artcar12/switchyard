@@ -180,6 +180,10 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
     load_plugins(app, &config);
     let mut engine = Engine::new(&config, native());
     engine.set_log(|line| log!("{line}"));
+    // How each reader is indexed (on change or polled, and why), for `switchyard doctor`.
+    if let Ok(dir) = app.path().app_data_dir() {
+        engine.set_watch_status(dir.join(switchyard_core::engine::WATCH_FILE));
+    }
     attach_shadow(app, &mut engine, &config);
     if let Some(status) = status {
         engine.set_config_status(status);

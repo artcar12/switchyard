@@ -5,8 +5,8 @@
 //!   twice (at any depth: `account_class` and the other maps too), an unknown key (with the known key it is probably a typo of), a value of the wrong
 //!   type or an unknown enum name (each key on its own, so one bad value doesn't hide the next),
 //!   and values serde accepts but that can't work (a relative path, a repo name with a slash, an
-//!   empty name, a tag colour that isn't a colour, `max_input_chars` 0, a summary template that
-//!   doesn't parse; an empty one is off, not a problem). The config has no regex
+//!   empty name, a tag colour that isn't a colour, `max_input_chars` or `index_fallback_secs`
+//!   0, a summary template that doesn't parse; an empty one is off, not a problem). The config has no regex
 //!   or glob fields. `switchyard doctor` prints the lines; the engine refuses a reload with any.
 //! - `read_config` reads the file and checks it. A missing file is the defaults, not a problem:
 //!   the file is optional until the user opens it. A symlink whose target is missing is one.
@@ -421,6 +421,9 @@ fn values(key: &str, c: &Config, out: &mut Vec<String>) {
         "max_input_chars" if c.max_input_chars == 0 => {
             out.push("`max_input_chars` is 0: a summary could send nothing".into());
         }
+        "index_fallback_secs" if c.index_fallback_secs == 0 => {
+            out.push("`index_fallback_secs` is 0: it must be at least 1 second".into());
+        }
         _ => {}
     }
 }
@@ -567,7 +570,8 @@ mod tests {
     fn semantic_problems_are_named() {
         let p = problems(
             r#"{"tags": [{"name": "a", "color": "red; x"}, {"name": "a"}, {"name": " "}],
-                "max_input_chars": 0, "claude_data_dirs": ["~/ok", "rel", ""],
+                "max_input_chars": 0, "index_fallback_secs": 0,
+                "claude_data_dirs": ["~/ok", "rel", ""],
                 "summary_templates": {"agy": " ", "opencode": "opencode 'x"},
                 "instance_accounts": {"Claude": ""},
                 "account_class": {"": "work"}}"#,
@@ -578,6 +582,7 @@ mod tests {
             "`tags`: \"a\" is defined twice",
             "`tags[2].name` is empty",
             "`max_input_chars` is 0",
+            "`index_fallback_secs` is 0",
             "`plugins.claude_code.settings.data_dirs[1]`: \"rel\" is a relative path",
             "`plugins.claude_code.settings.data_dirs[2]` is empty",
             "`plugins.opencode.summary_template`: a ' quote isn't closed",
@@ -586,7 +591,7 @@ mod tests {
         ] {
             assert!(joined.contains(want), "missing {want:?} in\n{joined}");
         }
-        assert_eq!(p.len(), 9, "{joined}");
+        assert_eq!(p.len(), 10, "{joined}");
         assert!(is_colour("#AbC") && is_colour("teal") && !is_colour("#12") && !is_colour(""));
     }
 

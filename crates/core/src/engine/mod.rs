@@ -4,8 +4,9 @@
 //!   an index of only what they need (`Scan::Live`: every desktop record, the live sessions'
 //!   transcripts), the live sessions again over that index. Its snapshot is the first one; the
 //!   full index is due at the first `tick`. A second call changes nothing.
-//! - `tick(now)`: what is due at `now`: the live sessions every `LIVE_POLL`, the index every
-//!   `INDEX_POLL` (`Scan::Changed`), the process table when the live id set changed or every
+//! - `tick(now)`: what is due at `now`: the live sessions every `LIVE_POLL`, each reader's index
+//!   (`Scan::Changed`) after a change under its watched read roots or on the fallback timer, or
+//!   every `INDEX_POLL` for a reader that isn't watched (`watching`, SY-44.11), the process table when the live id set changed or every
 //!   `PROCS_POLL` (owner resolution; every `PROCS_POLL_FAST`, before the live read, when a
 //!   provider finds its live sessions in the table: `SessionProvider::live_needs_procs`). Returns
 //!   whether the snapshot's rows changed, so the app can emit `changed`.
@@ -92,6 +93,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::classify::{ClassFlips, Rules};
 use crate::constants::{INDEX_POLL, LIVE_POLL, PROCS_POLL};
+
+mod watching;
 use crate::model::{
     Class, ClassesRead, ClassesWatch, Config, ConfigWatch, LiveSession, LiveStatus, ProjectClasses,
     ProviderId, Session,
@@ -102,6 +105,7 @@ use crate::providers::{
     self, IndexJob, IndexResult, ProseSource, ProviderError, ResumeCmd, Scan, SessionProvider,
     panic_message,
 };
+pub use watching::{ReaderWatch, WATCH_FILE, WatchStatus};
 
 /// Between process-table reads when a provider finds its live sessions in the table: a new
 /// process shows up within the phase 3 bound (≤ 2 s).
@@ -511,6 +515,10 @@ struct Slot {
     read_full: bool,
     /// `provider.provider()`, read once.
     kind: ProviderId,
+    /// When its last index job was made or merged (its own cadence: `Engine::next_index`).
+    last_index: Option<Instant>,
+    /// Its read roots' watch (`watching`).
+    watch: watching::SlotWatch,
 }
 
 impl Slot {
@@ -524,6 +532,8 @@ impl Slot {
             live_ok: None,
             backoff: None,
             read_full: false,
+            last_index: None,
+            watch: watching::SlotWatch::default(),
         }
     }
 }
@@ -609,7 +619,6 @@ pub struct Engine {
     procs_every: Duration,
     live_ids: BTreeSet<(ProviderId, String)>,
     last_live: Option<Instant>,
-    last_index: Option<Instant>,
     last_procs: Option<Instant>,
     worker: Option<Worker>,
     spawn: fn(Reindex) -> std::io::Result<Worker>,
@@ -676,6 +685,13 @@ pub struct Engine {
     plugin_keys: Vec<(ProviderId, String)>,
     /// The continuous shadow's tee (`set_shadow`), if a plugin shadows a provider.
     shadow: Option<crate::plugins::shadow_run::ShadowTee>,
+    /// What the readers' watches saw since each one's last index (`watching`).
+    changes: watching::Changes,
+    /// Where the watch status goes (`set_watch_status`), and what was written last.
+    watch_status: Option<PathBuf>,
+    watch_written: Option<WatchStatus>,
+    /// Watch the readers' roots (off: every reader indexes every `INDEX_POLL`, as before).
+    watching: bool,
 }
 
 /// Builds the providers for a config: those of the ids given that are on in it.
@@ -738,7 +754,6 @@ impl Engine {
             procs_every: if fast { PROCS_POLL_FAST } else { PROCS_POLL },
             live_ids: BTreeSet::new(),
             last_live: None,
-            last_index: None,
             last_procs: None,
             worker: None,
             spawn: spawn_worker,
@@ -786,6 +801,10 @@ impl Engine {
             plugin_gen: registry::generation(),
             plugin_keys: registry::plugin_keys(),
             shadow: None,
+            changes: watching::Changes::default(),
+            watch_status: None,
+            watch_written: None,
+            watching: true,
         }
         .with_proc_names()
     }
@@ -999,7 +1018,9 @@ impl Engine {
         self.read_live(now, false);
         self.rebuild();
         self.stamp();
-        self.last_index = None;
+        for slot in &mut self.slots {
+            slot.last_index = None;
+        }
         self.snapshot()
     }
 
@@ -1060,18 +1081,19 @@ impl Engine {
             self.retry_flips();
         }
         dirty |= self.reclassify();
-        // A requested scan starts once the running one is merged.
+        self.check_watches(now);
+        // A requested scan starts once the running one is merged; it covers every reader.
         let asked = self.pending.is_none() && self.reindex.take();
-        if asked || (self.pending.is_none() && due(self.last_index, INDEX_POLL, now)) {
-            let scan = if std::mem::take(&mut self.full_due) {
-                Scan::Full
-            } else {
-                Scan::Changed
-            };
+        if asked || (self.pending.is_none() && self.index_due(now)) {
+            let full = std::mem::take(&mut self.full_due);
+            let scan = if full { Scan::Full } else { Scan::Changed };
+            let all = asked || full;
             let ran = if self.inline_index {
-                Some(self.index_inline(scan, now))
+                let jobs = self.jobs(scan, now, all);
+                Some(self.apply_results(run_jobs(jobs), scan, now))
             } else {
-                self.start_index(scan, now)
+                let jobs = self.jobs(scan, now, all);
+                self.send_jobs(jobs, scan, now)
             };
             match ran {
                 Some(d) => {
@@ -1114,10 +1136,141 @@ impl Engine {
         if self.reindex.asked() {
             return self.last_live;
         }
-        Some(match self.last_index {
-            Some(t) => live.min(t + INDEX_POLL),
+        let index = self
+            .slots
+            .iter()
+            .map(|s| self.next_index(s))
+            .min()
+            .flatten();
+        Some(match index {
+            Some(t) => live.min(t),
+            None if self.slots.is_empty() => live,
             None => self.last_live?,
         })
+    }
+
+    /// When slot `s`'s next index is due (`None`: now). Watched: once a change's events settled
+    /// and `CHANGE_GAP` after its last index, else on the fallback timer. Not watched: every `INDEX_POLL`.
+    /// A paused one, not before its pause ends.
+    fn next_index(&self, s: &Slot) -> Option<Instant> {
+        let last = s.last_index?;
+        let at = if s.watch.state.on() {
+            match self.changes.ready(s.kind) {
+                Some(None) => last + watching::CHANGE_GAP,
+                Some(Some(t)) => t.max(last + watching::CHANGE_GAP),
+                None => last + self.fallback(),
+            }
+        } else {
+            last + INDEX_POLL
+        };
+        Some(match s.backoff {
+            Some((until, _)) => at.max(until),
+            None => at,
+        })
+    }
+
+    /// Whether a reader's index is due at `now`.
+    fn index_due(&self, now: Instant) -> bool {
+        self.slots
+            .iter()
+            .any(|s| self.next_index(s).is_none_or(|t| t <= now))
+    }
+
+    /// The fallback index period of a watched reader (`index_fallback_secs`).
+    fn fallback(&self) -> Duration {
+        Duration::from_secs(u64::from(self.config.index_fallback_secs.max(1)))
+    }
+
+    /// Bring every reader's watch up to date (`SlotWatch::check`); the status file is written
+    /// again when a state changed.
+    fn check_watches(&mut self, now: Instant) {
+        if !self.watching {
+            return;
+        }
+        let fallback = self.fallback();
+        let mut changed = self.watch_written.is_none() && self.watch_status.is_some();
+        let mut lines = Vec::new();
+        for slot in &mut self.slots {
+            let provider = &slot.provider;
+            let before = slot.watch.state.on();
+            changed |= slot
+                .watch
+                .check(slot.kind, &self.changes, fallback, now, || {
+                    guarded(|| Ok(provider.watch_roots())).ok().flatten()
+                });
+            if before != slot.watch.state.on() {
+                let line = match slot.watch.status(slot.name) {
+                    ReaderWatch {
+                        state,
+                        why: None,
+                        folders,
+                        ..
+                    } => {
+                        format!("[engine] {}: {state} {folders} folders", slot.name)
+                    }
+                    ReaderWatch {
+                        state,
+                        why: Some(why),
+                        ..
+                    } => {
+                        format!(
+                            "[engine] {}: {state} every {} s: {why}",
+                            slot.name,
+                            INDEX_POLL.as_secs()
+                        )
+                    }
+                };
+                lines.push(line);
+            }
+        }
+        for line in lines {
+            self.say(&line);
+        }
+        if changed {
+            self.write_watch_status();
+        }
+    }
+
+    /// Write the status file (`set_watch_status`), when it differs from the last written.
+    fn write_watch_status(&mut self) {
+        let Some(path) = self.watch_status.clone() else {
+            return;
+        };
+        let status = self.watch_report();
+        if self.watch_written.as_ref() == Some(&status) {
+            return;
+        }
+        // Written or not, not tried again until it changes (a failure is logged once).
+        if let Err(e) = status.write(&path) {
+            self.say(&format!("[engine] watch status {}: {e}", path.display()));
+        }
+        self.watch_written = Some(status);
+    }
+
+    /// How each reader is indexed now: watched (on change) or polled, and why.
+    pub fn watch_report(&self) -> WatchStatus {
+        WatchStatus {
+            fallback_secs: self.fallback().as_secs(),
+            poll_secs: INDEX_POLL.as_secs(),
+            readers: self.slots.iter().map(|s| s.watch.status(s.name)).collect(),
+        }
+    }
+
+    /// Write how each reader is indexed to `path` whenever it changes (`switchyard doctor`
+    /// reads it).
+    pub fn set_watch_status(&mut self, path: PathBuf) {
+        self.watch_status = Some(path);
+        self.watch_written = None;
+    }
+
+    /// Watch the readers' roots (on by default); off, every reader indexes every `INDEX_POLL`.
+    pub fn set_watching(&mut self, on: bool) {
+        self.watching = on;
+        if !on {
+            for slot in &mut self.slots {
+                slot.watch = watching::SlotWatch::default();
+            }
+        }
     }
 
     /// Prime if needed, then tick until `stop` is set. `publish(snapshot, changed)` gets every
@@ -1337,6 +1490,7 @@ impl Engine {
             }
             if let Some(i) = self.slots.iter().position(|s| s.kind == *id) {
                 let gone = self.slots.remove(i);
+                self.changes.forget(gone.kind);
                 changed |= !gone.index.is_empty() || !gone.live.is_empty();
                 self.errors.retain(|k, _| k.0 != gone.name);
                 self.panics.retain(|k, _| k.0 != gone.name);
@@ -1362,6 +1516,8 @@ impl Engine {
             });
             slot.provider = provider;
             slot.backoff = None;
+            // The new provider's roots may differ (a path setting changed): asked for again.
+            slot.watch = watching::SlotWatch::default();
             // Not full until the new provider's own scan merges (the rows are the old one's).
             slot.read_full = false;
             changed |= self.apply_one(i, scan, Scan::Changed, now);
@@ -1489,15 +1645,39 @@ impl Engine {
         }
     }
 
-    /// The jobs of every provider whose scans aren't paused.
-    fn jobs(&mut self, scan: Scan, now: Instant) -> Jobs {
+    /// The jobs of every provider whose scans aren't paused and whose index is due (`all`:
+    /// every one). A watched reader indexed for a change is told which roots changed
+    /// (`index_changed`); any other index, `None`.
+    fn jobs(&mut self, scan: Scan, now: Instant, all: bool) -> Jobs {
         let mut jobs = Vec::new();
         for i in 0..self.slots.len() {
-            let slot = &mut self.slots[i];
+            let slot = &self.slots[i];
             if slot.backoff.is_some_and(|(until, _)| now < until) {
                 continue;
             }
+            let next = self.next_index(slot);
+            if !all && next.is_some_and(|t| t > now) {
+                continue;
+            }
+            // A watched reader's index for a change says what changed; its fallback index
+            // (and every other) reads everything. The changes are taken now: one coming in
+            // during the scan marks the reader again.
+            let watched = slot.watch.state.on();
+            let for_change = watched && self.changes.dirty(slot.kind);
+            let taken = if watched {
+                self.changes.take(slot.kind)
+            } else {
+                None
+            };
+            let changed = if for_change && !all { taken } else { None };
+            let slot = &mut self.slots[i];
+            slot.last_index = Some(now);
             let provider = &mut slot.provider;
+            if let Err(p) = caught(|| provider.index_changed(changed)) {
+                self.index_failed(i, ProviderError::Panicked(panic_message(&*p)), now);
+                continue;
+            }
+            let provider = &mut self.slots[i].provider;
             match caught(|| provider.index_job(scan)) {
                 Ok(job) => jobs.push((i, job)),
                 Err(p) => self.index_failed(i, ProviderError::Panicked(panic_message(&*p)), now),
@@ -1511,14 +1691,13 @@ impl Engine {
     /// and reported. Such a scan has no timeout (nothing could watch it), but without threads
     /// there are no rows at all otherwise; each later scan tries the thread again.
     fn start_index(&mut self, scan: Scan, now: Instant) -> Option<bool> {
-        let jobs = self.jobs(scan, now);
+        let jobs = self.jobs(scan, now, true);
         self.send_jobs(jobs, scan, now)
     }
 
     /// `start_index` for jobs already made.
     fn send_jobs(&mut self, mut jobs: Jobs, scan: Scan, now: Instant) -> Option<bool> {
         if jobs.is_empty() {
-            self.last_index = Some(now);
             return Some(false);
         }
         let key = (ENGINE, "index thread");
@@ -1604,7 +1783,10 @@ impl Engine {
             self.rebuild_ids.extend(ids);
         }
         self.worker = None;
-        self.last_index = Some(now);
+        // The lost scan's readers wait their cadence from when it started, as after a merge.
+        for slot in &mut self.slots {
+            slot.last_index.get_or_insert(now);
+        }
         self.fail_text((ENGINE, "index thread"), "stopped".into(), false, true);
     }
 
@@ -1617,7 +1799,7 @@ impl Engine {
 
     /// An index scan on this thread. True when any row was added, changed or removed.
     fn index_inline(&mut self, scan: Scan, now: Instant) -> bool {
-        let jobs = self.jobs(scan, now);
+        let jobs = self.jobs(scan, now, true);
         self.apply_results(run_jobs(jobs), scan, now)
     }
 
@@ -1689,7 +1871,6 @@ impl Engine {
 
     /// Merge one scan's results. True when any row was added, changed or removed.
     fn apply_results(&mut self, results: JobResults, scan: Scan, now: Instant) -> bool {
-        self.last_index = Some(now);
         self.clear((ENGINE, "index"));
         let mut changed = false;
         for (i, result) in results {
@@ -1711,6 +1892,8 @@ impl Engine {
         scan: Scan,
         now: Instant,
     ) -> bool {
+        // Its cadence runs from the merge, as the one index timer's did.
+        self.slots[i].last_index = Some(now);
         let delta = match result {
             Ok(r) => {
                 let provider = &mut self.slots[i].provider;
@@ -2138,6 +2321,8 @@ fn shared_inputs(cfg: &Config) -> Config {
     c.summary_templates.clear();
     c.tags.clear();
     c.max_input_chars = 0;
+    // The engine's own cadence, not a provider input.
+    c.index_fallback_secs = 0;
     c
 }
 
@@ -2389,6 +2574,10 @@ mod tests {
         owners_panics: bool,
         /// Its `live_since` (handed over at a rebuild).
         since: crate::providers::LiveSince,
+        /// Its `watch_roots`.
+        roots: Option<Vec<PathBuf>>,
+        /// What each `index_changed` was told.
+        changed_calls: Vec<Option<Vec<PathBuf>>>,
     }
 
     struct FakeProvider(Arc<Mutex<ProvState>>);
@@ -2426,6 +2615,12 @@ mod tests {
         }
         fn live_needs_procs(&self) -> bool {
             self.0.lock().unwrap().needs_procs
+        }
+        fn watch_roots(&self) -> Option<Vec<PathBuf>> {
+            self.0.lock().unwrap().roots.clone()
+        }
+        fn index_changed(&mut self, changed: Option<Vec<PathBuf>>) {
+            self.0.lock().unwrap().changed_calls.push(changed);
         }
         fn index_job(&mut self, scan: Scan) -> IndexJob {
             let mut st = self.0.lock().unwrap();
@@ -3970,5 +4165,207 @@ mod tests {
         });
         // The prime, the full index right after it, a live read.
         assert_eq!(seen, [(3, true), (3, false), (3, false)]);
+    }
+
+    // Index on change (SY-44.11), over a real watch of a temp dir and the real clock.
+
+    /// A temp dir (canonical: FSEvents reports real paths), removed on drop.
+    struct Tmp(PathBuf);
+
+    impl Tmp {
+        fn new(tag: &str) -> Tmp {
+            static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "switchyard-watch-{}-{}-{tag}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Tmp(std::fs::canonicalize(&dir).unwrap())
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl Rig {
+        /// A rig whose reader lists `roots`, primed now.
+        fn watching(roots: Vec<PathBuf>) -> Rig {
+            let mut r = Rig::with(|st| st.roots = Some(roots));
+            r.engine.prime(Instant::now());
+            r
+        }
+
+        /// Tick on the real clock every 50 ms for `ms`, or until `until` holds.
+        fn run_for(&mut self, ms: u64, mut until: impl FnMut(&Rig) -> bool) -> Duration {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(ms) {
+                self.engine.tick(Instant::now());
+                if until(self) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            start.elapsed()
+        }
+
+        fn indexes(&self) -> usize {
+            self.prov().index_calls.len()
+        }
+
+        fn state(&self) -> ReaderWatch {
+            self.engine.watch_report().readers.remove(0)
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_watched_reader_indexes_once_per_burst_and_not_while_idle() {
+        let dir = Tmp::new("burst");
+        let mut r = Rig::watching(vec![dir.0.clone()]);
+        // Arming counts as a change: the same tick indexes, reading all; then quiet.
+        let primed = r.indexes();
+        r.engine.tick(Instant::now());
+        assert_eq!(r.state().state, "watching", "{:?}", r.state());
+        assert_eq!(r.indexes(), primed + 1, "the arm's index");
+        assert_eq!(r.prov().changed_calls.last(), Some(&None));
+        r.run_for(1000, |_| false);
+        let idle = r.indexes();
+        r.run_for(2500, |_| false);
+        assert_eq!(
+            r.indexes(),
+            idle,
+            "no index while nothing changes, past INDEX_POLL"
+        );
+        for i in 0..50 {
+            std::fs::write(dir.0.join(format!("f{i}")), "x").unwrap();
+        }
+        let took = r.run_for(2000, |r| r.indexes() > idle);
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        r.run_for(1500, |_| false);
+        assert_eq!(r.indexes(), idle + 1, "the burst is one index");
+        assert_eq!(
+            r.prov().changed_calls.last(),
+            Some(&Some(vec![dir.0.clone()])),
+            "told which root changed"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_watched_reader_still_indexes_on_the_fallback_timer() {
+        let dir = Tmp::new("fallback");
+        let mut r = Rig::watching(vec![dir.0.clone()]);
+        r.engine.config.index_fallback_secs = 2;
+        r.run_for(1500, |_| false);
+        let after_arm = r.indexes();
+        r.run_for(2600, |r| r.indexes() > after_arm);
+        assert_eq!(r.indexes(), after_arm + 1, "the fallback index");
+        assert_eq!(r.prov().changed_calls.last(), Some(&None), "reads all");
+        assert_eq!(r.engine.watch_report().fallback_secs, 2);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_root_not_there_yet_is_polled_then_watched_once_it_appears() {
+        let dir = Tmp::new("later");
+        let later = dir.0.join("later");
+        let mut r = Rig::watching(vec![later.clone()]);
+        r.engine.tick(Instant::now());
+        let st = r.state();
+        assert_eq!(st.state, "polling");
+        assert!(
+            st.why.as_deref().unwrap().contains("isn't there yet"),
+            "{st:?}"
+        );
+        // Polled as before: an index every INDEX_POLL.
+        let before = r.indexes();
+        r.run_for(2600, |_| false);
+        assert!(r.indexes() > before, "polled");
+        std::fs::create_dir(&later).unwrap();
+        let took = r.run_for(3000, |r| r.state().state == "watching");
+        assert_eq!(r.state().state, "watching", "{took:?}");
+        // A write after that (past `CHANGE_GAP`) is seen.
+        r.run_for(2100, |_| false);
+        let n = r.indexes();
+        std::fs::write(later.join("s.jsonl"), "{}").unwrap();
+        let took = r.run_for(2000, |r| r.indexes() > n);
+        assert!(r.indexes() > n && took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_root_that_isnt_a_folder_polls_and_says_why() {
+        let dir = Tmp::new("file");
+        let file = dir.0.join("db");
+        std::fs::write(&file, "").unwrap();
+        let mut r = Rig::watching(vec![file]);
+        r.tick(1);
+        let st = r.state();
+        assert_eq!(st.state, "polling");
+        assert!(
+            st.why.as_deref().unwrap().contains("isn't a folder"),
+            "{st:?}"
+        );
+        // The old cadence, on the fake clock: INDEX_POLL after the last.
+        let n = r.indexes();
+        r.tick(1000);
+        assert_eq!(r.indexes(), n);
+        r.tick(INDEX_POLL.as_millis() as u64 + 10);
+        assert_eq!(r.indexes(), n + 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_lost_root_polls_until_it_is_back() {
+        let dir = Tmp::new("lost");
+        let root = dir.0.join("root");
+        std::fs::create_dir(&root).unwrap();
+        let mut r = Rig::watching(vec![root.clone()]);
+        r.engine.tick(Instant::now());
+        assert_eq!(r.state().state, "watching");
+        std::fs::remove_dir_all(&root).unwrap();
+        r.run_for(2000, |r| r.state().state != "watching");
+        let st = r.state();
+        assert_eq!(st.state, "polling", "{st:?}");
+        std::fs::create_dir(&root).unwrap();
+        r.run_for(3000, |r| r.state().state == "watching");
+        assert_eq!(r.state().state, "watching");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_status_file_says_how_each_reader_is_indexed() {
+        let dir = Tmp::new("status");
+        let file = dir.0.join(WATCH_FILE);
+        let mut r = Rig::watching(vec![dir.0.clone(), dir.0.join("gone")]);
+        r.engine.set_watch_status(file.clone());
+        r.engine.tick(Instant::now());
+        let status = WatchStatus::read(&file).expect("written");
+        assert_eq!(status, r.engine.watch_report());
+        assert_eq!(status.poll_secs, INDEX_POLL.as_secs());
+        let st = &status.readers[0];
+        assert_eq!((st.state.as_str(), st.folders), ("watching", 1));
+        assert_eq!(st.missing, [dir.0.join("gone").display().to_string()]);
+    }
+
+    #[test]
+    fn a_reader_with_no_roots_and_watching_off_keep_the_old_cadence() {
+        for off in [false, true] {
+            let mut r = Rig::new();
+            r.engine.set_watching(!off);
+            r.tick(0);
+            r.tick(1);
+            assert_eq!(r.state().state, if off { "starting" } else { "polling" });
+            let n = r.indexes();
+            r.tick(1000);
+            assert_eq!(r.indexes(), n);
+            r.tick(INDEX_POLL.as_millis() as u64 + 10);
+            assert_eq!(r.indexes(), n + 1);
+        }
     }
 }

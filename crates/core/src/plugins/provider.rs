@@ -263,6 +263,11 @@ pub struct PluginProvider {
     /// How long `live` waits for its context to load (on a thread of its own) before it
     /// reports "still loading": the engine's live tick never waits out a slow load.
     pub load_wait: Duration,
+    /// The roots changes were seen under since the last index (`index_changed`), for the next
+    /// index call; `None` when not known.
+    changed: Option<Vec<PathBuf>>,
+    /// The effective read roots as last told to the plugin (`roots.changed`).
+    told_roots: Option<Vec<PathBuf>>,
 }
 
 /// The provider for plugin `id` (`registry::Build::Plugin`). A plugin the host doesn't serve
@@ -306,6 +311,8 @@ impl PluginProvider {
             faults: Vec::new(),
             live_faults: Vec::new(),
             load_wait: LIVE_DEADLINE,
+            changed: None,
+            told_roots: None,
         }
     }
 
@@ -467,7 +474,54 @@ impl SessionProvider for PluginProvider {
         self.uses_procs
     }
 
+    /// The plugin's effective read roots as they resolve now (globs expanded), each a folder: a
+    /// file root (agy's summaries DB, say) is watched through its folder.
+    fn watch_roots(&self) -> Option<Vec<PathBuf>> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        for r in super::services::read_roots(&self.entry).granted() {
+            let dir = if r.is_dir() {
+                r
+            } else {
+                match r.parent() {
+                    Some(p) => p.to_path_buf(),
+                    None => continue,
+                }
+            };
+            if !out.contains(&dir) {
+                out.push(dir);
+            }
+        }
+        Some(out)
+    }
+
+    fn index_changed(&mut self, changed: Option<Vec<PathBuf>>) {
+        self.changed = changed;
+    }
+
     fn index_job(&mut self, scan: Scan) -> IndexJob {
+        // The host's change notifications for the read roots (plugin design §5): the roots' own
+        // set, when a glob match came or went, and with each index call, what changed.
+        let roots = super::services::read_roots(&self.entry).granted();
+        if self.told_roots.as_ref() != Some(&roots) {
+            let list: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
+            for ctx in [Ctx::Index, Ctx::Main] {
+                self.host.notify(
+                    self.id.as_str(),
+                    ctx,
+                    "roots.changed",
+                    json!({"roots": list}),
+                );
+            }
+            self.told_roots = Some(roots);
+        }
+        let changed: Value = match self.changed.take() {
+            Some(c) => json!(
+                c.iter()
+                    .map(|r| r.display().to_string())
+                    .collect::<Vec<_>>()
+            ),
+            None => Value::Null,
+        };
         let kept = self.cursor.take();
         let first = kept.is_none() || scan == Scan::Full;
         let cursor = match scan {
@@ -496,6 +550,7 @@ impl SessionProvider for PluginProvider {
                     "cursor": cursor,
                     "live_ids": live_ids,
                     "summary_roots": summary_roots,
+                    "changed": changed,
                 }),
                 INDEX_DEADLINE,
             );

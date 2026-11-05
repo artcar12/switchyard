@@ -491,6 +491,13 @@ fn now_ms() -> i64 {
 }
 
 impl SessionProvider for Agy {
+    /// The store folder: the summaries pair and each session's transcript (`brain/`) are under
+    /// it. Its live-only folders (`conversations/`, `presence/`) change while agy runs, which
+    /// only costs an index then.
+    fn watch_roots(&self) -> Option<Vec<PathBuf>> {
+        Some(vec![self.ctx.root.clone()])
+    }
+
     fn provider(&self) -> ProviderId {
         crate::providers::agy::ID
     }

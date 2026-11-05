@@ -536,6 +536,18 @@ fn summary_run(cwd: Option<&str>, roots: &[PathBuf]) -> bool {
 }
 
 impl SessionProvider for ClaudeCode {
+    /// The CLI transcripts (`<claude_dir>/projects`) and, in each desktop data dir, the Code and
+    /// Cowork record folders (Cowork's transcripts are inside its records' folders). A desktop
+    /// data dir that appears later is found by the fallback index, which looks again.
+    fn watch_roots(&self) -> Option<Vec<PathBuf>> {
+        let mut roots = vec![self.cfg.claude_dir.join("projects")];
+        for d in desktop::data_dirs(&self.cfg) {
+            roots.push(d.join("claude-code-sessions"));
+            roots.push(d.join("local-agent-mode-sessions"));
+        }
+        Some(roots)
+    }
+
     fn provider(&self) -> ProviderId {
         crate::providers::claude_code::ID
     }

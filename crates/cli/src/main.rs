@@ -484,8 +484,68 @@ fn doctor(files: &[PathBuf], paths: &Paths, out: &mut impl Write) -> io::Result<
     all_ok &= check_classes(&project_classes_file(paths), &cfg, &data, release, out)?;
     plugins_moved(file.as_deref(), &data, out)?;
     providers(&cfg, out)?;
+    watching(&cfg, &data, out)?;
     plugin::doctor(&cfg, &data, out)?;
     Ok(all_ok)
+}
+
+/// How the readers are indexed (SY-44.11): whether each built-in reader's folders can be watched
+/// now, and what the app last wrote (its plugin readers too). A reader that can't be watched
+/// indexes every 2 s instead; never a failure of doctor's.
+fn watching(cfg: &Config, data: &Path, out: &mut impl Write) -> io::Result<()> {
+    use switchyard_core::platform::watch::usable;
+    let readers: [Box<dyn SessionProvider>; 3] = [
+        Box::new(ClaudeCode::new(cfg)),
+        Box::new(Opencode::new(cfg)),
+        Box::new(Agy::new(cfg)),
+    ];
+    for p in readers {
+        let name = p.provider().as_str();
+        let roots = p.watch_roots().unwrap_or_default();
+        let refused: Vec<String> = roots.iter().filter_map(|r| usable(r).err()).collect();
+        let n = roots.len() - refused.len();
+        if refused.is_empty() {
+            writeln!(
+                out,
+                "index {name}: on change, {n} folder{} can be watched",
+                if n == 1 { "" } else { "s" }
+            )?;
+        } else {
+            writeln!(
+                out,
+                "index {name}: {n} of {} folders can be watched; {}",
+                roots.len(),
+                refused.join("; ")
+            )?;
+        }
+    }
+    let file = data.join(switchyard_core::engine::WATCH_FILE);
+    let Some(status) = switchyard_core::engine::WatchStatus::read(&file) else {
+        return writeln!(
+            out,
+            "index: no status from the app yet ({})",
+            file.display()
+        );
+    };
+    for r in &status.readers {
+        let mut line = match (r.state.as_str(), &r.why) {
+            ("watching", _) => format!(
+                "watching {} folders, a fallback index every {} s",
+                r.folders, status.fallback_secs
+            ),
+            (_, Some(why)) => format!("polling every {} s: {why}", status.poll_secs),
+            (state, None) => state.to_owned(),
+        };
+        if !r.missing.is_empty() {
+            line.push_str(&format!(
+                "; not there yet (looked for every {} s): {}",
+                status.poll_secs,
+                r.missing.join(", ")
+            ));
+        }
+        writeln!(out, "index {} in the app: {line}", r.reader)?;
+    }
+    Ok(())
 }
 
 /// What the move to plugins (P1) did, counts and paths only: the config file's legacy keys still
