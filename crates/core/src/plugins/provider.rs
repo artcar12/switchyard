@@ -266,9 +266,18 @@ pub struct PluginProvider {
     /// The roots changes were seen under since the last index (`index_changed`), for the next
     /// index call; `None` when not known.
     changed: Option<Vec<PathBuf>>,
+    /// The clock `live` is given (epoch ms), fixed by `plugin test` and parity tests; `None`:
+    /// the real one.
+    pub clock: Option<i64>,
     /// The effective read roots at the last index call: `roots.changed` goes to the loaded
     /// contexts when they differ (a context loading later starts from the roots as they are).
     last_roots: Option<Vec<PathBuf>>,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// The provider for plugin `id` (`registry::Build::Plugin`). A plugin the host doesn't serve
@@ -313,6 +322,7 @@ impl PluginProvider {
             live_faults: Vec::new(),
             load_wait: LIVE_DEADLINE,
             changed: None,
+            clock: None,
             last_roots: None,
         }
     }
@@ -405,7 +415,18 @@ impl SessionProvider for PluginProvider {
             .load_for(self.id.as_str(), Ctx::Main, self.load_wait)
             .map_err(|e| ProviderError::Format(format!("plugin {}: {e}", self.id)))?;
         let view = process_view(&self.entry, platform, procs, &self.summary_roots);
-        let v = self.call(Ctx::Main, "live", json!({"procs": view}), LIVE_DEADLINE)?;
+        let summary_roots: Vec<String> = self
+            .summary_roots
+            .iter()
+            .map(|r| r.display().to_string())
+            .collect();
+        let now = self.clock.unwrap_or_else(now_ms);
+        let v = self.call(
+            Ctx::Main,
+            "live",
+            json!({"procs": view, "now": now, "summary_roots": summary_roots}),
+            LIVE_DEADLINE,
+        )?;
         if let Some(u) = v["live_uses_procs"].as_bool() {
             self.uses_procs = u;
         }

@@ -93,7 +93,12 @@ async function handle(plugin: Plugin, method: string, p: Record<string, unknown>
       };
     }
     case "live": {
-      const rows: LiveRow[] = plugin.live ? await plugin.live((p.procs as never) ?? []) : [];
+      const rows: LiveRow[] = plugin.live
+        ? await plugin.live((p.procs as never) ?? [], {
+          now: typeof p.now === "number" ? p.now : Date.now(),
+          summaryRoots: (p.summary_roots as string[]) ?? [],
+        })
+        : [];
       return { sessions: withResume(plugin, rows), live_uses_procs: usesProcs(plugin) };
     }
     case "prose":

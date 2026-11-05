@@ -1,0 +1,21 @@
+{
+  "id": "opencode",
+  "name": "opencode",
+  "tag": "OC",
+  "color": "#4a90d9",
+  "version": "0.1.0",
+  "protocol": 1,
+  "entry": "plugin.ts",
+  "inputs": ["reader"],
+  "capabilities": ["resume", "summaries"],
+  "processes": ["opencode", "opencode.exe"],
+  "cli": { "program": "opencode" },
+  "summary": { "args": "run --pure --agent plan" },
+  "settings": {
+    "data_dir": {
+      "type": "path",
+      "grants_read": ["opencode.db", "opencode.db-wal", "opencode.db-shm", "log/opencode.log"],
+      "default": "${XDG_DATA_HOME:-~/.local/share}/opencode"
+    }
+  }
+}

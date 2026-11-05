@@ -1,0 +1,294 @@
+{
+ "index": [
+  {
+   "id": "ses_pin"
+  },
+  {
+   "id": "ses_other"
+  },
+  {
+   "id": "ses_two_a"
+  },
+  {
+   "id": "ses_two_b"
+  }
+ ],
+ "runs": [
+  {
+   "name": "not session processes",
+   "procs": [
+    {
+     "pid": 1,
+     "args": [
+      "opencode",
+      "serve"
+     ],
+     "cwd": "{{CASE}}/projects/other",
+     "start": "2026-10-07T19:06:40Z"
+    },
+    {
+     "pid": 2,
+     "args": [
+      "opencode",
+      "models"
+     ],
+     "cwd": "{{CASE}}/projects/other",
+     "start": "2026-10-07T19:06:40Z"
+    },
+    {
+     "pid": 3,
+     "args": [
+      "/usr/local/bin/opencode",
+      "debug",
+      "config"
+     ],
+     "cwd": "{{CASE}}/projects/other",
+     "start": "2026-10-07T19:06:40Z"
+    },
+    {
+     "pid": 4,
+     "args": [
+      "opencode",
+      "x",
+      "--",
+      "opencode-mcp-server"
+     ],
+     "cwd": "{{CASE}}/projects/other",
+     "start": "2026-10-07T19:06:40Z"
+    },
+    {
+     "pid": 5,
+     "args": [
+      "node",
+      "/x/bin/opencode"
+     ],
+     "cwd": "{{CASE}}/projects/other",
+     "start": "2026-10-07T19:06:40Z"
+    },
+    {
+     "pid": 6,
+     "args": [
+      "sleep",
+      "100"
+     ],
+     "cwd": "{{CASE}}/projects/other",
+     "start": "2026-10-07T19:06:40Z"
+    }
+   ],
+   "live": []
+  },
+  {
+   "name": "-s pins the session, whatever the dir",
+   "procs": [
+    {
+     "pid": 10,
+     "args": [
+      "opencode",
+      "-s",
+      "ses_pin"
+     ],
+     "cwd": "{{CASE}}/projects/other",
+     "start": "2026-10-07T19:15:00Z"
+    }
+   ],
+   "live": [
+    {
+     "id": "ses_pin",
+     "status": "idle",
+     "pid": 10
+    }
+   ]
+  },
+  {
+   "name": "--session=",
+   "procs": [
+    {
+     "pid": 11,
+     "args": [
+      "opencode",
+      "--session=ses_pin"
+     ],
+     "cwd": "{{CASE}}/projects/other",
+     "start": "2026-10-07T19:15:00Z"
+    }
+   ],
+   "live": [
+    {
+     "id": "ses_pin",
+     "status": "idle",
+     "pid": 11
+    }
+   ]
+  },
+  {
+   "name": "--session x",
+   "procs": [
+    {
+     "pid": 12,
+     "args": [
+      "opencode",
+      "--model",
+      "m",
+      "--session",
+      "ses_pin"
+     ],
+     "cwd": "{{CASE}}/projects/other",
+     "start": "2026-10-07T19:15:00Z"
+    }
+   ],
+   "live": [
+    {
+     "id": "ses_pin",
+     "status": "idle",
+     "pid": 12
+    }
+   ]
+  },
+  {
+   "name": "a positional project dir",
+   "procs": [
+    {
+     "pid": 13,
+     "args": [
+      "opencode",
+      "../oc-proj"
+     ],
+     "cwd": "{{CASE}}/projects/other",
+     "start": "2026-10-07T19:06:40Z"
+    }
+   ],
+   "live": [
+    {
+     "id": "ses_pin",
+     "status": "idle",
+     "pid": 13
+    }
+   ]
+  },
+  {
+   "name": "run --dir",
+   "procs": [
+    {
+     "pid": 14,
+     "args": [
+      "opencode",
+      "run",
+      "--dir",
+      "{{CASE}}/projects/oc-proj",
+      "hello"
+     ],
+     "cwd": "{{CASE}}/projects/other",
+     "start": "2026-10-07T19:06:40Z"
+    }
+   ],
+   "live": [
+    {
+     "id": "ses_pin",
+     "status": "idle",
+     "pid": 14
+    }
+   ]
+  },
+  {
+   "name": "-c takes the dir's latest",
+   "procs": [
+    {
+     "pid": 15,
+     "args": [
+      "opencode",
+      "-c"
+     ],
+     "cwd": "{{CASE}}/projects/oc-proj",
+     "start": "2026-10-07T19:15:00Z"
+    }
+   ],
+   "live": [
+    {
+     "id": "ses_pin",
+     "status": "idle",
+     "pid": 15
+    }
+   ]
+  },
+  {
+   "name": "not updated since the start: nothing yet",
+   "procs": [
+    {
+     "pid": 16,
+     "args": [
+      "opencode"
+     ],
+     "cwd": "{{CASE}}/projects/oc-proj",
+     "start": "2026-10-07T19:15:00Z"
+    }
+   ],
+   "live": []
+  },
+  {
+   "name": "a wrapper chain is one process",
+   "procs": [
+    {
+     "pid": 17,
+     "args": [
+      "opencode",
+      "-s",
+      "ses_pin"
+     ],
+     "cwd": "{{CASE}}/projects/other",
+     "start": "2026-10-07T19:15:00Z"
+    },
+    {
+     "pid": 18,
+     "args": [
+      "opencode",
+      "-s",
+      "ses_pin"
+     ],
+     "cwd": "{{CASE}}/projects/other",
+     "start": "2026-10-07T19:15:00Z",
+     "ppid": 17
+    }
+   ],
+   "live": [
+    {
+     "id": "ses_pin",
+     "status": "idle",
+     "pid": 18
+    }
+   ]
+  },
+  {
+   "name": "two processes, one dir: a guess is unknown",
+   "procs": [
+    {
+     "pid": 19,
+     "args": [
+      "opencode"
+     ],
+     "cwd": "{{CASE}}/projects/two",
+     "start": "2026-10-07T19:11:40Z"
+    },
+    {
+     "pid": 20,
+     "args": [
+      "opencode"
+     ],
+     "cwd": "{{CASE}}/projects/two",
+     "start": "2026-10-07T19:11:40Z"
+    }
+   ],
+   "live": [
+    {
+     "id": "ses_two_b",
+     "status": "unknown",
+     "pid": 19
+    },
+    {
+     "id": "ses_two_a",
+     "status": "unknown",
+     "pid": 20
+    }
+   ]
+  }
+ ]
+}

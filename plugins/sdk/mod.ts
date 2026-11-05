@@ -132,6 +132,16 @@ export interface IndexContext {
   changed: string[] | null;
 }
 
+/** What `live` is told about the host. */
+export interface LiveContext {
+  /** The host's clock for this call, epoch ms: what a status that ages with time (a tool
+   * running for more than a second, say) is judged against, so a fixture can fix it. */
+  now: number;
+  /** Where summary runs work (as in `IndexContext`): a process whose project is under one is a
+   * summary run's. */
+  summaryRoots: string[];
+}
+
 export interface Plugin {
   index?(
     scan: Scan,
@@ -139,7 +149,7 @@ export interface Plugin {
     liveIds: string[],
     ctx: IndexContext,
   ): IndexResult | Promise<IndexResult>;
-  live?(procs: Proc[]): LiveRow[] | Promise<LiveRow[]>;
+  live?(procs: Proc[], ctx: LiveContext): LiveRow[] | Promise<LiveRow[]>;
   prose?(id: string): ProseEntry[] | Promise<ProseEntry[]>;
   resume?(session: Row): Resume | null | undefined;
   openNative?(session: Row): { link: string } | null | Promise<{ link: string } | null>;

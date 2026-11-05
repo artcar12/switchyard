@@ -20,7 +20,20 @@
 //! The case folder is copied to a scratch folder first, and the case runs there: `{{CASE}}` (the
 //! scratch case folder) and `{{DATA}}` (its `data/`) are replaced in every text file, and
 //! `expected.json` and `settings.json` too, so a fixture can name absolute paths; each `X.db.sql`
-//! is built into the SQLite file `X.db`.
+//! is built into the SQLite file `X.db`. A run may also set `now` (the clock `live` is given,
+//! RFC 3339 text or epoch ms) and `files` (`{path: text}`, relative to the case folder, written
+//! before the run).
+//!
+//! A fixtures dir may also hold R1 pairs, opencode's format (`spikes/r1-formats/opencode.md` §7,
+//! `crates/core/tests/fixtures/opencode`): `X.sql` builds the store, the first `.db` file the
+//! plugin's path setting grants (`{{CWD}}` is `<case>/projects/oc-proj`, `{{HOME}}` the case
+//! folder, `{{USER}}` `dev`, the `_REL` forms without the leading `/`); `X.expected.json` lists
+//! `cases`, each the owning process's `start_ms` (or null), `now_ms`, optional `log` lines (the
+//! first `.log` file granted) and the expected status. Each case is a run: the process is
+//! `<program> -s <session>` in the project folder, and the live row must have the status
+//! (`archived` reads `idle`), `waiting_for`, the process, and for `error` the error's name and
+//! status code; with no process there is no live row, and the index row has the outcome the
+//! case names (`error`, `interrupted`, any other `ok`).
 //!
 //! The manifest is read strictly: unknown fields are an error here, and ignored in the app.
 //! Fixtures are synthetic, so differences are reported with their values.
@@ -278,6 +291,111 @@ pub fn diff_rows(what: &str, expected: &[Value], actual: &[Value]) -> Vec<String
     out
 }
 
+/// The first file a path setting grants with this extension (`.db`, `.log`), relative to it.
+fn granted_file(m: &PluginManifest, ext: &str) -> Option<String> {
+    m.settings.iter().find_map(|s| match &s.grants_read {
+        super::manifest::Grant::Sub(subs) => subs.iter().find(|p| p.ends_with(ext)).cloned(),
+        super::manifest::Grant::All(_) => None,
+    })
+}
+
+/// Stage R1 pair `name` (module docs) into `to`: the store built, and `expected.json` in this
+/// runner's own form.
+fn stage_pair(m: &PluginManifest, fixtures: &Path, name: &str, to: &Path) -> Result<(), String> {
+    let err = |p: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", p.display());
+    let db = granted_file(m, ".db").ok_or("R1 pairs need a path setting that grants a .db file")?;
+    let log = granted_file(m, ".log");
+    let sql_file = fixtures.join(format!("{name}.sql"));
+    let cwd = to.join("projects/oc-proj");
+    std::fs::create_dir_all(&cwd).map_err(|e| err(&cwd, &e))?;
+    let (cwd, home) = (cwd.display().to_string(), to.display().to_string());
+    let sql = std::fs::read_to_string(&sql_file)
+        .map_err(|e| err(&sql_file, &e))?
+        .replace("{{CWD_REL}}", cwd.trim_start_matches('/'))
+        .replace("{{CWD}}", &cwd)
+        .replace("{{HOME_REL}}", home.trim_start_matches('/'))
+        .replace("{{HOME}}", &home)
+        .replace("{{USER}}", "dev");
+    let store = to.join("data").join(&db);
+    if let Some(dir) = store.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| err(dir, &e))?;
+    }
+    rusqlite::Connection::open(&store)
+        .and_then(|c| c.execute_batch(&sql))
+        .map_err(|e| err(&sql_file, &e))?;
+    let exp = read_json(&fixtures.join(format!("{name}.expected.json")))?;
+    let sid = exp["session"].as_str().ok_or("no session")?;
+    let program = m
+        .cli_program
+        .clone()
+        .or_else(|| m.processes.first().map(|p| p.name.clone()))
+        .unwrap_or_default();
+    let mut index = json!({"id": sid, "cwd": cwd, "project": "oc-proj", "pid": null});
+    let mut runs = Vec::new();
+    for case in exp["cases"].as_array().ok_or("no cases")? {
+        let want = &case["expect"];
+        let now = case.get("now_ms").unwrap_or(&exp["now_ms"]).clone();
+        let mut files = Map::new();
+        if let Some(log) = &log {
+            let lines: String = case["log"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|l| format!("{l}\n"))
+                .collect();
+            files.insert(format!("data/{log}"), json!(lines));
+        }
+        let (procs, live) = match case["process"]["start_ms"].as_i64() {
+            Some(start) => {
+                let status = match want["status"].as_str() {
+                    Some("archived") => "idle",
+                    Some(s) => s,
+                    None => return Err(format!("{name}: a case without a status")),
+                };
+                let mut row = json!({
+                    "id": sid,
+                    "status": status,
+                    "waiting_for": if status == "waiting" { want["waiting_for"].clone() } else { Value::Null },
+                    "pid": 4242,
+                    "started": start,
+                });
+                if status == "error" {
+                    row["error_kind"] = want["detail"]["name"].clone();
+                    row["api_status"] = want["detail"]["statusCode"].clone();
+                }
+                (
+                    json!([{"pid": 4242, "args": [program, "-s", sid], "cwd": cwd, "start": start}]),
+                    json!([row]),
+                )
+            }
+            None => {
+                if let Some(o) = want["outcome"].as_str() {
+                    index["outcome"] = json!(match o {
+                        "error" | "interrupted" => o,
+                        _ => "ok",
+                    });
+                }
+                (json!([]), json!([]))
+            }
+        };
+        runs.push(json!({
+            "name": case["name"],
+            "now": now,
+            "files": files,
+            "procs": procs,
+            "live": live,
+        }));
+    }
+    let expected = json!({"index": [index], "runs": runs});
+    let file = to.join("expected.json");
+    std::fs::write(
+        &file,
+        serde_json::to_vec_pretty(&expected).unwrap_or_default(),
+    )
+    .map_err(|e| err(&file, &e))
+}
+
 fn run_case(
     cache: &Path,
     m: &PluginManifest,
@@ -321,7 +439,8 @@ fn run_case(
     });
     let mut diffs = Vec::new();
     for run in &runs {
-        let r = table_of(&run["procs"]).and_then(|t| run_with(&host, &fixture, t, m, &cfg, run));
+        let r =
+            table_of(&run["procs"]).and_then(|t| run_with(&host, &fixture, t, m, &cfg, case, run));
         let name = run["name"].as_str().unwrap_or_default();
         let tag = |d: String| {
             if name.is_empty() {
@@ -339,20 +458,57 @@ fn run_case(
     Ok(diffs)
 }
 
+/// A run's `now`: RFC 3339 text or epoch ms; none for the real clock.
+fn now_of(v: &Value) -> Result<Option<i64>, String> {
+    Ok(start_of(v)?.and_then(|s| s.epoch_ms))
+}
+
+/// A run's `files`, written under the case folder.
+fn write_files(case: &Path, files: &Value) -> Result<(), String> {
+    for (rel, text) in files.as_object().into_iter().flatten() {
+        let path = case.join(rel);
+        if !path.starts_with(case)
+            || Path::new(rel)
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(format!("files: {rel} must be inside the case folder"));
+        }
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        let text = text
+            .as_str()
+            .ok_or_else(|| format!("files: {rel}: the content is text"))?;
+        // A new file each run, renamed over the old one while that still holds its inode (so the
+        // number isn't reused), as a rotated or recreated file is: a reader that kept its place
+        // in the previous run's file starts over rather than read from mid-file.
+        let mut tmp = path.clone().into_os_string();
+        tmp.push(".new");
+        let tmp = PathBuf::from(tmp);
+        std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
 fn run_with(
     host: &Arc<Host>,
     fixture: &Fixture,
     table: Table,
     m: &PluginManifest,
     cfg: &Config,
+    case: &Path,
     run: &Value,
 ) -> Result<Vec<String>, String> {
     let procs = table.procs.clone();
     fixture.set(table);
+    write_files(case, &run["files"])?;
     let entry = host.entry(m.id.as_str()).ok_or("not registered")?;
     let mut p = PluginProvider::new(m.id, Arc::clone(host), entry, cfg);
     // One-shot: wait out the load rather than report it as still loading.
     p.load_wait = super::host::INIT_DEADLINE * 2;
+    p.clock = now_of(&run["now"])?;
     let mut diffs = Vec::new();
     let index = p.index(Scan::Full).map_err(|e| format!("index: {e}"))?;
     let rows: Vec<Value> = index
@@ -374,31 +530,43 @@ fn run_with(
     Ok(diffs)
 }
 
+/// The cases under `fixtures`, by name: folders with `expected.json` (false) and R1 pairs (true).
+pub(crate) fn cases(fixtures: &Path) -> Result<Vec<(String, bool)>, String> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(fixtures)
+        .map_err(|e| format!("{}: {e}", fixtures.display()))?
+        .flatten()
+    {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if p.join("expected.json").is_file() {
+            out.push((name, false));
+        } else if let Some(stem) = name.strip_suffix(".expected.json")
+            && fixtures.join(format!("{stem}.sql")).is_file()
+        {
+            out.push((stem.to_owned(), true));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 /// Run plugin `dir` against every case under `fixtures`, with Deno's cache under `cache`.
 pub fn run(dir: &Path, fixtures: &Path, cache: PathBuf) -> Result<Vec<CaseReport>, String> {
     let dir = std::fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let m = PluginManifest::read(&dir, true).map_err(|e| e.to_string())?;
     let hash = super::trust::permission_hash(&dir, &m)?;
-    let mut cases: Vec<PathBuf> = std::fs::read_dir(fixtures)
-        .map_err(|e| format!("{}: {e}", fixtures.display()))?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.join("expected.json").is_file())
-        .collect();
-    cases.sort();
+    let cases = cases(fixtures)?;
     if cases.is_empty() {
         return Err(format!(
-            "no cases in {} (each is a folder with expected.json)",
+            "no cases in {} (each is a folder with expected.json, or an X.sql and \
+             X.expected.json pair)",
             fixtures.display()
         ));
     }
     let scratch = cache.join("cases");
     let mut out = Vec::new();
-    for case in cases {
-        let name = case
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+    for (name, pair) in cases {
         let staged = scratch.join(&name);
         let _ = std::fs::remove_dir_all(&staged);
         let diffs = std::fs::create_dir_all(&staged)
@@ -407,7 +575,11 @@ pub fn run(dir: &Path, fixtures: &Path, cache: PathBuf) -> Result<Vec<CaseReport
                 std::fs::canonicalize(&staged).map_err(|e| format!("{}: {e}", staged.display()))
             })
             .and_then(|staged| {
-                stage(&case, &staged, &staged)?;
+                if pair {
+                    stage_pair(&m, fixtures, &name, &staged)?;
+                } else {
+                    stage(&fixtures.join(&name), &staged, &staged)?;
+                }
                 run_case(&cache, &m, &dir, &hash, &staged)
             })
             .unwrap_or_else(|e| vec![e]);
@@ -666,6 +838,267 @@ mod tests {
         step("removed", 0, 1);
         drop(db);
         host.shutdown();
+    }
+
+    fn opencode_fixtures() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode")
+    }
+
+    #[test]
+    fn the_opencode_plugin_passes_its_cases() {
+        if deno().is_none() {
+            return;
+        }
+        let cache = Tmp::new("conf-opencode");
+        let dir = plugins_dir().join("first-party/opencode");
+        let mut r = run(&dir, &opencode_fixtures(), cache.path().join("rt")).unwrap();
+        assert!(r.len() >= 12, "{r:?}");
+        r.extend(
+            run(
+                &dir,
+                &plugins_dir().join("test/fixtures/opencode"),
+                cache.path().join("rt"),
+            )
+            .unwrap(),
+        );
+        for c in &r {
+            assert_eq!(c.diffs, Vec::<String>::new(), "{}", c.name);
+        }
+    }
+
+    /// The opencode plugin and the Rust reader over one staged case folder.
+    struct OcRig {
+        host: Arc<Host>,
+        fixture: Arc<Fixture>,
+        cfg: Config,
+        m: PluginManifest,
+        staged: PathBuf,
+    }
+
+    fn oc_rig(cache: &Path, name: &str, stage_it: impl FnOnce(&PluginManifest, &Path)) -> OcRig {
+        let dir = std::fs::canonicalize(plugins_dir().join("first-party/opencode")).unwrap();
+        let m = PluginManifest::read(&dir, true).unwrap();
+        let hash = crate::plugins::trust::permission_hash(&dir, &m).unwrap();
+        let staged = cache.join(name);
+        std::fs::create_dir_all(&staged).unwrap();
+        let staged = std::fs::canonicalize(&staged).unwrap();
+        stage_it(&m, &staged);
+        let settings = case_settings(&m, &staged).unwrap();
+        let mut cfg = Config::defaults(&Paths {
+            home: staged.clone(),
+            claude_config_dir: None,
+            xdg_config_home: None,
+            xdg_data_home: None,
+        });
+        cfg.projects_root = staged.join("projects");
+        cfg.opencode_dir = staged.join("data");
+        cfg.plugin_mut(m.id).settings = settings.clone();
+        let fixture = Arc::new(Fixture::default());
+        let host = Host::new(
+            Runtime::find(cache.join("rt")),
+            Arc::clone(&fixture) as Arc<dyn Platform>,
+            Arc::new(|_: &str| {}),
+        );
+        host.register(PluginEntry {
+            manifest: m.clone(),
+            dir,
+            hash,
+            settings,
+        });
+        OcRig {
+            host,
+            fixture,
+            cfg,
+            m,
+            staged,
+        }
+    }
+
+    impl OcRig {
+        fn plugin(&self) -> PluginProvider {
+            let entry = self.host.entry(self.m.id.as_str()).unwrap();
+            let mut p = PluginProvider::new(self.m.id, Arc::clone(&self.host), entry, &self.cfg);
+            p.load_wait = crate::plugins::host::INIT_DEADLINE * 2;
+            p
+        }
+    }
+
+    fn same_live(
+        what: &str,
+        rl: Vec<crate::model::LiveSession>,
+        pl: Vec<crate::model::LiveSession>,
+    ) {
+        use crate::plugins::shadow::compare;
+        let statuses =
+            |l: &[crate::model::LiveSession]| -> Vec<(String, crate::model::LiveStatus)> {
+                l.iter().map(|x| (x.session.id.clone(), x.status)).collect()
+            };
+        assert_eq!(statuses(&rl), statuses(&pl), "{what}");
+        let rows = |l: Vec<crate::model::LiveSession>| -> Vec<crate::model::Session> {
+            l.into_iter()
+                .map(|x| crate::model::Session {
+                    status_since: None,
+                    ..x.session
+                })
+                .collect()
+        };
+        let r = compare(&rows(rl), &rows(pl));
+        assert!(r.clean(), "{what}: live {r:?}");
+    }
+
+    /// Every opencode case (the R1 pairs and the argv cases) through the Rust reader and through
+    /// the plugin, at the case's clock: the same rows, field for field (`status_since` aside).
+    #[test]
+    fn the_opencode_plugin_reads_what_the_rust_reader_reads() {
+        use crate::plugins::shadow::compare;
+        use crate::providers::opencode::Opencode;
+        if deno().is_none() {
+            return;
+        }
+        let cache = Tmp::new("parity-opencode");
+        let mut all: Vec<(PathBuf, String, bool)> = Vec::new();
+        for f in [
+            opencode_fixtures(),
+            plugins_dir().join("test/fixtures/opencode"),
+        ] {
+            for (name, pair) in cases(&f).unwrap() {
+                all.push((f.clone(), name, pair));
+            }
+        }
+        let mut runs_seen = 0;
+        for (fixtures, name, pair) in all {
+            let rig = oc_rig(cache.path(), &name, |m, staged| {
+                if pair {
+                    stage_pair(m, &fixtures, &name, staged).unwrap();
+                } else {
+                    stage(&fixtures.join(&name), staged, staged).unwrap();
+                }
+            });
+            let expected = read_json(&rig.staged.join("expected.json")).unwrap();
+            for run in expected["runs"].as_array().into_iter().flatten() {
+                let what = format!("{name} | {}", run["name"]);
+                write_files(&rig.staged, &run["files"]).unwrap();
+                let table = table_of(&run["procs"]).unwrap();
+                let procs = table.procs.clone();
+                rig.fixture.set(table);
+                let now = now_of(&run["now"]).unwrap().unwrap_or_else(|| {
+                    i64::try_from(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis(),
+                    )
+                    .unwrap_or(i64::MAX)
+                });
+                let mut rust = Opencode::new(&rig.cfg);
+                let mut plugin = rig.plugin();
+                plugin.clock = Some(now);
+                let (ri, pi) = (
+                    rust.index(Scan::Full).unwrap(),
+                    plugin.index(Scan::Full).unwrap(),
+                );
+                assert!(!ri.sessions.is_empty(), "{what}");
+                let r = compare(&ri.sessions, &pi.sessions);
+                assert!(r.clean(), "{what}: index {r:?}");
+                same_live(
+                    &what,
+                    rust.live_at(&*rig.fixture, &procs, now).unwrap(),
+                    plugin.live(&*rig.fixture, &procs).unwrap(),
+                );
+                runs_seen += 1;
+            }
+            rig.host.shutdown();
+        }
+        assert!(runs_seen >= 40, "{runs_seen}");
+    }
+
+    /// The opencode plugin's incremental reads against the Rust reader's, on a store in WAL mode
+    /// as opencode keeps it: a new turn, a rename, an archive, then a removed session.
+    #[test]
+    fn the_opencode_plugin_reads_changes_as_the_rust_reader_does() {
+        use crate::plugins::shadow::compare;
+        use crate::providers::opencode::Opencode;
+        if deno().is_none() {
+            return;
+        }
+        let cache = Tmp::new("incr-opencode");
+        let rig = oc_rig(cache.path(), "case", |m, staged| {
+            stage_pair(m, &opencode_fixtures(), "interrupted", staged).unwrap();
+        });
+        let db = rusqlite::Connection::open(rig.staged.join("data/opencode.db")).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+            .unwrap();
+        let mut rust = Opencode::new(&rig.cfg);
+        let mut plugin = rig.plugin();
+        let mut step = |what: &str, upserts: usize, removed: usize| {
+            let scan = if what == "first" {
+                Scan::Full
+            } else {
+                Scan::Changed
+            };
+            let (r, p) = (rust.index(scan).unwrap(), plugin.index(scan).unwrap());
+            assert_eq!(
+                (r.full, r.sessions.len(), r.removed.len()),
+                (what == "first", upserts, removed),
+                "{what}"
+            );
+            assert_eq!((p.full, &p.removed), (r.full, &r.removed), "{what}");
+            let c = compare(&r.sessions, &p.sessions);
+            assert!(c.clean(), "{what}: {c:?}");
+        };
+        step("first", 1, 0);
+        step("unchanged", 0, 0);
+        let sid: String = db
+            .query_row("SELECT id FROM session WHERE parent_id IS NULL", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let bump = |db: &rusqlite::Connection| {
+            db.execute(
+                "UPDATE event_sequence SET seq = seq + 1 WHERE aggregate_id = ?1",
+                [&sid],
+            )
+            .unwrap();
+        };
+        let at: i64 = db
+            .query_row("SELECT max(time_created) FROM message", [], |r| r.get(0))
+            .unwrap();
+        db.execute(
+            "INSERT INTO message (id, session_id, time_created, time_updated, data) \
+             VALUES ('msg_zz_new_turn', ?1, ?2, ?2, json_object('role', 'user', \
+             'time', json_object('created', ?2)))",
+            rusqlite::params![sid, at + 60_000],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) \
+             VALUES ('prt_zz_new_turn', 'msg_zz_new_turn', ?1, ?2, ?2, \
+             json_object('type', 'text', 'text', 'Synthetic follow-up'))",
+            rusqlite::params![sid, at + 60_000],
+        )
+        .unwrap();
+        bump(&db);
+        assert!(rig.staged.join("data/opencode.db-wal").exists());
+        step("a new turn, in the WAL", 1, 0);
+        db.execute("UPDATE session SET title = 'Renamed' WHERE id = ?1", [&sid])
+            .unwrap();
+        bump(&db);
+        step("renamed", 1, 0);
+        db.execute(
+            "UPDATE session SET time_archived = ?2 WHERE id = ?1",
+            rusqlite::params![sid, at + 120_000],
+        )
+        .unwrap();
+        bump(&db);
+        step("archived", 1, 0);
+        db.execute_batch(
+            "DELETE FROM part; DELETE FROM message; DELETE FROM session; \
+                          DELETE FROM event_sequence;",
+        )
+        .unwrap();
+        step("removed", 0, 1);
+        drop(db);
+        rig.host.shutdown();
     }
 
     #[test]

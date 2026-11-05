@@ -689,8 +689,8 @@ pub struct Engine {
     /// change builds the plugins that came, went or changed.
     plugin_gen: u64,
     plugin_keys: Vec<(ProviderId, String)>,
-    /// The continuous shadow's tee (`set_shadow`), if a plugin shadows a provider.
-    shadow: Option<crate::plugins::shadow_run::ShadowTee>,
+    /// The continuous shadows' tees (`set_shadow`), one per plugin that shadows a provider.
+    shadows: Vec<crate::plugins::shadow_run::ShadowTee>,
     /// What the readers' watches saw since each one's last index (`watching`).
     changes: watching::Changes,
     /// Where the watch status goes (`set_watch_status`), and what was written last.
@@ -806,7 +806,7 @@ impl Engine {
             proc_names: Vec::new(),
             plugin_gen: registry::generation(),
             plugin_keys: registry::plugin_keys(),
-            shadow: None,
+            shadows: Vec::new(),
             changes: watching::Changes::default(),
             watch_status: None,
             watch_written: None,
@@ -953,11 +953,12 @@ impl Engine {
         self.reindex.clone()
     }
 
-    /// Tee the shadowed provider's raw index deltas and live rows to the continuous shadow
-    /// (`plugins::shadow_run`). Set it before the first index scan, so its first delta is the full
-    /// one.
+    /// Tee the shadowed provider's raw index deltas and live rows to a continuous shadow
+    /// (`plugins::shadow_run`), one per provider (a second for the same provider replaces the
+    /// first). Set it before the first index scan, so its first delta is the full one.
     pub fn set_shadow(&mut self, tee: crate::plugins::shadow_run::ShadowTee) {
-        self.shadow = Some(tee);
+        self.shadows.retain(|t| t.id() != tee.id());
+        self.shadows.push(tee);
     }
 
     /// Take requests from `reindex` (one the caller keeps across engine restarts). Set it before
@@ -1498,7 +1499,7 @@ impl Engine {
         // shares its id, so its settings are among the provider's inputs), before the new
         // provider's first scan reaches it: both sides then read with the same config. A rebuild
         // that failed leaves both on the old one.
-        if let Some(t) = self.shadow.as_ref().filter(|t| ids.contains(&t.id())) {
+        for t in self.shadows.iter().filter(|t| ids.contains(&t.id())) {
             t.config(&cfg);
         }
         self.rebuild_backoff = None;
@@ -1944,9 +1945,8 @@ impl Engine {
         };
         match delta {
             Ok(d) => {
-                if let Some(t) = &self.shadow
-                    && t.id() == self.slots[i].provider.provider()
-                {
+                let id = self.slots[i].provider.provider();
+                if let Some(t) = self.shadows.iter().find(|t| t.id() == id) {
                     t.index(&d);
                 }
                 self.slots[i].backoff = None;
@@ -2059,9 +2059,8 @@ impl Engine {
             let key = (slot.name, "live");
             match guarded(|| provider.live(platform, procs)) {
                 Ok(mut rows) => {
-                    if let Some(t) = &self.shadow
-                        && t.id() == slot.provider.provider()
-                    {
+                    let id = slot.provider.provider();
+                    if let Some(t) = self.shadows.iter().find(|t| t.id() == id) {
                         t.live(&rows, &self.procs);
                     }
                     slot.live_ok = Some(now);

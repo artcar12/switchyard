@@ -5,12 +5,14 @@
 //! starts it and takes the CPU time of this process and its Deno host over 60 s.
 //!
 //! `--no-plugin` runs the engine alone, for the baseline. `--shadow` (SY-44.4) runs the
-//! first-party agy plugin as the app does in P3: in shadow state, beside the Rust agy reader,
-//! reading this machine's agy store at the engine's cadence (`plugins::shadow_run`), its counts
-//! in a scratch file. `--plugin-alone` (SY-44.10) is the P6 projection: the agy plugin is the
-//! engine's agy provider in place of the Rust reader, with no shadow and no comparison. Nothing
-//! is printed but counts: the test plugin reads a synthetic data dir, and the real agent data
-//! stays inside the engine and the plugins.
+//! first-party plugins as the app does in P4: each in shadow state, beside its Rust reader,
+//! reading this machine's store at the engine's cadence (`plugins::shadow_run`), its counts in a
+//! scratch file. `--plugin-alone` (SY-44.10) is the P6 projection: a first-party plugin is the
+//! engine's provider in place of its Rust reader, with no shadow and no comparison. `--only <id>`
+//! (SY-44.5) picks the plugin: with `--shadow`, the one shadow to run (default: every one); with
+//! `--plugin-alone`, the one to run alone (default: agy). Nothing is printed but counts: the test
+//! plugin reads a synthetic data dir, and the real agent data stays inside the engine and the
+//! plugins.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -46,6 +48,12 @@ fn main() {
         !(shadow && alone),
         "--shadow and --plugin-alone measure different things"
     );
+    let only: Option<String> = {
+        let args: Vec<String> = std::env::args().collect();
+        args.iter()
+            .position(|a| a == "--only")
+            .map(|i| args.get(i + 1).expect("--only takes a plugin id").clone())
+    };
     let plugin = !shadow && !alone && !std::env::args().any(|a| a == "--no-plugin");
     let paths = Paths::from_env().expect("no HOME");
     let file = app_data_dir(&paths).join(CONFIG_FILE);
@@ -95,9 +103,9 @@ fn main() {
         eprintln!("plugins ready: {ready}");
         assert_eq!(ready, 1, "sy_test didn't load");
     }
-    // The first-party plugins as the app loads them: agy in shadow state, registered with the
-    // host only.
-    let first_party = || {
+    // The first-party plugins as the app loads them: each in shadow state, registered with the
+    // host only (`--only` keeps one).
+    let first_party = |only: Option<&str>| {
         let host = Host::new(
             Runtime::find(tmp.path().join("rt")),
             Arc::new(native()),
@@ -108,16 +116,21 @@ fn main() {
             third_party: None,
         };
         let a = active::load(&cfg, &[], dirs, host);
-        let i = a
+        let entries: Vec<_> = a
             .installed
             .iter()
-            .find(|i| i.shadow())
-            .expect("agy isn't in shadow state");
-        let entry = a.host.entry(&i.id).expect("not registered");
-        (a, entry)
+            .filter(|i| i.shadow() && only.is_none_or(|o| i.id == o))
+            .map(|i| a.host.entry(&i.id).expect("not registered"))
+            .collect();
+        assert!(
+            !entries.is_empty(),
+            "no first-party plugin in shadow state: {only:?}"
+        );
+        (a, entries)
     };
     let mut engine = if alone {
-        let (a, entry) = first_party();
+        let (a, mut entries) = first_party(Some(only.as_deref().unwrap_or("agy")));
+        let entry = entries.remove(0);
         eprintln!("plugin alone: {}", entry.manifest.id.as_str());
         let mut p = PluginProvider::new(entry.manifest.id, Arc::clone(&a.host), entry, &cfg);
         // Wait out the Worker's first load rather than fail the first live read.
@@ -127,13 +140,15 @@ fn main() {
         Engine::new(&cfg, native())
     };
     if shadow {
-        let (a, entry) = first_party();
-        let id = entry.manifest.id;
-        let file = shadow_run::counts_file(tmp.path(), id);
-        let tee = shadow_run::start(Arc::clone(&a.host), entry, &cfg, Arc::new(native()), file)
-            .expect("no shadow thread");
-        engine.set_shadow(tee);
-        eprintln!("shadow: {}", id.as_str());
+        let (a, entries) = first_party(only.as_deref());
+        for entry in entries {
+            let id = entry.manifest.id;
+            let file = shadow_run::counts_file(tmp.path(), id);
+            let tee = shadow_run::start(Arc::clone(&a.host), entry, &cfg, Arc::new(native()), file)
+                .expect("no shadow thread");
+            engine.set_shadow(tee);
+            eprintln!("shadow: {}", id.as_str());
+        }
     }
     let watch_file = tmp.path().join(WATCH_FILE);
     engine.set_watch_status(watch_file.clone());
@@ -147,8 +162,8 @@ fn main() {
         first.sessions.len(),
         engine.errors().len()
     );
-    // Once, 10 s in (inside the settle time), counts by provider, so a run can show the agy rows
-    // came through, and how each reader is indexed.
+    // Once, 10 s in (inside the settle time), counts by provider, so a run can show the agy and
+    // opencode rows came through, and how each reader is indexed.
     let start = std::time::Instant::now();
     let mut told = false;
     let stop = AtomicBool::new(false);
@@ -157,16 +172,17 @@ fn main() {
             return;
         }
         told = true;
-        let agy = |rows: &mut dyn Iterator<Item = &Row>| {
-            rows.filter(|r| r.session.provider.as_str() == "agy")
-                .count()
+        let of = |id: &str, rows: &mut dyn Iterator<Item = &Row>| {
+            rows.filter(|r| r.session.provider.as_str() == id).count()
         };
         eprintln!(
-            "after 10 s: {} live ({} agy), {} sessions ({} agy)",
+            "after 10 s: {} live ({} agy, {} opencode), {} sessions ({} agy, {} opencode)",
             snap.live.len(),
-            agy(&mut snap.live.iter()),
+            of("agy", &mut snap.live.iter()),
+            of("opencode", &mut snap.live.iter()),
             snap.sessions.len(),
-            agy(&mut snap.sessions.iter().map(|r| &**r))
+            of("agy", &mut snap.sessions.iter().map(|r| &**r)),
+            of("opencode", &mut snap.sessions.iter().map(|r| &**r))
         );
         // How each reader is indexed (state and folder counts only; the reasons name paths).
         if let Some(w) = WatchStatus::read(&watch_file) {

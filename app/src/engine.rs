@@ -283,40 +283,45 @@ fn load_plugins<R: Runtime>(app: &AppHandle<R>, config: &Config) {
     }
 }
 
-/// Start the continuous shadow (`plugins::shadow_run`) for a first-party plugin in shadow state,
-/// before the engine's first scan. One at a time (P3 has agy only); none without Deno, where the
-/// plugin couldn't run and every pass would count as a failure.
+/// Start a continuous shadow (`plugins::shadow_run`) for each first-party plugin in shadow state,
+/// before the engine's first scan; none without Deno, where a plugin couldn't run and every pass
+/// would count as a failure.
 fn attach_shadow<R: Runtime>(app: &AppHandle<R>, engine: &mut Engine, config: &Config) {
     let (Some(a), Ok(dir)) = (active::get(), app.path().app_data_dir()) else {
         return;
     };
-    let Some(i) = a.installed.iter().find(|i| i.shadow()) else {
-        return;
-    };
-    if PluginRuntime::find_deno().is_none() {
-        log!("[plugins] {}: no deno found, so no shadow", i.id);
+    let shadows: Vec<_> = a.installed.iter().filter(|i| i.shadow()).collect();
+    if shadows.is_empty() {
         return;
     }
-    let Some(entry) = a.host.entry(&i.id) else {
-        return;
-    };
-    let file = shadow_run::counts_file(&dir, entry.manifest.id);
-    match shadow_run::start(
-        Arc::clone(&a.host),
-        entry,
-        config,
-        Arc::new(native()),
-        file.clone(),
-    ) {
-        Ok(tee) => {
-            log!(
-                "[plugins] {}: shadow running, counts in {}",
-                i.id,
-                file.display()
-            );
-            engine.set_shadow(tee);
+    if PluginRuntime::find_deno().is_none() {
+        for i in shadows {
+            log!("[plugins] {}: no deno found, so no shadow", i.id);
         }
-        Err(e) => log!("[plugins] {}: no shadow thread: {e}", i.id),
+        return;
+    }
+    for i in shadows {
+        let Some(entry) = a.host.entry(&i.id) else {
+            continue;
+        };
+        let file = shadow_run::counts_file(&dir, entry.manifest.id);
+        match shadow_run::start(
+            Arc::clone(&a.host),
+            entry,
+            config,
+            Arc::new(native()),
+            file.clone(),
+        ) {
+            Ok(tee) => {
+                log!(
+                    "[plugins] {}: shadow running, counts in {}",
+                    i.id,
+                    file.display()
+                );
+                engine.set_shadow(tee);
+            }
+            Err(e) => log!("[plugins] {}: no shadow thread: {e}", i.id),
+        }
     }
 }
 

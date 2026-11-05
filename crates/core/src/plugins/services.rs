@@ -514,9 +514,7 @@ fn sqlite_query(roots: &Roots, p: &Value) -> Out {
             Err(e) => Err(ServiceError::new("io", e.to_string())),
         };
     }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let c = Connection::open_with_flags(&path, flags)
-        .map_err(|e| ServiceError::new("io", format!("sqlite: {e}")))?;
+    let c = open_in_place(&path)?;
     json(run_query(&c, sql, &params).map_err(|e| {
         if e.code == CORRUPT {
             ServiceError::invalid(e.message)
@@ -524,6 +522,43 @@ fn sqlite_query(roots: &Roots, p: &Value) -> Out {
             e
         }
     })?)
+}
+
+/// How long an in-place read waits on a lock (WAL readers rarely wait; recovery after a crash
+/// may).
+const IN_PLACE_BUSY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// An agent's store opened read-only in place, writing nothing to it or next to it (the opencode
+/// reader's rule, `providers/opencode/store.rs`). A WAL store (header bytes 18 and 19 are 2) with
+/// `-wal` and `-shm` is opened with `readonly_shm`: a plain read-only reader would rebuild a
+/// stale wal-index into the agent's `-shm`. A WAL store without them is opened `immutable`: a
+/// plain read-only open would create them, or fail. Any other store opens plain read-only.
+fn open_in_place(path: &Path) -> Result<Connection, ServiceError> {
+    use std::io::Read as _;
+    let io = |e: &dyn std::fmt::Display| ServiceError::new("io", format!("sqlite: {e}"));
+    let (f, _) = open_checked(path)?;
+    let mut header = Vec::with_capacity(20);
+    f.take(20).read_to_end(&mut header).map_err(|e| io(&e))?;
+    let wal = header.get(18..20) == Some(&[2, 2][..]);
+    let sibling = |suffix: &str| {
+        let mut s = path.as_os_str().to_owned();
+        s.push(suffix);
+        PathBuf::from(s)
+    };
+    let mode = if !wal {
+        ""
+    } else if sibling("-wal").exists() && sibling("-shm").exists() {
+        "&readonly_shm=1"
+    } else {
+        "&immutable=1"
+    };
+    let uri = format!("file:{}?mode=ro{mode}", crate::store::sqlite_uri_path(path));
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let c = Connection::open_with_flags(uri, flags).map_err(|e| io(&e))?;
+    c.busy_timeout(IN_PLACE_BUSY).map_err(|e| io(&e))?;
+    Ok(c)
 }
 
 /// `run_query`'s code for a database that reads as corrupt; never sent to a plugin.
@@ -697,5 +732,63 @@ mod root_tests {
             .collect();
         seen.sort();
         assert_eq!(seen, ["a.jsonl file", "out.jsonl other", "up other"]);
+    }
+}
+
+#[cfg(test)]
+mod in_place_tests {
+    use super::*;
+    use crate::plugins::testkit::Tmp;
+
+    fn listing(dir: &Path) -> Vec<(String, u64)> {
+        let mut v: Vec<(String, u64)> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| {
+                let md = e.metadata().unwrap();
+                (e.file_name().to_string_lossy().into_owned(), md.len())
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn count(c: &Connection) -> i64 {
+        c.query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// A WAL store read in place: with its writer open (`-wal` and `-shm` there) the read sees
+    /// the WAL's rows and leaves both files as they were; with the writer gone (no `-wal` or
+    /// `-shm`) the read creates neither.
+    #[test]
+    fn an_in_place_read_of_a_wal_store_writes_nothing() {
+        let t = Tmp::new("in-place");
+        let db = t.path().join("store.db");
+        let w = Connection::open(&db).unwrap();
+        w.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE t(x); \
+             INSERT INTO t VALUES (1), (2);",
+        )
+        .unwrap();
+        let before = listing(t.path());
+        assert_eq!(before.len(), 3, "{before:?}");
+        let c = open_in_place(&db).unwrap();
+        assert_eq!(count(&c), 2);
+        w.execute("INSERT INTO t VALUES (3)", []).unwrap();
+        assert_eq!(count(&c), 3, "a later write is seen");
+        drop(c);
+        let after = listing(t.path());
+        assert_eq!(
+            before.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+            after.iter().map(|(n, _)| n).collect::<Vec<_>>()
+        );
+        drop(w);
+        let gone = listing(t.path());
+        assert_eq!(gone.len(), 1, "{gone:?}");
+        let c = open_in_place(&db).unwrap();
+        assert_eq!(count(&c), 3);
+        drop(c);
+        assert_eq!(listing(t.path()), gone);
     }
 }

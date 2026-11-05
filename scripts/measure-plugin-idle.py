@@ -7,10 +7,12 @@ reader (the P6 projection). `--together` runs each round's cases at the same tim
 after the other, so both see the same changes in the agent data (an active session's writes move
 the engine's own figure by more than the plugin does). `--against <bin>` (SY-44.11) runs another
 build's cases beside these, all at the same time (`--together` implied), labelled before (that
-build) and after (`--bin`).
+build) and after (`--bin`). `--only <id>` (SY-44.5) picks the first-party plugin: with `--shadow`
+the one shadow to run (default: every one, as the app does), with `--plugin-alone` the one to run
+alone (default: agy).
 
     cargo build --release --locked -p switchyard-core --example plugin_idle
-    python3 -I scripts/measure-plugin-idle.py [--shadow | --plugin-alone] [--together] [--rounds 3]
+    python3 -I scripts/measure-plugin-idle.py [--shadow | --plugin-alone] [--only <id>] [--together] [--rounds 3]
         [--settle 15] [--window 60] [--bin <plugin_idle>] [--against <earlier plugin_idle>]
 
 CPU% = change in user+sys time over the window / wall time x 100 (100% = one core), per process
@@ -63,7 +65,7 @@ def tree(root):
 
 def run(cmds, settle, window):
     """Run each (binary, flag) once, all at the same time; their figures in the same order."""
-    ps = [subprocess.Popen([b] + ([f] if f else []), stdout=subprocess.DEVNULL,
+    ps = [subprocess.Popen([b] + (f.split() if f else []), stdout=subprocess.DEVNULL,
                            stderr=subprocess.PIPE, text=True) for b, f in cmds]
     try:
         time.sleep(settle)
@@ -104,11 +106,14 @@ def main():
     ap.add_argument("--shadow", action="store_true")
     ap.add_argument("--plugin-alone", action="store_true")
     ap.add_argument("--together", action="store_true")
+    ap.add_argument("--only", help="the first-party plugin to run (with --shadow or --plugin-alone)")
     ap.add_argument("--bin", default=BIN, help="another build of plugin_idle (an earlier commit's)")
     ap.add_argument("--against", help="an earlier build, run beside --bin in the same window")
     o = ap.parse_args()
     if o.shadow and o.plugin_alone:
         raise SystemExit("--shadow and --plugin-alone measure different things: one at a time")
+    if o.only and not (o.shadow or o.plugin_alone):
+        raise SystemExit("--only goes with --shadow or --plugin-alone")
     if not os.access(o.bin, os.X_OK):
         raise SystemExit(f"build it first: cargo build --release --locked -p switchyard-core --example plugin_idle")
     if o.against and not os.access(o.against, os.X_OK):
@@ -117,8 +122,10 @@ def main():
     print(f"load average at start: {' '.join(f'{x:.2f}' for x in os.getloadavg())}")
     print(f"{'case':<18} round  engine %  deno %  total %  engine RSS MB  deno RSS MB")
     for r in range(1, o.rounds + 1):
-        first = (("agy shadow", "--shadow") if o.shadow
-                 else ("agy alone", "--plugin-alone") if o.plugin_alone else ("sy_test", None))
+        only = f" --only {o.only}" if o.only else ""
+        first = ((f"{o.only or 'all'} shadow", "--shadow" + only) if o.shadow
+                 else (f"{o.only or 'agy'} alone", "--plugin-alone" + only) if o.plugin_alone
+                 else ("sy_test", None))
         cases = [(f"{case}, {label}" if label else case, (b, f))
                  for case, f in (first, ("no plugin", "--no-plugin")) for label, b in builds]
         if o.together or o.against:

@@ -10,4 +10,6 @@ writes under their `data_dir` setting.
 - `sy_future`: speaks protocol 2; the host marks it incompatible.
 - `sy_rogue`: hostile: its `live` answers other plugins' calls by guessing request ids and says their Workers exited, its `index` answers with a BigInt, and its `prose` floods the host with large reads. Other plugins must be unharmed.
 
-`fixtures/sy_test/` holds `switchyard plugin test` cases for `sy_test`.
+`fixtures/sy_test/` holds `switchyard plugin test` cases for `sy_test`; `fixtures/agy/` and
+`fixtures/opencode/` hold cases for the first-party plugins. opencode's status cases are its R1
+pairs in `crates/core/tests/fixtures/opencode`, which `plugin test` reads as they are.
