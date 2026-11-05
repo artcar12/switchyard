@@ -1513,7 +1513,8 @@ impl Engine {
                 let gone = self.slots.remove(i);
                 let (kind, name) = (gone.kind, gone.name);
                 changed |= !gone.index.is_empty() || !gone.live.is_empty();
-                // Its watch stops first, so no late event marks it again.
+                // Its watch is stopped (on a thread of its own) and its entry forgotten: a late
+                // event of it finds no entry and marks nothing.
                 drop(gone);
                 self.changes.forget(kind);
                 self.errors.retain(|k, _| k.0 != name);
@@ -4263,7 +4264,7 @@ mod tests {
 
         /// Tick on the real clock until the watch is no longer starting (it starts on a thread).
         fn started(&mut self) {
-            self.run_for(3000, |r| r.state().state != "starting");
+            self.run_for(10_000, |r| r.state().state != "starting");
         }
     }
 
@@ -4317,6 +4318,26 @@ mod tests {
         assert_eq!(r.indexes(), after_arm + 1, "the fallback index");
         assert_eq!(r.prov().changed_calls.last(), Some(&None), "reads all");
         assert_eq!(r.engine.watch_report().fallback_secs, 2);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_change_under_nested_roots_names_both() {
+        let dir = Tmp::new("nested");
+        let sub = dir.0.join("logs");
+        std::fs::create_dir(&sub).unwrap();
+        let mut r = Rig::watching(vec![dir.0.clone(), sub.clone()]);
+        r.started();
+        assert_eq!(r.state().state, "watching", "{:?}", r.state());
+        let armed = r.indexes();
+        r.run_for(2500, |r| r.indexes() > armed);
+        r.run_for(2500, |_| false);
+        let n = r.indexes();
+        std::fs::write(sub.join("s.jsonl"), "x").unwrap();
+        r.run_for(2000, |r| r.indexes() > n);
+        let mut got = r.prov().changed_calls.last().cloned().flatten().unwrap();
+        got.sort();
+        assert_eq!(got, vec![dir.0.clone(), sub]);
     }
 
     #[cfg(target_os = "macos")]

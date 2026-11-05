@@ -231,20 +231,20 @@ mod imp {
             if p.last() != Some(&b'/') {
                 p.push(b'/');
             }
-            // The longest root that holds it: a root inside another counts as itself. Events
-            // dropped or coalesced above the roots (their path can be a parent, or `/`), or a
-            // path under none of them, may be any root's.
-            let best = info
-                .roots
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| p.starts_with(r))
-                .max_by_key(|(_, r)| r.len());
-            match best {
-                Some((i, _)) if f & (MUST_SCAN_SUBDIRS | USER_DROPPED | KERNEL_DROPPED) == 0 => {
-                    hit[i] = true;
+            // Every root that holds it (a root inside another, both). Events dropped or
+            // coalesced above the roots (their path can be a parent, or `/`), or a path under
+            // none of them, may be any root's.
+            let mut any = false;
+            if f & (MUST_SCAN_SUBDIRS | USER_DROPPED | KERNEL_DROPPED) == 0 {
+                for (i, r) in info.roots.iter().enumerate() {
+                    if p.starts_with(r) {
+                        hit[i] = true;
+                        any = true;
+                    }
                 }
-                _ => hit.iter_mut().for_each(|h| *h = true),
+            }
+            if !any {
+                hit.iter_mut().for_each(|h| *h = true);
             }
         }
         for (i, h) in hit.into_iter().enumerate() {
@@ -529,7 +529,7 @@ mod imp {
                             | libc::IN_UNMOUNT
                             | libc::IN_IGNORED)
                         != 0
-                        && dir == roots[root]
+                        && roots.contains(&dir)
                     {
                         sink(Event::Lost(format!(
                             "{} was moved, deleted or unmounted",
@@ -549,7 +549,13 @@ mod imp {
                             return;
                         }
                     }
-                    hit[root] = true;
+                    // Every root that holds it (a root inside another shares its folders' watches).
+                    let path = dir.join(std::ffi::OsStr::from_bytes(name));
+                    for (i, r) in roots.iter().enumerate() {
+                        if path.starts_with(r) {
+                            hit[i] = true;
+                        }
+                    }
                     first.get_or_insert_with(Instant::now);
                 }
             }

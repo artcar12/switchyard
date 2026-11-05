@@ -126,7 +126,8 @@ export interface IndexContext {
   summaryRoots: string[];
   /** The watched folders the host saw a change under since the last index, or null when it
    * doesn't know (the first index, the fallback timer, a watcher that failed): then read them all.
-   * A folder is a read root, or the folder of a file root (agy's summaries DB, say). */
+   * A folder is a read root, or the folder of a file root (agy's summaries DB, say), canonical as
+   * `host.roots()` gives them; a change under a root inside another lists both. */
   changed: string[] | null;
 }
 

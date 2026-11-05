@@ -537,8 +537,8 @@ fn summary_run(cwd: Option<&str>, roots: &[PathBuf]) -> bool {
 
 impl SessionProvider for ClaudeCode {
     /// The CLI transcripts (`<claude_dir>/projects`) and, in each desktop data dir, the Code and
-    /// Cowork record folders (Cowork's transcripts are inside its records' folders). A desktop
-    /// data dir that appears later is found by the fallback index, which looks again.
+    /// Cowork record folders (Cowork's transcripts are inside its records' folders). The engine
+    /// asks again every 2 s, so a desktop data dir that appears later is watched then.
     fn watch_roots(&self) -> Option<Vec<PathBuf>> {
         let mut roots = vec![self.cfg.claude_dir.join("projects")];
         for d in desktop::data_dirs(&self.cfg) {

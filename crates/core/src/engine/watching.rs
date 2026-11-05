@@ -44,11 +44,12 @@ pub(super) const CHANGE_GAP: Duration = INDEX_POLL;
 /// How long the watcher gathers events before telling the engine (the FSEvents latency).
 pub(super) const WATCH_LATENCY: Duration = Duration::from_millis(300);
 
-/// A change is indexed once no event came for this long (past the watcher's latency, so the
-/// batch FSEvents holds back joins the first)...
 /// How long after a merged result a watched reader's next change index waits: an index that
 /// ran longer than `CHANGE_GAP` still leaves the engine a rest.
 pub(super) const REST: Duration = Duration::from_secs(1);
+
+/// A change is indexed once no event came for this long (past the watcher's latency, so the
+/// batch FSEvents holds back joins the first)...
 pub(super) const SETTLE: Duration = Duration::from_millis(400);
 
 /// ...or this long after its first event, if events keep coming (an agent streaming a turn).
@@ -135,12 +136,16 @@ impl Changes {
         self.lock().remove(&id);
     }
 
-    /// Make `generation` `id`'s current watch: events of any other mark nothing.
+    /// Make `generation` `id`'s current watch: events of any other mark nothing, and a loss an
+    /// older one reported is dropped. Already current, nothing changes (a loss the watch
+    /// reported while it started is kept).
     fn current(&self, id: ProviderId, generation: u64) {
         let mut map = self.lock();
         let seen = map.entry(id).or_default();
-        seen.generation = generation;
-        seen.lost = None;
+        if seen.generation != generation {
+            seen.generation = generation;
+            seen.lost = None;
+        }
     }
 
     /// The sink of watch `generation` over `roots` (`roots[i]` is what `Changed(i)` names).
@@ -421,7 +426,8 @@ impl SlotWatch {
         // later check picks it up. One started for a state since replaced is dropped there.
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
-        let sink = changes.sink(id, generation, there.clone());
+        // `changed` names the canonical folders, as `host.roots()` and `roots.changed` do.
+        let sink = changes.sink(id, generation, real.clone());
         let start = there.clone();
         let spawned = std::thread::Builder::new()
             .name("switchyard-watch-start".into())
