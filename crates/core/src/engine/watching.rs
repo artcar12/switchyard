@@ -440,10 +440,10 @@ impl SlotWatch {
         // Not watched until it runs: the reader polls meanwhile, and the old watch's events
         // stop counting.
         changes.current(id, generation);
+        // "starting" since now; a start that fails the same way as before gets back the time of
+        // that failure (`before`).
         let changed = self.state.on();
-        if changed {
-            self.since = Some(SystemTime::now());
-        }
+        self.since = Some(SystemTime::now());
         self.state = Watching::Arming {
             wanted,
             roots: there,

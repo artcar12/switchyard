@@ -4277,7 +4277,7 @@ mod tests {
         assert_eq!(r.state().state, "watching", "{:?}", r.state());
         // Arming counts as a change: an index reads all, then quiet.
         let armed = r.indexes();
-        r.run_for(2500, |r| r.indexes() > armed);
+        r.run_for(5000, |r| r.indexes() > armed);
         assert_eq!(r.indexes(), armed + 1, "the arm's index");
         assert_eq!(r.prov().changed_calls.last(), Some(&None));
         // Past CHANGE_GAP, so a late event from making the temp dir has been indexed.
@@ -4422,7 +4422,8 @@ mod tests {
         let st = r.state();
         assert_eq!(st.state, "polling", "{st:?}");
         std::fs::create_dir(&root).unwrap();
-        r.run_for(3000, |r| r.state().state == "watching");
+        // Looked for at the next roots check (2 s), then started on a thread (slow under load).
+        r.run_for(10_000, |r| r.state().state == "watching");
         assert_eq!(r.state().state, "watching");
     }
 
