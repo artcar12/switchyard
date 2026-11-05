@@ -4236,6 +4236,16 @@ mod tests {
         }
     }
 
+    impl Rig {
+        fn indexes(&self) -> usize {
+            self.prov().index_calls.len()
+        }
+
+        fn state(&self) -> ReaderWatch {
+            self.engine.watch_report().readers.remove(0)
+        }
+    }
+
     #[cfg(target_os = "macos")]
     impl Rig {
         /// A rig whose reader lists `roots`, primed now.
@@ -4256,14 +4266,6 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(50));
             }
             start.elapsed()
-        }
-
-        fn indexes(&self) -> usize {
-            self.prov().index_calls.len()
-        }
-
-        fn state(&self) -> ReaderWatch {
-            self.engine.watch_report().readers.remove(0)
         }
 
         /// Tick on the real clock until the watch is no longer starting (it starts on a thread).
