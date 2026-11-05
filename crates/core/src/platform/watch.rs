@@ -180,6 +180,10 @@ mod imp {
     const UTF8: u32 = 0x0800_0100;
     const SINCE_NOW: u64 = u64::MAX;
     const WATCH_ROOT: u32 = 0x04;
+    /// Event flags meaning events were coalesced or dropped: everything may have changed.
+    const MUST_SCAN_SUBDIRS: u32 = 0x01;
+    const USER_DROPPED: u32 = 0x02;
+    const KERNEL_DROPPED: u32 = 0x04;
     const ROOT_CHANGED: u32 = 0x20;
     const UNMOUNT: u32 = 0x80;
 
@@ -193,6 +197,8 @@ mod imp {
         stream: Stream_,
         queue: Queue,
         info: *mut Info,
+        /// `FSEventStreamStart` succeeded (only a started stream is stopped).
+        started: bool,
     }
 
     // SAFETY: the stream and queue are used only from `drop`, which owns them; the callback runs
@@ -225,15 +231,20 @@ mod imp {
             if p.last() != Some(&b'/') {
                 p.push(b'/');
             }
-            // The longest root that holds it: a root inside another counts as itself.
+            // The longest root that holds it: a root inside another counts as itself. Events
+            // dropped or coalesced above the roots (their path can be a parent, or `/`), or a
+            // path under none of them, may be any root's.
             let best = info
                 .roots
                 .iter()
                 .enumerate()
                 .filter(|(_, r)| p.starts_with(r))
                 .max_by_key(|(_, r)| r.len());
-            if let Some((i, _)) = best {
-                hit[i] = true;
+            match best {
+                Some((i, _)) if f & (MUST_SCAN_SUBDIRS | USER_DROPPED | KERNEL_DROPPED) == 0 => {
+                    hit[i] = true;
+                }
+                _ => hit.iter_mut().for_each(|h| *h = true),
             }
         }
         for (i, h) in hit.into_iter().enumerate() {
@@ -329,13 +340,15 @@ mod imp {
                     return Err("can't make a dispatch queue".into());
                 }
                 FSEventStreamSetDispatchQueue(stream, queue);
-                let out = Stream {
+                let mut out = Stream {
                     stream,
                     queue,
                     info,
+                    started: true,
                 };
                 if FSEventStreamStart(stream) == 0 {
-                    // `drop` stops, invalidates and frees it all.
+                    // `drop` invalidates and frees it all (no stop: it never started).
+                    out.started = false;
                     return Err("FSEvents didn't start the stream".into());
                 }
                 Ok(out)
@@ -348,7 +361,9 @@ mod imp {
             // SAFETY: the objects `new` made; after stop and invalidate no callback is queued,
             // and the empty `dispatch_sync_f` waits out one already running, so `info` is free.
             unsafe {
-                FSEventStreamStop(self.stream);
+                if self.started {
+                    FSEventStreamStop(self.stream);
+                }
                 FSEventStreamInvalidate(self.stream);
                 dispatch_sync_f(self.queue, std::ptr::null_mut(), noop);
                 FSEventStreamRelease(self.stream);
@@ -499,18 +514,25 @@ mod imp {
                     let name = &buf[name_at..name_at + ev.len as usize];
                     let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
                     at = name_at + ev.len as usize;
+                    // Events were dropped, folders made meanwhile have no watch: the engine polls
+                    // and starts a new watch over the whole tree.
                     if ev.mask & libc::IN_Q_OVERFLOW != 0 {
-                        hit.iter_mut().for_each(|h| *h = true);
-                        continue;
+                        sink(Event::Lost("the inotify queue overflowed".into()));
+                        return;
                     }
                     let Some((dir, root)) = st.wds.get(&ev.wd).cloned() else {
                         continue;
                     };
-                    if ev.mask & (libc::IN_DELETE_SELF | libc::IN_MOVE_SELF) != 0
+                    if ev.mask
+                        & (libc::IN_DELETE_SELF
+                            | libc::IN_MOVE_SELF
+                            | libc::IN_UNMOUNT
+                            | libc::IN_IGNORED)
+                        != 0
                         && dir == roots[root]
                     {
                         sink(Event::Lost(format!(
-                            "{} was moved or deleted",
+                            "{} was moved, deleted or unmounted",
                             dir.display()
                         )));
                         return;

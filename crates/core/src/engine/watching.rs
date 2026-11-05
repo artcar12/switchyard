@@ -15,10 +15,14 @@
 //! watch's start would otherwise wait for the fallback. The roots are asked for again when the
 //! reader is replaced and every fallback period (a plugin's glob roots can match new folders).
 //!
+//! Watches start and stop on threads of their own (`Watching::Arming`, `Running`): FSEvents waits
+//! on `fseventsd` for both, which can take over 100 ms, and the tick never waits.
+//!
 //! The states go to a status file (`Engine::set_watch_status`) that `switchyard doctor` reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -140,6 +144,21 @@ impl Changes {
     }
 }
 
+/// A running watch, stopped on a thread of its own when dropped: starting and stopping an FSEvents
+/// stream waits on `fseventsd` (over 100 ms on a busy Mac), never on the engine's tick.
+pub(super) struct Running(Option<Watch>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(w) = self.0.take() {
+            // If no thread can start, the closure (and the watch) is dropped here instead.
+            let _ = std::thread::Builder::new()
+                .name("switchyard-unwatch".into())
+                .spawn(move || drop(w));
+        }
+    }
+}
+
 /// A reader's watch.
 #[derive(Default)]
 pub(super) enum Watching {
@@ -152,7 +171,18 @@ pub(super) enum Watching {
     On {
         roots: Vec<PathBuf>,
         missing: Vec<PathBuf>,
-        _watch: Watch,
+        /// `roots` as watched (canonical): a root link pointed elsewhere starts a new watch.
+        real: Vec<PathBuf>,
+        _watch: Running,
+    },
+    /// Starting on a thread of its own (polled every `INDEX_POLL` meanwhile): `wanted` split as
+    /// in `On`, and the watch or why it couldn't start.
+    Arming {
+        wanted: Vec<PathBuf>,
+        roots: Vec<PathBuf>,
+        missing: Vec<PathBuf>,
+        real: Vec<PathBuf>,
+        started: Receiver<Result<Watch, String>>,
     },
     /// Not watched (every `INDEX_POLL`): why, and when to try again.
     Off {
@@ -192,6 +222,38 @@ impl SlotWatch {
         now: Instant,
         roots: impl FnOnce() -> Option<Vec<PathBuf>>,
     ) -> bool {
+        if let Watching::Arming { started, .. } = &self.state {
+            let got = match started.try_recv() {
+                Ok(got) => got,
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => Err("the watch's thread stopped".into()),
+            };
+            let Watching::Arming {
+                wanted,
+                roots,
+                missing,
+                real,
+                ..
+            } = std::mem::take(&mut self.state)
+            else {
+                unreachable!("matched above")
+            };
+            return match got {
+                Ok(w) => {
+                    // Whatever was written before the watch started is read by the next index.
+                    changes.all(id);
+                    self.since = Some(SystemTime::now());
+                    self.state = Watching::On {
+                        roots,
+                        missing,
+                        real,
+                        _watch: Running(Some(w)),
+                    };
+                    true
+                }
+                Err(why) => self.refused(wanted, why, now + RETRY),
+            };
+        }
         if let Some(why) = changes.take_lost(id) {
             let roots = match &self.state {
                 Watching::On { roots, missing, .. } => {
@@ -240,6 +302,7 @@ impl SlotWatch {
         match &self.state {
             Watching::On { roots, missing, .. } => roots.iter().chain(missing).cloned().collect(),
             Watching::Off { roots, .. } => roots.clone(),
+            Watching::Arming { wanted, .. } => wanted.clone(),
             _ => Vec::new(),
         }
     }
@@ -265,51 +328,83 @@ impl SlotWatch {
         wanted.dedup();
         let (there, missing): (Vec<PathBuf>, Vec<PathBuf>) =
             wanted.iter().cloned().partition(|r| r.exists());
+        let real: Vec<PathBuf> = there
+            .iter()
+            .map(|r| std::fs::canonicalize(r).unwrap_or_else(|_| r.clone()))
+            .collect();
+        // The same roots, watched or being started: kept as they are.
         if let Watching::On {
             roots: r,
             missing: m,
+            real: was,
+            ..
+        }
+        | Watching::Arming {
+            roots: r,
+            missing: m,
+            real: was,
             ..
         } = &self.state
             && *r == there
             && *m == missing
+            && *was == real
         {
             return false;
         }
-        let refused = there.iter().find_map(|r| watch::usable(r).err());
-        let started = match refused {
-            Some(why) => Err(why),
-            None if there.is_empty() => Err(match missing.first() {
+        self.looked = Some(now);
+        if there.is_empty() {
+            let why = match missing.first() {
                 Some(m) => format!("{} isn't there yet", m.display()),
                 None => "no folders to watch".into(),
-            }),
-            None => Watch::new(&there, WATCH_LATENCY, changes.sink(id, there.clone())),
-        };
-        self.since = Some(SystemTime::now());
-        self.looked = Some(now);
-        match started {
-            Ok(w) => {
-                // Whatever was written before the watch started is read by the next index.
-                changes.all(id);
-                self.state = Watching::On {
-                    roots: there,
-                    missing,
-                    _watch: w,
-                };
-            }
-            Err(why) => {
-                // A root not there yet is looked for at the poll cadence; anything else waits.
-                let retry = if there.is_empty() {
-                    now + INDEX_POLL
-                } else {
-                    now + RETRY
-                };
-                self.state = Watching::Off {
-                    roots: wanted,
-                    why,
-                    retry,
-                };
-            }
+            };
+            // Looked for again at the poll cadence.
+            return self.refused(wanted, why, now + INDEX_POLL);
         }
+        // Started on a thread (`Watch::new` checks each root, then starts the stream); the next
+        // checks pick it up. A watch started for a state since replaced is dropped there.
+        let (tx, rx) = mpsc::channel();
+        let sink = changes.sink(id, there.clone());
+        let start = there.clone();
+        let spawned = std::thread::Builder::new()
+            .name("switchyard-watch-start".into())
+            .spawn(move || {
+                let _ = tx.send(Watch::new(&start, WATCH_LATENCY, sink));
+            });
+        if let Err(e) = spawned {
+            return self.refused(wanted, format!("can't start a watch: {e}"), now + RETRY);
+        }
+        // Not watched until it runs: the reader polls meanwhile.
+        let changed = self.state.on();
+        self.state = Watching::Arming {
+            wanted,
+            roots: there,
+            missing,
+            real,
+            started: rx,
+        };
+        changed
+    }
+
+    /// Not watched: `why`, tried again at `retry`. The same failure again changes nothing (the
+    /// status file isn't rewritten). True when the state changed.
+    fn refused(&mut self, wanted: Vec<PathBuf>, why: String, retry: Instant) -> bool {
+        if let Watching::Off {
+            roots,
+            why: was,
+            retry: at,
+        } = &mut self.state
+            && *roots == wanted
+            && *was == why
+        {
+            *at = retry;
+            return false;
+        }
+        self.since = Some(SystemTime::now());
+        self.state = Watching::Off {
+            roots: wanted,
+            why,
+            retry,
+        };
         true
     }
 
@@ -321,6 +416,9 @@ impl SlotWatch {
             .map_or(0, |d| d.as_secs());
         let (state, folders, missing, why) = match &self.state {
             Watching::Unsynced => ("starting", 0, Vec::new(), None),
+            Watching::Arming { roots, missing, .. } => {
+                ("starting", roots.len(), shown(missing), None)
+            }
             Watching::NoRoots => ("polling", 0, Vec::new(), Some("no folders to watch".into())),
             Watching::On { roots, missing, .. } => ("watching", roots.len(), shown(missing), None),
             Watching::Off { roots, why, .. } => {

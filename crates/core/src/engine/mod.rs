@@ -1153,7 +1153,10 @@ impl Engine {
     /// and `CHANGE_GAP` after its last index, else on the fallback timer. Not watched: every `INDEX_POLL`.
     /// A paused one, not before its pause ends.
     fn next_index(&self, s: &Slot) -> Option<Instant> {
-        let last = s.last_index?;
+        // Not indexed since the prime: due now, or when its pause ends.
+        let Some(last) = s.last_index else {
+            return s.backoff.map(|(until, _)| until);
+        };
         let at = if s.watch.state.on() {
             match self.changes.ready(s.kind) {
                 Some(None) => last + watching::CHANGE_GAP,
@@ -1169,11 +1172,20 @@ impl Engine {
         })
     }
 
-    /// Whether a reader's index is due at `now`.
+    /// Whether a reader's index is due at `now`. A full scan due after one was given up runs at
+    /// the next reader's cadence; `changes_lost` made every watched reader due after its gap.
     fn index_due(&self, now: Instant) -> bool {
         self.slots
             .iter()
             .any(|s| self.next_index(s).is_none_or(|t| t <= now))
+    }
+
+    /// The changes the readers' last jobs took are read again: the jobs' results were lost (an
+    /// index thread that stopped, a scan given up).
+    fn changes_lost(&mut self) {
+        for slot in &self.slots {
+            self.changes.all(slot.kind);
+        }
     }
 
     /// The fallback index period of a watched reader (`index_fallback_secs`).
@@ -1490,11 +1502,14 @@ impl Engine {
             }
             if let Some(i) = self.slots.iter().position(|s| s.kind == *id) {
                 let gone = self.slots.remove(i);
-                self.changes.forget(gone.kind);
+                let (kind, name) = (gone.kind, gone.name);
                 changed |= !gone.index.is_empty() || !gone.live.is_empty();
-                self.errors.retain(|k, _| k.0 != gone.name);
-                self.panics.retain(|k, _| k.0 != gone.name);
-                self.say(&format!("[engine] {}: off; its rows are hidden", gone.name));
+                // Its watch stops first, so no late event marks it again.
+                drop(gone);
+                self.changes.forget(kind);
+                self.errors.retain(|k, _| k.0 != name);
+                self.panics.retain(|k, _| k.0 != name);
+                self.say(&format!("[engine] {name}: off; its rows are hidden"));
             }
         }
         for (mut provider, scan) in built {
@@ -1562,6 +1577,7 @@ impl Engine {
         // The scan took the providers' scan state with it: the next one reads everything, and
         // a session deleted meanwhile is dropped by that full scan.
         self.full_due = true;
+        self.changes_lost();
         let secs = now.saturating_duration_since(p.started).as_secs();
         self.say(&format!(
             "[engine] index: abandoned a scan running for {secs} s, for the new config's providers"
@@ -1783,6 +1799,7 @@ impl Engine {
             self.rebuild_ids.extend(ids);
         }
         self.worker = None;
+        self.changes_lost();
         // The lost scan's readers wait their cadence from when it started, as after a merge.
         for slot in &mut self.slots {
             slot.last_index.get_or_insert(now);
@@ -1852,6 +1869,8 @@ impl Engine {
     /// An index read failed: recorded, and a panic pauses that provider's scans.
     fn index_failed(&mut self, i: usize, e: ProviderError, now: Instant) {
         let key = (self.slots[i].name, "index");
+        // The changes its job took aren't read: the next index (after a pause, if any) reads all.
+        self.changes.all(self.slots[i].kind);
         if let ProviderError::Panicked(_) = e {
             let slot = &mut self.slots[i];
             let pause = slot
@@ -1892,8 +1911,11 @@ impl Engine {
         scan: Scan,
         now: Instant,
     ) -> bool {
-        // Its cadence runs from the merge, as the one index timer's did.
-        self.slots[i].last_index = Some(now);
+        // An unwatched reader's cadence runs from the merge, as the one index timer's did; a
+        // watched one's from when its job was made, so a change during the scan waits no longer.
+        if !self.slots[i].watch.state.on() {
+            self.slots[i].last_index = Some(now);
+        }
         let delta = match result {
             Ok(r) => {
                 let provider = &mut self.slots[i].provider;
@@ -4220,6 +4242,11 @@ mod tests {
         fn state(&self) -> ReaderWatch {
             self.engine.watch_report().readers.remove(0)
         }
+
+        /// Tick on the real clock until the watch is no longer starting (it starts on a thread).
+        fn started(&mut self) {
+            self.run_for(3000, |r| r.state().state != "starting");
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -4227,13 +4254,15 @@ mod tests {
     fn a_watched_reader_indexes_once_per_burst_and_not_while_idle() {
         let dir = Tmp::new("burst");
         let mut r = Rig::watching(vec![dir.0.clone()]);
-        // Arming counts as a change: the same tick indexes, reading all; then quiet.
-        let primed = r.indexes();
-        r.engine.tick(Instant::now());
+        r.started();
         assert_eq!(r.state().state, "watching", "{:?}", r.state());
-        assert_eq!(r.indexes(), primed + 1, "the arm's index");
+        // Arming counts as a change: an index reads all, then quiet.
+        let armed = r.indexes();
+        r.run_for(2500, |r| r.indexes() > armed);
+        assert_eq!(r.indexes(), armed + 1, "the arm's index");
         assert_eq!(r.prov().changed_calls.last(), Some(&None));
-        r.run_for(1000, |_| false);
+        // Past CHANGE_GAP, so a late event from making the temp dir has been indexed.
+        r.run_for(2500, |_| false);
         let idle = r.indexes();
         r.run_for(2500, |_| false);
         assert_eq!(
@@ -4261,7 +4290,10 @@ mod tests {
         let dir = Tmp::new("fallback");
         let mut r = Rig::watching(vec![dir.0.clone()]);
         r.engine.config.index_fallback_secs = 2;
-        r.run_for(1500, |_| false);
+        r.started();
+        // The arm's index, then only the fallback.
+        let armed = r.indexes();
+        r.run_for(2500, |r| r.indexes() > armed);
         let after_arm = r.indexes();
         r.run_for(2600, |r| r.indexes() > after_arm);
         assert_eq!(r.indexes(), after_arm + 1, "the fallback index");
@@ -4287,7 +4319,7 @@ mod tests {
         r.run_for(2600, |_| false);
         assert!(r.indexes() > before, "polled");
         std::fs::create_dir(&later).unwrap();
-        let took = r.run_for(3000, |r| r.state().state == "watching");
+        let took = r.run_for(4000, |r| r.state().state == "watching");
         assert_eq!(r.state().state, "watching", "{took:?}");
         // A write after that (past `CHANGE_GAP`) is seen.
         r.run_for(2100, |_| false);
@@ -4304,7 +4336,12 @@ mod tests {
         let file = dir.0.join("db");
         std::fs::write(&file, "").unwrap();
         let mut r = Rig::watching(vec![file]);
-        r.tick(1);
+        // The fake clock stands still while the watch's thread finds the root refused.
+        let start = Instant::now();
+        while r.state().state != "polling" && start.elapsed() < Duration::from_secs(3) {
+            r.tick(1);
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let st = r.state();
         assert_eq!(st.state, "polling");
         assert!(
@@ -4326,7 +4363,7 @@ mod tests {
         let root = dir.0.join("root");
         std::fs::create_dir(&root).unwrap();
         let mut r = Rig::watching(vec![root.clone()]);
-        r.engine.tick(Instant::now());
+        r.started();
         assert_eq!(r.state().state, "watching");
         std::fs::remove_dir_all(&root).unwrap();
         r.run_for(2000, |r| r.state().state != "watching");
@@ -4344,7 +4381,7 @@ mod tests {
         let file = dir.0.join(WATCH_FILE);
         let mut r = Rig::watching(vec![dir.0.clone(), dir.0.join("gone")]);
         r.engine.set_watch_status(file.clone());
-        r.engine.tick(Instant::now());
+        r.started();
         let status = WatchStatus::read(&file).expect("written");
         assert_eq!(status, r.engine.watch_report());
         assert_eq!(status.poll_secs, INDEX_POLL.as_secs());

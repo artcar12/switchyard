@@ -1349,17 +1349,18 @@ impl Host {
     }
 
     /// Send a notification to a loaded context (nothing when it isn't loaded).
-    pub fn notify(&self, plugin: &str, ctx: Ctx, method: &str, params: Value) {
+    /// Whether it was sent: only to a context that is loaded.
+    pub fn notify(&self, plugin: &str, ctx: Ctx, method: &str, params: Value) -> bool {
         let Some(p) = lock(&self.proc).clone() else {
-            return;
+            return false;
         };
-        if lock(&p.loaded).contains(&(plugin.to_owned(), ctx)) {
-            let _ = p.write(
+        lock(&p.loaded).contains(&(plugin.to_owned(), ctx))
+            && p.write(
                 &json!({"jsonrpc": "2.0", "method": method, "params": params,
                         "plugin": plugin, "ctx": ctx.as_str()}),
                 None,
-            );
-        }
+            )
+            .is_ok()
     }
 
     pub(crate) fn platform(&self) -> &dyn crate::platform::Platform {

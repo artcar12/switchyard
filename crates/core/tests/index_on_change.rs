@@ -135,7 +135,14 @@ fn a_new_session_a_new_turn_a_title_and_an_archive_each_show_within_2_s() {
     let h = &home.0;
     let mut engine = engine(h);
     engine.prime(Instant::now());
-    engine.tick(Instant::now());
+    // The watch starts on a thread of its own: tick until it runs.
+    let start = Instant::now();
+    while engine.watch_report().readers[0].state != "watching"
+        && start.elapsed() < Duration::from_secs(3)
+    {
+        engine.tick(Instant::now());
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let report = engine.watch_report();
     assert_eq!(report.fallback_secs, 60);
     let claude = &report.readers[0];
@@ -158,6 +165,8 @@ fn a_new_session_a_new_turn_a_title_and_an_archive_each_show_within_2_s() {
         }
     };
 
+    // Past the arm's index (a change: it reads all) and its gap.
+    quiet(&mut engine);
     quiet(&mut engine);
     // A new session.
     let dir = h.join(".claude/projects/-garden");

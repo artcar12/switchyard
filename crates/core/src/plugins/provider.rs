@@ -266,8 +266,9 @@ pub struct PluginProvider {
     /// The roots changes were seen under since the last index (`index_changed`), for the next
     /// index call; `None` when not known.
     changed: Option<Vec<PathBuf>>,
-    /// The effective read roots as last told to the plugin (`roots.changed`).
-    told_roots: Option<Vec<PathBuf>>,
+    /// The effective read roots as last told to the plugin's index and main contexts
+    /// (`roots.changed`); a context not loaded yet is told once it is.
+    told_roots: [Option<Vec<PathBuf>>; 2],
 }
 
 /// The provider for plugin `id` (`registry::Build::Plugin`). A plugin the host doesn't serve
@@ -312,7 +313,7 @@ impl PluginProvider {
             live_faults: Vec::new(),
             load_wait: LIVE_DEADLINE,
             changed: None,
-            told_roots: None,
+            told_roots: [None, None],
         }
     }
 
@@ -502,17 +503,18 @@ impl SessionProvider for PluginProvider {
         // The host's change notifications for the read roots (plugin design §5): the roots' own
         // set, when a glob match came or went, and with each index call, what changed.
         let roots = super::services::read_roots(&self.entry).granted();
-        if self.told_roots.as_ref() != Some(&roots) {
-            let list: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
-            for ctx in [Ctx::Index, Ctx::Main] {
-                self.host.notify(
+        let list: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
+        for (told, ctx) in self.told_roots.iter_mut().zip([Ctx::Index, Ctx::Main]) {
+            if told.as_ref() != Some(&roots)
+                && self.host.notify(
                     self.id.as_str(),
                     ctx,
                     "roots.changed",
                     json!({"roots": list}),
-                );
+                )
+            {
+                *told = Some(roots.clone());
             }
-            self.told_roots = Some(roots);
         }
         let changed: Value = match self.changed.take() {
             Some(c) => json!(

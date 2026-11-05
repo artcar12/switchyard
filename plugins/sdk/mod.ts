@@ -124,8 +124,9 @@ export interface IndexContext {
   /** Where summary runs work (the summary-run dir, as given and resolved). The host drops rows
    * whose cwd is under one; a plugin can skip them early, before reading their files. */
   summaryRoots: string[];
-  /** The read roots the host saw a change under since the last index, or null when it doesn't
-   * know (the first index, the fallback timer, a watcher that failed): then read them all. */
+  /** The watched folders the host saw a change under since the last index, or null when it
+   * doesn't know (the first index, the fallback timer, a watcher that failed): then read them all.
+   * A folder is a read root, or the folder of a file root (agy's summaries DB, say). */
   changed: string[] | null;
 }
 
