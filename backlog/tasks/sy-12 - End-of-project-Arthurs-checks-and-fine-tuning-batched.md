@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-11-06 16:31'
+updated_date: '2026-11-06 17:31'
 labels: []
 dependencies: []
 priority: low
@@ -209,4 +209,6 @@ Correction to the line above: the config is ~/Library/Application Support/com.ar
 2026-11-06: SY-44.12 is Done (all three plugins alone 2.2-2.6% of a core). The Claude soak can start now: remove plugins.claude_code.shadow false from config.json if you set it, build the app from main (482e361 or later, scripts/fetch-deno.sh first), and follow the SY-44.6 soak steps above (7 days). All three shadows then run together.
 
 2026-11-06, decision for Arthur (SY-44.6 AC #3): after P6 the Claude plugin does the startup full index. On this Mac it takes 20-22 s against 9-10 s for the Rust reader. Live sessions still show at once from the quick first snapshot; only the full history list fills in later. Accept 20 s at startup, or make index speed its own task before P6.
+
+2026-11-06: startup index decision answered: Arthur accepted 20 s (spec §12). SY-44.6 AC #3 checked.
 <!-- SECTION:NOTES:END -->
