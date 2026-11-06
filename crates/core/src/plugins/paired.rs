@@ -79,9 +79,9 @@ const RUST_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 /// no paired slot reads `provider` (the reader's rows are then the whole truth, as before P6);
 /// true for every id while a paired slot's Rust reader hasn't applied a full pass yet (however
 /// long it fails or runs late: as before the swap, an agent not read whole prunes nothing).
-/// True too while the agent's paired slots are all gone with none built since (an engine
-/// restart): the search thread may still sync a snapshot from before it. A build that isn't
-/// paired (`build`) ends that.
+/// True too while the agent's paired slots are all gone with none installed since (an engine
+/// restart): the search thread may still sync a snapshot from before it. The engine installing
+/// providers (`settle`) ends that for an agent it gave no paired slot.
 pub fn rust_has(provider: ProviderId, id: &str) -> bool {
     let Some(live): Option<Vec<RustIds>> = published(|m| {
         m.get(&provider)
@@ -109,9 +109,12 @@ fn publish(provider: ProviderId, ids: &RustIds) {
     });
 }
 
-/// `provider` is read without a Rust shadow: its reader's rows are the whole truth again.
-fn unpublish(provider: ProviderId) {
-    published(|m| m.remove(&provider));
+/// The engine has installed its providers (at its start, or a rebuild's end, once the replaced
+/// ones are dropped): an agent with no paired slot left is read without a Rust shadow, so its
+/// reader's rows are the whole truth for `rust_has` again. Not at build time: a rebuild builds
+/// on another thread while the old paired slot still serves.
+pub fn settle() {
+    published(|m| m.retain(|_, v| v.iter().any(|w| w.strong_count() > 0)));
 }
 
 /// Whether the plugin reads agent `m` under `cfg` (see the module docs).
@@ -125,12 +128,10 @@ pub fn build(m: &Manifest, cfg: &Config) -> Box<dyn SessionProvider> {
         .then(|| super::active::serving(m.id))
         .flatten();
     let Some((host, entry)) = serving else {
-        unpublish(m.id);
         return m.build(cfg);
     };
     let plugin = PluginProvider::new(m.id, host, entry, cfg);
     if !shadow_on(cfg, m.id) {
-        unpublish(m.id);
         return Box::new(plugin);
     }
     Box::new(Paired::new(plugin, m.build(cfg)))
@@ -168,7 +169,8 @@ pub struct Paired {
 
 /// A `Paired` index job's result: the plugin's, and the Rust reader's or its panic.
 struct PairResult {
-    plugin: IndexResult,
+    /// The plugin's result, or the message of its panic.
+    plugin: Result<IndexResult, String>,
     rust: RustPass,
 }
 
@@ -393,7 +395,7 @@ impl SessionProvider for Paired {
                     });
                 Ok((spawned, rx))
             });
-            let plugin = plugin();
+            let plugin = caught(plugin).map_err(|p| panic_text(&*p));
             let rust = match theirs {
                 None => RustPass::Waiting,
                 Some(Err(p)) => RustPass::Done(Err(p)),
@@ -426,8 +428,11 @@ impl SessionProvider for Paired {
             rust: rust_pass,
         } = *r;
         let mine = &mut self.plugin;
-        let plugin = caught(|| mine.apply_index(mine_result))
-            .unwrap_or_else(|p| Err(ProviderError::Panicked(panic_text(&*p))));
+        let plugin = match mine_result {
+            Ok(x) => caught(|| mine.apply_index(x))
+                .unwrap_or_else(|p| Err(ProviderError::Panicked(panic_text(&*p)))),
+            Err(p) => Err(ProviderError::Panicked(p)),
+        };
         // The Rust pass to apply now, if one ended: this job's, or a late one's.
         let ended = match rust_pass {
             RustPass::Done(x) => Some(x),
@@ -1047,8 +1052,8 @@ mod tests {
         // The slot gone (an engine restart): a snapshot from before it may still be synced.
         drop(ids);
         assert!(rust_has(agy, "b"));
-        // A build without a Rust shadow ends that.
-        unpublish(agy);
+        // Providers installed with no paired slot for it end that.
+        settle();
         assert!(!rust_has(agy, "b"));
     }
 

@@ -773,6 +773,9 @@ impl Engine {
         providers: Vec<Box<dyn SessionProvider>>,
     ) -> Engine {
         quiet_caught_panics();
+        // These are the agents' providers now: one built without a Rust shadow makes its
+        // reader's rows the whole truth for the search index again.
+        crate::plugins::paired::settle();
         let fast = providers.iter().any(|p| p.live_needs_procs());
         Engine {
             platform: Box::new(platform),
@@ -1578,6 +1581,8 @@ impl Engine {
             slot.read_full = false;
             changed |= self.apply_one(i, scan, Scan::Changed, now);
         }
+        // The replaced providers are gone: see `with_providers`.
+        crate::plugins::paired::settle();
         let fast = self.slots.iter().any(|s| s.provider.live_needs_procs());
         self.procs_every = if fast { PROCS_POLL_FAST } else { PROCS_POLL };
         changed
