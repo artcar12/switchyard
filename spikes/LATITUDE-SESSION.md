@@ -13,9 +13,66 @@ You are a Claude session on Arthur's Latitude (Ubuntu 24.04, GNOME 46, Wayland),
 - The repo may go public later: no employer names, work ticket IDs, internal URLs, hostnames, usernames, emails, or real prompts/session titles in anything committed. Before committing, review every file and image going into the branch, and redact or drop anything private. Screenshots: check what's visible in them.
 - Don't use the Backlog CLI here; the parent owns the tickets.
 
-## CURRENT STEP: none. Step 4 below is ON HOLD (Arthur, 2026-10-30): don't run it until he says so; it is tracked in SY-44.9.
+## CURRENT STEP: 5, provider plugins on Linux (SY-44.9)
 
-## ON HOLD: 4, plugin runtime CPU (SY-44.1, P0)
+Switchyard now reads every agent through TypeScript plugins (agy, opencode, Claude Code) running in a bundled Deno, beside the Rust readers they will replace. The Mac has passed all of this. This step checks the same on Linux, before the Rust readers are deleted. This machine has never built or run the Switchyard app. It uses Arthur's personal Claude account. Background: `docs/plugin-design.md`, spec §12 entries from 2026-11-02 on, and `spikes/REPORT.md` sections "Night run" and "SY-44.12".
+
+It replaces the old step 4 below, which tested a throwaway spike against a 2% budget. The real plugins and a 3% budget have superseded it: don't run step 4.
+
+Everything except part G runs unattended in a terminal. Leave the machine otherwise idle during part E (no builds, video or busy browser tabs). Anything that needs sudo, Arthur types the password.
+
+**Privacy:** every command here prints counts, timings, field names and kinds only. Never copy real session ids, titles, prompts, paths with the username, or project names into the notes. Replace `/home/<name>` with `~`.
+
+A. **Setup.**
+   - `git pull origin main`.
+   - Check you have `cargo` (rustup stable), `curl`, `unzip`, `python3` (3.10 or later), `sqlite3`, and Node 24 or later (`node -v`; only part G needs it). If something is missing, say what, and ask Arthur to install it.
+   - Run `scripts/fetch-deno.sh` (official Deno 2.9.8, checksum pinned) and record the path it prints.
+   - `export SWITCHYARD_DENO=<that path> CARGO_TARGET_DIR=$PWD/target`, in every shell below.
+   - Record `lscpu | grep 'Model name'`, `uname -r`, `nproc`, `free -g | head -2`, AC or battery and `powerprofilesctl get`.
+
+B. **Tests (AC #3: /proc, start ticks, XDG paths, inotify).**
+   - `SWITCHYARD_REQUIRE_DENO=1 cargo test --workspace --locked 2>&1 | tee /tmp/sy-test.log`, then `grep -E "test result|FAILED|panicked" /tmp/sy-test.log`.
+   - For each failure, rerun that one test on its own: `cargo test --locked -p <crate> <name> -- --nocapture`. Record whether it passes alone, plus its panic message with any paths reduced to kinds.
+   - The inotify watch tests run only on Linux, and this is their first real run. Say plainly if any of them fail.
+
+C. **Fixtures through the plugins** (`cargo build --release --locked -p switchyard-cli` first; the binary is `target/release/switchyard`):
+   - `target/release/switchyard plugin test --fixtures plugins/test/fixtures/agy plugins/first-party/agy`
+   - `target/release/switchyard plugin test --fixtures crates/core/tests/fixtures/opencode plugins/first-party/opencode`
+   - `target/release/switchyard plugin test --fixtures plugins/test/fixtures/opencode plugins/first-party/opencode`
+   - `target/release/switchyard plugin test --fixtures crates/core/tests/fixtures/claude plugins/first-party/claude_code`
+   - Record the last line of each and any case that isn't `ok`.
+
+D. **Real data on this machine (AC #2, index).**
+   - Run `target/release/switchyard doctor` and record only what it says each provider reads and skips: counts and kinds.
+   - For each agent that has data here, run `target/release/switchyard plugin shadow --of <id> plugins/first-party/<id>`, with ids `claude_code`, `agy` and `opencode`. It prints one line of counts, such as "N rows on both sides, 0 only in X, 0 only in the plugin, 0 differ".
+   - Record that line. Where it reports differences, also record any field names it gives.
+   - If an agent has no data here, say so; don't install agents to create some.
+   - Linux desktop-beta records for Claude (AC #3): say whether the Claude desktop beta from R2 is still installed and signed in, and whether doctor shows it.
+
+E. **Idle CPU (the 3% budget, engine plus Deno, per process).**
+   - Build: `cargo build --release --locked -p switchyard-core --example plugin_idle`.
+   - Run `uptime`, then `python3 -I scripts/measure-plugin-idle.py --plugin-alone --only claude_code,agy,opencode --together --settle 70 --rounds 3`, then `uptime` again. It takes about 8 minutes, so run it in the background and wait for it.
+   - Then run `python3 -I scripts/measure-plugin-idle.py --shadow --settle 70 --rounds 3`.
+   - Copy both tables verbatim, along with the `uptime` lines. A plugin case showing Deno at 0.00% means Deno didn't start; that run doesn't count, so say so.
+
+F. **Full index time.**
+   - Run `target/release/switchyard --once --json > /dev/null` once to warm up.
+   - Then 3 times each, `/usr/bin/time -p target/release/switchyard --once --json > /dev/null` and `/usr/bin/time -p target/release/switchyard --once --json --plugin-reader plugins/first-party/claude_code > /dev/null`. Record the real, user and sys lines. `sudo apt install time` if `/usr/bin/time` is missing.
+
+G. **Live, in the app (AC #2, live). This needs Arthur for about an hour of normal Claude use.**
+   - Build the app: `npm ci && npm run tauri build -- --debug` from the repo root (Node 24). If it fails on a missing system package, record the error and ask Arthur before installing anything.
+   - Start it from a shell that has SWITCHYARD_DENO set: `target/debug/switchyard-app`.
+   - Check the app log has a shadow line for each agent with data (`[plugins] <id>: shadow running`).
+   - Arthur uses Claude as usual for at least an hour.
+   - Then run `target/release/switchyard doctor` and record its `plugin <id> shadow:` lines verbatim. These are counts only.
+   - Ask Arthur whether the app's tiles looked right and whether anything was missing. Record his answer verbatim.
+
+H. **Hand back.**
+   - Write `spikes/latitude-sy-44-9.md`, with one heading per part A to H: the outputs above, and anything that failed with its exact error, privacy-reduced.
+   - `git checkout -b latitude-sy-44-9`, `git add spikes/latitude-sy-44-9.md`. Check that `git status --short` shows only that file staged, then commit "SY-44.9: provider plugins on the Latitude" and `git push -u origin latitude-sy-44-9`.
+   - Don't change code. If something blocks a run, describe it in the notes instead.
+
+## SUPERSEDED: 4, plugin runtime CPU (SY-44.1, P0); don't run, step 5 covers it
 
 The Mac parent measured how much CPU a Deno plugin runtime costs at the engine's cadences; the same numbers are needed on Linux. Everything runs unattended in a terminal, about 30 minutes including a release build of the Rust test, no windows. Arthur only needs to start you and leave the machine idle (no builds, video or browser tabs working) while it runs. One possible sudo: `run-speed.sh` needs `/usr/bin/time`; if `command -v /usr/bin/time` finds nothing, ask Arthur to run `sudo apt install time` (he types the password) before step 4.
 
