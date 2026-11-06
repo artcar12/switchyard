@@ -24,7 +24,7 @@ export function actions(p: PluginInfo): { approve: boolean; revoke: boolean } {
  * `null` for any other plugin or state. */
 export function roleLine(p: PluginInfo): string | null {
   if (!p.first_party) return null;
-  if (p.state === 'reader') return `Reads this agent's sessions: its rows are shown and stored. The built-in Rust reader runs beside it as its shadow (unless plugins.${p.id}.shadow is false); plugins.${p.id}.reader: "rust" in config.json puts the Rust reader back.`;
+  if (p.state === 'reader') return `Reads this agent's sessions: its rows are shown and stored. The built-in Rust reader runs beside it as its shadow; plugins.${p.id}.reader: "rust" in config.json puts the Rust reader back.`;
   if (p.state === 'shadow') return `The built-in Rust reader reads this agent (plugins.${p.id}.reader is "rust"); this plugin runs beside it as its shadow, never shown.`;
   return null;
 }

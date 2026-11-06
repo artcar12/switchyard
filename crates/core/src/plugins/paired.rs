@@ -78,6 +78,10 @@ const RUST_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 /// all finds nothing, so only the plugin's rows are kept.
 const RUST_FAILS_KEEPING_ALL: u32 = 5;
 
+/// How long a late Rust pass may run before a slot whose Rust reader never applied a full pass
+/// stops keeping every search row (as after `RUST_FAILS_KEEPING_ALL` failures).
+const RUST_LATE_KEEPING_ALL: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// Whether the Rust reader beside agent `provider`'s plugin holds session `id` (AC #5 of
 /// SY-44.7.2): the search index doesn't drop a row the plugin doesn't find while the Rust shadow
 /// still does, so the swap erases nothing; `doctor` counts such rows as `only rust`. False when
@@ -134,8 +138,9 @@ pub struct Paired {
     tee: Option<Arc<PairTee>>,
     /// The Rust reader's ids, for `rust_has`.
     rust_ids: RustIds,
-    /// A Rust index pass that was late: applied at the first pass after it ends.
+    /// A Rust index pass that was late: applied at the first pass after it ends; and since when.
     late: Option<Receiver<Result<IndexResult, String>>>,
+    late_since: Option<std::time::Instant>,
     /// Failed Rust passes in a row.
     rust_failures: u32,
     /// Which side's rows the slot serves (`pick`).
@@ -177,6 +182,7 @@ impl Paired {
             tee: None,
             rust_ids,
             late: None,
+            late_since: None,
             rust_failures: 0,
             serving: Serving::default(),
             fresh: true,
@@ -297,7 +303,12 @@ impl SessionProvider for Paired {
                 Err(_) => t.plugin_failed(),
             }
         }
-        rows
+        // As for the index (`pick`): until the plugin has read once, a failing plugin leaves
+        // the Rust reader's live rows served.
+        match rows {
+            Err(e) if !self.serving.plugin_read => theirs.map_err(|_| e),
+            rows => rows,
+        }
     }
 
     fn live_needs_procs(&self) -> bool {
@@ -380,6 +391,7 @@ impl SessionProvider for Paired {
             RustPass::Done(x) => Some(x),
             RustPass::Late(rx) => {
                 self.late = Some(rx);
+                self.late_since.get_or_insert_with(std::time::Instant::now);
                 None
             }
             RustPass::Waiting => match self.late.take().map(|rx| (rx.try_recv(), rx)) {
@@ -393,6 +405,21 @@ impl SessionProvider for Paired {
                 }
             },
         };
+        if ended.is_some() {
+            self.late_since = None;
+        } else if self
+            .late_since
+            .is_some_and(|s| s.elapsed() >= RUST_LATE_KEEPING_ALL)
+        {
+            // A Rust pass stuck that long (a hung read) stops keeping every row, as failures do.
+            let mut ids = self
+                .rust_ids
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            if ids.is_none() {
+                *ids = Some(BTreeSet::new());
+            }
+        }
         let rust = ended.map(|x| match x {
             Ok(x) => {
                 let theirs = &mut self.rust;
@@ -840,6 +867,37 @@ mod tests {
             Some(delta(true, 3))
         );
         assert!(pick(&mut s, fail(), Some(Ok(delta(true, 0)))).is_err());
+    }
+
+    #[test]
+    fn a_plugin_that_never_read_leaves_the_rust_rows_served() {
+        if deno().is_none() {
+            return;
+        }
+        let c = case("paired-no-plugin");
+        // A host with no runtime: every plugin call fails.
+        let entry = c.host.entry("agy").unwrap();
+        let none = Host::new(
+            Err("no runtime".into()),
+            Arc::clone(&c.fixture) as Arc<dyn Platform>,
+            Arc::new(|_: &str| {}),
+        );
+        none.register(PluginEntry {
+            manifest: entry.manifest.clone(),
+            dir: entry.dir.clone(),
+            hash: entry.hash.clone(),
+            settings: entry.settings.clone(),
+        });
+        let failing = PluginProvider::new(
+            entry.manifest.id,
+            Arc::clone(&none),
+            none.entry("agy").unwrap(),
+            &c.cfg,
+        );
+        let mut slot = Paired::new(failing, Box::new(Agy::new(&c.cfg)));
+        // Index and live rows are the Rust reader's.
+        assert_eq!(slot.index(Scan::Full).unwrap().sessions.len(), 1);
+        assert_eq!(slot.live(&*c.fixture, &c.procs).unwrap().len(), 1);
     }
 
     #[test]
