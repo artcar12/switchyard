@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-11-06 15:31'
+updated_date: '2026-11-06 16:31'
 labels: []
 dependencies: []
 priority: low
@@ -205,4 +205,8 @@ Then tell the agent: soak ok, or the doctor line. That checks SY-44.6 ACs #4 and
 Correction to the line above: the config is ~/Library/Application Support/com.artcar12.switchyard/config.json, and the installed build's config is still in the pre-P1 shape (no plugins key), so start the new build once to migrate it, quit, then add claude_code shadow false under plugins and start it again. Or ask the agent to add the setting after that first start.
 
 2026-11-06, SY-44.12 (blocks P6): the Claude plugin's cost is cut. Daytime, side by side, Claude alone went from 17-18% to 5.1-5.5%. Claude, agy and opencode alone together measure 3.5-4.3%, against 1.7-2.2% for the engine with its Rust readers in the same window. Whether that fits 3% needs the night run. Command: scripts/fetch-deno.sh, then cargo build --release --locked -p switchyard-core --example plugin_idle, then python3 -I scripts/measure-plugin-idle.py --plugin-alone --only claude_code,agy,opencode --together --settle 70 --rounds 3. Good means total at most 3% in all 3 rounds. If it doesn't fit, the remaining Deno cost is the index parsing what active sessions append, and the options are: a faster pyjson string scan, parsing only the keys the reader needs, or a higher budget for P6. Also Arthur's call: an RSS budget. Deno RSS is 530-635 MB, but that is mostly freed malloc pages macOS reclaims (168 MB under pressure). Its physical footprint is 156-220 MB. Spec §12 judges memory by footprint with no budget set (default, change if wrong).
+
+2026-11-06: SY-44.12 is Done (all three plugins alone 2.2-2.6% of a core). The Claude soak can start now: remove plugins.claude_code.shadow false from config.json if you set it, build the app from main (482e361 or later, scripts/fetch-deno.sh first), and follow the SY-44.6 soak steps above (7 days). All three shadows then run together.
+
+2026-11-06, decision for Arthur (SY-44.6 AC #3): after P6 the Claude plugin does the startup full index. On this Mac it takes 20-22 s against 9-10 s for the Rust reader. Live sessions still show at once from the quick first snapshot; only the full history list fills in later. Accept 20 s at startup, or make index speed its own task before P6.
 <!-- SECTION:NOTES:END -->

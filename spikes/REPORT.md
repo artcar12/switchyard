@@ -967,3 +967,17 @@ The cause of the 650 MB is not the JS heap. The V8 heaps hold about 140 MB resid
 
   The last test fails without the `globDirs` re-stat, which a fresh-context review found missing.
 - `scripts/diff-ccsessiond.sh --reader ts` and `--reader rust` both give "clean apart from documented differences" (N8 and N13, about the same counts on both, run one after the other with sessions active).
+
+### SY-44.12 AC #2: all three plugins as the only readers, after the fix (measured 2026-11-06 11:21, Mac, agent shell)
+
+Main at 482e361, release build, `measure-plugin-idle.py --plugin-alone --only claude_code,agy,opencode --together --settle 70 --rounds 3`. Load average 21 falling to 3.5 (context only). Daytime: the engine alone read 1.28 to 1.50% here against 0.65% at night, so the agent data was busier than at night and the figures are an upper bound.
+
+| Round | claude_code, agy, opencode alone: engine / Deno / total | no plugin, same window |
+|---|---|---|
+| 1 | 1.66 / 0.96 / 2.63% | 1.50% |
+| 2 | 1.45 / 0.73 / 2.18% | 1.28% |
+| 3 | 1.58 / 0.91 / 2.49% | 1.44% |
+
+Inside 3% in every round, about 1 point over the engine alone. RSS: engine 185 to 216 MB, Deno 549 to 586 MB (footprint is lower; see SY-44.12 above).
+
+Full index after SY-44.12 (`switchyard --once --json`, this machine's data, 3 runs each after a warm-up, load 9 falling to 5): Rust 9.09 to 9.63 s real (user 8.0 to 8.4 s), TS plugin (`--plugin-reader`) 19.85 to 22.16 s real (user 18.0 to 19.3 s, sys 5.3 to 6.2 s). The plugin's first full index is still about 2.2 times the Rust reader's. It's a startup cost only: live rows come from the prime snapshot first, and after it the index runs on change.
