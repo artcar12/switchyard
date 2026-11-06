@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-11-06 18:46'
+updated_date: '2026-11-06 19:46'
 labels: []
 dependencies: []
 priority: low
@@ -219,4 +219,6 @@ SY-44.7.2 (P6 swap), Arthur checks once it is on main and the app is rebuilt:
 - Settings, Plugins tab: the three first-party plugins show the Reader pill and the role line naming the rollback key.
 - Rollback: set plugins.agy.reader to "rust" in config.json, confirm agy rows stay and doctor shows the plugin as the shadow again; remove the key to go back.
 - Night run: cargo run -p switchyard-core --example plugin_idle -- --paired, to price the plugin plus Rust shadow pair (not measured yet).
+
+SY-44.7.2: if config.json still has plugins.<id>.shadow: false from before P6 (no reader key), the Rust reader keeps reading that agent and doctor says so; remove the key to have the plugin read with the Rust shadow.
 <!-- SECTION:NOTES:END -->

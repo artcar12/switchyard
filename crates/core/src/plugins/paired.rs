@@ -695,8 +695,12 @@ mod tests {
         c.host.shutdown();
     }
 
-    /// A Rust side whose index takes 3 s, counting its jobs.
-    struct Slow(Arc<std::sync::atomic::AtomicUsize>);
+    /// A Rust side whose index runs until the test opens its gate (then fails), counting its
+    /// jobs.
+    struct Slow(
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<std::sync::Mutex<Option<mpsc::Receiver<()>>>>,
+    );
 
     impl SessionProvider for Slow {
         fn provider(&self) -> ProviderId {
@@ -711,8 +715,11 @@ mod tests {
         }
         fn index_job(&mut self, _: Scan) -> IndexJob {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Box::new(|| {
-                std::thread::sleep(Duration::from_secs(3));
+            let gate = self.1.lock().unwrap().take();
+            Box::new(move || {
+                if let Some(g) = gate {
+                    let _ = g.recv();
+                }
                 panic!("slow")
             })
         }
@@ -736,26 +743,28 @@ mod tests {
         let entry = c.host.entry("agy").unwrap();
         let tee = Arc::new(shadow_pair::start(Arc::clone(&c.host), entry, c.file.clone()).unwrap());
         let jobs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let mut slot = Paired::with_tee(
-            plugin(&c),
-            Box::new(Slow(Arc::clone(&jobs))),
-            Arc::clone(&tee),
+        let (open, gate) = mpsc::channel();
+        let slow = Slow(
+            Arc::clone(&jobs),
+            Arc::new(std::sync::Mutex::new(Some(gate))),
         );
-        let t0 = Instant::now();
+        let mut slot = Paired::with_tee(plugin(&c), Box::new(slow), Arc::clone(&tee));
+        // The Rust job runs until the gate opens: the plugin's rows come anyway, after the grace.
         assert_eq!(slot.index(Scan::Full).unwrap().sessions.len(), 1);
-        // Its pass waited out the grace only; the next starts no second Rust job and isn't a
-        // failure.
+        assert!(slot.late.is_some());
+        // The next pass starts no second Rust job and isn't a failure.
         assert!(slot.index(Scan::Changed).is_ok());
-        assert!(
-            t0.elapsed() < Duration::from_millis(2500),
-            "{:?}",
-            t0.elapsed()
-        );
+        assert!(slot.late.is_some());
         // Until it's done every row is kept.
         assert!(rust_has(crate::providers::agy::ID, "not-a-session"));
-        std::thread::sleep(Duration::from_millis(3500).saturating_sub(t0.elapsed()));
-        // The late pass is applied (here a failure) at the next pass after it ends.
-        assert!(slot.index(Scan::Changed).is_ok());
+        open.send(()).unwrap();
+        // The late pass is applied (here a failure) at a pass after it ends.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while slot.late.is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(slot.index(Scan::Changed).is_ok());
+        }
+        assert!(slot.late.is_none());
         tee.wait_taken();
         assert_eq!(jobs.load(std::sync::atomic::Ordering::SeqCst), 1);
         drop(slot);
