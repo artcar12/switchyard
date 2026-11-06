@@ -1,7 +1,8 @@
 // Claude Code as a plugin (SY-44.6): a port of the Rust reader
 // (`crates/core/src/providers/claude_code`) that reads only through the host services. The Rust
-// reader stays the one the app shows and stores (and the only one that writes: archive is its);
-// this one runs beside it as a shadow (plugin design §14 P5).
+// reader stays the one the app shows and stores; this one runs beside it as a shadow (plugin
+// design §14 P5). With `capabilities_from_plugin` on (SY-44.7.1), the host asks this one for
+// resume, prose, the native link, the record to archive (the host writes it) and the tags.
 //
 // - Index (`rows.ts`): every desktop record (`desktop.ts`, re-read only when its signature
 //   changed), then the transcripts and records whose signature changed, each transcript read from
@@ -421,9 +422,10 @@ async function prose(id: string, shared: unknown): Promise<ProseEntry[]> {
   // error, a missing file included, is the call's error. A served call then falls back to
   // `ProseSource::read_tail`, which reads a missing file as no turns, so the user sees Rust's
   // answer either way. One the index doesn't know yet is looked for under `projects`, as
-  // `read_tail` does, and none found has no turns. The `serve` context has no index state
-  // (`shared` never reaches it), so there a transcript the search doesn't find (a Cowork one, or
-  // one the index has and that is gone) is an error too: the fallback knows where it is.
+  // `read_tail` does, and none found has no turns. Without the index's state (a context it
+  // hasn't reached yet; the host hands `serve` what the index shared, and serves prose only once
+  // the index has answered), a transcript the search doesn't find (a Cowork one) is an error
+  // too: the fallback knows where it is.
   const path = live.rows.get(id)?.transcript ?? await findTranscript(set.claudeDir, id);
   if (!path) {
     if (shared == null) throw new Error("no transcript found without the index's state");
@@ -462,6 +464,25 @@ function proseEntry(line: string): ProseEntry | null {
   return { role: t, text: txt, at: pytext.isoMsJson(pyjson.get(e, "timestamp")) ?? null };
 }
 
+/** The records as the serve Worker last read them, for `archive`: that Worker has no index. */
+const archiveCache: Cache = new Map();
+
+/** The desktop record `session` is archived through, as the Rust reader's `record`: the one
+ * whose `cliSessionId` is the session's id, and its `isArchived` flag. */
+async function archiveTarget(session: Row): Promise<{ file: string; key: string } | null> {
+  const set = await settings();
+  const failures: DesktopFailures = { parsed: 0, records: [], unreadable: [] };
+  const desk = await readDesktopIndex(await dataDirs(set.raw), archiveCache, failures, new Map());
+  const m = desk.get(session.id);
+  if (m) return { file: m.path, key: "isArchived" };
+  // A record that couldn't be read may be this session's: a failure, so the host falls back,
+  // not "no record".
+  if (failures.records.length > 0 || failures.unreadable.length > 0) {
+    throw new Error("the desktop records couldn't all be read");
+  }
+  return null;
+}
+
 export default definePlugin({
   index: (scan, cursor, liveIds, ctx) => index(scan, cursor, liveIds ?? [], ctx),
   live: (_procs, ctx) => liveSessions(ctx),
@@ -475,6 +496,13 @@ export default definePlugin({
   openNative(session) {
     if (session.kind !== "code" || !session.host_session_id) return null;
     return { link: `claude://claude.ai/epitaxy/${session.host_session_id}` };
+  },
+  archive: (session) => archiveTarget(session),
+  tags({ instances, accounts }) {
+    return {
+      instances: Object.fromEntries(instances.map((n) => [n, instanceTag(n)])),
+      accounts: Object.fromEntries(accounts.map((a) => [a, accountTag(a)])),
+    };
   },
   async owner(sessions, procs, ctx) {
     const set = await settings();

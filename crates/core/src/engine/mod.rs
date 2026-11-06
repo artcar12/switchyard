@@ -635,6 +635,9 @@ pub struct Engine {
     /// Every slot's index rows, sorted as `sessions`; rebuilt when an index row changes.
     base: Vec<Arc<Row>>,
     base_dirty: bool,
+    /// The plugins' tags (`plugins::serve::tags_generation`) and each slot's switch the index
+    /// rows were last tagged with (`retag_index`).
+    tags_seen: Option<(u64, Vec<bool>)>,
     /// The last failure of each read still failing, as "<source> <read>: <error>".
     errors: BTreeMap<ErrorKey, String>,
     /// Panics per read since it last succeeded.
@@ -769,6 +772,7 @@ impl Engine {
             snapshot: Arc::new(Snapshot::empty()),
             base: Vec::new(),
             base_dirty: false,
+            tags_seen: None,
             errors: BTreeMap::new(),
             panics: BTreeMap::new(),
             log: None,
@@ -1982,6 +1986,57 @@ impl Engine {
         }
     }
 
+    /// The index rows' tags again when a plugin's tags arrived or a `capabilities_from_plugin`
+    /// switch changed since they were made: an index row is otherwise retagged only when its
+    /// session next changes. The Rust tags first, then the serving plugins' over them, so a
+    /// switch turned off gives the Rust tags back. Only slots switched on, or switched off since
+    /// the last pass. True when a row's tags changed.
+    fn retag_index(&mut self) -> bool {
+        use crate::plugins::serve;
+        let seen = (
+            serve::tags_generation(),
+            self.slots
+                .iter()
+                .map(|s| serve::switched_on(&self.config, s.kind))
+                .collect::<Vec<_>>(),
+        );
+        if self.tags_seen.as_ref() == Some(&seen) {
+            return false;
+        }
+        let was = self.tags_seen.replace(seen.clone()).map(|(_, on)| on);
+        let mut sessions: Vec<(usize, Session)> = Vec::new();
+        for (i, slot) in self.slots.iter().enumerate() {
+            let was_on = was
+                .as_ref()
+                .is_some_and(|w| w.get(i).copied().unwrap_or(true));
+            if !seen.1[i] && !was_on && was.is_some() {
+                continue;
+            }
+            for row in slot.index.values() {
+                let mut s = row.session.clone();
+                registry::rust_tags(&mut s);
+                sessions.push((i, s));
+            }
+        }
+        serve::retag(&self.config, sessions.iter_mut().map(|(_, s)| s));
+        let mut changed = false;
+        for (i, s) in sessions {
+            let Some(row) = self.slots[i].index.get_mut(&s.id) else {
+                continue;
+            };
+            if row.session.instance_tag != s.instance_tag
+                || row.session.account_tag != s.account_tag
+            {
+                let r = Arc::make_mut(row);
+                r.session.instance_tag = s.instance_tag;
+                r.session.account_tag = s.account_tag;
+                self.base_dirty = true;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn merge_index(&mut self, i: usize, delta: providers::IndexDelta) -> bool {
         let mut changed = false;
         let mut sessions = delta.sessions;
@@ -1991,6 +2046,7 @@ impl Engine {
             registry::finish(s);
             rules.apply(s);
         }
+        crate::plugins::serve::retag(&self.config, sessions.iter_mut());
         let resolved = self.owners_of(i, &sessions.iter().collect::<Vec<_>>());
         let slot = &mut self.slots[i];
         // Unresolved (`owners` panicked): the owner the row had, if any.
@@ -2050,6 +2106,7 @@ impl Engine {
     /// changed.
     fn read_live(&mut self, now: Instant, procs_check: bool) -> bool {
         self.last_live = Some(now);
+        let retagged = self.retag_index();
         let mut procs_changed = false;
         let timed = procs_check && due(self.last_procs, self.procs_every, now);
         if timed {
@@ -2079,6 +2136,10 @@ impl Engine {
                         }
                         .apply(&mut l.session);
                     }
+                    crate::plugins::serve::retag(
+                        &self.config,
+                        rows.iter_mut().map(|l| &mut l.session),
+                    );
                     changed |= self.set_live(i, rows);
                 }
                 Err(e) => {
@@ -2111,7 +2172,7 @@ impl Engine {
         if procs_changed {
             changed |= self.resolve_owners();
         }
-        changed
+        changed | retagged
     }
 
     /// A provider's new live rows. Owners are resolved only for rows that are new or whose

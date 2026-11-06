@@ -530,16 +530,33 @@ fn archive(ctx: &Ctx, reference: &str, body: Option<&Value>) -> ApiResponse {
         return coded(404, "not_found", format!("no such session: {reference}"));
     }
     // The session's rows (live, index): the first with a record names it.
-    let mut rows = ctx
+    let rows = ctx
         .snapshot
         .live
         .iter()
         .chain(ctx.snapshot.sessions.iter().map(|r| &**r))
         .filter(|r| r.session.provider == provider && r.session.id == id);
+    // With the agent's plugin serving its capabilities (P6 prep), the plugin names the record,
+    // for the first row the Rust provider marked archivable; the Rust route otherwise.
+    let cfg = ctx.config();
+    let rows: Vec<&Row> = rows.collect();
+    if let Some(r) = rows.iter().find(|r| r.session.archivable)
+        && let Some(done) = crate::plugins::serve::archive(&cfg, r, req.archived)
+    {
+        return match done {
+            Ok(()) => {
+                ctx.host.reindex();
+                ok(&OkResponse { ok: true })
+            }
+            Err(f) => coded(f.status, f.code, f.detail),
+        };
+    }
     let archive = registry::manifest(provider)
         .filter(|m| m.has(Capability::Archive))
         .and_then(|m| m.archive);
-    let record = rows.find_map(|r| r.record.as_deref().filter(|_| r.session.archivable));
+    let record = rows
+        .iter()
+        .find_map(|r| r.record.as_deref().filter(|_| r.session.archivable));
     let (Some(archive), Some(record)) = (archive, record) else {
         return coded(409, "not_desktop", "only desktop sessions can be archived");
     };

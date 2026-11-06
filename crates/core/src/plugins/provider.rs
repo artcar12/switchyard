@@ -339,7 +339,16 @@ impl PluginProvider {
     /// Every turn of session `id` from the plugin's `prose`, on the serve context: the shadow's
     /// comparison (`shadow_run`), kept off the contexts whose answers it compares.
     pub(crate) fn prose_for_shadow(&self, id: &str) -> Result<Vec<ProseEntry>, ProviderError> {
-        let v = self.call(Ctx::Serve, "prose", json!({"id": id}), PROSE_DEADLINE)?;
+        let v = self
+            .host
+            .call_shared(
+                self.id.as_str(),
+                Ctx::Serve,
+                "prose",
+                json!({"id": id}),
+                PROSE_DEADLINE,
+            )
+            .map_err(|e| ProviderError::Format(format!("plugin {}: {e}", self.id)))?;
         if v["entries"].is_null() {
             return Err(ProviderError::Format(format!(
                 "plugin {}: it has no prose",
@@ -799,10 +808,12 @@ impl SessionProvider for PluginProvider {
             self.rows.insert(id, row);
         }
         self.cursor = Some(v.get("cursor").cloned().unwrap_or(Value::Null));
-        if let Some(shared) = v.get("shared").filter(|s| !s.is_null()) {
+        let shared = v.get("shared").filter(|s| !s.is_null());
+        if let Some(shared) = shared {
             let version = self.shared_version().map_or(1, |n| n + 1);
             self.shared = Some((version, shared.clone()));
         }
+        self.host.indexed(self.id.as_str(), shared);
         Ok(IndexDelta {
             full,
             sessions,

@@ -320,11 +320,21 @@ impl Opener {
     }
 
     /// Open a plugin's deep link for `row` (P6 prep, `plugins::serve::native_link`: its scheme
-    /// already checked against the manifest): macOS `open <link>`, Linux `xdg-open <link>`.
+    /// already checked against the manifest). Linux: `xdg-open <link>`. macOS: through
+    /// claude-open to the instance that owns the session, as `route` does for the Rust link,
+    /// when the row names an instance (refused when no owner is known, as `route` refuses);
+    /// `open <link>` for an agent with no instances.
     pub fn open_link(&self, row: &Row, url: &str) -> Result<OpenResponse, OpenError> {
         let instance = row.session.instance.clone();
+        let owner = row.owner.as_ref().filter(|o| !o.data_dir.is_empty());
         let r = match self.os {
             Os::Linux => self.xdg_open_link(url, instance),
+            Os::Mac if instance.is_some() => match owner {
+                Some(o) => self.claude_open(&o.data_dir, o.pid, url, instance),
+                None => Err(not_openable(
+                    "couldn't tell which Claude instance owns this session",
+                )),
+            },
             Os::Mac => self
                 .run_opener(&Cmd::new("/usr/bin/open").arg(url))
                 .map_err(|(code, err)| {

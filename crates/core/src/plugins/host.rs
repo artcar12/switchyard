@@ -495,6 +495,12 @@ pub struct Host {
     loading: Mutex<HashMap<CtxKey, Arc<Mutex<()>>>>,
     /// Contexts being loaded on a thread of their own (`load_for`).
     loading_off_thread: Mutex<HashSet<CtxKey>>,
+    /// Per plugin, once its index has answered: what the last index result shared
+    /// (`IndexResult.shared`) with its version, `None` when it never shared anything. A context
+    /// other than the index's can't see the index, so `call_shared` hands it this.
+    shared: Mutex<HashMap<String, Option<(u64, Value)>>>,
+    /// The shared version each context said it holds, after its last `call_shared`.
+    shared_held: Mutex<HashMap<CtxKey, u64>>,
 }
 
 impl std::fmt::Debug for Host {
@@ -524,6 +530,8 @@ impl Host {
             read_dirs: Mutex::new(HashSet::new()),
             loading: Mutex::new(HashMap::new()),
             loading_off_thread: Mutex::new(HashSet::new()),
+            shared: Mutex::new(HashMap::new()),
+            shared_held: Mutex::new(HashMap::new()),
         })
     }
 
@@ -561,6 +569,11 @@ impl Host {
             // Its Workers got the old settings at `initialize`: loaded again with these.
             self.unload_plugin(&id);
         }
+        if changed || settings {
+            // What its index shared came from the old code or settings: not until it answers
+            // again.
+            self.forget_shared(&id);
+        }
         lock(&self.plugins).insert(id, Arc::new(entry));
     }
 
@@ -572,6 +585,7 @@ impl Host {
             && old.settings != settings
         {
             self.unload_plugin(id);
+            self.forget_shared(id);
             lock(&self.plugins).insert(
                 id.to_owned(),
                 Arc::new(PluginEntry {
@@ -589,6 +603,64 @@ impl Host {
         self.unload_plugin(id);
         lock(&self.plugins).remove(id);
         lock(&self.health).retain(|(p, _), _| p != id);
+        self.forget_shared(id);
+    }
+
+    fn forget_shared(&self, id: &str) {
+        lock(&self.shared).remove(id);
+        lock(&self.shared_held).retain(|(p, _), _| p != id);
+    }
+
+    /// Plugin `id`'s index answered, sharing `shared` (`IndexResult.shared`; `None`: nothing new,
+    /// so what it shared before stands).
+    pub(crate) fn indexed(&self, id: &str, shared: Option<&Value>) {
+        let mut all = lock(&self.shared);
+        let slot = all.entry(id.to_owned()).or_insert(None);
+        if let Some(v) = shared {
+            // One counter for every plugin and registration, never reset: a context still
+            // holding a value from before `forget_shared` can't match a later one's version.
+            static VERSION: AtomicU64 = AtomicU64::new(1);
+            *slot = Some((VERSION.fetch_add(1, Ordering::SeqCst), v.clone()));
+        }
+    }
+
+    /// Whether plugin `id`'s index has answered since it was registered, or since its code or
+    /// settings last changed.
+    pub(crate) fn has_indexed(&self, id: &str) -> bool {
+        lock(&self.shared).contains_key(id)
+    }
+
+    /// `call`, handing the context what the plugin's index last shared (its version always, the
+    /// value when the context may not hold it), as `live` gets it: a context that answers it
+    /// holds another version (it was loaded again since) gets the same call again, with it.
+    pub(crate) fn call_shared(
+        self: &Arc<Self>,
+        plugin: &str,
+        ctx: Ctx,
+        method: &str,
+        mut params: Value,
+        deadline: Duration,
+    ) -> Result<Value, CallError> {
+        let Some((version, value)) = lock(&self.shared).get(plugin).cloned().flatten() else {
+            return self.call(plugin, ctx, method, params, deadline);
+        };
+        let key = (plugin.to_owned(), ctx);
+        params["shared_version"] = json!(version);
+        let sent = lock(&self.shared_held).get(&key) != Some(&version);
+        if sent {
+            params["shared"] = value.clone();
+        }
+        let mut v = self.call(plugin, ctx, method, params.clone(), deadline)?;
+        if !sent && v["shared_version"].as_u64() != Some(version) {
+            params["shared"] = value;
+            v = self.call(plugin, ctx, method, params, deadline)?;
+        }
+        let mut held = lock(&self.shared_held);
+        match v["shared_version"].as_u64() {
+            Some(n) => held.insert(key, n),
+            None => held.remove(&key),
+        };
+        Ok(v)
     }
 
     pub fn entry(&self, id: &str) -> Option<Arc<PluginEntry>> {

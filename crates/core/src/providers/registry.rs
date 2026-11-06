@@ -333,6 +333,23 @@ pub fn finish(s: &mut Session) {
     );
 }
 
+/// A Rust provider's instance and account tags for `s` again, as `finish` makes them, over the
+/// ones a plugin serving its capabilities gave (`plugins::serve::retag`). A row of a plugin
+/// provider, or of no provider, keeps its own.
+pub fn rust_tags(s: &mut Session) {
+    let Some(m) = manifest(s.provider).filter(|m| !m.is_plugin()) else {
+        return;
+    };
+    s.instance_tag = m
+        .instance_tag
+        .filter(|_| m.has(Capability::Instances))
+        .and_then(|f| s.instance.as_deref().map(f));
+    s.account_tag = m
+        .account_tag
+        .filter(|_| m.has(Capability::Accounts))
+        .and_then(|f| s.account_id.as_deref().map(f));
+}
+
 /// A provider's name for the UI and messages: its manifest's, else its id.
 pub fn name_of(id: ProviderId) -> &'static str {
     manifest(id).map_or(id.as_str(), |m| m.name)
@@ -409,5 +426,31 @@ mod tests {
             finish(&mut s);
             assert_eq!(s.parent_id, None, "{p}");
         }
+    }
+
+    /// `rust_tags` gives back what `finish` made, over tags a plugin set; a row of a provider
+    /// with no Rust manifest keeps its own.
+    #[test]
+    fn rust_tags_are_finish_s_tags() {
+        let mut s = Session {
+            provider: claude_code::ID,
+            instance: Some("Claude-work".into()),
+            account_id: Some("acct-1".into()),
+            ..crate::model::tests::sample_session()
+        };
+        finish(&mut s);
+        let made = (s.instance_tag.clone(), s.account_tag.clone());
+        assert!(made.0.is_some() && made.1.is_some());
+        s.instance_tag = Some("plugin".into());
+        s.account_tag = None;
+        rust_tags(&mut s);
+        assert_eq!((s.instance_tag, s.account_tag), made);
+        let mut other = Session {
+            provider: ProviderId::new("nobody").unwrap(),
+            instance_tag: Some("own".into()),
+            ..crate::model::tests::sample_session()
+        };
+        rust_tags(&mut other);
+        assert_eq!(other.instance_tag.as_deref(), Some("own"));
     }
 }

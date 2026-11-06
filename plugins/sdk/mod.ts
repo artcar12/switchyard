@@ -198,6 +198,24 @@ export interface Owner {
   pid: number | null;
 }
 
+/** Where a session's archive flag is: `file` (absolute) and `key`. */
+export interface ArchiveTarget {
+  file: string;
+  key: string;
+}
+
+/** The instance names and account ids the host wants tags for. */
+export interface TagAsk {
+  instances: string[];
+  accounts: string[];
+}
+
+/** Each asked value's tag (`null`: none). A value left out keeps the host's tag. */
+export interface TagAnswer {
+  instances?: Record<string, string | null>;
+  accounts?: Record<string, string | null>;
+}
+
 /** What `owner` is told about the host. */
 export interface OwnerContext {
   /** `$HOME`, to expand a `~` an agent's argv may carry. */
@@ -216,6 +234,12 @@ export interface Plugin {
   prose?(id: string, ctx: { shared: unknown }): ProseEntry[] | Promise<ProseEntry[]>;
   resume?(session: Row): Resume | null | undefined;
   openNative?(session: Row): { link: string } | null | Promise<{ link: string } | null>;
+  /** The record `session` is archived through: a file inside the plugin's write roots and the
+   * JSON key of its one `true`/`false` flag, which the host swaps in place. `null`: none. */
+  archive?(session: Row): ArchiveTarget | null | Promise<ArchiveTarget | null>;
+  /** The tags for instance names and account ids (design §7 `instances`, `accounts`): a tag
+   * for each value, `null` for none. */
+  tags?(ask: TagAsk): TagAnswer | Promise<TagAnswer>;
   /** Who owns each session (design §6), against the process view `live` gets. */
   owner?(
     sessions: OwnerAsk[],

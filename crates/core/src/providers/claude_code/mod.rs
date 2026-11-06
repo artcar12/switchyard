@@ -75,7 +75,7 @@ pub(crate) mod pytext;
 mod rows;
 mod transcript;
 
-pub use archive::{ArchiveError, Refused, set_archived};
+pub use archive::{ArchiveError, Refused, set_archived, set_flag};
 use desktop::{Cache, DesktopIndex};
 use live::LiveCache;
 pub use live::session_of_ancestor;
@@ -139,7 +139,13 @@ pub const MANIFEST: Manifest = Manifest {
 /// Archive (or unarchive) a session through its desktop record (`set_archived`), with
 /// ccsessiond's refusals.
 fn archive_record(record: &Path, archived: bool) -> Result<(), ArchiveFailure> {
-    match set_archived(record, archived) {
+    archive_flag(record, "isArchived", archived)
+}
+
+/// `archive_record` through flag `key` (`set_flag`): also how the host writes the record a
+/// plugin serving Claude's capabilities names (`plugins::serve::archive`), with the same errors.
+pub(crate) fn archive_flag(record: &Path, key: &str, archived: bool) -> Result<(), ArchiveFailure> {
+    match set_flag(record, key, archived) {
         Ok(_) => Ok(()),
         Err(ArchiveError::Refused(r)) => Err(ArchiveFailure {
             status: r.status,

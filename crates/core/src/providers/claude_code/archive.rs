@@ -70,8 +70,16 @@ const ATTEMPTS: usize = 3;
 /// ccsession `set_archived`: swap the record's one `isArchived` flag to `archived` in place and
 /// rename a complete copy over it. `Ok(true)` when the file changed.
 pub fn set_archived(path: &Path, archived: bool) -> Result<bool, ArchiveError> {
+    set_flag(path, "isArchived", archived)
+}
+
+/// `set_archived` for any JSON key a plugin names for its record (SY-44.7.1): the record must
+/// hold exactly one `"<key>" : true|false`; only that value is swapped, as for `isArchived`.
+/// It is generic so the plugin-served archive (`plugins::serve`) outlives the Claude reader; P6
+/// moves it out of this module when it deletes the reader.
+pub fn set_flag(path: &Path, key: &str, archived: bool) -> Result<bool, ArchiveError> {
     for _ in 0..ATTEMPTS {
-        match swap(path, archived)? {
+        match swap(path, key, archived)? {
             Some(changed) => return Ok(changed),
             None => continue,
         }
@@ -91,18 +99,18 @@ fn identity(path: &Path) -> std::io::Result<(u64, u64, u64, i64, i64)> {
 }
 
 /// One attempt: `None` when the record changed since it was read (nothing written).
-fn swap(path: &Path, archived: bool) -> Result<Option<bool>, ArchiveError> {
+fn swap(path: &Path, key: &str, archived: bool) -> Result<Option<bool>, ArchiveError> {
     let before = identity(path)?;
     let data = super::super::read_regular(path)?;
     if identity(path)? != before {
         return Ok(None);
     }
-    let hits = archived_flags(&data);
+    let hits = flags(&data, key);
     let [(start, end)] = hits[..] else {
         return Err(refused(
             409,
             "not_single_flag",
-            format!("{} isArchived flags in the record", hits.len()),
+            format!("{} {key} flags in the record", hits.len()),
         ));
     };
     let value: &[u8] = if archived { b"true" } else { b"false" };
@@ -179,13 +187,20 @@ fn temp_file(dir: &Path) -> std::io::Result<(PathBuf, fs::File)> {
 /// The value spans of every match of ccsession's `ARCHIVED_FLAG`,
 /// `rb'"isArchived"\s*:\s*(true|false)'`: group 1's (start, end), non-overlapping, left to right.
 /// Python's bytes `\s` is `[ \t\n\r\x0b\x0c]`.
+#[cfg(test)]
 fn archived_flags(data: &[u8]) -> Vec<(usize, usize)> {
-    const KEY: &[u8] = b"\"isArchived\"";
+    flags(data, "isArchived")
+}
+
+/// Where each `"<key>" : true|false` value is (`key` is written as is, between quotes).
+fn flags(data: &[u8], key: &str) -> Vec<(usize, usize)> {
+    let quoted = format!("\"{key}\"");
+    let key: &[u8] = quoted.as_bytes();
     let space = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c);
     let mut out = Vec::new();
     let mut i = 0;
-    while let Some(at) = find(&data[i..], KEY) {
-        let mut j = i + at + KEY.len();
+    while let Some(at) = find(&data[i..], key) {
+        let mut j = i + at + key.len();
         while j < data.len() && space(data[j]) {
             j += 1;
         }

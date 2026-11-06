@@ -83,7 +83,7 @@ async function handle(plugin: Plugin, method: string, p: Record<string, unknown>
       return {
         protocol: PROTOCOL,
         sdk_version: SDK_VERSION,
-        methods: ["index", "live", "prose", "resume", "openNative", "owner"].filter(
+        methods: ["index", "live", "prose", "resume", "openNative", "owner", "archive", "tags"].filter(
           (m) => typeof (plugin as Record<string, unknown>)[m] === "function",
         ),
         live_uses_procs: usesProcs(plugin),
@@ -127,8 +127,12 @@ async function handle(plugin: Plugin, method: string, p: Record<string, unknown>
       };
     }
     case "prose":
+      takeShared(p);
       // `null`: no `prose` at all, so a host serving in place of a Rust provider falls back.
-      return { entries: plugin.prose ? await plugin.prose(String(p.id), { shared }) : null };
+      return {
+        entries: plugin.prose ? await plugin.prose(String(p.id), { shared }) : null,
+        shared_version: sharedVersion,
+      };
     case "resume":
       // Open's resume when the plugin serves its agent's capabilities (P6 prep): the same
       // checked answer `index` and `live` attach to rows, for the session the host names.
@@ -146,6 +150,24 @@ async function handle(plugin: Plugin, method: string, p: Record<string, unknown>
     case "open_native": {
       const r = plugin.openNative ? await plugin.openNative(p.session as Row) : null;
       return { link: r?.link ?? null };
+    }
+    case "archive": {
+      // The record a session is archived through, for the host to write (P6 prep): `null`
+      // when it has none; no `target` at all when the plugin has no `archive`, so the host
+      // falls back.
+      if (!plugin.archive) return {};
+      const r = await plugin.archive(p.session as Row);
+      return { target: r ? { file: String(r.file), key: String(r.key) } : null };
+    }
+    case "tags": {
+      // Instance and account tags for the values the host names (P6 prep); `null` when the
+      // plugin has no `tags`, so the host keeps its own.
+      if (!plugin.tags) return { instances: null, accounts: null };
+      const r = await plugin.tags({
+        instances: (p.instances as string[]) ?? [],
+        accounts: (p.accounts as string[]) ?? [],
+      });
+      return { instances: r.instances ?? {}, accounts: r.accounts ?? {} };
     }
     default:
       throw Object.assign(new Error(`no method ${method}`), { rpc: -32601 });
