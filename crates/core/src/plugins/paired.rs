@@ -95,8 +95,14 @@ pub struct Paired {
     rust: Box<dyn SessionProvider>,
     /// The tee to hand both sides to; `None`: the one attached for the agent, if any.
     tee: Option<Arc<PairTee>>,
-    /// The Rust reader's ids, for `rust_has`.
+    /// The Rust reader's ids, for `rust_has`: published at its first applied pass, so a slot
+    /// being built (a rebuild's first index runs while the old slot still serves) or one whose
+    /// build fails leaves the old slot's ids in place.
     rust_ids: RustIds,
+    published: bool,
+    /// The plugin's last pass failed: its next one is full, so the shadow, which compares only
+    /// once both sides' rows are whole, settles again.
+    plugin_full_due: bool,
     /// The Rust reader's last pass failed: its next one is full, so its rows are whole again
     /// (the engine sees the plugin's pass succeed, so it asks for no full scan) and the shadow
     /// settles again.
@@ -111,13 +117,13 @@ struct PairResult {
 
 impl Paired {
     pub fn new(plugin: PluginProvider, rust: Box<dyn SessionProvider>) -> Paired {
-        let rust_ids = RustIds::default();
-        publish(plugin.provider(), &rust_ids);
         Paired {
             plugin,
             rust,
             tee: None,
-            rust_ids,
+            rust_ids: RustIds::default(),
+            published: false,
+            plugin_full_due: false,
             rust_full_due: false,
         }
     }
@@ -223,7 +229,13 @@ impl SessionProvider for Paired {
     }
 
     fn index_job(&mut self, scan: Scan) -> IndexJob {
-        let plugin = self.plugin.index_job(scan);
+        let plugin = self
+            .plugin
+            .index_job(if std::mem::take(&mut self.plugin_full_due) {
+                Scan::Full
+            } else {
+                scan
+            });
         let rust = self
             .rust
             .index_job(if std::mem::take(&mut self.rust_full_due) {
@@ -265,6 +277,7 @@ impl SessionProvider for Paired {
         };
         // A failed Rust pass keeps the ids it had (as the engine keeps a failed reader's rows).
         self.rust_full_due |= rust.is_err();
+        self.plugin_full_due |= plugin.is_err();
         if let Ok(d) = &rust {
             let mut ids = self
                 .rust_ids
@@ -277,6 +290,10 @@ impl SessionProvider for Paired {
                 ids.remove(r);
             }
             ids.extend(d.sessions.iter().map(|s| s.id.clone()));
+            drop(ids);
+            if !std::mem::replace(&mut self.published, true) {
+                publish(self.plugin.provider(), &self.rust_ids);
+            }
         }
         if let Some(t) = self.tee() {
             let (rp, pp) = (&self.rust, &self.plugin);
@@ -504,6 +521,16 @@ mod tests {
             assert_eq!(rows.len(), 1);
             tee.wait_taken();
         }
+        // A slot being built (a rebuild) keeps the serving slot's Rust ids until its first pass.
+        let session = alone.index(Scan::Full).unwrap().sessions[0].id.clone();
+        assert!(rust_has(crate::providers::agy::ID, &session));
+        let mut next = Paired::with_tee(plugin(&c), Box::new(Agy::new(&c.cfg)), Arc::clone(&tee));
+        assert!(rust_has(crate::providers::agy::ID, &session));
+        drop(slot);
+        next.index(Scan::Full).unwrap();
+        tee.wait_taken();
+        let slot = next;
+        assert!(rust_has(crate::providers::agy::ID, &session));
         // Capabilities: the Rust reader's answers first.
         let row = alone.index(Scan::Full).unwrap().sessions.remove(0);
         assert_eq!(slot.resume_cmd(&row), Agy::new(&c.cfg).resume_cmd(&row));
@@ -515,7 +542,8 @@ mod tests {
         drop(tee);
         let got = counts(&c.file, |c| c.live.passes == 3);
         assert_eq!(got.reader, Some(crate::model::ReaderSide::Plugin));
-        assert_eq!((got.index.passes, got.live.passes), (3, 3), "{got:?}");
+        // Three passes of the first slot, one of the rebuilt one (a full pass, not settled).
+        assert_eq!((got.index.passes, got.live.passes), (4, 3), "{got:?}");
         assert_eq!((got.index.settled, got.live.settled), (2, 2), "{got:?}");
         assert!(got.index.clean() && got.live.clean(), "{got:?}");
         assert_eq!((got.plugin_errors, got.rust_errors, got.panics), (0, 0, 0));

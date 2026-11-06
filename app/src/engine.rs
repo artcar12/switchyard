@@ -186,6 +186,9 @@ fn run<R: Runtime>(app: &AppHandle<R>) -> Stop {
         engine.set_watch_status(dir.join(switchyard_core::engine::WATCH_FILE));
     }
     attach_shadow(app, &mut engine, &config);
+    // The reversed shadows' tees go when this run ends (returned or panicked), so their threads
+    // write the counts as the engine stops, as the rollback's shadow does with the engine.
+    let _tees = DetachTees;
     if let Some(status) = status {
         engine.set_config_status(status);
     }
@@ -281,6 +284,17 @@ fn load_plugins<R: Runtime>(app: &AppHandle<R>, config: &Config) {
     let a = active::load(config, &approvals(app), active::dirs(Some(dir)), host);
     for i in &a.installed {
         log!("[plugins] {}: {:?}", i.id, a.state(i));
+    }
+}
+
+/// Detaches every first-party agent's reversed-shadow tee when dropped.
+struct DetachTees;
+
+impl Drop for DetachTees {
+    fn drop(&mut self) {
+        for id in switchyard_core::providers::FIRST_PARTY {
+            shadow_pair::detach(id);
+        }
     }
 }
 
