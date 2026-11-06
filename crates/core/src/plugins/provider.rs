@@ -25,7 +25,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -318,7 +318,18 @@ pub struct PluginProvider {
     shared_held: Option<u64>,
     /// The owner values of the last live rows, by id (an `overlay: false` row's own).
     live_owners: HashMap<String, Value>,
+    /// The last few `owner` calls that asked only for sessions without a pid, with their
+    /// answers, latest last: the engine asks again for every indexed session whenever any
+    /// process starts or ends, while those answers depend only on what is asked (the owner
+    /// values and the process view, which holds only the matched processes and their
+    /// ancestors), so the same question isn't sent again (SY-44.12). A call with a pid isn't
+    /// kept: it reads that pid's chain. Each is kept with the plugin's permission hash, so
+    /// changed plugin code (reloaded in place) is asked again.
+    owner_memo: Mutex<Vec<(String, Value, Vec<Value>)>>,
 }
+
+/// How many `owner` questions `PluginProvider::owner_memo` keeps.
+const OWNER_MEMO_MAX: usize = 4;
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -395,6 +406,7 @@ impl PluginProvider {
             shared: None,
             shared_held: None,
             live_owners: HashMap::new(),
+            owner_memo: Mutex::new(Vec::new()),
         }
     }
 
@@ -877,16 +889,45 @@ impl SessionProvider for PluginProvider {
             &self.summary_roots,
         );
         let home = std::env::var("HOME").ok();
-        let reply = self.call(
-            Ctx::Main,
-            "owner",
-            json!({"sessions": asked, "procs": view, "home": home}),
-            LIVE_DEADLINE,
-        );
-        let answers = reply
-            .ok()
-            .and_then(|v| v["owners"].as_array().cloned())
-            .unwrap_or_default();
+        let keep = asked.iter().all(|a| a["pid"].is_null());
+        let params = json!({"sessions": asked, "procs": view, "home": home});
+        let code = self
+            .host
+            .entry(self.id.as_str())
+            .map_or_else(String::new, |e| e.hash.clone());
+        let memo = || {
+            self.owner_memo
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let had = if keep {
+            let mut m = memo();
+            m.retain(|(h, _, _)| *h == code);
+            let at = m.iter().position(|(_, q, _)| *q == params);
+            at.map(|i| {
+                let e = m.remove(i);
+                let a = e.2.clone();
+                m.push(e);
+                a
+            })
+        } else {
+            None
+        };
+        let answers = match had {
+            Some(a) => a,
+            None => {
+                let reply = self.call(Ctx::Main, "owner", params.clone(), LIVE_DEADLINE);
+                let answers = reply.ok().and_then(|v| v["owners"].as_array().cloned());
+                if let Some(a) = answers.as_ref().filter(|_| keep) {
+                    let mut m = memo();
+                    if m.len() >= OWNER_MEMO_MAX {
+                        m.remove(0);
+                    }
+                    m.push((code, params, a.clone()));
+                }
+                answers.unwrap_or_default()
+            }
+        };
         let mut answers = answers.into_iter();
         values
             .iter()

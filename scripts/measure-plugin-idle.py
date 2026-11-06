@@ -8,8 +8,8 @@ after the other, so both see the same changes in the agent data (an active sessi
 the engine's own figure by more than the plugin does). `--against <bin>` (SY-44.11) runs another
 build's cases beside these, all at the same time (`--together` implied), labelled before (that
 build) and after (`--bin`). `--only <id>` (SY-44.5) picks the first-party plugin: with `--shadow`
-the one shadow to run (default: every one, as the app does), with `--plugin-alone` the one to run
-alone (default: agy).
+the one shadow to run (default: every one, as the app does), with `--plugin-alone` the ones to run
+alone, comma separated (default: agy; SY-44.12: `claude_code,agy,opencode`).
 
     cargo build --release --locked -p switchyard-core --example plugin_idle
     python3 -I scripts/measure-plugin-idle.py [--shadow | --plugin-alone] [--only <id>] [--together] [--rounds 3]

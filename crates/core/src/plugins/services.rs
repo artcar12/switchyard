@@ -8,6 +8,7 @@
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde_json::{Map, Value, json};
@@ -137,13 +138,50 @@ fn u64_param(p: &Value, k: &str, default: u64) -> Result<u64, ServiceError> {
     }
 }
 
+/// A plugin's read roots and the folders they granted a moment ago (`Host::granted_read_roots`),
+/// so a call checks its paths without working the grant out again. A path that grant leaves
+/// outside is checked again against the grant as it is now, so a root that has just appeared
+/// is read at once.
+pub struct Granted {
+    pub roots: Roots,
+    pub dirs: Arc<Vec<PathBuf>>,
+    /// The grant as it is now, worked out at the first path `dirs` leaves outside.
+    now: std::sync::OnceLock<Vec<PathBuf>>,
+}
+
+impl Granted {
+    /// What `roots` grant now.
+    #[cfg(test)]
+    fn now(roots: Roots) -> Granted {
+        let dirs = Arc::new(roots.granted());
+        Granted::new(roots, dirs)
+    }
+
+    fn new(roots: Roots, dirs: Arc<Vec<PathBuf>>) -> Granted {
+        Granted {
+            roots,
+            dirs,
+            now: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn check(&self, path: &Path) -> Result<PathBuf, ServiceError> {
+        let r = match self.roots.check_in(path, &self.dirs) {
+            Err(Refusal::Outside) => self
+                .roots
+                .check_in(path, self.now.get_or_init(|| self.roots.granted())),
+            r => r,
+        };
+        r.map_err(|r| match r {
+            Refusal::Outside => ServiceError::outside(),
+            Refusal::NotFound => ServiceError::new("not_found", "not found"),
+        })
+    }
+}
+
 /// `path` checked against the read roots: its canonical form.
-fn checked(roots: &Roots, p: &Value) -> Result<PathBuf, ServiceError> {
-    let path = Path::new(str_param(p, "path")?);
-    roots.check(path).map_err(|r| match r {
-        Refusal::Outside => ServiceError::outside(),
-        Refusal::NotFound => ServiceError::new("not_found", "not found"),
-    })
+fn checked(roots: &Granted, p: &Value) -> Result<PathBuf, ServiceError> {
+    roots.check(Path::new(str_param(p, "path")?))
 }
 
 fn mtime_ms(md: &std::fs::Metadata) -> Value {
@@ -177,10 +215,16 @@ fn stat_json(md: &std::fs::Metadata) -> Map<String, Value> {
     m
 }
 
+fn granted(host: &Host, entry: &PluginEntry) -> Granted {
+    let (roots, dirs) = host.granted_read_roots(entry);
+    Granted::new(roots, dirs)
+}
+
 /// Run service `method` for plugin `entry`.
 pub fn handle(host: &Host, entry: &PluginEntry, method: &str, p: &Value) -> Out {
     match method {
         "settings.get" => json(settings_view(entry)),
+        // As they are now (once an index, not worth a stale answer).
         "roots.list" => json(json!(
             read_roots(entry)
                 .granted()
@@ -189,16 +233,16 @@ pub fn handle(host: &Host, entry: &PluginEntry, method: &str, p: &Value) -> Out 
                 .collect::<Vec<_>>()
         )),
         "fs.stat" => {
-            let path = checked(&read_roots(entry), p)?;
+            let path = checked(&granted(host, entry), p)?;
             let md = std::fs::metadata(&path).map_err(|e| ServiceError::io(&e))?;
             json(Value::Object(stat_json(&md)))
         }
-        "fs.stat_many" => fs_stat_many(&read_roots(entry), p),
-        "fs.list" => fs_list(&read_roots(entry), p),
-        "fs.walk" => fs_walk(&read_roots(entry), p),
-        "fs.read" => fs_read(&read_roots(entry), p),
-        "jsonl.tail" => jsonl_tail(&read_roots(entry), p),
-        "sqlite.query" => sqlite_query(&read_roots(entry), p),
+        "fs.stat_many" => fs_stat_many(&granted(host, entry), p),
+        "fs.list" => fs_list(&granted(host, entry), p),
+        "fs.walk" => fs_walk(&granted(host, entry), p),
+        "fs.read" => fs_read(&granted(host, entry), p),
+        "jsonl.tail" => jsonl_tail(&granted(host, entry), p),
+        "sqlite.query" => sqlite_query(&granted(host, entry), p),
         "proc.lookup" => proc_lookup(host, p),
         "proc.same_start" => {
             let (a, b) = (start_param(&p["a"])?, start_param(&p["b"])?);
@@ -225,7 +269,7 @@ pub fn handle(host: &Host, entry: &PluginEntry, method: &str, p: &Value) -> Out 
 
 /// `fs.stat` for many paths in one call (one round trip for a reader that stats every
 /// session's file each pass): each answer is a stat, or `{"error": code}`.
-fn fs_stat_many(roots: &Roots, p: &Value) -> Out {
+fn fs_stat_many(roots: &Granted, p: &Value) -> Out {
     let paths = p["paths"]
         .as_array()
         .ok_or_else(|| ServiceError::invalid("paths must be a list"))?;
@@ -235,18 +279,12 @@ fn fs_stat_many(roots: &Roots, p: &Value) -> Out {
             format!("at most {STAT_MANY_MAX} paths"),
         ));
     }
-    let granted = roots.granted();
     let mut out = Vec::with_capacity(paths.len());
     for v in paths {
         let one = v
             .as_str()
             .ok_or_else(|| ServiceError::invalid("paths must be strings"))
-            .and_then(|p| {
-                roots.check_in(Path::new(p), &granted).map_err(|r| match r {
-                    Refusal::Outside => ServiceError::outside(),
-                    Refusal::NotFound => ServiceError::new("not_found", "not found"),
-                })
-            })
+            .and_then(|p| roots.check(Path::new(p)))
             .and_then(|path| std::fs::metadata(&path).map_err(|e| ServiceError::io(&e)));
         out.push(match one {
             Ok(md) => Value::Object(stat_json(&md)),
@@ -256,7 +294,7 @@ fn fs_stat_many(roots: &Roots, p: &Value) -> Out {
     json(Value::Array(out))
 }
 
-fn fs_list(roots: &Roots, p: &Value) -> Out {
+fn fs_list(roots: &Granted, p: &Value) -> Out {
     let dir = checked(roots, p)?;
     let rd = std::fs::read_dir(&dir).map_err(|e| ServiceError::io(&e))?;
     let mut out = Vec::new();
@@ -277,7 +315,7 @@ fn fs_list(roots: &Roots, p: &Value) -> Out {
 
 /// A walk below `path`, `depth` levels. Symlinks aren't followed (they are listed as `other`),
 /// so a walk never leaves the folder it started in.
-fn fs_walk(roots: &Roots, p: &Value) -> Out {
+fn fs_walk(roots: &Granted, p: &Value) -> Out {
     let base = checked(roots, p)?;
     let depth = u64_param(p, "depth", 8)?.min(WALK_DEPTH_MAX);
     let mut out = Vec::new();
@@ -313,7 +351,7 @@ fn open_checked(path: &Path) -> Result<(std::fs::File, std::fs::Metadata), Servi
     Ok((f, md))
 }
 
-fn fs_read(roots: &Roots, p: &Value) -> Out {
+fn fs_read(roots: &Granted, p: &Value) -> Out {
     let path = checked(roots, p)?;
     let offset = u64_param(p, "offset", 0)?;
     let max = u64_param(p, "max", READ_DEFAULT)?;
@@ -325,7 +363,10 @@ fn fs_read(roots: &Roots, p: &Value) -> Out {
     }
     let (mut f, md) = open_checked(&path)?;
     let len = md.len();
-    let mut bytes = Vec::new();
+    // Sized for what's there, so a large read doesn't double its buffer on the way (SY-44.12:
+    // the engine kept the freed doublings of the Claude plugin's first index as resident memory).
+    let want = usize::try_from(len.saturating_sub(offset).min(max)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(want);
     if offset < len {
         f.seek(SeekFrom::Start(offset))
             .map_err(|e| ServiceError::io(&e))?;
@@ -346,7 +387,7 @@ fn fs_read(roots: &Roots, p: &Value) -> Out {
 
 /// The last complete lines in the final `max_bytes` of a file: a line cut by the window's start
 /// is dropped, as is an unfinished last line (the agent may be writing it).
-fn jsonl_tail(roots: &Roots, p: &Value) -> Out {
+fn jsonl_tail(roots: &Granted, p: &Value) -> Out {
     let path = checked(roots, p)?;
     let max = u64_param(p, "max_bytes", 256 * 1024)?.min(TAIL_MAX);
     let (mut f, md) = open_checked(&path)?;
@@ -478,7 +519,7 @@ fn run_query(
 /// A read-only query on an SQLite file: opened read-only in place, or (`copy`) through agy's
 /// stat, copy, stat-again copy for a store its agent may be writing. One statement; blobs come
 /// back as their length only.
-fn sqlite_query(roots: &Roots, p: &Value) -> Out {
+fn sqlite_query(roots: &Granted, p: &Value) -> Out {
     let path = checked(roots, p)?;
     let sql = str_param(p, "sql")?;
     let params = match &p["params"] {
@@ -613,7 +654,9 @@ pub fn ancestors(platform: &dyn crate::platform::Platform, pid: u32) -> Vec<Valu
 }
 
 /// For pids the plugin names: whether each runs, its start, and its ancestors (pid, ppid, start,
-/// executable). Never argv, cwd or open files (§5).
+/// executable), left out (empty) with `ancestors: false`: the walk is a few system calls per
+/// ancestor, and a live read that only checks its pids still run needs none (SY-44.12). Never
+/// argv, cwd or open files (§5).
 fn proc_lookup(host: &Host, p: &Value) -> Out {
     let pids = p["pids"]
         .as_array()
@@ -624,6 +667,11 @@ fn proc_lookup(host: &Host, p: &Value) -> Out {
             format!("at most {LOOKUP_MAX} pids"),
         ));
     }
+    let chain = match &p["ancestors"] {
+        Value::Null => true,
+        Value::Bool(b) => *b,
+        _ => return Err(ServiceError::invalid("ancestors must be a boolean")),
+    };
     let platform = host.platform();
     let mut out = Vec::new();
     for v in pids {
@@ -633,7 +681,7 @@ fn proc_lookup(host: &Host, p: &Value) -> Out {
             "pid": pid,
             "running": running,
             "start": start_json(if running { platform.start_time(pid) } else { None }),
-            "ancestors": if running { ancestors(platform, pid) } else { Vec::new() },
+            "ancestors": if running && chain { ancestors(platform, pid) } else { Vec::new() },
         }));
     }
     json(Value::Array(out))
@@ -677,14 +725,14 @@ mod root_tests {
         std::os::unix::fs::symlink(base.join("outside.jsonl"), root.join("sessions/out.jsonl"))
             .unwrap();
         std::os::unix::fs::symlink(root.join("cookies"), root.join("sessions/up")).unwrap();
-        let roots = Roots {
+        let roots = Granted::now(Roots {
             specs: vec![RootSpec {
                 path: root.clone(),
                 subs: Some(vec!["sessions".into()]),
             }],
-        };
+        });
         let at = |p: &Path| json!({ "path": p.display().to_string(), "sql": "SELECT 1" });
-        type Service = fn(&Roots, &Value) -> Out;
+        type Service = fn(&Granted, &Value) -> Out;
         let services: [(&str, Service); 5] = [
             ("fs.list", fs_list),
             ("fs.walk", fs_walk),
@@ -790,5 +838,63 @@ mod in_place_tests {
         assert_eq!(count(&c), 3);
         drop(c);
         assert_eq!(listing(t.path()), gone);
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+    use crate::plugins::testkit::{Tmp, entry, host};
+
+    /// The grant is kept for `GRANTED_FOR`, but a root that appears inside that time is read at
+    /// once, and `roots.list` names it.
+    #[test]
+    fn a_root_that_appears_is_granted_at_once() {
+        let t = Tmp::new("svc-grant");
+        let (h, _) = host(t.path());
+        let data = std::fs::canonicalize(t.path()).unwrap().join("data");
+        let e = entry("sy_test", &data);
+        let at = json!({"path": data.display().to_string()});
+        let listed = |h: &Host| match handle(h, &e, "roots.list", &json!({})) {
+            Ok(Served(Reply::Json(v))) => v,
+            _ => panic!("roots.list failed"),
+        };
+        let Err(refused) = handle(&h, &e, "fs.list", &at) else {
+            panic!("listed a folder that isn't there");
+        };
+        assert_eq!(refused.code, "outside");
+        assert_eq!(listed(&h), json!([]));
+        std::fs::create_dir_all(&data).unwrap();
+        assert!(
+            handle(&h, &e, "fs.list", &at).is_ok(),
+            "refused within GRANTED_FOR"
+        );
+        assert_eq!(listed(&h), json!([data.display().to_string()]));
+        h.shutdown();
+    }
+
+    #[test]
+    fn a_lookup_walks_the_ancestors_unless_told_not_to() {
+        let t = Tmp::new("svc-lookup");
+        let (h, _) = host(t.path());
+        let me = std::process::id();
+        let ask = |p: Value| match proc_lookup(&h, &p) {
+            Ok(Served(Reply::Json(v))) => v,
+            Ok(_) => panic!("not JSON"),
+            Err(e) => panic!("{}", e.message),
+        };
+        let full = ask(json!({"pids": [me]}));
+        assert_eq!(full[0]["running"], true);
+        assert!(!full[0]["ancestors"].as_array().unwrap().is_empty());
+        let bare = ask(json!({"pids": [me], "ancestors": false}));
+        assert_eq!(bare[0]["running"], true);
+        assert_eq!(bare[0]["start"], full[0]["start"]);
+        assert_eq!(bare[0]["ancestors"], json!([]));
+        assert_eq!(ask(json!({"pids": [me], "ancestors": true})), full);
+        let Err(e) = proc_lookup(&h, &json!({"pids": [me], "ancestors": "no"})) else {
+            panic!("a string was taken");
+        };
+        assert_eq!(e.code, "invalid");
+        h.shutdown();
     }
 }

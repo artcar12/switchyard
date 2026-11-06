@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 
 use super::manifest::PROTOCOL;
+use super::roots::Roots;
 use super::services::{self, Reply, Served, ServiceError};
 
 /// The longest line read from the Deno host (an index result), in bytes. A longer one kills the
@@ -501,7 +502,23 @@ pub struct Host {
     shared: Mutex<HashMap<String, Option<(u64, Value)>>>,
     /// The shared version each context said it holds, after its last `call_shared`.
     shared_held: Mutex<HashMap<CtxKey, u64>>,
+    /// Per plugin: its read roots, what they granted and when that was worked out
+    /// (`granted_read_roots`).
+    granted: Mutex<HashMap<String, GrantedAt>>,
 }
+
+/// A plugin's read roots, the folders they granted and when that was worked out.
+type GrantedAt = (Roots, Instant, Arc<Vec<PathBuf>>);
+
+/// How long the folders a plugin's read roots grant are taken as they were (SY-44.12): working
+/// them out lists the folder of each glob (`Claude*` under the data root) and canonicalizes each
+/// match, and that on every host call was half the engine's cost of the Claude plugin's live
+/// reads. A root that appears is seen at once (a path left outside is checked against the
+/// grant as it is now); one that goes, or a root that is itself a symlink repointed elsewhere,
+/// keeps its old target readable for up to this long. Every path is still checked against the
+/// file system as it is (`Roots::check_in`), so no symlink inside a path leads out of the
+/// roots.
+pub const GRANTED_FOR: Duration = Duration::from_secs(1);
 
 impl std::fmt::Debug for Host {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -532,7 +549,25 @@ impl Host {
             loading_off_thread: Mutex::new(HashSet::new()),
             shared: Mutex::new(HashMap::new()),
             shared_held: Mutex::new(HashMap::new()),
+            granted: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Plugin `entry`'s read roots under its settings and the folders they grant, the grant
+    /// worked out again once it is `GRANTED_FOR` old or the roots changed.
+    pub(crate) fn granted_read_roots(&self, entry: &PluginEntry) -> (Roots, Arc<Vec<PathBuf>>) {
+        let roots = super::services::read_roots(entry);
+        let id = entry.manifest.id.as_str();
+        let now = Instant::now();
+        if let Some((r, at, g)) = lock(&self.granted).get(id)
+            && *r == roots
+            && now.saturating_duration_since(*at) < GRANTED_FOR
+        {
+            return (roots, Arc::clone(g));
+        }
+        let g = Arc::new(roots.granted());
+        lock(&self.granted).insert(id.to_owned(), (roots.clone(), now, Arc::clone(&g)));
+        (roots, g)
     }
 
     /// How many times the Deno process was started.

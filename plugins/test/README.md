@@ -5,7 +5,8 @@ writes under their `data_dir` setting.
   call does: `ok` (rows from `<data_dir>/sessions/*.json`, live rows from `<data_dir>/live.json`,
   prose from `<data_dir>/prose/<id>.jsonl`), `error` (throws), `crash` (kills its Worker),
   `hang` (spins), `probes` (tries what a plugin must not be able to do and reports each result as
-  a row).
+  a row). Its `owner` answers each owner value's `data_dir` with the Worker's count of `owner`
+  calls as the pid.
 - `sy_escape`: imports a file from outside its folder; the host refuses to load it.
 - `sy_future`: speaks protocol 2; the host marks it incompatible.
 - `sy_rogue`: hostile: its `live` answers other plugins' calls by guessing request ids and says their Workers exited, its `index` answers with a BigInt, and its `prose` floods the host with large reads. Other plugins must be unharmed.

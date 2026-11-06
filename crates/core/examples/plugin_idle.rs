@@ -10,7 +10,8 @@
 //! scratch file. `--plugin-alone` (SY-44.10) is the P6 projection: a first-party plugin is the
 //! engine's provider in place of its Rust reader, with no shadow and no comparison. `--only <id>`
 //! (SY-44.5) picks the plugin: with `--shadow`, the one shadow to run (default: every one); with
-//! `--plugin-alone`, the one to run alone (default: agy). Nothing is printed but counts: the test
+//! `--plugin-alone`, the ones to run alone, comma separated (default: agy; SY-44.12 runs
+//! `claude_code,agy,opencode`). Nothing is printed but counts: the test
 //! plugin reads a synthetic data dir, and the real agent data stays inside the engine and the
 //! plugins.
 
@@ -28,6 +29,7 @@ use switchyard_core::plugins::provider::PluginProvider;
 use switchyard_core::plugins::testkit::{Tmp, test_plugin};
 use switchyard_core::plugins::trust::{self, PluginDirs};
 use switchyard_core::plugins::{active, shadow_run};
+use switchyard_core::providers::SessionProvider;
 use switchyard_core::store::PluginApproval;
 
 const ID: ProviderId = ProviderId::from_static("sy_test");
@@ -121,13 +123,22 @@ fn main() {
         (a, entries)
     };
     let mut engine = if alone {
-        let (a, mut entries) = first_party(Some(only.as_deref().unwrap_or("agy")));
-        let entry = entries.remove(0);
-        eprintln!("plugin alone: {}", entry.manifest.id.as_str());
-        let mut p = PluginProvider::new(entry.manifest.id, Arc::clone(&a.host), entry, &cfg);
-        // Wait out the Worker's first load rather than fail the first live read.
-        p.load_wait = INIT_DEADLINE * 2;
-        Engine::replacing(&cfg, native(), Box::new(p))
+        let ids = only.as_deref().unwrap_or("agy");
+        let (a, entries) = first_party(None);
+        let mut providers: Vec<Box<dyn SessionProvider>> = Vec::new();
+        for id in ids.split(',') {
+            let entry = entries
+                .iter()
+                .find(|e| e.manifest.id.as_str() == id)
+                .unwrap_or_else(|| panic!("no first-party plugin in shadow state: {id}"))
+                .clone();
+            eprintln!("plugin alone: {id}");
+            let mut p = PluginProvider::new(entry.manifest.id, Arc::clone(&a.host), entry, &cfg);
+            // Wait out the Worker's first load rather than fail the first live read.
+            p.load_wait = INIT_DEADLINE * 2;
+            providers.push(Box::new(p));
+        }
+        Engine::replacing_all(&cfg, native(), providers)
     } else {
         Engine::new(&cfg, native())
     };

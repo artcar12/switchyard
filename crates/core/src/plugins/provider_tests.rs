@@ -288,3 +288,56 @@ fn live_never_waits_out_a_load_and_a_bad_row_is_skipped() {
     assert_eq!(p.index_faults().len(), 2, "{:?}", p.index_faults());
     h.shutdown();
 }
+
+#[test]
+fn the_same_owner_question_without_a_pid_is_asked_once() {
+    if deno().is_none() {
+        return;
+    }
+    let data = Tmp::new("prov-owner");
+    data.write(
+        "sessions/a.json",
+        r#"{"id": "a", "title": "one", "owner": {"data_dir": "/d/one"}}"#,
+    );
+    let mut cfg = config(&data.path().join("projects"));
+    let (mut p, h) = provider(&data, &mut cfg);
+    let d = p.index(Scan::Full).unwrap();
+    let a = d.sessions.iter().find(|s| s.id == "a").unwrap().clone();
+    // sy_test answers with its count of `owner` calls as the pid.
+    let pid = |o: Vec<Option<Owner>>| o[0].as_ref().and_then(|o| o.pid);
+    let table = vec![proc(
+        20,
+        1,
+        &["sy-test-agent"],
+        "/usr/local/bin/sy-test-agent",
+    )];
+    assert_eq!(pid(p.owners(&[&a], &table)), Some(1));
+    assert_eq!(pid(p.owners(&[&a], &table)), Some(1), "asked again");
+    assert_eq!(
+        p.owners(&[&a], &table)[0].as_ref().unwrap().data_dir,
+        Some(PathBuf::from("/d/one"))
+    );
+    // A process the view doesn't hold (not matched, no matched child) changes nothing.
+    let mut busier = table.clone();
+    busier.push(proc(50, 1, &["unrelated"], "/usr/bin/unrelated"));
+    assert_eq!(pid(p.owners(&[&a], &busier)), Some(1));
+    // Another view is another question.
+    let other = vec![proc(
+        21,
+        1,
+        &["sy-test-agent"],
+        "/usr/local/bin/sy-test-agent",
+    )];
+    assert_eq!(pid(p.owners(&[&a], &other)), Some(2));
+    assert_eq!(
+        pid(p.owners(&[&a], &table)),
+        Some(1),
+        "an earlier one is kept"
+    );
+    // A session with a pid is asked each time: its chain is read from the process table.
+    let mut live = a.clone();
+    live.pid = Some(20);
+    assert_eq!(pid(p.owners(&[&live], &table)), Some(3));
+    assert_eq!(pid(p.owners(&[&live], &table)), Some(4));
+    h.shutdown();
+}

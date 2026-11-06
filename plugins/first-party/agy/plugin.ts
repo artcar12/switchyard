@@ -432,7 +432,9 @@ async function liveSessions(procs: Proc[]): Promise<LiveRow[]> {
   // The view may be a few seconds old: the process must still be the same one.
   const looked = [];
   for (let i = 0; i < cands.length; i += LOOKUP_MAX) {
-    looked.push(...await host.proc.lookup(cands.slice(i, i + LOOKUP_MAX).map((p) => p.pid)));
+    looked.push(...await host.proc.lookup(cands.slice(i, i + LOOKUP_MAX).map((p) => p.pid), {
+      ancestors: false,
+    }));
   }
   const alive: { proc: Proc; start: ProcStart }[] = [];
   for (const [i, p] of cands.entries()) {

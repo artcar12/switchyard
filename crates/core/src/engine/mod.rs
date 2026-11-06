@@ -736,13 +736,30 @@ impl Engine {
         platform: impl Platform + 'static,
         provider: Box<dyn SessionProvider>,
     ) -> Engine {
-        let id = provider.provider();
+        Self::replacing_all(config, platform, vec![provider])
+    }
+
+    /// `replacing` for several providers at once (SY-44.12: the Claude, agy and opencode
+    /// plugins alone together), in the order given.
+    #[doc(hidden)]
+    pub fn replacing_all(
+        config: &Config,
+        platform: impl Platform + 'static,
+        replaced: Vec<Box<dyn SessionProvider>>,
+    ) -> Engine {
         let mut all: BTreeSet<ProviderId> = registry::manifests().iter().map(|m| m.id).collect();
-        all.remove(&id);
-        let mut providers = build_providers(config, &all);
-        if registry::enabled_manifests(&for_providers(config)).any(|m| m.id == id) {
-            providers.push(provider);
+        for p in &replaced {
+            all.remove(&p.provider());
         }
+        let mut providers = build_providers(config, &all);
+        let enabled: BTreeSet<ProviderId> = registry::enabled_manifests(&for_providers(config))
+            .map(|m| m.id)
+            .collect();
+        providers.extend(
+            replaced
+                .into_iter()
+                .filter(|p| enabled.contains(&p.provider())),
+        );
         let mut engine = Self::with_providers(platform, providers);
         engine.config = config.clone();
         engine.proc_names = proc_names(config);

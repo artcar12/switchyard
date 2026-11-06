@@ -86,6 +86,8 @@ async function readRows(): Promise<Row[]> {
   return rows;
 }
 
+let owned = 0;
+
 export default definePlugin({
   async index(_scan, cursor) {
     const c = await control();
@@ -112,6 +114,15 @@ export default definePlugin({
   },
   resume(session) {
     return { args: ["--resume", session.id] };
+  },
+  // Each asked owner value's `data_dir`, with this Worker's call count as its pid: a test sees
+  // which answers the host asked for again.
+  owner(asked) {
+    owned++;
+    return asked.map((a) => {
+      const d = (a.owner as { data_dir?: unknown } | null)?.data_dir;
+      return typeof d === "string" ? { data_dir: d, pid: owned } : null;
+    });
   },
   liveUsesProcs: true,
 });

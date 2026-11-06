@@ -5,15 +5,13 @@
 
 import { host, HostError, type LiveStatus, type Pr, type Projects, projectOf, pytext } from "switchyard:sdk";
 import type { DesktopIndex, Kind, Meta } from "./desktop.ts";
-import { absent, concat, glob1, mtimeSecs, statAll } from "./files.ts";
+import { absent, concat, glob1, globDirs, type Listings, mtimeSecs, READ_CHUNK, statAll } from "./files.ts";
 import type { LiveFile } from "./live.ts";
 import { bareFacts, type Facts, feedBytes, TranscriptScan } from "./transcript.ts";
 
 /** The host's clip lengths (`TITLE_CLIP`, `PROMPT_CLIP`). */
 export const TITLE_CLIP = 120;
 export const PROMPT_CLIP = 280;
-/** The most bytes one `fs.read` returns. */
-const READ_CHUNK = 32 * 1024 * 1024;
 
 /** One session row, as ccsession's reader builds it, with the private fields the live overlay
  * and the actions need. */
@@ -141,11 +139,12 @@ async function transcriptPaths(
   claudeDir: string,
   desktop: DesktopIndex,
   failed: string[],
+  ls: Listings | undefined,
 ): Promise<string[]> {
   const jsonl = async (root: string) => {
     const out: string[] = [];
-    for (const d of await glob1(root, "", "", true, failed)) {
-      out.push(...await glob1(d, "", ".jsonl", false, failed));
+    for (const d of await globDirs(root, "", "", failed, ls)) {
+      out.push(...await glob1(d.path, "", ".jsonl", false, failed, ls, d.st));
     }
     return out;
   };
@@ -184,6 +183,7 @@ export async function scanIndex(
   scans: Map<string, TranscriptScan>,
   faults: Faults,
   only: Set<string> | null,
+  ls?: Listings,
 ): Promise<ScanResult> {
   const out: ScanResult = {
     rows: new Map(),
@@ -198,7 +198,7 @@ export async function scanIndex(
   // Faulted transcripts this scan skipped or saw throw.
   const faulted = new Set<string>();
   const skipped = (p: string) => only !== null && !only.has(pytext.stem(p));
-  const paths = (await transcriptPaths(claudeDir, desktop, failed)).filter((p) => !skipped(p));
+  const paths = (await transcriptPaths(claudeDir, desktop, failed, ls)).filter((p) => !skipped(p));
   const stats = await statAll(paths);
   for (const [i, p] of paths.entries()) {
     out.transcripts += 1;

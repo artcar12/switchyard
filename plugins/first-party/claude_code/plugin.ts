@@ -39,7 +39,7 @@ import {
   type Meta,
   readDesktopIndex,
 } from "./desktop.ts";
-import { cmpBytes, readAll, statAll, under } from "./files.ts";
+import { cmpBytes, Listings, readAll, statAll, under } from "./files.ts";
 import { type LiveCache, type LiveFailures, readLive } from "./live.ts";
 import { owners } from "./owner.ts";
 import {
@@ -60,10 +60,19 @@ interface Settings {
   raw: Record<string, unknown>;
 }
 
-async function settings(): Promise<Settings> {
-  const s = await host.settings();
-  const str = (v: unknown) => (typeof v === "string" ? v.replace(/(.)\/+$/, "$1") : "");
-  return { claudeDir: str(s.claude_dir), dataRoot: str(s.data_root), raw: s };
+/** The settings, asked once per Worker (SY-44.12): the host loads a plugin's Workers again when
+ * its settings change, so they can't change under a Worker. A failed ask is asked again. */
+let asked: Promise<Settings> | null = null;
+
+function settings(): Promise<Settings> {
+  asked ??= host.settings().then((s) => {
+    const str = (v: unknown) => (typeof v === "string" ? v.replace(/(.)\/+$/, "$1") : "");
+    return { claudeDir: str(s.claude_dir), dataRoot: str(s.data_root), raw: s };
+  }, (e) => {
+    asked = null;
+    throw e;
+  });
+  return asked;
 }
 
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -207,6 +216,8 @@ interface IndexState {
   /** The last `shared` value sent, as JSON text. */
   shared: string | null;
   faults: string[];
+  /** The folders the last scan listed (`Listings`): a full scan lists every one again. */
+  listings: Listings;
 }
 
 const TOKEN = crypto.randomUUID();
@@ -224,6 +235,7 @@ const fresh = (): IndexState => ({
   parents: new Map(),
   shared: null,
   faults: [],
+  listings: new Listings(),
 });
 
 /** What `live`, `prose` and `owner` need from the index. */
@@ -264,8 +276,19 @@ async function indexOnce(scan: string, cursor: unknown, liveIds: string[], ctx: 
   const set = await settings();
   const only = scan === "live" ? new Set(liveIds) : null;
   const failures: DesktopFailures = { parsed: 0, records: [], unreadable: [] };
-  const desk = await readDesktopIndex(await dataDirs(set.raw), st.cache, failures, faults.records);
-  const found = await scanIndex(set.claudeDir, ctx.projects, desk, st.files, st.scans, faults.transcripts, only);
+  st.listings.begin();
+  const desk = await readDesktopIndex(await dataDirs(set.raw), st.cache, failures, faults.records, st.listings);
+  const found = await scanIndex(
+    set.claudeDir,
+    ctx.projects,
+    desk,
+    st.files,
+    st.scans,
+    faults.transcripts,
+    only,
+    st.listings,
+  );
+  st.listings.end();
   if (full) st.rows.clear();
   const changed = found.rows;
   // Summary runs: never sessions; one that had a row loses it.

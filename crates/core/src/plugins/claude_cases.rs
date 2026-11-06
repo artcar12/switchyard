@@ -469,3 +469,74 @@ pub(crate) fn run_case(
     diffs.extend(r?);
     Ok(diffs)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::testkit::{Tmp, deno, plugins_dir};
+    use std::time::{Duration, SystemTime};
+
+    fn age(p: &Path, by: Duration) {
+        std::fs::File::open(p)
+            .and_then(|f| f.set_modified(SystemTime::now() - by))
+            .unwrap();
+    }
+
+    /// The plugin keeps folder listings while a folder's stat is unchanged (SY-44.12). A new
+    /// desktop record changes its org folder's stat but not its account folder's, which was
+    /// listed long ago: the record is still read at the next index.
+    #[test]
+    fn a_new_record_under_an_old_account_folder_is_read() {
+        if deno().is_none() {
+            return;
+        }
+        let t = Tmp::new("cases-listings");
+        let root = std::fs::canonicalize(t.path()).unwrap();
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let dir = plugins_dir().join("first-party/claude_code");
+        let m = PluginManifest::read(&dir, false).unwrap();
+        let hash = super::super::trust::permission_hash(&dir, &m).unwrap();
+        let case = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/claude/reader/record-without-transcript.json");
+        let laid = lay(&case, &home, &m).unwrap();
+        let sessions = home.join("Library/Application Support/Claude/claude-code-sessions");
+        let acct = sessions.join("0a1b2c3d-0000-4000-8000-000000000001");
+        let org = acct.join("9e8d7c6b-0000-4000-8000-0000000000f1");
+        let old = Duration::from_secs(3600);
+        for e in std::fs::read_dir(&org).unwrap().flatten() {
+            age(&e.path(), old);
+        }
+        age(&org, old);
+        age(&acct, old);
+        let (host, _fixture) = host_for(&root.join("cache"), &m, &dir, &hash, &laid.settings);
+        let mut p = provider(&host, &m, &laid.cfg).unwrap();
+        let first = p.index(Scan::Changed).unwrap();
+        assert!(first.sessions.iter().any(|s| s.id == "s-gone"));
+        // Listed again from what was kept: nothing new.
+        let again = p.index(Scan::Changed).unwrap();
+        assert!(!again.sessions.iter().any(|s| s.id == "s-new"));
+        let was = std::fs::metadata(&acct).unwrap().modified().unwrap();
+        std::fs::write(
+            org.join("local_new.json"),
+            json!({"sessionId": "local_new", "cliSessionId": "s-new", "title": "new",
+                   "cwd": home.join("Projects/garden").display().to_string(),
+                   "createdAt": 1_790_856_000_000_i64, "lastActivityAt": 1_790_856_100_000_i64})
+            .to_string(),
+        )
+        .unwrap();
+        // Only a grandchild changed: the account folder's stat stays as it was.
+        assert_eq!(
+            std::fs::metadata(&acct).unwrap().modified().unwrap(),
+            was,
+            "the account folder changed"
+        );
+        let next = p.index(Scan::Changed).unwrap();
+        host.shutdown();
+        assert!(
+            next.sessions.iter().any(|s| s.id == "s-new"),
+            "{:?}",
+            next.sessions.iter().map(|s| &s.id).collect::<Vec<_>>()
+        );
+    }
+}

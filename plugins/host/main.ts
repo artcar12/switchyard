@@ -164,8 +164,16 @@ function append(chunk: Uint8Array) {
   end += chunk.length;
 }
 
+/** The buffer's size at rest: one grown for a large frame goes back to this once drained, so
+ * the process doesn't keep the largest frame it ever read (SY-44.12). */
+const BUF_REST = 64 * 1024;
+
 function drain() {
   for (;;) {
+    if (start === end && buf.length > BUF_REST) {
+      buf = new Uint8Array(BUF_REST);
+      start = end = 0;
+    }
     if (pending) {
       if (end - start < pending.need) return;
       const bytes = buf.slice(start, start + pending.need);

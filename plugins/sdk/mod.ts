@@ -326,9 +326,10 @@ export const host = {
       rows: unknown[][];
     }>,
   proc: {
-    /** Whether each pid runs, its start, and its ancestor chain (pid, ppid, start, executable). */
-    lookup: (pids: number[]) =>
-      call("proc.lookup", { pids }) as Promise<
+    /** Whether each pid runs, its start, and its ancestor chain (pid, ppid, start, executable);
+     * `ancestors: false` leaves the chain out (empty), which saves the host a walk per pid. */
+    lookup: (pids: number[], opts: { ancestors?: boolean } = {}) =>
+      call("proc.lookup", { pids, ...opts }) as Promise<
         { pid: number; running: boolean; start: ProcStart | null; ancestors: Proc[] }[]
       >,
     /** Two host reads of a start are the same process start (exact). */

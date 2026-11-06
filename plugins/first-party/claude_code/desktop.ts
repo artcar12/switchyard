@@ -4,7 +4,7 @@
 // `data_dirs`, `read_desktop_index`).
 
 import { host, HostError, pyjson, pytext, type Pr } from "switchyard:sdk";
-import { cmpBytes, glob1, readAll, statAll, utf8 } from "./files.ts";
+import { cmpBytes, glob1, globDirs, type Listings, readAll, statAll, utf8 } from "./files.ts";
 
 type Json = pyjson.Json;
 const { get, getStr, getText, getTruthy, isObj } = pyjson;
@@ -121,12 +121,13 @@ async function records(
   base: string,
   sub: string,
   failed: string[],
+  ls: Listings | undefined,
 ): Promise<[string, string][]> {
   const out: [string, string][] = [];
-  for (const acct of await glob1(`${base}/${sub}`, "", "", true, failed)) {
-    const name = pytext.basename(acct);
-    for (const org of await glob1(acct, "", "", true, failed)) {
-      for (const f of await glob1(org, "local_", ".json", false, failed)) out.push([name, f]);
+  for (const acct of await globDirs(`${base}/${sub}`, "", "", failed, ls)) {
+    const name = pytext.basename(acct.path);
+    for (const org of await globDirs(acct.path, "", "", failed, ls, acct.st)) {
+      for (const f of await glob1(org.path, "local_", ".json", false, failed, ls, org.st)) out.push([name, f]);
     }
   }
   return out;
@@ -140,6 +141,7 @@ export async function readDesktopIndex(
   cache: Cache,
   failures: DesktopFailures,
   faults: Map<string, [string, string]>,
+  ls?: Listings,
 ): Promise<DesktopIndex> {
   const idx = new DesktopIndex();
   const used = new Set<string>();
@@ -152,7 +154,7 @@ export async function readDesktopIndex(
     const base = pytext.normpath(raw);
     const instance = pytext.basename(base);
     for (const [kind, sub] of [["code", "claude-code-sessions"], ["cowork", "local-agent-mode-sessions"]] as const) {
-      const found = await records(base, sub, failed);
+      const found = await records(base, sub, failed, ls);
       const stats = await statAll(found.map(([, f]) => f));
       for (const [i, [account, f]] of found.entries()) {
         const st = stats[i];

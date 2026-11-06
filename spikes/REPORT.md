@@ -879,3 +879,91 @@ The Claude plugin alone costs about 12.5 points over the engine alone, against a
 | TS plugin (`--plugin-reader`) | 20.16 to 20.43 s | 17.11 to 17.35 s | 5.64 to 5.75 s |
 
 The plugin's full index is 2.6 times the Rust reader's, with 6 times the system time (host calls and reads through the framing).
+
+## SY-44.12: the Claude plugin's idle CPU and memory (measured 2026-11-06, daytime, Mac, agent shell)
+
+Same Intel Mac, Jamf running as always. Daytime, so the load average ran 8 to 41 during the measured runs (194 to 268 during one profile, used for shares only). Claude Code sessions were active throughout, this one included, so every window had transcripts growing. Code: release builds of `plugin_idle`. "Before" is 58796df (the night run's code), built in its own worktree and run beside the new build in the same window (`--against`). Settle time is 70 s, not 15 s: the plugin's first full index (about 580 transcripts and 540 desktop records) takes about 20 s bare and 40 s under a profiler. A 15 s settle put most of that one-time read into the 60 s window, and that is part of why the night run read 13%.
+
+Tools (none print session data):
+- `sample <pid> 60` on the engine, bucketed by frame.
+- V8 `--prof` per isolate (Deno is stripped, so `sample` sees no JS).
+- `ps -M` per thread.
+- A stand-in for Deno on the engine's pipe that counts methods and bytes.
+- `vmmap -summary` and `--trace-gc` for memory.
+
+### The split (AC #1)
+
+Steady state, before the fixes:
+
+| Side | Where | Share |
+|---|---|---|
+| Engine, host services | `Roots::granted` on every host call: a listing of the data root for the `Claude*` glob, then a `canonicalize` of each match | about 54% + 12% of busy samples |
+| Engine, host services | `fs.read` (`read_to_end` growing its buffer by doubling) | about 14% |
+| Engine, framing | pipes, JSON, service queue | under 10% |
+| Deno, index Worker | parsing appended transcript lines (`pyjson`: the string scanner's regex, `object`, `skip`), `TextDecoder` | 2248 V8 ticks in 58 s |
+| Deno, router (`main.ts`) | JSON parse and stringify of every message | 792 ticks |
+| Deno, main Worker (live) | about 19 host calls every 500 ms: `settings.get`, `fs.list`, 8 `fs.read`, `proc.lookup`, 8 `proc.matches_recorded` | 212 ticks |
+| Deno, owner | `owner` for every indexed session (543, about 26 KB each way) whenever any process on the machine started or ended: about once a second | most of the main Worker's 1.6 MB/min of replies |
+| Deno, GC | | negligible (index Worker 47 MB live after GC, the others about 5 MB) |
+
+The shared-state channel costs nothing at idle: it is versioned and sent only when it changes. After the first fixes, the engine's largest item was `close()` of directory handles in `fs.list` (57% of busy samples), because the index listed every project folder on every pass. After the folder listings were kept, it was `proc.lookup`'s ancestor walk: a `sysctl` and a `kill(0)` per ancestor, for every live pid, on every live read. The live read doesn't use the chain.
+
+### The fixes
+
+- Host: a plugin's granted read roots are worked out at most once a second (`GRANTED_FOR`, 1 s). A path that grant leaves outside is checked again against the grant as it is now, so a new root is read at once. Every path is still checked against the file system, so no path gets through that didn't before. `roots.list` always answers as of now.
+- Host: `fs.read` sizes its buffer once. `proc.lookup` takes `ancestors: false`, which the Claude live read, agy and opencode use (only `owner` walks the chain).
+- Host: pid-less `owner` questions are memoised (the last 4, keyed by the plugin's hash). Their answers depend only on the owner values and the process view, which holds only matched processes and their ancestors. A question with a pid is always asked.
+- Claude plugin: settings are read once per Worker (a settings change reloads the Worker).
+- Claude plugin, live: the sessions folder isn't listed again and a live file isn't read again while its stat signature (inode, size, mtime ns) is unchanged and its mtime was at least 2 s older than the read (`RACY_MS`). `proc.matches_recorded` answers are kept by pid, start and recorded value.
+- Claude plugin, index: folder listings are kept on the same rule (`Listings`). A folder listed from a kept parent listing is stat'ed again first, so a new desktop record two levels down is read at the next index.
+- Memory: transcript tail reads ask for 4 MiB frames instead of 32 MiB. `readAll` still reads up to 32 MiB at once, so a file rewritten in place is read in one piece. The router's input buffer goes back to 64 KiB once drained.
+
+Pipe traffic after the fixes (60 s, active sessions): live 120 calls with about 4 host calls each. The pid-less `owner` calls are gone, and the main Worker's replies fell from 1.57 to 0.33 MB a minute. The index runs once per change (14 to 17 a minute with sessions active) and stats every transcript once per pass (about 190 KB of paths each way).
+
+### Before and after, Claude alone
+
+`--plugin-alone --only claude_code --against <58796df> --settle 70`. The four cases (before, after, and no plugin for each) ran at the same time:
+
+| Run | Before: engine / Deno / total | After: engine / Deno / total | No plugin, before / after | Load |
+|---|---|---|---|---|
+| A, 1 (before only, `--together`) | 11.74 / 5.40 / 17.14% | | 2.31% | 8 to 15 |
+| B, 1 (glob, settings, live and matches fixes) | 16.25% total | 4.36 / 4.15 / 8.51% | about 2.2% | 20 to 27 |
+| B, 2 | 22.70% total | 5.63 / 4.94 / 10.58% | about 2.5% | |
+| C, 1 (plus listings, live folder skip) | 11.98 / 6.34 / 18.32% | 3.20 / 2.31 / 5.50% | 2.13 / 2.17% | 28 to 41 |
+| C, 2 | 11.06 / 5.78 / 16.84% | 3.20 / 1.90 / 5.10% | 2.16 / 2.20% | |
+
+The before build reads 17 to 23% at 70 s in the daytime. The night run's 13% had a quieter machine. After run C, the plugin costs about 3 points over the engine with no plugin, against about 15 before.
+
+### Claude, agy and opencode alone together (AC #2)
+
+`plugin_idle --plugin-alone --only claude_code,agy,opencode` (new: `--only` takes a list, and `Engine::replacing_all` replaces each Rust reader). Run with `--together --settle 70 --rounds 3`, after the owner memo and before `ancestors: false`:
+
+| Round | Three plugins alone: engine / Deno / total | No plugin | RSS engine / Deno |
+|---|---|---|---|
+| 1 | 2.36 / 1.98 / 4.34% | 2.16% | 229 / 635 MB |
+| 2 | 2.43 / 1.85 / 4.27% | 2.14% | 218 / 629 MB |
+| 3 | 2.11 / 1.43 / 3.54% | 1.71% | 220 / 533 MB |
+
+Load average fell from 53 to 4 over the run. The engine side now costs about what the Rust readers did: 2.1 to 2.4% against 1.7 to 2.2% for the engine with its Rust readers. Deno adds 1.4 to 2.0 points. That is over 3% in the daytime, but the baseline is too: the engine alone reads 1.7 to 2.2% now against 0.65% at night. Most of the remaining Deno cost is the index parsing lines that active sessions append, which the Rust reader does too, in Rust. The `ancestors: false` change came after this run, and a later profile at load 200+ couldn't measure it. AC #2 needs a night run of the same command. Whether it fits is decided there (see SY-12).
+
+### Memory (AC #3)
+
+| Process | Before (night run, 15 s settle) | After |
+|---|---|---|
+| Deno RSS | 650 to 750 MB | 530 to 635 MB (168 MB under memory pressure) |
+| Deno physical footprint (`vmmap`) | | 156 to 220 MB (peak 226) |
+| Engine RSS | 370 to 485 MB | 218 to 294 MB |
+
+The cause of the 650 MB is not the JS heap. The V8 heaps hold about 140 MB resident (the index Worker about 47 MB live after GC, most of the rest young space). Most of Deno's RSS is `MALLOC_MEDIUM` pages that are resident but clean: about 150 MB of them, with under 8 MB dirty. They are freed buffers from the startup index's large read frames, which malloc keeps and macOS counts in RSS until it needs the memory back. One run under heavy memory pressure read 168 MB for the same process. The engine had the same pattern from `read_to_end` doubling its buffer. The fixes (4 MiB frames, pre-sized reads, the router buffer reset) took Deno's RSS down about 100 MB and the engine's about 200 MB. Physical footprint is the figure that counts against the machine, and it is 156 to 220 MB for Deno. Whether to budget RSS or footprint, and at what figure, is Arthur's call (SY-12). Spec §12 records the default.
+
+### Parity (AC #4)
+
+- `switchyard plugin test`: Claude reader cases 24/24, divergences 5/5, agy 7/7, opencode 1/1 and its R1 pairs 12/12.
+- New tests:
+  - a root that appears inside the grant cache's second is read at once;
+  - `proc.lookup` with and without the chain;
+  - the owner memo (asked once per view; a pid always asked);
+  - a new desktop record under an account folder listed long ago is read at the next index.
+
+  The last test fails without the `globDirs` re-stat, which a fresh-context review found missing.
+- `scripts/diff-ccsessiond.sh --reader ts` and `--reader rust` both give "clean apart from documented differences" (N8 and N13, about the same counts on both, run one after the other with sessions active).

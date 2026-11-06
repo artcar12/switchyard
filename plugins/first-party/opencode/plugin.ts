@@ -347,7 +347,9 @@ async function candidates(procs: HostProc[], summary: string[]): Promise<Proc[]>
   if (parsed.length === 0) return [];
   const looked = [];
   for (let i = 0; i < parsed.length; i += LOOKUP_MAX) {
-    looked.push(...await host.proc.lookup(parsed.slice(i, i + LOOKUP_MAX).map((x) => x.p.pid)));
+    looked.push(...await host.proc.lookup(parsed.slice(i, i + LOOKUP_MAX).map((x) => x.p.pid), {
+      ancestors: false,
+    }));
   }
   const found: { proc: Proc; raw: HostProc }[] = [];
   for (const [i, { p, argv }] of parsed.entries()) {
