@@ -21,6 +21,7 @@ use std::collections::{BTreeSet, HashMap};
 #[cfg(test)]
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, PoisonError, RwLock, Weak};
 
 use super::provider::PluginProvider;
@@ -43,15 +44,39 @@ use crate::providers::{
 /// rebuild done) stops keeping anything.
 type RustIds = Arc<RwLock<Option<BTreeSet<String>>>>;
 type Published = HashMap<ProviderId, Vec<Weak<RwLock<Option<BTreeSet<String>>>>>>;
+#[cfg(not(test))]
 static RUST_IDS: RwLock<Option<Published>> = RwLock::new(None);
 
+/// `f` on the published sets: process-wide, or per thread in this crate's unit tests (which run
+/// in parallel; a paired slot and the search sync it guards are driven on the test's thread).
+fn published<R>(f: impl FnOnce(&mut Published) -> R) -> R {
+    #[cfg(not(test))]
+    {
+        f(RUST_IDS
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(HashMap::new))
+    }
+    #[cfg(test)]
+    {
+        thread_local!(static RUST_IDS: std::cell::RefCell<Published> = Default::default());
+        RUST_IDS.with(|m| f(&mut m.borrow_mut()))
+    }
+}
+
 /// How long a paired index job waits for the Rust reader once the plugin's pass is done: a slow
-/// or hung Rust shadow never holds back the plugin's rows longer. A late Rust pass is dropped
-/// (counted as a Rust error, its next pass full), and none starts while it still runs.
+/// or hung Rust shadow never holds back the plugin's rows longer. A late Rust pass is kept and
+/// applied at the first pass after it ends (its scan state is in it), and no other Rust pass
+/// starts before then.
 #[cfg(not(test))]
 const RUST_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 #[cfg(test)]
 const RUST_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Failed Rust passes in a row after which a paired slot whose Rust reader never applied a full
+/// pass stops keeping every search row (`rust_has`): a Rust reader that can't read the agent at
+/// all finds nothing, so only the plugin's rows are kept.
+const RUST_FAILS_KEEPING_ALL: u32 = 5;
 
 /// Whether the Rust reader beside agent `provider`'s plugin holds session `id` (AC #5 of
 /// SY-44.7.2): the search index doesn't drop a row the plugin doesn't find while the Rust shadow
@@ -59,13 +84,11 @@ const RUST_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 /// no paired slot reads `provider` (the reader's rows are then the whole truth, as before P6);
 /// true for every id while a paired slot's Rust reader hasn't applied a full pass yet.
 pub fn rust_has(provider: ProviderId, id: &str) -> bool {
-    let live: Vec<RustIds> = RUST_IDS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .and_then(|m| m.get(&provider))
-        .map(|v| v.iter().filter_map(Weak::upgrade).collect())
-        .unwrap_or_default();
+    let live: Vec<RustIds> = published(|m| {
+        m.get(&provider)
+            .map(|v| v.iter().filter_map(Weak::upgrade).collect())
+            .unwrap_or_default()
+    });
     live.iter().any(|s| {
         s.read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -76,13 +99,11 @@ pub fn rust_has(provider: ProviderId, id: &str) -> bool {
 
 /// Add `ids` to the sets `rust_has` reads for `provider`.
 fn publish(provider: ProviderId, ids: &RustIds) {
-    let mut m = RUST_IDS.write().unwrap_or_else(PoisonError::into_inner);
-    let v = m
-        .get_or_insert_with(HashMap::new)
-        .entry(provider)
-        .or_default();
-    v.retain(|w| w.strong_count() > 0);
-    v.push(Arc::downgrade(ids));
+    published(|m| {
+        let v = m.entry(provider).or_default();
+        v.retain(|w| w.strong_count() > 0);
+        v.push(Arc::downgrade(ids));
+    });
 }
 
 /// Whether the plugin reads agent `m` under `cfg` (see the module docs).
@@ -113,8 +134,10 @@ pub struct Paired {
     tee: Option<Arc<PairTee>>,
     /// The Rust reader's ids, for `rust_has`.
     rust_ids: RustIds,
-    /// A Rust index job is running (maybe late, after its pass was dropped).
-    rust_busy: Arc<std::sync::atomic::AtomicBool>,
+    /// A Rust index pass that was late: applied at the first pass after it ends.
+    late: Option<Receiver<Result<IndexResult, String>>>,
+    /// Failed Rust passes in a row.
+    rust_failures: u32,
     /// No pass applied yet: the attached tee still holds an older slot's rows.
     fresh: bool,
     /// The plugin's last pass failed: its next one is full, so the shadow, which compares only
@@ -129,7 +152,17 @@ pub struct Paired {
 /// A `Paired` index job's result: the plugin's, and the Rust reader's or its panic.
 struct PairResult {
     plugin: IndexResult,
-    rust: Result<IndexResult, String>,
+    rust: RustPass,
+}
+
+/// The Rust side of a paired index job.
+enum RustPass {
+    /// Its result, or the message of its panic.
+    Done(Result<IndexResult, String>),
+    /// Still running at the grace's end: its result comes on this.
+    Late(Receiver<Result<IndexResult, String>>),
+    /// Not started: an earlier late one hadn't been applied.
+    Waiting,
 }
 
 impl Paired {
@@ -141,7 +174,8 @@ impl Paired {
             rust,
             tee: None,
             rust_ids,
-            rust_busy: Arc::default(),
+            late: None,
+            rust_failures: 0,
             fresh: true,
             plugin_full_due: false,
             rust_full_due: false,
@@ -256,10 +290,8 @@ impl SessionProvider for Paired {
             } else {
                 scan
             });
-        use std::sync::atomic::Ordering;
-        // A Rust job still running (late) starts no other; its pass is then a failed one.
-        let busy = Arc::clone(&self.rust_busy);
-        let rust = (!busy.swap(true, Ordering::SeqCst)).then(|| {
+        // A late Rust pass not applied yet holds the Rust reader's scan state: none starts.
+        let rust = self.late.is_none().then(|| {
             self.rust
                 .index_job(if std::mem::take(&mut self.rust_full_due) {
                     Scan::Full
@@ -268,27 +300,28 @@ impl SessionProvider for Paired {
                 })
         });
         Box::new(move || {
-            let (tx, rx) = std::sync::mpsc::channel();
             let theirs = rust.map(|job| {
-                let busy = Arc::clone(&busy);
-                std::thread::Builder::new()
+                let (tx, rx) = mpsc::channel();
+                let spawned = std::thread::Builder::new()
                     .name("switchyard-index-rust-shadow".into())
                     .spawn(move || {
-                        let r = caught(job).map_err(|p| panic_text(&*p));
-                        busy.store(false, Ordering::SeqCst);
-                        let _ = tx.send(r);
-                    })
+                        let _ = tx.send(caught(job).map_err(|p| panic_text(&*p)));
+                    });
+                (spawned, rx)
             });
             let plugin = plugin();
             let rust = match theirs {
-                None => Err("the Rust reader's last index is still running".to_owned()),
-                Some(Err(e)) => {
-                    busy.store(false, Ordering::SeqCst);
-                    Err(format!("no thread for the Rust reader's index: {e}"))
+                None => RustPass::Waiting,
+                Some((Err(e), _)) => {
+                    RustPass::Done(Err(format!("no thread for the Rust reader's index: {e}")))
                 }
-                Some(Ok(_)) => rx.recv_timeout(RUST_GRACE).unwrap_or_else(|_| {
-                    Err("the Rust reader's index was late; its pass is dropped".to_owned())
-                }),
+                Some((Ok(_), rx)) => match rx.recv_timeout(RUST_GRACE) {
+                    Ok(r) => RustPass::Done(r),
+                    Err(RecvTimeoutError::Timeout) => RustPass::Late(rx),
+                    Err(RecvTimeoutError::Disconnected) => {
+                        RustPass::Done(Err("the Rust reader's index was lost".to_owned()))
+                    }
+                },
             };
             Box::new(PairResult { plugin, rust }) as IndexResult
         })
@@ -302,31 +335,63 @@ impl SessionProvider for Paired {
             .downcast::<PairResult>()
             .map_err(|_| ProviderError::Format("index result from another provider".into()))?;
         let plugin = self.plugin.apply_index(r.plugin);
-        let rust = match r.rust {
+        // The Rust pass to apply now, if one ended: this job's, or a late one's.
+        let ended = match r.rust {
+            RustPass::Done(x) => Some(x),
+            RustPass::Late(rx) => {
+                self.late = Some(rx);
+                None
+            }
+            RustPass::Waiting => match self.late.take().map(|rx| (rx.try_recv(), rx)) {
+                Some((Ok(x), _)) => Some(x),
+                Some((Err(TryRecvError::Empty), rx)) => {
+                    self.late = Some(rx);
+                    None
+                }
+                Some((Err(TryRecvError::Disconnected), _)) | None => {
+                    Some(Err("the Rust reader's late index was lost".to_owned()))
+                }
+            },
+        };
+        let rust = ended.map(|x| match x {
             Ok(x) => {
                 let theirs = &mut self.rust;
                 caught(|| theirs.apply_index(x))
                     .unwrap_or_else(|p| Err(ProviderError::Panicked(panic_text(&*p))))
             }
             Err(p) => Err(ProviderError::Panicked(p)),
-        };
-        // A failed Rust pass keeps the ids it had (as the engine keeps a failed reader's rows).
-        self.rust_full_due |= rust.is_err();
+        });
         self.plugin_full_due |= plugin.is_err();
-        if let Ok(d) = &rust {
+        if let Some(rust) = &rust {
+            // A failed Rust pass keeps the ids it had (as the engine keeps a failed reader's
+            // rows), and its next pass is full.
+            self.rust_full_due |= rust.is_err();
+            self.rust_failures = if rust.is_err() {
+                self.rust_failures + 1
+            } else {
+                0
+            };
             let mut ids = self
                 .rust_ids
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
-            if d.full {
-                *ids = Some(BTreeSet::new());
-            }
-            // Before the first full pass every row is kept (`None`).
-            if let Some(ids) = ids.as_mut() {
-                for r in &d.removed {
-                    ids.remove(r);
+            match rust {
+                Ok(d) => {
+                    if d.full {
+                        *ids = Some(BTreeSet::new());
+                    }
+                    // Before the first full pass every row is kept (`None`).
+                    if let Some(ids) = ids.as_mut() {
+                        for r in &d.removed {
+                            ids.remove(r);
+                        }
+                        ids.extend(d.sessions.iter().map(|s| s.id.clone()));
+                    }
                 }
-                ids.extend(d.sessions.iter().map(|s| s.id.clone()));
+                Err(_) if self.rust_failures >= RUST_FAILS_KEEPING_ALL && ids.is_none() => {
+                    *ids = Some(BTreeSet::new());
+                }
+                Err(_) => {}
             }
         }
         if let Some(t) = self.tee() {
@@ -334,6 +399,14 @@ impl SessionProvider for Paired {
                 t.restart();
             }
             let (rp, pp) = (&self.rust, &self.plugin);
+            let plugin_side = plugin.as_ref().ok().map(|d| {
+                let resume = d.sessions.iter().map(|s| pp.resume_cmd(s)).collect();
+                (d, resume)
+            });
+            let Some(rust) = &rust else {
+                t.index_pending(plugin_side);
+                return plugin;
+            };
             let rust_side = rust.as_ref().ok().map(|d| {
                 let calls = d
                     .sessions
@@ -344,10 +417,6 @@ impl SessionProvider for Paired {
                     })
                     .collect();
                 (d, calls)
-            });
-            let plugin_side = plugin.as_ref().ok().map(|d| {
-                let resume = d.sessions.iter().map(|s| pp.resume_cmd(s)).collect();
-                (d, resume)
             });
             t.index(rust_side, plugin_side);
         }
@@ -608,18 +677,26 @@ mod tests {
         assert!(slot.index(Scan::Changed).is_ok());
         tee.wait_taken();
         assert_eq!(*scans.lock().unwrap(), [Scan::Full, Scan::Full]);
+        // A Rust reader that never reads keeps every row only so long: after
+        // `RUST_FAILS_KEEPING_ALL` failed passes the plugin's rows are the ones kept.
+        assert!(rust_has(crate::providers::agy::ID, "not-a-session"));
+        for _ in 2..RUST_FAILS_KEEPING_ALL {
+            assert!(slot.index(Scan::Changed).is_ok());
+            tee.wait_taken();
+        }
+        assert!(!rust_has(crate::providers::agy::ID, "not-a-session"));
         assert_eq!(slot.live(&*c.fixture, &c.procs).unwrap().len(), 1);
         tee.wait_taken();
         drop(slot);
         drop(tee);
-        let got = counts(&c.file, |c| c.rust_errors >= 3);
-        assert_eq!(got.rust_errors, 3, "{got:?}");
+        let got = counts(&c.file, |c| c.rust_errors >= 6);
+        assert_eq!(got.rust_errors, 6, "{got:?}");
         assert_eq!((got.plugin_errors, got.index.settled), (0, 0), "{got:?}");
         c.host.shutdown();
     }
 
-    /// A Rust side whose index takes 3 s.
-    struct Slow;
+    /// A Rust side whose index takes 3 s, counting its jobs.
+    struct Slow(Arc<std::sync::atomic::AtomicUsize>);
 
     impl SessionProvider for Slow {
         fn provider(&self) -> ProviderId {
@@ -633,6 +710,7 @@ mod tests {
             Ok(Vec::new())
         }
         fn index_job(&mut self, _: Scan) -> IndexJob {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Box::new(|| {
                 std::thread::sleep(Duration::from_secs(3));
                 panic!("slow")
@@ -657,20 +735,33 @@ mod tests {
         let c = case("paired-slow");
         let entry = c.host.entry("agy").unwrap();
         let tee = Arc::new(shadow_pair::start(Arc::clone(&c.host), entry, c.file.clone()).unwrap());
-        let mut slot = Paired::with_tee(plugin(&c), Box::new(Slow), Arc::clone(&tee));
+        let jobs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut slot = Paired::with_tee(
+            plugin(&c),
+            Box::new(Slow(Arc::clone(&jobs))),
+            Arc::clone(&tee),
+        );
         let t0 = Instant::now();
         assert_eq!(slot.index(Scan::Full).unwrap().sessions.len(), 1);
-        // Its pass waited out the grace only, and the next starts no second Rust job.
+        // Its pass waited out the grace only; the next starts no second Rust job and isn't a
+        // failure.
         assert!(slot.index(Scan::Changed).is_ok());
         assert!(
             t0.elapsed() < Duration::from_millis(2500),
             "{:?}",
             t0.elapsed()
         );
+        // Until it's done every row is kept.
+        assert!(rust_has(crate::providers::agy::ID, "not-a-session"));
+        std::thread::sleep(Duration::from_millis(3500).saturating_sub(t0.elapsed()));
+        // The late pass is applied (here a failure) at the next pass after it ends.
+        assert!(slot.index(Scan::Changed).is_ok());
+        tee.wait_taken();
+        assert_eq!(jobs.load(std::sync::atomic::Ordering::SeqCst), 1);
         drop(slot);
         drop(tee);
-        let got = counts(&c.file, |c| c.rust_errors >= 2);
-        assert_eq!(got.rust_errors, 2, "{got:?}");
+        let got = counts(&c.file, |c| c.rust_errors >= 1);
+        assert_eq!((got.rust_errors, got.plugin_errors), (1, 0), "{got:?}");
         c.host.shutdown();
     }
 

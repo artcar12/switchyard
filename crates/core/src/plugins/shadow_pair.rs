@@ -108,6 +108,25 @@ impl PairTee {
         });
     }
 
+    /// One index pass of the slot whose Rust pass is still running (late): the plugin's delta
+    /// only. The pass isn't settled (the Rust rows are from an earlier pass) and isn't a failure.
+    pub fn index_pending(&self, plugin: Side<'_, Option<ResumeCmd>>) {
+        self.shared.put(|p| {
+            match plugin {
+                Some((d, resume)) => {
+                    p.primed.1 |= d.full;
+                    merge(&mut p.plugin, &mut p.plugin_resume, d, resume);
+                }
+                None => {
+                    p.primed.1 = false;
+                    p.errors.0 += 1;
+                }
+            }
+            p.index_changed = true;
+            p.index_results += 1;
+        });
+    }
+
     /// One index pass of the slot: the Rust reader's delta with its answers for resume and
     /// prose, and the plugin's with its resume commands. A side that failed starts its rows
     /// again at its next full delta, and the pass isn't settled.
