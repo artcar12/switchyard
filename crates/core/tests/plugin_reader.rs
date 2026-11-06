@@ -300,8 +300,16 @@ fn a_session_only_the_rust_shadow_finds_keeps_its_search_row() {
         .sync_search(&engine.snapshot().sessions, &full, &mut sync)
         .unwrap();
     assert_eq!(r.removed, 0, "{r:?}");
-    // With no Rust reader finding it either (the paired slot gone), the row goes.
+    // The engine gone (a restart): a snapshot from before it may still be synced, so the row
+    // stays.
     drop(engine);
+    assert!(paired::rust_has(agy::ID, SESSION));
+    // With no Rust reader beside the plugin any more (a build that isn't paired: here the
+    // shadow turned off), only the plugin's rows count and the row goes.
+    let mut alone = cfg.clone();
+    alone.plugin_mut(agy::ID).shadow = Some(false);
+    alone.plugin_mut(agy::ID).reader = Some(ReaderSide::Plugin);
+    drop(Engine::new(&alone, NoProcs));
     assert!(!paired::rust_has(agy::ID, SESSION));
     let r = store.sync_search(&[], &full, &mut sync).unwrap();
     assert_eq!(r.removed, 1, "{r:?}");

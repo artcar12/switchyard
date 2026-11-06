@@ -79,12 +79,19 @@ const RUST_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 /// no paired slot reads `provider` (the reader's rows are then the whole truth, as before P6);
 /// true for every id while a paired slot's Rust reader hasn't applied a full pass yet (however
 /// long it fails or runs late: as before the swap, an agent not read whole prunes nothing).
+/// True too while the agent's paired slots are all gone with none built since (an engine
+/// restart): the search thread may still sync a snapshot from before it. A build that isn't
+/// paired (`build`) ends that.
 pub fn rust_has(provider: ProviderId, id: &str) -> bool {
-    let live: Vec<RustIds> = published(|m| {
+    let Some(live): Option<Vec<RustIds>> = published(|m| {
         m.get(&provider)
             .map(|v| v.iter().filter_map(Weak::upgrade).collect())
-            .unwrap_or_default()
-    });
+    }) else {
+        return false;
+    };
+    if live.is_empty() {
+        return true;
+    }
     live.iter().any(|s| {
         s.read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -102,6 +109,11 @@ fn publish(provider: ProviderId, ids: &RustIds) {
     });
 }
 
+/// `provider` is read without a Rust shadow: its reader's rows are the whole truth again.
+fn unpublish(provider: ProviderId) {
+    published(|m| m.remove(&provider));
+}
+
 /// Whether the plugin reads agent `m` under `cfg` (see the module docs).
 pub fn plugin_reads(m: &Manifest, cfg: &Config) -> bool {
     !m.is_plugin() && registry::plugin_reads(m.id) && !rust_reads(cfg, m.id)
@@ -109,14 +121,16 @@ pub fn plugin_reads(m: &Manifest, cfg: &Config) -> bool {
 
 /// The engine's provider for `m` under `cfg` (`engine::build_providers`).
 pub fn build(m: &Manifest, cfg: &Config) -> Box<dyn SessionProvider> {
-    if !plugin_reads(m, cfg) {
-        return m.build(cfg);
-    }
-    let Some((host, entry)) = super::active::serving(m.id) else {
+    let serving = plugin_reads(m, cfg)
+        .then(|| super::active::serving(m.id))
+        .flatten();
+    let Some((host, entry)) = serving else {
+        unpublish(m.id);
         return m.build(cfg);
     };
     let plugin = PluginProvider::new(m.id, host, entry, cfg);
     if !shadow_on(cfg, m.id) {
+        unpublish(m.id);
         return Box::new(plugin);
     }
     Box::new(Paired::new(plugin, m.build(cfg)))
@@ -1019,6 +1033,23 @@ mod tests {
         let mut primed = Paired::new(failing(), Box::new(Agy::new(&c.cfg)));
         assert!(primed.index(Scan::Live).is_err());
         assert_eq!(primed.index(Scan::Changed).unwrap().sessions.len(), 1);
+    }
+
+    #[test]
+    fn a_gone_paired_slot_keeps_every_row_until_a_build_that_isn_t_paired() {
+        let agy = crate::providers::agy::ID;
+        // Never paired: the reader's rows are the whole truth.
+        assert!(!rust_has(agy, "a"));
+        let ids = RustIds::default();
+        publish(agy, &ids);
+        *ids.write().unwrap() = Some(BTreeSet::from(["a".to_owned()]));
+        assert!(rust_has(agy, "a") && !rust_has(agy, "b"));
+        // The slot gone (an engine restart): a snapshot from before it may still be synced.
+        drop(ids);
+        assert!(rust_has(agy, "b"));
+        // A build without a Rust shadow ends that.
+        unpublish(agy);
+        assert!(!rust_has(agy, "b"));
     }
 
     #[test]
