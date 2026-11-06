@@ -94,6 +94,27 @@
 #       Switchyard's 0. Source: claude_code/mod.rs "Values ccsession would crash on or coerce".
 #   N12 A lone surrogate escape in ccsession's text is U+FFFD in Switchyard's; the oracle's strings
 #       get the same replacement. Source: as N11.
+#   N13 Context-led prompts (SY-43). A user prompt whose text leads with closed
+#       <system-reminder> or <artifact-view-context> blocks (the desktop app adds them; a session
+#       started from another one gets its brief that way) is read past them: it counts as a turn
+#       and its own text is the prompt, where ccsession's text rule (no leading `<`) skips it; an
+#       interrupt before it no longer makes the outcome interrupted. A difference in first_prompt,
+#       last_prompt, turns or outcome is accepted when the pinned reader, run
+#       over the session's transcript now, gives the oracle's value, and gives Switchyard's when
+#       each such entry's text is first unwrapped by SY-43's rule (ported in
+#       diff_ccsessiond.py). Where the transcript alone gives no prompt or turns, the oracle's value
+#       is the record's fallback and only Switchyard's side must match. Source: transcript.rs
+#       `unwrap_context`; fixture divergences/context-led-prompt.json. (SY-42's prompt rules feed
+#       only last_prompt_at, the hold clear, which the oracle has no counterpart for.)
+#   N14 Background shells (31c7c09, after SY-13.5). A Bash result whose toolUseResult has a
+#       backgroundTaskId starts a background shell from the call's time; it runs, like a
+#       background agent, until a final notification for its id or a TaskStop on it, and keeps a
+#       live session the live file calls idle busy from the earliest launch (idle from the last
+#       end once none runs). ccsession tracks agents only. A difference in a live row's status or
+#       status_since is accepted when the oracle has it idle, the pinned reader's facts leave it
+#       idle, and ccsession's _lay_over with the facts of a pinned reader that also tracks shells
+#       (diff_ccsessiond.py) gives Switchyard's status and status_since. Source: transcript.rs
+#       SHELL_TOOL; fixture divergences/background-shell-transcript.json.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

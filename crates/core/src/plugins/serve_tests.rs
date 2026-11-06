@@ -168,6 +168,92 @@ fn the_opencode_plugin_answers_what_the_rust_provider_does() {
     assert!(seen >= 5, "{seen}");
 }
 
+/// Claude Code over its reader and divergence cases. Where the plugin answers a session's turns
+/// they are the Rust reader's; where it can't (the `serve` context has no index state, so a
+/// Cowork transcript isn't found) it fails, and the served call falls back to the Rust answer.
+/// A transcript the index has that is gone is the plugin's error, as it is for the Rust reader's
+/// `prose` (`prose_at`), so the served call falls back to `read_tail`, which reads it as no turns.
+#[test]
+fn the_claude_code_plugin_serves_prose_or_falls_back() {
+    use crate::plugins::claude_cases as cc;
+    use crate::providers::claude_code::ClaudeCode;
+    if deno().is_none() {
+        return;
+    }
+    let dir = std::fs::canonicalize(plugins_dir().join("first-party/claude_code")).unwrap();
+    let m = PluginManifest::read(&dir, true).unwrap();
+    let hash = crate::plugins::trust::permission_hash(&dir, &m).unwrap();
+    let cache = Tmp::new("serve-claude");
+    let (mut answered, mut fell_back, mut gone) = (0, 0, 0);
+    for sub in ["reader", "divergences"] {
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/claude")
+            .join(sub);
+        for (name, kind) in cases(&fixtures).unwrap() {
+            assert_eq!(kind, CaseKind::Claude, "{name}");
+            let home = cache.path().join(sub).join(&name);
+            std::fs::create_dir_all(&home).unwrap();
+            let home = std::fs::canonicalize(&home).unwrap();
+            let laid = cc::lay(&fixtures.join(format!("{name}.json")), &home, &m).unwrap();
+            let (host, _) = cc::host_for(&cache.path().join("rt"), &m, &dir, &hash, &laid.settings);
+            host.load_for("claude_code", Ctx::Serve, Duration::from_secs(120))
+                .unwrap();
+            let served =
+                Served::new(Arc::clone(&host), host.entry("claude_code").unwrap()).unwrap();
+            let mut rust = ClaudeCode::new(&laid.cfg);
+            let d = rust.index(Scan::Full).unwrap();
+            let projects = laid.cfg.claude_dir.join("projects");
+            for s in &d.sessions {
+                let src = rust.prose_source(s).unwrap();
+                let r = src.read_tail(LIMITS).unwrap();
+                match served.prose_tail(&s.id, LIMITS) {
+                    Ok(p) => {
+                        assert_eq!(p, r, "{name}: {}", s.id);
+                        answered += 1;
+                    }
+                    // Only a session whose transcript the search can't find falls back: none
+                    // written (a record alone), or one outside `projects` (Cowork).
+                    Err(e) => {
+                        let none = src.search
+                            && crate::providers::claude_code::find_transcript(&src.path, &s.id)
+                                .is_none();
+                        assert!(
+                            none || !src.path.starts_with(&projects),
+                            "{name}: {}: {e}",
+                            s.id
+                        );
+                        fell_back += 1;
+                    }
+                }
+            }
+            for s in &d.sessions {
+                let src = rust.prose_source(s).unwrap();
+                if src.search || std::fs::remove_file(&src.path).is_err() {
+                    continue;
+                }
+                // The plugin's error; the fallback reads the gone file as no turns.
+                assert!(
+                    served.prose_tail(&s.id, LIMITS).is_err(),
+                    "{name}: {}",
+                    s.id
+                );
+                assert_eq!(
+                    src.read_tail(LIMITS).unwrap(),
+                    ProseTail::default(),
+                    "{name}: {}",
+                    s.id
+                );
+                gone += 1;
+            }
+            host.shutdown();
+        }
+    }
+    assert!(
+        answered >= 20 && gone >= 20,
+        "{answered} {fell_back} {gone}"
+    );
+}
+
 /// A session the plugin can't resume (no cwd) is an answer, not a failure.
 #[test]
 fn no_resume_from_the_plugin_is_an_answer() {

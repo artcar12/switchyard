@@ -38,7 +38,7 @@ import {
   type Meta,
   readDesktopIndex,
 } from "./desktop.ts";
-import { absent, cmpBytes, glob1, readAll, statAll, under } from "./files.ts";
+import { cmpBytes, readAll, statAll, under } from "./files.ts";
 import { type LiveCache, type LiveFailures, readLive } from "./live.ts";
 import { owners } from "./owner.ts";
 import {
@@ -390,11 +390,21 @@ async function liveSessions(ctx: LiveContext): Promise<LiveRow[]> {
   });
 }
 
-/** A session's transcript under `<claude_dir>/projects`: `<dir>/<id>.jsonl` in the first project
- * dir that has it. */
+/** `find_transcript`: the first `<id>.jsonl` file in a folder under `<projects>`, the folders in byte
+ * order, hidden ones too (Rust lists them with `read_dir`, not a glob); null when there's none or
+ * the folder can't be listed. */
 async function findTranscript(claudeDir: string, id: string): Promise<string | null> {
   if (id === "" || id.includes("/") || id === "." || id === "..") return null;
-  const dirs = await glob1(`${claudeDir}/projects`, "", "", false, []);
+  const projects = `${claudeDir}/projects`;
+  let entries;
+  try {
+    entries = await host.fs.list(projects);
+  } catch {
+    return null;
+  }
+  // A name with U+FFFD isn't the folder's real name: it can't be read by it.
+  const dirs = entries.map((e) => e.name).filter((n) => !n.includes("\uFFFD")).sort(cmpBytes)
+    .map((n) => `${projects}/${n}`);
   const all = await statAll(dirs.map((d) => `${d}/${id}.jsonl`));
   const i = all.findIndex((s) => !("error" in s) && s.kind === "file");
   return i < 0 ? null : `${dirs[i]}/${id}.jsonl`;
@@ -407,15 +417,19 @@ const lossy = new TextDecoder("utf-8", { ignoreBOM: true });
 async function prose(id: string, shared: unknown): Promise<ProseEntry[]> {
   sync(shared);
   const set = await settings();
+  // The indexed transcript is read as the Rust reader's `prose` reads it (`prose_at`): a read
+  // error, a missing file included, is the call's error. A served call then falls back to
+  // `ProseSource::read_tail`, which reads a missing file as no turns, so the user sees Rust's
+  // answer either way. One the index doesn't know yet is looked for under `projects`, as
+  // `read_tail` does, and none found has no turns. The `serve` context has no index state
+  // (`shared` never reaches it), so there a transcript the search doesn't find (a Cowork one, or
+  // one the index has and that is gone) is an error too: the fallback knows where it is.
   const path = live.rows.get(id)?.transcript ?? await findTranscript(set.claudeDir, id);
-  if (!path) return [];
-  let bytes: Uint8Array;
-  try {
-    bytes = await readAll(path);
-  } catch (e) {
-    if (absent(e)) return [];
-    throw e;
+  if (!path) {
+    if (shared == null) throw new Error("no transcript found without the index's state");
+    return [];
   }
+  const bytes = await readAll(path);
   const out: ProseEntry[] = [];
   let start = 0;
   while (start < bytes.length) {

@@ -227,6 +227,196 @@ def stale_row(sid, reader):
     return not facts.get("turns")
 
 
+# ---------------------------------------------------------------- N13 (SY-43)
+
+# SY-43 (transcript.rs `unwrap_context`): a user prompt that leads with closed context blocks the
+# desktop app adds is read past them, so it counts as a turn and its own text is the prompt;
+# ccsession's text rule (no leading `<`) skips it.
+CONTEXT_TAGS = ("system-reminder", "artifact-view-context")
+INTERRUPTED = "[Request interrupted by user"
+
+
+def past_context(txt):
+    while True:
+        for tag in CONTEXT_TAGS:
+            if not txt.startswith("<" + tag):
+                continue
+            after = txt[len(tag) + 1:]
+            if after[:1] not in (">", " ", "\t", "\n") or not after:
+                continue
+            close = "</" + tag + ">"
+            end = after.find(close)
+            if end < 0:
+                return txt
+            txt = after[end + len(close):].strip()
+            break
+        else:
+            return txt
+
+
+def unwrap_context(txt):
+    """transcript.rs `unwrap_context`: `txt` (stripped) without the closed context blocks it
+    leads with; as is when the rest still holds a closing tag."""
+    rest = past_context(txt)
+    if len(rest) < len(txt) and any(f"</{t}>" in rest for t in CONTEXT_TAGS):
+        return txt
+    return rest
+
+
+def transcript_of(sid):
+    """The session's one transcript (CLI and Code under claude_dir, Cowork under its record's
+    folder), or None."""
+    claude_dir = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    name = glob.escape(sid) + ".jsonl"
+    paths = glob.glob(os.path.join(glob.escape(claude_dir), "projects", "*", name))
+    paths += glob.glob(os.path.join(glob.escape(app_support()), "Claude*", "local-agent-mode-sessions",
+                                    "*", "*", "*", ".claude", "projects", "*", name))
+    return paths[0] if len(paths) == 1 else None
+
+
+def sy43_line(line, reader):
+    """The line as SY-43 reads it: a main-thread, non-meta user entry whose text leads with
+    closed context blocks gets the text past them (other blocks kept), unless that text is an
+    interrupt (switchyard skips it, as ccsession skips the wrapped one); anything else as is."""
+    try:
+        e = json.loads(line)
+    except ValueError:
+        return line
+    if not (isinstance(e, dict) and e.get("type") == "user") or e.get("isSidechain") or e.get("isMeta"):
+        return line
+    msg = e.get("message")
+    if not isinstance(msg, dict):
+        return line
+    content = msg.get("content")
+    txt = reader._text(content).strip()
+    if txt.startswith(INTERRUPTED):
+        return line
+    rest = unwrap_context(txt)
+    if rest == txt or rest.startswith(INTERRUPTED):
+        return line
+    if isinstance(content, list):
+        keep = [b for b in content if not (isinstance(b, dict) and b.get("type") == "text")]
+        msg["content"] = keep + [{"type": "text", "text": rest}]
+    else:
+        msg["content"] = rest
+    return json.dumps(e)
+
+
+def rule_facts(sid, reader, cache):
+    """(plain, rules): the pinned reader's facts for the session's transcript as it reads it, and
+    as it reads it with switchyard's later rules (N13, N14); None when there's no one transcript or
+    it can't be read."""
+    if sid in cache:
+        return cache[sid]
+    out = None
+    path = transcript_of(sid)
+    if path:
+        root = os.path.join(os.path.expanduser("~"), "Projects")
+        try:
+            class Scan(reader.TranscriptScan):
+                """The pinned reader with switchyard's later rules: SY-43's prompts (N13) and
+                31c7c09's background shells (N14): a Bash result whose toolUseResult has a
+                backgroundTaskId starts a shell from the call's time, which then runs like a
+                background agent until a final notification for its id or a TaskStop on it."""
+
+                def feed(self, line):
+                    line = sy43_line(line, reader)
+                    try:
+                        e = json.loads(line)
+                    except ValueError:
+                        e = None
+                    # transcript.rs records a call only from an entry read for the first time
+                    # (`first_copy_uuid`): a copy of it further down the file doesn't start the
+                    # shell again. Asked before the reader marks the uuid seen.
+                    uuid = e.get("uuid") if isinstance(e, dict) else None
+                    first = uuid is None or uuid not in self.seen
+                    super().feed(line)
+                    if not isinstance(e, dict) or e.get("type") != "assistant" or e.get("isSidechain") \
+                            or e.get("isMeta") or reader.api_error(e) or not first:
+                        return
+                    if uuid is not None:
+                        self.seen.add(uuid)
+                    content = (e.get("message") or {}).get("content") if isinstance(e.get("message"), dict) else None
+                    for b in content if isinstance(content, list) else []:
+                        if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Bash" \
+                                and isinstance(b.get("id"), str):
+                            ts = e.get("timestamp")
+                            self.shells[b["id"]] = reader.iso_ms(ts) if isinstance(ts, str) else None
+
+                def _agent_result(self, e, content):
+                    if isinstance(content, list):
+                        tur = e.get("toolUseResult") if isinstance(e.get("toolUseResult"), dict) else {}
+                        at = reader.iso_ms(e.get("timestamp"))
+                        for b in content:
+                            if isinstance(b, dict) and b.get("type") == "tool_result" \
+                                    and b.get("tool_use_id") in self.shells:
+                                launched = self.shells.pop(b["tool_use_id"])
+                                shell = tur.get("backgroundTaskId")
+                                if isinstance(shell, str) and shell:
+                                    self._start(shell, launched or at)
+                    super()._agent_result(e, content)
+
+            Scan.shells = None
+            def make(path, root):
+                scan = Scan(path, root)
+                scan.shells = {}
+                return scan
+            plain = reader.scan_transcript(path, root)
+            out = (plain, make(path, root).read(final=True).facts())
+        except (OSError, ValueError, TypeError, AttributeError):
+            # Content the pinned reader itself would choke on: no rule is applied (N13 and N14
+            # decline), so the difference is reported.
+            out = None
+    cache[sid] = out
+    return out
+
+
+PROMPT_FACTS = {"first_prompt": "first_prompt", "last_prompt": "last_prompt", "turns": "turns",
+                "outcome": "outcome"}
+
+
+def sy43(f, o, y, ctx):
+    """N13: the difference in `f` is SY-43's: the pinned reader gives the oracle's value as it
+    reads the transcript and switchyard's with SY-43's rule. The transcript's own value stands in
+    for build_session's; an empty one (no prompt, no turns) is the record's fallback on the
+    oracle side, so only switchyard's side must match there."""
+    got = rule_facts(o["id"], ctx["reader"], ctx["facts"])
+    if not got:
+        return False
+    plain, rule = got
+    def value(facts):
+        v = facts.get(PROMPT_FACTS[f])
+        return ctx["reader"].clip(v) if f in ("first_prompt", "last_prompt") and v else v
+    want_o, want_y = value(plain), value(rule)
+    if not want_y or want_o == want_y:
+        return False
+    return y.get(f) == want_y and (o.get(f) == want_o or not want_o)
+
+
+def shells(o, y, ctx):
+    """N14: a live row the oracle has idle that switchyard has busy (or idle since later) because
+    of a background shell (31c7c09). The pinned reader's own facts must leave it idle (no running
+    agent this process launched), and ccsession's `_lay_over` with the facts that track shells
+    must give switchyard's status and status_since. The live file's own status_since can't be
+    told from the oracle's when a finished agent moved it, so idle compares the later of the two."""
+    got = rule_facts(o["id"], ctx["reader"], ctx["facts"])
+    started = y.get("started") or o.get("started")
+    if not got or o.get("status") != "idle" or not started:
+        return False
+    plain, rule = got
+    def running(facts):
+        return [ms for ms in (facts.get("agents") or {}).values() if ms and ms >= started - 1000]
+    if running(plain):
+        return False
+    run = running(rule)
+    if run:
+        return y.get("status") == "busy" and y.get("status_since") == min(run)
+    done = rule.get("agents_done_at")
+    if not done or done == plain.get("agents_done_at"):
+        return False
+    return y.get("status") == "idle" and y.get("status_since") == max(o.get("status_since") or 0, done)
+
+
 # ---------------------------------------------------------------- compare
 
 def close(a, b, tol):
@@ -269,6 +459,12 @@ def accepted(f, k, o, y, ctx):
         return "N11"
     if f == "turns" and isinstance(ov, int) and ov < 0 and yv == 0:
         return "N11"
+    # N13: SY-43's context-led prompts (an interrupt they follow no longer stands: outcome).
+    if f in PROMPT_FACTS and sy43(f, o, y, ctx):
+        return "N13"
+    # N14: background shells keep an idle session busy (31c7c09).
+    if f in ("status", "status_since") and shells(o, y, ctx):
+        return "N14"
     return None
 
 
@@ -359,7 +555,7 @@ def cmd_compare(a):
         rep.p(f"switchyard rows of other providers, not compared (N4): {other}")
     indexed = {r["id"] for r in o_sess_a} | {r["id"] for r in o_sess_b}
     ctx = {"live_only": {r["id"] for r in o_live_a + o_live_b} - indexed,
-           "pts": post_turn_summaries(), "tol": a.ts_tolerance, "reader": reader}
+           "pts": post_turn_summaries(), "tol": a.ts_tolerance, "reader": reader, "facts": {}}
     compare_set("live", o_live_a, o_live_b, s_live, ctx, rep)
     compare_set("sessions", o_sess_a, o_sess_b, s_sess, ctx, rep)
     rep.p("result: " + ("clean apart from documented differences" if not rep.undocumented
