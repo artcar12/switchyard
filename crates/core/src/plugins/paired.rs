@@ -33,8 +33,8 @@ use crate::model::{Config, LiveSession, ProviderId, Session};
 use crate::platform::{Platform, ProcInfo};
 use crate::providers::registry::{self, Manifest};
 use crate::providers::{
-    IndexJob, IndexResult, LiveSince, Owner, ProseEntry, ProseSource, ProviderError, ResumeCmd,
-    Scan, SessionProvider,
+    IndexDelta, IndexJob, IndexResult, LiveSince, Owner, ProseEntry, ProseSource, ProviderError,
+    ResumeCmd, Scan, SessionProvider,
 };
 
 /// The ids a paired slot's Rust reader holds (its last applied index; `None` until its first
@@ -138,6 +138,8 @@ pub struct Paired {
     late: Option<Receiver<Result<IndexResult, String>>>,
     /// Failed Rust passes in a row.
     rust_failures: u32,
+    /// Which side's rows the slot serves (`pick`).
+    serving: Serving,
     /// No pass applied yet: the attached tee still holds an older slot's rows.
     fresh: bool,
     /// The plugin's last pass failed: its next one is full, so the shadow, which compares only
@@ -176,6 +178,7 @@ impl Paired {
             rust_ids,
             late: None,
             rust_failures: 0,
+            serving: Serving::default(),
             fresh: true,
             plugin_full_due: false,
             rust_full_due: false,
@@ -200,6 +203,43 @@ impl Paired {
             .clone()
             .or_else(|| shadow_pair::tee(self.plugin.provider()))
     }
+}
+
+/// Which side's rows a paired slot serves.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Serving {
+    /// The plugin has applied a pass: its rows are served from then on (a failed pass keeps them,
+    /// as for any reader).
+    plugin_read: bool,
+    /// The plugin hasn't, and the Rust reader's rows are served meanwhile.
+    rust: bool,
+}
+
+/// The delta a paired slot returns: the plugin's, except that until the plugin's first
+/// successful pass, while its passes fail, the Rust reader's (from its first full one), so an
+/// agent whose plugin can't read at all shows the Rust reader's rows rather than none. The
+/// plugin's first successful pass is full (a failed pass makes the next one full), so it
+/// replaces them.
+fn pick(
+    s: &mut Serving,
+    plugin: Result<IndexDelta, ProviderError>,
+    rust: Option<Result<IndexDelta, ProviderError>>,
+) -> Result<IndexDelta, ProviderError> {
+    if plugin.is_ok() {
+        *s = Serving {
+            plugin_read: true,
+            rust: false,
+        };
+        return plugin;
+    }
+    if !s.plugin_read
+        && let Some(Ok(d)) = rust
+        && (d.full || s.rust)
+    {
+        s.rust = true;
+        return Ok(d);
+    }
+    plugin
 }
 
 fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
@@ -403,11 +443,11 @@ impl SessionProvider for Paired {
                 let resume = d.sessions.iter().map(|s| pp.resume_cmd(s)).collect();
                 (d, resume)
             });
-            let Some(rust) = &rust else {
+            let Some(rust_now) = &rust else {
                 t.index_pending(plugin_side);
-                return plugin;
+                return pick(&mut self.serving, plugin, rust);
             };
-            let rust_side = rust.as_ref().ok().map(|d| {
+            let rust_side = rust_now.as_ref().ok().map(|d| {
                 let calls = d
                     .sessions
                     .iter()
@@ -420,7 +460,7 @@ impl SessionProvider for Paired {
             });
             t.index(rust_side, plugin_side);
         }
-        plugin
+        pick(&mut self.serving, plugin, rust)
     }
 
     fn index_faults(&self) -> Vec<String> {
@@ -772,6 +812,34 @@ mod tests {
         let got = counts(&c.file, |c| c.rust_errors >= 1);
         assert_eq!((got.rust_errors, got.plugin_errors), (1, 0), "{got:?}");
         c.host.shutdown();
+    }
+
+    #[test]
+    fn until_the_plugin_reads_once_a_failing_plugin_leaves_the_rust_rows_served() {
+        let fail = || Err(ProviderError::Format("no".into()));
+        let delta = |full, n: usize| IndexDelta {
+            full,
+            sessions: Vec::new(),
+            removed: vec!["x".to_owned(); n],
+        };
+        let mut s = Serving::default();
+        // The plugin fails from the start: the Rust reader's rows, from its first full pass.
+        assert!(pick(&mut s, fail(), Some(Ok(delta(false, 1)))).is_err());
+        assert!(pick(&mut s, fail(), None).is_err());
+        assert_eq!(
+            pick(&mut s, fail(), Some(Ok(delta(true, 0)))).ok(),
+            Some(delta(true, 0))
+        );
+        assert_eq!(
+            pick(&mut s, fail(), Some(Ok(delta(false, 2)))).ok(),
+            Some(delta(false, 2))
+        );
+        // The plugin reads: its rows from then on, a later failure included.
+        assert_eq!(
+            pick(&mut s, Ok(delta(true, 3)), Some(Ok(delta(false, 0)))).ok(),
+            Some(delta(true, 3))
+        );
+        assert!(pick(&mut s, fail(), Some(Ok(delta(true, 0)))).is_err());
     }
 
     #[test]
