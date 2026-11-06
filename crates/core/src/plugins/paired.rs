@@ -372,7 +372,9 @@ impl SessionProvider for Paired {
             scan
         });
         self.plugin_full_due = false;
-        // A late Rust pass not applied yet holds the Rust reader's scan state: none starts.
+        // A late Rust pass not applied yet holds the Rust reader's scan state: none starts, and a
+        // full scan asked for meanwhile is the Rust reader's next one.
+        self.rust_full_due |= self.late.is_some() && scan == Scan::Full;
         let rust = self.late.is_none().then(|| {
             self.rust_scan = if std::mem::take(&mut self.rust_full_due) {
                 Scan::Full
@@ -873,9 +875,10 @@ mod tests {
         // The Rust job runs until the gate opens: the plugin's rows come anyway, after the grace.
         assert_eq!(slot.index(Scan::Full).unwrap().sessions.len(), 1);
         assert!(slot.late.is_some());
-        // The next pass starts no second Rust job and isn't a failure.
-        assert!(slot.index(Scan::Changed).is_ok());
-        assert!(slot.late.is_some());
+        // The next pass starts no second Rust job and isn't a failure; a full scan asked for
+        // meanwhile is the Rust reader's next one.
+        assert!(slot.index(Scan::Full).is_ok());
+        assert!(slot.late.is_some() && slot.rust_full_due);
         // Until it's done every row is kept.
         assert!(rust_has(crate::providers::agy::ID, "not-a-session"));
         open.send(()).unwrap();
