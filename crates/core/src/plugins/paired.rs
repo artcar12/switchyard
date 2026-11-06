@@ -73,20 +73,12 @@ const RUST_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 #[cfg(test)]
 const RUST_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// Failed Rust passes in a row after which a paired slot whose Rust reader never applied a full
-/// pass stops keeping every search row (`rust_has`): a Rust reader that can't read the agent at
-/// all finds nothing, so only the plugin's rows are kept.
-const RUST_FAILS_KEEPING_ALL: u32 = 5;
-
-/// How long a late Rust pass may run before a slot whose Rust reader never applied a full pass
-/// stops keeping every search row (as after `RUST_FAILS_KEEPING_ALL` failures).
-const RUST_LATE_KEEPING_ALL: std::time::Duration = std::time::Duration::from_secs(300);
-
 /// Whether the Rust reader beside agent `provider`'s plugin holds session `id` (AC #5 of
 /// SY-44.7.2): the search index doesn't drop a row the plugin doesn't find while the Rust shadow
 /// still does, so the swap erases nothing; `doctor` counts such rows as `only rust`. False when
 /// no paired slot reads `provider` (the reader's rows are then the whole truth, as before P6);
-/// true for every id while a paired slot's Rust reader hasn't applied a full pass yet.
+/// true for every id while a paired slot's Rust reader hasn't applied a full pass yet (however
+/// long it fails or runs late: as before the swap, an agent not read whole prunes nothing).
 pub fn rust_has(provider: ProviderId, id: &str) -> bool {
     let live: Vec<RustIds> = published(|m| {
         m.get(&provider)
@@ -140,12 +132,9 @@ pub struct Paired {
     rust_ids: RustIds,
     /// A Rust index pass that was late: applied at the first pass after it ends; and since when.
     late: Option<Receiver<Result<IndexResult, String>>>,
-    late_since: Option<std::time::Instant>,
     /// The scan the last Rust job started with: a `Scan::Live` pass the reader calls full (a
     /// first pass) reads only the live sessions, so it doesn't make the Rust ids whole.
     rust_scan: Scan,
-    /// Failed Rust passes in a row.
-    rust_failures: u32,
     /// Which side's rows the slot serves (`pick`).
     serving: Serving,
     /// No pass applied yet: the attached tee still holds an older slot's rows.
@@ -189,9 +178,7 @@ impl Paired {
             tee: None,
             rust_ids,
             late: None,
-            late_since: None,
             rust_scan: Scan::Full,
-            rust_failures: 0,
             serving: Serving::default(),
             fresh: true,
             plugin_full_due: false,
@@ -409,7 +396,6 @@ impl SessionProvider for Paired {
             RustPass::Done(x) => Some(x),
             RustPass::Late(rx) => {
                 self.late = Some(rx);
-                self.late_since.get_or_insert_with(std::time::Instant::now);
                 None
             }
             RustPass::Waiting => match self.late.take().map(|rx| (rx.try_recv(), rx)) {
@@ -423,21 +409,6 @@ impl SessionProvider for Paired {
                 }
             },
         };
-        if ended.is_some() {
-            self.late_since = None;
-        } else if self
-            .late_since
-            .is_some_and(|s| s.elapsed() >= RUST_LATE_KEEPING_ALL)
-        {
-            // A Rust pass stuck that long (a hung read) stops keeping every row, as failures do.
-            let mut ids = self
-                .rust_ids
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
-            if ids.is_none() {
-                *ids = Some(BTreeSet::new());
-            }
-        }
         let rust = ended.map(|x| match x {
             Ok(x) => {
                 let theirs = &mut self.rust;
@@ -451,18 +422,17 @@ impl SessionProvider for Paired {
             // A failed Rust pass keeps the ids it had (as the engine keeps a failed reader's
             // rows), and its next pass is full.
             self.rust_full_due |= rust.is_err();
-            self.rust_failures = if rust.is_err() {
-                self.rust_failures + 1
-            } else {
-                0
-            };
             let mut ids = self
                 .rust_ids
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
             match rust {
                 Ok(d) => {
-                    if d.full && self.rust_scan != Scan::Live {
+                    if d.full && self.rust_scan == Scan::Live {
+                        // A reader's first pass says it's full, but a live one reads only the
+                        // live sessions: the next pass is full, and makes the ids whole.
+                        self.rust_full_due = true;
+                    } else if d.full {
                         *ids = Some(BTreeSet::new());
                     }
                     // Before the first full pass every row is kept (`None`).
@@ -472,9 +442,6 @@ impl SessionProvider for Paired {
                         }
                         ids.extend(d.sessions.iter().map(|s| s.id.clone()));
                     }
-                }
-                Err(_) if self.rust_failures >= RUST_FAILS_KEEPING_ALL && ids.is_none() => {
-                    *ids = Some(BTreeSet::new());
                 }
                 Err(_) => {}
             }
@@ -781,14 +748,13 @@ mod tests {
         assert!(slot.index(Scan::Changed).is_ok());
         tee.wait_taken();
         assert_eq!(*scans.lock().unwrap(), [Scan::Full, Scan::Full]);
-        // A Rust reader that never reads keeps every row only so long: after
-        // `RUST_FAILS_KEEPING_ALL` failed passes the plugin's rows are the ones kept.
-        assert!(rust_has(crate::providers::agy::ID, "not-a-session"));
-        for _ in 2..RUST_FAILS_KEEPING_ALL {
+        // A Rust reader that never reads keeps every row, however often it fails: as before the
+        // swap, an agent not read whole prunes nothing.
+        for _ in 2..5 {
             assert!(slot.index(Scan::Changed).is_ok());
             tee.wait_taken();
         }
-        assert!(!rust_has(crate::providers::agy::ID, "not-a-session"));
+        assert!(rust_has(crate::providers::agy::ID, "not-a-session"));
         assert_eq!(slot.live(&*c.fixture, &c.procs).unwrap().len(), 1);
         tee.wait_taken();
         drop(slot);
@@ -878,10 +844,12 @@ mod tests {
         c.host.shutdown();
     }
 
-    /// A Rust side whose every pass says it's full and finds nothing.
-    struct Empty;
+    /// A Rust side that finds nothing, whose first pass says it's full (as the readers' do),
+    /// keeping the scans it was asked for.
+    #[derive(Default)]
+    struct First(Arc<std::sync::Mutex<Vec<Scan>>>);
 
-    impl SessionProvider for Empty {
+    impl SessionProvider for First {
         fn provider(&self) -> ProviderId {
             crate::providers::agy::ID
         }
@@ -892,12 +860,15 @@ mod tests {
         ) -> Result<Vec<LiveSession>, ProviderError> {
             Ok(Vec::new())
         }
-        fn index_job(&mut self, _: Scan) -> IndexJob {
-            Box::new(|| Box::new(()) as IndexResult)
+        fn index_job(&mut self, scan: Scan) -> IndexJob {
+            let mut scans = self.0.lock().unwrap();
+            scans.push(scan);
+            let full = scans.len() == 1 || scan == Scan::Full;
+            Box::new(move || Box::new(full) as IndexResult)
         }
-        fn apply_index(&mut self, _: IndexResult) -> Result<IndexDelta, ProviderError> {
+        fn apply_index(&mut self, r: IndexResult) -> Result<IndexDelta, ProviderError> {
             Ok(IndexDelta {
-                full: true,
+                full: *r.downcast::<bool>().unwrap(),
                 sessions: Vec::new(),
                 removed: Vec::new(),
             })
@@ -916,13 +887,17 @@ mod tests {
             return;
         }
         let c = case("paired-live-first");
-        let mut slot = Paired::new(plugin(&c), Box::new(Empty));
+        let first = First::default();
+        let scans = Arc::clone(&first.0);
+        let mut slot = Paired::new(plugin(&c), Box::new(first));
         // The engine's first pass is a live one: a reader's first pass says it's full, but a
         // live one reads only the live sessions, so every row is still kept.
         assert!(slot.index(Scan::Live).is_ok());
         assert!(rust_has(crate::providers::agy::ID, "not-a-session"));
-        // A changed pass that's full is whole.
+        // The Rust reader's next pass is full, whatever the engine asks for, and makes its ids
+        // whole.
         assert!(slot.index(Scan::Changed).is_ok());
+        assert_eq!(*scans.lock().unwrap(), [Scan::Live, Scan::Full]);
         assert!(!rust_has(crate::providers::agy::ID, "not-a-session"));
         drop(slot);
         c.host.shutdown();
