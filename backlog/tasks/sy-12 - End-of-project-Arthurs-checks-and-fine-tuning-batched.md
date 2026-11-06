@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-11-06 18:11'
+updated_date: '2026-11-06 18:46'
 labels: []
 dependencies: []
 priority: low
@@ -213,4 +213,10 @@ Correction to the line above: the config is ~/Library/Application Support/com.ar
 2026-11-06: startup index decision answered: Arthur accepted 20 s (spec §12). SY-44.6 AC #3 checked.
 
 2026-11-06, P6 decision (Arthur, via a side session): soaks no longer block P6. Plugins become authoritative with the Rust readers as their shadow for one release (SY-44.7.2, after the Latitude run SY-44.9); the soak checks become post-release reads of the reversed shadow (SY-44.13); deleting the Rust readers (SY-44.7) follows a quiet stretch. The earlier soak instructions above (agy, opencode, Claude, and the claude_code shadow false setting) no longer need running before P6.
+
+SY-44.7.2 (P6 swap), Arthur checks once it is on main and the app is rebuilt:
+- switchyard plugin doctor: agy, opencode and claude_code each say the plugin reads and the Rust reader is its shadow; the counts line names the Rust reader shadowing the plugin, and old soak counts show as kept from when the Rust reader read.
+- Settings, Plugins tab: the three first-party plugins show the Reader pill and the role line naming the rollback key.
+- Rollback: set plugins.agy.reader to "rust" in config.json, confirm agy rows stay and doctor shows the plugin as the shadow again; remove the key to go back.
+- Night run: cargo run -p switchyard-core --example plugin_idle -- --paired, to price the plugin plus Rust shadow pair (not measured yet).
 <!-- SECTION:NOTES:END -->
