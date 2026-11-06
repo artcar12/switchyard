@@ -176,7 +176,8 @@ pub struct PluginConfig {
     pub capabilities_from_plugin: Option<bool>,
     /// A first-party agent's shadow (plugin design §14): off when false, so a soak can leave out a
     /// shadow that costs too much. The shadow is whichever side isn't the reader (`reader`): the
-    /// Rust reader while the plugin reads, the plugin under the rollback. The reader serves as
+    /// Rust reader while the plugin reads, the plugin under the rollback. Without `reader`, false
+    /// is the rollback with the plugin off (its meaning before P6). The reader serves as
     /// before either way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadow: Option<bool>,
@@ -744,6 +745,10 @@ mod tests {
             (Some(false), Some(true), None)
         );
         assert_eq!(c.plugin(agy).unwrap().reader, None);
+        // And reads as it did: agy through its plugin (no key), Claude through the Rust reader
+        // (its plugin was turned off with `shadow: false`).
+        assert!(!crate::plugins::trust::rust_reads(&c, agy));
+        assert!(crate::plugins::trust::rust_reads(&c, claude));
         let back = serde_json::to_value(c.plugin(claude).unwrap()).unwrap();
         assert_eq!(
             back,

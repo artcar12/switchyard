@@ -3,4 +3,4 @@
 /**
  * A plugin's state (plugin design §10).
  */
-export type PluginState = "ready" | "needs_approval" | "changed" | "disabled" | "shadow" | "conflict" | "invalid" | "incompatible";
+export type PluginState = "ready" | "needs_approval" | "changed" | "disabled" | "shadow" | "reader" | "conflict" | "invalid" | "incompatible";

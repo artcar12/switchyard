@@ -39,7 +39,7 @@ describe('the Plugins tab', () => {
 
   it('says which side reads a first-party agent', () => {
     expect(roleLine(info({ id: 'agy', first_party: true, state: 'reader' })))
-      .toBe('Reads this agent\'s sessions: its rows are shown and stored. The built-in Rust reader runs beside it as its shadow; plugins.agy.reader: "rust" in config.json puts the Rust reader back.');
+      .toBe('Reads this agent\'s sessions: its rows are shown and stored. The built-in Rust reader runs beside it as its shadow (unless plugins.agy.shadow is false); plugins.agy.reader: "rust" in config.json puts the Rust reader back.');
     expect(roleLine(info({ id: 'agy', first_party: true, state: 'shadow' })))
       .toBe('The built-in Rust reader reads this agent (plugins.agy.reader is "rust"); this plugin runs beside it as its shadow, never shown.');
     expect(roleLine(info({ first_party: true, state: 'disabled' }))).toBeNull();

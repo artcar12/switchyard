@@ -38,7 +38,7 @@ approved: boolean,
  */
 restarts: number, 
 /**
- * What it serves in place of the Rust provider beside it (P6 prep: its agent's
- * `capabilities_from_plugin` is on and it runs); empty when the Rust provider serves.
+ * What it serves in place of the Rust reader beside it (its agent's
+ * `capabilities_from_plugin` is on and it runs); empty when the Rust reader serves.
  */
 serves: Array<string>, };

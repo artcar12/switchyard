@@ -234,8 +234,9 @@ impl Counts {
         )
     }
 
-    /// `DIFFERS`, `PANICKED` (a host bug, whatever the counts say), `no settled passes yet` (nothing compared, so nothing to call clean), or
-    /// `clean`.
+    /// `DIFFERS`, `PANICKED` (a host bug, whatever the counts say), `FAILING` (nothing settled
+    /// while a side's calls fail, so the shadow compares nothing), `no settled passes yet`
+    /// (nothing compared, so nothing to call clean), or `clean`.
     pub fn headline(&self) -> &'static str {
         if !(self.index.clean() && self.live.clean())
             || self.prose.differ > 0
@@ -245,7 +246,11 @@ impl Counts {
         } else if self.panics > 0 {
             "PANICKED"
         } else if self.index.settled == 0 && self.live.settled == 0 {
-            "no settled passes yet"
+            if self.plugin_errors + self.rust_errors > 0 {
+                "FAILING"
+            } else {
+                "no settled passes yet"
+            }
         } else {
             "clean"
         }
@@ -1080,6 +1085,11 @@ mod tests {
             ..ShadowReport::default()
         };
         assert!(c.summary().starts_with("no settled passes yet"));
+        let failing = Counts {
+            rust_errors: 2,
+            ..c.clone()
+        };
+        assert!(failing.summary().starts_with("FAILING"));
         c.index.add(&r, 3);
         assert!(
             c.summary().starts_with("clean over 2.0 h"),

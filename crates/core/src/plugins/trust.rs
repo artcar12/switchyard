@@ -108,9 +108,18 @@ impl Installed {
 }
 
 /// Whether the config puts the Rust reader back as first-party agent `id`'s reader (the
-/// rollback, `plugins.<id>.reader: "rust"`).
+/// rollback): `plugins.<id>.reader: "rust"`, or a config from before P6 that set
+/// `plugins.<id>.shadow: false` with no `reader`, which then turned the plugin off and left the
+/// Rust reader reading, and still does (`reader: "plugin"` with `shadow: false` has the plugin
+/// read alone).
 pub fn rust_reads(cfg: &Config, id: ProviderId) -> bool {
-    cfg.plugin(id).and_then(|p| p.reader) == Some(ReaderSide::Rust)
+    match cfg.plugin(id) {
+        Some(p) => match p.reader {
+            Some(side) => side == ReaderSide::Rust,
+            None => p.shadow == Some(false),
+        },
+        None => false,
+    }
 }
 
 /// The side reading first-party agent `id` by the config.
@@ -370,7 +379,7 @@ pub fn resolve(
             && crate::providers::FIRST_PARTY
                 .iter()
                 .any(|p| p.as_str() == f.id);
-        let rollback = pc.and_then(|p| p.reader) == Some(ReaderSide::Rust);
+        let rollback = ProviderId::new(&f.id).is_some_and(|id| rust_reads(cfg, id));
         let shadow_off = pc.and_then(|p| p.shadow) == Some(false);
         if off || (first_party && rollback && shadow_off) {
             // Under the rollback `shadow: false` stops the plugin only; the Rust provider reads
@@ -570,11 +579,21 @@ pub(crate) mod tests {
             resolve(discover(&dirs), &[], &cfg)[0].state,
             State::Disabled
         );
-        // `shadow: false` while the plugin reads leaves out the Rust reader beside it, not the
-        // plugin.
+        // `shadow: false` while the plugin reads (`reader: "plugin"`) leaves out the Rust reader
+        // beside it, not the plugin.
         let mut cfg = config();
         cfg.plugin_mut(agy).shadow = Some(false);
+        cfg.plugin_mut(agy).reader = Some(ReaderSide::Plugin);
         assert_eq!(resolve(discover(&dirs), &[], &cfg)[0].state, State::Reader);
+        assert!(!rust_reads(&cfg, agy));
+        // A config from before P6 with `shadow: false` and no `reader` keeps what it meant then:
+        // the plugin off, the Rust reader reading.
+        cfg.plugin_mut(agy).reader = None;
+        assert_eq!(
+            resolve(discover(&dirs), &[], &cfg)[0].state,
+            State::Disabled
+        );
+        assert!(rust_reads(&cfg, agy) && reader_side(&cfg, agy) == ReaderSide::Rust);
         // The rollback: the Rust reader reads, the plugin shadows it, and `shadow: false` stops
         // the plugin and leaves the Rust provider on.
         let mut cfg = config();

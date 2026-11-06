@@ -8,11 +8,12 @@
 //! serves and the store gets, and the Rust reader runs beside it in the same index job (on a
 //! thread of its own, so the job takes as long as the slower side) and the same live tick, its
 //! rows going only to the reversed shadow (`shadow_pair`). The calls that serve a row's
-//! capabilities (`resume_cmd`, `prose_source`, `record`, `owner`) are the Rust reader's, as before
-//! P6, and the plugin's where the Rust reader has none: `plugins::serve` puts the plugin's answers
-//! over them while `capabilities_from_plugin` is on (its default while the plugin reads), and they
-//! are the fallback when a plugin call fails. With `plugins.<id>.shadow: false` the plugin reads
-//! alone, with nothing to fall back to. Otherwise (the rollback, no Deno, a blocked plugin) the
+//! capabilities (`resume_cmd`, `prose_source`, `owner`, `prose`) are the Rust reader's, as before
+//! P6, and the plugin's where the Rust reader has none or panics; `record` (an archive's file) is
+//! the Rust reader's only, as plugins have none (`plugins::serve` archives through the plugin).
+//! `plugins::serve` puts the plugin's answers over them while `capabilities_from_plugin` is on
+//! (its default while the plugin reads), and they are the fallback when a plugin call fails. With
+//! `reader: "plugin"` and `shadow: false` the plugin reads alone, with nothing to fall back to. Otherwise (the rollback, no Deno, a blocked plugin) the
 //! Rust reader reads, as before P6.
 
 #[cfg(test)]
@@ -240,15 +241,16 @@ impl SessionProvider for Paired {
 
     /// The Rust reader's, else (it has none) the plugin's: a capability (see the module docs).
     fn prose(&self, id: &str) -> Result<Vec<ProseEntry>, ProviderError> {
-        match self.rust.prose(id) {
-            Ok(p) if !p.is_empty() => Ok(p),
+        match caught(|| self.rust.prose(id)) {
+            Ok(Ok(p)) if !p.is_empty() => Ok(p),
             _ => self.plugin.prose(id),
         }
     }
 
     fn prose_source(&self, of: &Session) -> Option<ProseSource> {
-        self.rust
-            .prose_source(of)
+        caught(|| self.rust.prose_source(of))
+            .ok()
+            .flatten()
             .or_else(|| self.plugin.prose_source(of))
     }
 
@@ -257,7 +259,8 @@ impl SessionProvider for Paired {
     }
 
     fn owners(&self, of: &[&Session], procs: &[ProcInfo]) -> Vec<Option<Owner>> {
-        let mut out = self.rust.owners(of, procs);
+        // A Rust reader that panics leaves every row to the plugin.
+        let mut out = caught(|| self.rust.owners(of, procs)).unwrap_or_default();
         let missing: Vec<usize> = (0..of.len())
             .filter(|&i| out.get(i).is_none_or(Option::is_none))
             .collect();
@@ -273,13 +276,14 @@ impl SessionProvider for Paired {
     }
 
     fn resume_cmd(&self, s: &Session) -> Option<ResumeCmd> {
-        self.rust
-            .resume_cmd(s)
+        caught(|| self.rust.resume_cmd(s))
+            .ok()
+            .flatten()
             .or_else(|| self.plugin.resume_cmd(s))
     }
 
     fn record(&self, of: &Session) -> Option<PathBuf> {
-        self.rust.record(of)
+        caught(|| self.rust.record(of)).ok().flatten()
     }
 
     fn live_keeps_record(&self, live: &Session) -> bool {
