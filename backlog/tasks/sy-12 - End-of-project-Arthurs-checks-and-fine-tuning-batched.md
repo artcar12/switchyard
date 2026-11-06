@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-11-06 17:31'
+updated_date: '2026-11-06 18:11'
 labels: []
 dependencies: []
 priority: low
@@ -211,4 +211,6 @@ Correction to the line above: the config is ~/Library/Application Support/com.ar
 2026-11-06, decision for Arthur (SY-44.6 AC #3): after P6 the Claude plugin does the startup full index. On this Mac it takes 20-22 s against 9-10 s for the Rust reader. Live sessions still show at once from the quick first snapshot; only the full history list fills in later. Accept 20 s at startup, or make index speed its own task before P6.
 
 2026-11-06: startup index decision answered: Arthur accepted 20 s (spec §12). SY-44.6 AC #3 checked.
+
+2026-11-06, P6 decision (Arthur, via a side session): soaks no longer block P6. Plugins become authoritative with the Rust readers as their shadow for one release (SY-44.7.2, after the Latitude run SY-44.9); the soak checks become post-release reads of the reversed shadow (SY-44.13); deleting the Rust readers (SY-44.7) follows a quiet stretch. The earlier soak instructions above (agy, opencode, Claude, and the claude_code shadow false setting) no longer need running before P6.
 <!-- SECTION:NOTES:END -->
