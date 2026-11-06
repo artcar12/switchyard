@@ -187,11 +187,14 @@ pub fn doctor(cfg: &Config, data: &Path, out: &mut impl Write) -> io::Result<()>
                 reader_line(deno, trust::shadow_on(cfg, id))
             )?;
         }
-        if let Some(line) = i
-            .manifest
-            .as_ref()
-            .and_then(|m| switchyard_core::plugins::serve::doctor_line(cfg, m, i.beside_rust()))
-        {
+        if let Some(line) = i.manifest.as_ref().and_then(|m| {
+            switchyard_core::plugins::serve::doctor_line(
+                cfg,
+                m,
+                i.beside_rust(),
+                i.reader() && deno,
+            )
+        }) {
             writeln!(out, "plugin {}: {line}", i.id)?;
         }
         let Some(id) =

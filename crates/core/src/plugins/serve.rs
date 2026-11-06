@@ -64,12 +64,19 @@ pub fn serves(m: &PluginManifest) -> Vec<&'static str> {
     out
 }
 
-/// Whether the config turns the switch on for `id` (whether or not a plugin can serve it): as
-/// set, else on unless the config rolls the agent back to its Rust reader (`reader: "rust"`).
+/// Whether the switch is on for `id`: as set, else on while the plugin reads its agent (the
+/// registry lists it as a reader, so the host can run it, and the config doesn't roll back).
 pub fn switched_on(cfg: &Config, id: ProviderId) -> bool {
+    switched_on_if(cfg, id, registry::plugin_reads(id))
+}
+
+/// `switched_on`, given whether the plugin can read `id` (`plugin_can_read`: Deno found, the
+/// plugin not blocked). A plugin that can't run doesn't default to serving, so no call is sent
+/// to it only to fall back.
+pub fn switched_on_if(cfg: &Config, id: ProviderId, plugin_can_read: bool) -> bool {
     cfg.plugin(id)
         .and_then(|p| p.capabilities_from_plugin)
-        .unwrap_or_else(|| !super::trust::rust_reads(cfg, id))
+        .unwrap_or_else(|| plugin_can_read && !super::trust::rust_reads(cfg, id))
 }
 
 /// A first-party plugin serving its agent's capabilities.
@@ -552,9 +559,15 @@ pub fn summary(cfg: &Config, id: ProviderId) -> Option<(String, ReplyFormat)> {
 }
 
 /// What `doctor` says about plugin `id`'s switch, given whether the plugin runs beside a Rust
-/// reader (as its agent's reader or its shadow, so it can serve).
-pub fn doctor_line(cfg: &Config, m: &PluginManifest, beside_rust: bool) -> Option<String> {
-    if !switched_on(cfg, m.id) {
+/// reader (as its agent's reader or its shadow, so it can serve) and whether it can read its
+/// agent (`switched_on_if`).
+pub fn doctor_line(
+    cfg: &Config,
+    m: &PluginManifest,
+    beside_rust: bool,
+    plugin_can_read: bool,
+) -> Option<String> {
+    if !switched_on_if(cfg, m.id, plugin_can_read) {
         let set = cfg.plugin(m.id).and_then(|p| p.capabilities_from_plugin) == Some(false);
         return (beside_rust && registry::manifest(m.id).is_some_and(|r| !r.is_plugin())).then(
             || {
@@ -563,8 +576,10 @@ pub fn doctor_line(cfg: &Config, m: &PluginManifest, beside_rust: bool) -> Optio
                      summaries, native open, archive and tags",
                     if set {
                         ""
-                    } else {
+                    } else if super::trust::rust_reads(cfg, m.id) {
                         " (the default under reader: rust)"
+                    } else {
+                        " (the default while the plugin can't run)"
                     }
                 )
             },
@@ -615,25 +630,32 @@ mod tests {
         let agy = crate::providers::agy::ID;
         let mut cfg = config();
         // A config from before P6 (no key): on, as the plugin reads.
-        assert!(switched_on(&cfg, agy));
-        assert!(switched_on(&cfg, crate::providers::opencode::ID));
-        cfg.plugin_mut(agy).capabilities_from_plugin = Some(false);
-        assert!(!switched_on(&cfg, agy));
+        assert!(switched_on_if(&cfg, agy, true));
+        assert!(switched_on_if(&cfg, crate::providers::opencode::ID, true));
+        // A plugin that can't run (no Deno, blocked) doesn't default on; set true it is on.
+        assert!(!switched_on_if(&cfg, agy, false));
         assert!(
-            doctor_line(&cfg, &agy_manifest(), true)
+            doctor_line(&cfg, &agy_manifest(), true, false)
+                .unwrap()
+                .contains("(the default while the plugin can't run)")
+        );
+        cfg.plugin_mut(agy).capabilities_from_plugin = Some(false);
+        assert!(!switched_on_if(&cfg, agy, true));
+        assert!(
+            doctor_line(&cfg, &agy_manifest(), true, true)
                 .unwrap()
                 .starts_with("capabilities_from_plugin is off: the Rust reader serves")
         );
-        assert!(doctor_line(&cfg, &agy_manifest(), false).is_none());
+        assert!(doctor_line(&cfg, &agy_manifest(), false, true).is_none());
         cfg.plugin_mut(agy).capabilities_from_plugin = Some(true);
-        assert!(switched_on(&cfg, agy));
+        assert!(switched_on_if(&cfg, agy, true));
         // The rollback turns the default off; set true it stays on.
         cfg.plugin_mut(agy).reader = Some(ReaderSide::Rust);
-        assert!(switched_on(&cfg, agy));
+        assert!(switched_on_if(&cfg, agy, true));
         cfg.plugin_mut(agy).capabilities_from_plugin = None;
-        assert!(!switched_on(&cfg, agy));
+        assert!(!switched_on_if(&cfg, agy, true));
         assert!(
-            doctor_line(&cfg, &agy_manifest(), true)
+            doctor_line(&cfg, &agy_manifest(), true, true)
                 .unwrap()
                 .contains("(the default under reader: rust)")
         );
@@ -675,13 +697,13 @@ mod tests {
         assert!(serving(&cfg, agy).is_none());
         assert!(summary(&cfg, agy).is_none());
         assert!(
-            doctor_line(&cfg, &agy_manifest(), false)
+            doctor_line(&cfg, &agy_manifest(), false, false)
                 .unwrap()
                 .contains("doesn't run beside a Rust reader: the Rust provider serves")
         );
         assert_eq!(serves(&agy_manifest()), ["prose", "resume", "summaries"]);
         assert!(
-            doctor_line(&cfg, &agy_manifest(), true)
+            doctor_line(&cfg, &agy_manifest(), true, false)
                 .unwrap()
                 .contains("serves prose, resume, summaries while")
         );
