@@ -94,6 +94,11 @@ pub fn host(cache: &Path) -> (Arc<Host>, Arc<Mutex<Vec<String>>>) {
     (host, lines)
 }
 
+/// Copy fixture case `from` (under `plugins/test/fixtures`) to `to`, as `plugin test` stages it.
+pub fn stage_case(from: &Path, to: &Path) {
+    super::conformance::stage(from, to, to).unwrap();
+}
+
 /// `control.json` for `sy_test`.
 pub fn control(data: &Path, v: Value) {
     std::fs::write(data.join("control.json"), v.to_string()).unwrap();

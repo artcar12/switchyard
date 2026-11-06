@@ -166,17 +166,36 @@ pub struct PluginConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary_template: Option<String>,
     /// P6 prep (SY-44.7.1): a first-party agent's capabilities that go through a call (prose,
-    /// resume, summaries, native open; `plugins::serve` lists them) served by its plugin, running
-    /// in shadow beside the Rust provider, instead of by the Rust provider, which stays the
-    /// fallback (a plugin not loaded or blocked, a call that fails). Off when missing or false. Host-owned, as `program_path`: it
-    /// rebuilds nothing, and is read per call (`plugins::serve`).
+    /// resume, summaries, native open, archive, instance and account tags; `plugins::serve` lists
+    /// them) served by its plugin instead of by the Rust reader, which stays the fallback (a
+    /// plugin not loaded or blocked, a call that fails). Missing: on while the plugin is the
+    /// agent's reader (`reader`, SY-44.7.2), off under the rollback (`reader: "rust"`); false
+    /// turns it off, true on. Host-owned, as `program_path`: it rebuilds nothing, and is read per
+    /// call (`plugins::serve`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capabilities_from_plugin: Option<bool>,
-    /// A first-party plugin's shadow beside its Rust provider (plugin design §14, P3 to P5): off
-    /// when false, so a soak can leave out a shadow that costs too much (the Claude one, until
-    /// SY-44.12). Only the plugin is affected: the Rust provider serves as before.
+    /// A first-party agent's shadow (plugin design §14): off when false, so a soak can leave out a
+    /// shadow that costs too much. The shadow is whichever side isn't the reader (`reader`): the
+    /// Rust reader while the plugin reads, the plugin under the rollback. The reader serves as
+    /// before either way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadow: Option<bool>,
+    /// Which side reads a first-party agent's sessions, serving its rows and writing the store
+    /// (P6 swap, SY-44.7.2): missing or `"plugin"`, its plugin, with the Rust reader as its
+    /// shadow; `"rust"`, the Rust reader, with the plugin as its shadow (the rollback, as before
+    /// P6). Ignored for a third-party plugin, which is always its own reader.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reader: Option<ReaderSide>,
+}
+
+/// `PluginConfig::reader`: which side reads a first-party agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReaderSide {
+    /// Its plugin (the default since P6).
+    Plugin,
+    /// The built-in Rust reader (the rollback).
+    Rust,
 }
 
 /// A tag the user can put on sessions and projects.
@@ -708,6 +727,49 @@ mod tests {
         assert!(err.to_string().contains("work_repo"), "{err}");
         let tag = r#"{"tags": [{"name": "x", "colour": "red"}]}"#;
         assert!(Config::parse(tag, &paths(None)).is_err());
+    }
+
+    /// P6 swap (SY-44.7.2): a config from before it loads unchanged (no `reader`: the plugin
+    /// reads) and writes back without the new key; `reader` takes only "plugin" or "rust".
+    #[test]
+    fn a_config_from_before_the_swap_loads_unchanged() {
+        let agy = crate::providers::agy::ID;
+        let claude = crate::providers::claude_code::ID;
+        let text = r#"{"plugins": {"claude_code": {"shadow": false, "capabilities_from_plugin": true},
+                                   "agy": {"program_path": "/bin/agy"}}}"#;
+        let c = Config::parse(text, &paths(None)).unwrap();
+        let p = c.plugin(claude).unwrap();
+        assert_eq!(
+            (p.shadow, p.capabilities_from_plugin, p.reader),
+            (Some(false), Some(true), None)
+        );
+        assert_eq!(c.plugin(agy).unwrap().reader, None);
+        let back = serde_json::to_value(c.plugin(claude).unwrap()).unwrap();
+        assert_eq!(
+            back,
+            serde_json::json!({"shadow": false, "capabilities_from_plugin": true})
+        );
+        let rust = r#"{"plugins": {"agy": {"reader": "rust"}}}"#;
+        assert_eq!(
+            Config::parse(rust, &paths(None))
+                .unwrap()
+                .plugin(agy)
+                .unwrap()
+                .reader,
+            Some(ReaderSide::Rust)
+        );
+        let plugin = r#"{"plugins": {"agy": {"reader": "plugin"}}}"#;
+        assert_eq!(
+            Config::parse(plugin, &paths(None))
+                .unwrap()
+                .plugin(agy)
+                .unwrap()
+                .reader,
+            Some(ReaderSide::Plugin)
+        );
+        assert!(
+            Config::parse(r#"{"plugins": {"agy": {"reader": "both"}}}"#, &paths(None)).is_err()
+        );
     }
 
     #[test]

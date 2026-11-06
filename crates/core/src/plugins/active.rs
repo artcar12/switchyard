@@ -24,7 +24,7 @@ impl Active {
     /// A plugin's state, with what the host learned since (an `initialize` that answered another
     /// protocol, a refused import).
     pub fn state(&self, i: &Installed) -> State {
-        if (i.ready() || i.shadow())
+        if (i.ready() || i.beside_rust())
             && let Some(why) = self.host.blocked(&i.id)
         {
             return match why.strip_prefix("incompatible: ") {
@@ -139,7 +139,10 @@ pub fn registry_manifest(m: &PluginManifest) -> Manifest {
 }
 
 /// Find, resolve and register the plugins: those that may load go to `host` and the registry,
-/// shadows to `host` only, the rest leave both.
+/// first-party ones (shadows and readers) to `host` only, the rest leave both. The first-party
+/// agents whose plugin reads them go to the registry's readers (`registry::set_readers`) while
+/// the host can run them (Deno found, the plugin not marked incompatible or refused), so a plugin
+/// that can't run leaves its agent to the Rust reader until it can.
 pub fn load(
     cfg: &Config,
     approvals: &[(String, PluginApproval)],
@@ -152,7 +155,8 @@ pub fn load(
     let mut list = Vec::new();
     let mut ready = Vec::new();
     let mut shadows = Vec::new();
-    for i in installed.iter().filter(|i| i.shadow()) {
+    let mut readers = Vec::new();
+    for i in installed.iter().filter(|i| i.beside_rust()) {
         let (Some(m), Some(hash)) = (&i.manifest, &i.hash) else {
             continue;
         };
@@ -166,6 +170,9 @@ pub fn load(
                 .unwrap_or_default(),
         });
         shadows.push(m.id.as_str().to_owned());
+        if i.reader() && host.runtime().is_ok() && host.blocked(m.id.as_str()).is_none() {
+            readers.push((m.id, hash.clone()));
+        }
     }
     for i in installed.iter().filter(|i| i.ready()) {
         let (Some(m), Some(hash)) = (&i.manifest, &i.hash) else {
@@ -202,6 +209,7 @@ pub fn load(
         }
     }
     registry::set_plugins(list);
+    registry::set_readers(readers);
     let active = Arc::new(Active {
         host,
         dirs,

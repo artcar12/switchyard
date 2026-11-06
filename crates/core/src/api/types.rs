@@ -481,8 +481,12 @@ pub enum PluginState {
     Changed,
     /// Turned off in the config.
     Disabled,
-    /// First-party, for an agent a Rust provider serves: runs beside it, never shown or stored.
+    /// First-party, under the rollback (`reader: "rust"`): the Rust reader serves its agent and
+    /// the plugin runs beside it, never shown or stored.
     Shadow,
+    /// First-party, its agent's reader (P6): its rows are served and stored, with the Rust
+    /// reader beside it as its shadow (unless `shadow: false`).
+    Reader,
     /// Its id is a first-party plugin's or another folder's: never loaded.
     Conflict,
     /// Its manifest or folder can't be used, or it imports from outside its folder.
@@ -517,8 +521,8 @@ pub struct PluginInfo {
     /// Times its contexts were restarted since the app started.
     #[ts(type = "number")]
     pub restarts: u64,
-    /// What it serves in place of the Rust provider beside it (P6 prep: its agent's
-    /// `capabilities_from_plugin` is on and it runs); empty when the Rust provider serves.
+    /// What it serves in place of the Rust reader beside it (its agent's
+    /// `capabilities_from_plugin` is on and it runs); empty when the Rust reader serves.
     pub serves: Vec<String>,
 }
 

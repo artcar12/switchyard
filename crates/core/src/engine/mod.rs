@@ -692,6 +692,8 @@ pub struct Engine {
     /// change builds the plugins that came, went or changed.
     plugin_gen: u64,
     plugin_keys: Vec<(ProviderId, String)>,
+    /// The registry's first-party agents read by their plugin, as last seen (`registry::readers`).
+    reader_keys: Vec<(ProviderId, String)>,
     /// The continuous shadows' tees (`set_shadow`), one per plugin that shadows a provider.
     shadows: Vec<crate::plugins::shadow_run::ShadowTee>,
     /// What the readers' watches saw since each one's last index (`watching`).
@@ -827,6 +829,7 @@ impl Engine {
             proc_names: Vec::new(),
             plugin_gen: registry::generation(),
             plugin_keys: registry::plugin_keys(),
+            reader_keys: registry::readers(),
             shadows: Vec::new(),
             changes: watching::Changes::default(),
             watch_status: None,
@@ -881,13 +884,17 @@ impl Engine {
         }
         self.plugin_gen = g;
         let now = registry::plugin_keys();
+        let readers = registry::readers();
         let ids: BTreeSet<ProviderId> = now
             .iter()
             .filter(|k| !self.plugin_keys.contains(k))
             .chain(self.plugin_keys.iter().filter(|k| !now.contains(k)))
+            .chain(readers.iter().filter(|k| !self.reader_keys.contains(k)))
+            .chain(self.reader_keys.iter().filter(|k| !readers.contains(k)))
             .map(|(id, _)| *id)
             .collect();
         self.plugin_keys = now;
+        self.reader_keys = readers;
         if !ids.is_empty() {
             self.rebuild_ids.extend(ids);
             self.providers_due = true;
@@ -1967,7 +1974,12 @@ impl Engine {
         match delta {
             Ok(d) => {
                 let id = self.slots[i].provider.provider();
-                if let Some(t) = self.shadows.iter().find(|t| t.id() == id) {
+                // The rollback's shadow compares a Rust reader's rows only.
+                if let Some(t) = self
+                    .shadows
+                    .iter()
+                    .find(|t| t.id() == id && !self.slots[i].provider.reads_through_plugin())
+                {
                     let provider = &self.slots[i].provider;
                     t.index(&d, &|s| crate::plugins::shadow_run::RustCalls {
                         resume: caught(|| provider.resume_cmd(s)).ok().flatten(),
@@ -2138,7 +2150,11 @@ impl Engine {
             match guarded(|| provider.live(platform, procs)) {
                 Ok(mut rows) => {
                     let id = slot.provider.provider();
-                    if let Some(t) = self.shadows.iter().find(|t| t.id() == id) {
+                    if let Some(t) = self
+                        .shadows
+                        .iter()
+                        .find(|t| t.id() == id && !slot.provider.reads_through_plugin())
+                    {
                         t.live(&rows, &self.procs);
                     }
                     slot.live_ok = Some(now);
@@ -2411,7 +2427,7 @@ fn build_providers(cfg: &Config, ids: &BTreeSet<ProviderId>) -> Vec<Box<dyn Sess
     let c = for_providers(cfg);
     registry::enabled_manifests(&c)
         .filter(|m| ids.contains(&m.id))
-        .map(|m| m.build(&c))
+        .map(|m| crate::plugins::paired::build(m, &c))
         .collect()
 }
 
@@ -2450,16 +2466,26 @@ fn shared_inputs(cfg: &Config) -> Config {
 
 /// What one provider reads of its own plugin entry (plugin design §8): whether it is on, and its
 /// settings. Its `program_path` and `summary_template` restart nothing.
-fn plugin_inputs(
-    cfg: &Config,
-    id: ProviderId,
-) -> (bool, serde_json::Map<String, serde_json::Value>) {
+fn plugin_inputs(cfg: &Config, id: ProviderId) -> PluginInputs {
     let settings = cfg
         .plugin(id)
         .map(|p| p.settings.clone())
         .unwrap_or_default();
-    (registry::enabled(cfg, id), settings)
+    // Which side reads a first-party agent, and whether the other runs beside it (P6 swap): a
+    // change builds its provider again.
+    let side = (
+        crate::plugins::trust::rust_reads(cfg, id),
+        crate::plugins::trust::shadow_on(cfg, id),
+    );
+    (registry::enabled(cfg, id), settings, side)
 }
+
+/// What one provider is built from beyond the shared inputs (`plugin_inputs`).
+type PluginInputs = (
+    bool,
+    serde_json::Map<String, serde_json::Value>,
+    (bool, bool),
+);
 
 /// The providers to build again for a config change from `old` to `new`: every one when a shared
 /// key changed, else those whose own entry did (turned on or off included). `running` are the

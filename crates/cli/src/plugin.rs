@@ -19,7 +19,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use switchyard_core::model::{CONFIG_FILE, Config, Paths, ProviderId, app_data_dir, read_config};
+use switchyard_core::model::{
+    CONFIG_FILE, Config, Paths, ProviderId, ReaderSide, app_data_dir, read_config,
+};
 use switchyard_core::plugins::host::{Host, PluginEntry, Runtime};
 use switchyard_core::plugins::manifest::PluginManifest;
 use switchyard_core::plugins::provider::PluginProvider;
@@ -73,7 +75,11 @@ fn state_text(s: &State) -> String {
         State::NeedsApproval => "needs approval".into(),
         State::Changed => "changed since it was approved: needs approval again".into(),
         State::Disabled => "turned off in config.json".into(),
-        State::Shadow => "shadow: runs beside the built-in reader, never shown".into(),
+        State::Shadow => {
+            "shadow: runs beside the built-in Rust reader, which reads (reader: rust), never shown"
+                .into()
+        }
+        State::Reader => "reader: its rows are served and written to the store".into(),
         State::Conflict(m) => format!("conflict: {m}"),
         State::Invalid(m) => format!("invalid: {m}"),
         State::Incompatible(m) => format!("incompatible: {m}"),
@@ -167,33 +173,79 @@ pub fn doctor(cfg: &Config, data: &Path, out: &mut impl Write) -> io::Result<()>
             d.display()
         )?;
     }
+    let deno = Runtime::find_deno().is_some();
     for i in &all {
         writeln!(out, "plugin {}: {}", i.id, state_text(&i.state))?;
+        let id = ProviderId::new(&i.id);
+        if i.reader()
+            && let Some(id) = id
+        {
+            writeln!(
+                out,
+                "plugin {}: {}",
+                i.id,
+                reader_line(deno, trust::shadow_on(cfg, id))
+            )?;
+        }
         if let Some(line) = i
             .manifest
             .as_ref()
-            .and_then(|m| switchyard_core::plugins::serve::doctor_line(cfg, m, i.shadow()))
+            .and_then(|m| switchyard_core::plugins::serve::doctor_line(cfg, m, i.beside_rust()))
         {
             writeln!(out, "plugin {}: {line}", i.id)?;
         }
-        if i.shadow()
-            && let Some(id) = ProviderId::new(&i.id)
-        {
-            let file = shadow_run::counts_file(data, id);
-            match shadow_run::Counts::read(&file) {
-                Some(c) if i.hash.as_deref() != Some(c.hash.as_str()) => writeln!(
-                    out,
-                    "plugin {} shadow: counts are for an earlier version of the plugin (the app starts them again when it next runs it)",
-                    i.id
-                )?,
-                Some(c) => writeln!(out, "plugin {} shadow: {}", i.id, c.summary())?,
-                None => writeln!(
-                    out,
-                    "plugin {} shadow: no counts yet ({})",
-                    i.id,
-                    file.display()
-                )?,
-            }
+        let Some(id) =
+            id.filter(|&id| i.shadow() || (i.reader() && deno && trust::shadow_on(cfg, id)))
+        else {
+            continue;
+        };
+        // The side the app compares now: the Rust reader shadowing the plugin while the plugin
+        // reads, the other way round under the rollback.
+        let side = if i.reader() {
+            ReaderSide::Plugin
+        } else {
+            ReaderSide::Rust
+        };
+        let file = shadow_run::counts_file(data, id);
+        match shadow_run::Counts::read(&file) {
+            Some(c) if c.reader() != side => writeln!(
+                out,
+                "plugin {} shadow: counts are from when {} read (the app starts them again when it next runs)",
+                i.id,
+                match c.reader() {
+                    ReaderSide::Plugin => "the plugin",
+                    ReaderSide::Rust => "the Rust reader",
+                }
+            )?,
+            Some(c) if i.hash.as_deref() != Some(c.hash.as_str()) => writeln!(
+                out,
+                "plugin {} shadow: counts are for an earlier version of the plugin (the app starts them again when it next runs it)",
+                i.id
+            )?,
+            Some(c) => writeln!(out, "plugin {} shadow: {}", i.id, c.summary())?,
+            None => writeln!(
+                out,
+                "plugin {} shadow: no counts yet ({})",
+                i.id,
+                file.display()
+            )?,
+        }
+        // The other arrangement's counts, kept from before the swap (or a rollback).
+        let other = match side {
+            ReaderSide::Plugin => ReaderSide::Rust,
+            ReaderSide::Rust => ReaderSide::Plugin,
+        };
+        if let Some(c) = shadow_run::Counts::read(&shadow_run::aside_file(&file, other)) {
+            writeln!(
+                out,
+                "plugin {} shadow, kept from when {}: {}",
+                i.id,
+                match other {
+                    ReaderSide::Plugin => "the plugin read",
+                    ReaderSide::Rust => "the Rust reader read",
+                },
+                c.summary()
+            )?;
         }
     }
     let mut kept = db.as_os_str().to_owned();
@@ -207,6 +259,22 @@ pub fn doctor(cfg: &Config, data: &Path, out: &mut impl Write) -> io::Result<()>
         )?;
     }
     Ok(())
+}
+
+/// `doctor`'s line for a first-party plugin that reads its agent: which side reads in the app and
+/// which shadows (`deno`: the app can run plugins; `shadow`: `plugins.<id>.shadow` isn't false).
+fn reader_line(deno: bool, shadow: bool) -> &'static str {
+    match (deno, shadow) {
+        (false, _) => "no deno found, so the app's Rust reader reads instead and no shadow runs",
+        (true, true) => {
+            "the plugin reads; the built-in Rust reader runs beside it as its shadow (the \
+             rollback: plugins.<id>.reader: \"rust\")"
+        }
+        (true, false) => {
+            "the plugin reads, with no Rust reader beside it (shadow: false), so nothing to fall \
+             back to (the rollback: plugins.<id>.reader: \"rust\")"
+        }
+    }
 }
 
 pub fn run(

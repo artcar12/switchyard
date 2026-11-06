@@ -13,8 +13,8 @@ pub mod settings;
 pub mod topic;
 
 pub use config::{
-    CONFIG_FILE, Config, ConfigError, Paths, PluginConfig, TagDef, app_data_dir, dev_app_data_dir,
-    ensure_config_file, store_provider_path, stored_provider_path,
+    CONFIG_FILE, Config, ConfigError, Paths, PluginConfig, ReaderSide, TagDef, app_data_dir,
+    dev_app_data_dir, ensure_config_file, store_provider_path, stored_provider_path,
 };
 pub use config_file::{ConfigWatch, LAST_GOOD_FILE, check_config, read_config};
 pub use meta::{MetaKind, UserMeta};

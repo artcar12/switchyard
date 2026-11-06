@@ -1,9 +1,11 @@
 //! The plugin-served path for first-party agents (SY-44.7.1, P6 prep; plugin design §7, §14 P6).
 //!
-//! While a Rust provider serves an agent, its first-party plugin runs beside it as a shadow
-//! (`trust::State::Shadow`): registered with the plugin host, never with the registry. With
-//! `plugins.<id>.capabilities_from_plugin: true` that plugin also serves the agent's
-//! capabilities that go through a call rather than through the rows:
+//! A first-party plugin is registered with the plugin host, never with the registry, so its agent
+//! keeps its compiled-in manifest: as its agent's reader (`trust::State::Reader`, the default
+//! since the P6 swap, SY-44.7.2: `plugins::paired`) or, under the rollback, as the shadow of the
+//! Rust reader (`trust::State::Shadow`). With `plugins.<id>.capabilities_from_plugin` on (its
+//! default while the plugin reads; under the rollback only when set true) that plugin also serves
+//! the agent's capabilities that go through a call rather than through the rows:
 //!
 //! - prose: the session drawer's turns and a summary's (`prose`; a plugin without it falls back);
 //! - resume: Open's terminal resume (`resume`, with the manifest's `cli.program`; a manifest
@@ -15,10 +17,10 @@
 //! The calls go to the plugin's own `serve` context (as does the shadow's prose sample), so a slow
 //! one never unloads the `main` and `index` contexts the shadow compares. The rows, archive and
 //! the instance and account tags stay the Rust provider's until the Claude
-//! plugin can serve them (SY-44.7.1 after SY-44.6). The switch is off by default and host-owned:
-//! it rebuilds nothing and is read per call. The Rust provider stays the default and the
-//! fallback: with the switch off, the plugin not loaded or blocked, or a call failing (logged,
-//! without session text), the answer is the Rust provider's. A plugin that answers "none" (no
+//! plugin can serve them (SY-44.7.1 after SY-44.6). The switch is host-owned: it rebuilds nothing
+//! and is read per call. The Rust provider stays the fallback: with the switch off, the plugin not
+//! loaded or blocked, or a call failing (logged, without session text), the answer is the Rust
+//! provider's (while the plugin reads, the Rust reader beside it in the paired slot). A plugin that answers "none" (no
 //! resume, no link) is an answer, not a failure: the session then can't be resumed or opened.
 
 use std::collections::HashMap;
@@ -62,9 +64,12 @@ pub fn serves(m: &PluginManifest) -> Vec<&'static str> {
     out
 }
 
-/// Whether the config turns the switch on for `id` (whether or not a plugin can serve it).
+/// Whether the config turns the switch on for `id` (whether or not a plugin can serve it): as
+/// set, else on unless the config rolls the agent back to its Rust reader (`reader: "rust"`).
 pub fn switched_on(cfg: &Config, id: ProviderId) -> bool {
-    cfg.plugin(id).and_then(|p| p.capabilities_from_plugin) == Some(true)
+    cfg.plugin(id)
+        .and_then(|p| p.capabilities_from_plugin)
+        .unwrap_or_else(|| !super::trust::rust_reads(cfg, id))
 }
 
 /// A first-party plugin serving its agent's capabilities.
@@ -546,11 +551,24 @@ pub fn summary(cfg: &Config, id: ProviderId) -> Option<(String, ReplyFormat)> {
     serving(cfg, id)?.summary()
 }
 
-/// What `doctor` says about plugin `id`'s switch, given whether the plugin is in shadow state
-/// (beside a Rust provider, so it can serve): `None` when the switch is off.
-pub fn doctor_line(cfg: &Config, m: &PluginManifest, shadow: bool) -> Option<String> {
+/// What `doctor` says about plugin `id`'s switch, given whether the plugin runs beside a Rust
+/// reader (as its agent's reader or its shadow, so it can serve).
+pub fn doctor_line(cfg: &Config, m: &PluginManifest, beside_rust: bool) -> Option<String> {
     if !switched_on(cfg, m.id) {
-        return None;
+        let set = cfg.plugin(m.id).and_then(|p| p.capabilities_from_plugin) == Some(false);
+        return (beside_rust && registry::manifest(m.id).is_some_and(|r| !r.is_plugin())).then(
+            || {
+                format!(
+                    "capabilities_from_plugin is off{}: the Rust reader serves prose, resume, \
+                     summaries, native open, archive and tags",
+                    if set {
+                        ""
+                    } else {
+                        " (the default under reader: rust)"
+                    }
+                )
+            },
+        );
     }
     if !registry::manifest(m.id).is_some_and(|r| !r.is_plugin()) {
         return Some(
@@ -559,15 +577,15 @@ pub fn doctor_line(cfg: &Config, m: &PluginManifest, shadow: bool) -> Option<Str
                 .to_owned(),
         );
     }
-    Some(if shadow {
+    Some(if beside_rust {
         format!(
             "capabilities_from_plugin is on: the plugin serves {} while it runs and isn't \
-             blocked; the Rust provider is the fallback",
+             blocked; the Rust reader is the fallback",
             serves(m).join(", ")
         )
     } else {
-        "capabilities_from_plugin is on, but the plugin isn't in shadow state beside a Rust \
-         provider: the Rust provider serves"
+        "capabilities_from_plugin is on, but the plugin doesn't run beside a Rust reader: the \
+         Rust provider serves"
             .to_owned()
     })
 }
@@ -592,16 +610,33 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_is_off_unless_set_true() {
+    fn the_switch_is_on_while_the_plugin_reads_unless_set_false() {
+        use crate::model::ReaderSide;
         let agy = crate::providers::agy::ID;
         let mut cfg = config();
-        assert!(!switched_on(&cfg, agy));
+        // A config from before P6 (no key): on, as the plugin reads.
+        assert!(switched_on(&cfg, agy));
+        assert!(switched_on(&cfg, crate::providers::opencode::ID));
         cfg.plugin_mut(agy).capabilities_from_plugin = Some(false);
         assert!(!switched_on(&cfg, agy));
-        assert!(doctor_line(&cfg, &agy_manifest(), true).is_none());
+        assert!(
+            doctor_line(&cfg, &agy_manifest(), true)
+                .unwrap()
+                .starts_with("capabilities_from_plugin is off: the Rust reader serves")
+        );
+        assert!(doctor_line(&cfg, &agy_manifest(), false).is_none());
         cfg.plugin_mut(agy).capabilities_from_plugin = Some(true);
         assert!(switched_on(&cfg, agy));
-        assert!(!switched_on(&cfg, crate::providers::opencode::ID));
+        // The rollback turns the default off; set true it stays on.
+        cfg.plugin_mut(agy).reader = Some(ReaderSide::Rust);
+        assert!(switched_on(&cfg, agy));
+        cfg.plugin_mut(agy).capabilities_from_plugin = None;
+        assert!(!switched_on(&cfg, agy));
+        assert!(
+            doctor_line(&cfg, &agy_manifest(), true)
+                .unwrap()
+                .contains("(the default under reader: rust)")
+        );
     }
 
     #[test]
@@ -642,7 +677,7 @@ mod tests {
         assert!(
             doctor_line(&cfg, &agy_manifest(), false)
                 .unwrap()
-                .contains("the Rust provider serves")
+                .contains("doesn't run beside a Rust reader: the Rust provider serves")
         );
         assert_eq!(serves(&agy_manifest()), ["prose", "resume", "summaries"]);
         assert!(

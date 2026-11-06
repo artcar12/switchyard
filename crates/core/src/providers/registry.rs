@@ -202,6 +202,41 @@ pub fn set_plugins(list: Vec<(Manifest, String)>) {
     }
 }
 
+/// The first-party agents whose plugin is their reader (P6 swap, SY-44.7.2), each with its
+/// plugin's permission hash: set by `plugins::active::load`, read when the engine builds a
+/// first-party provider (`plugins::paired::build`). Their manifests stay the compiled-in ones.
+static READERS: RwLock<Vec<(ProviderId, String)>> = RwLock::new(Vec::new());
+
+/// Set the first-party agents whose plugin reads them (`plugins::active`). Bumps `generation`
+/// when the set or a plugin's hash changed, so the engine builds those providers again.
+pub fn set_readers(mut list: Vec<(ProviderId, String)>) {
+    list.retain(|(id, _)| FIRST_PARTY.contains(id));
+    list.sort();
+    list.dedup_by(|a, b| a.0 == b.0);
+    let mut cur = READERS.write().unwrap_or_else(PoisonError::into_inner);
+    if *cur != list {
+        *cur = list;
+        GENERATION.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// The first-party agents whose plugin reads them, with the plugin's hash.
+pub fn readers() -> Vec<(ProviderId, String)> {
+    READERS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// Whether first-party agent `id`'s plugin reads it (`set_readers`).
+pub fn plugin_reads(id: ProviderId) -> bool {
+    READERS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|(r, _)| *r == id)
+}
+
 /// Changes whenever the plugin set does.
 pub fn generation() -> u64 {
     GENERATION.load(Ordering::SeqCst)

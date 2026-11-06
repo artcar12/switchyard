@@ -1,6 +1,8 @@
-//! The continuous shadow (plugin design §14 P3): a first-party plugin in `State::Shadow` runs in
-//! the app next to the Rust provider for the same agent, and its rows are compared with the Rust
-//! provider's, never shown or stored. The engine tees the Rust provider's raw index deltas and
+//! The continuous shadow (plugin design §14 P3): a first-party plugin in `State::Shadow` (since
+//! the P6 swap, only under the rollback, `plugins.<id>.reader: "rust"`) runs in the app next to
+//! the Rust provider for the same agent, and its rows are compared with the Rust provider's,
+//! never shown or stored. While the plugin reads (the default since P6), `shadow_pair` compares
+//! the other way round, into the same counts file. The engine tees the Rust provider's raw index deltas and
 //! live rows (with the processes the plugin's manifest matches) to a thread, never waiting: index
 //! deltas are merged into the Rust side's rows as they come (none is ever dropped), live rows
 //! replace the last ones not yet taken, and a config the engine takes is passed on (the plugin's
@@ -37,7 +39,7 @@ use super::host::{Host, INIT_DEADLINE, PluginEntry};
 use super::provider::{PluginProvider, matches};
 use super::shadow::{ShadowReport, compare, compare_with};
 use crate::engine::caught;
-use crate::model::{Config, LiveSession, LiveStatus, ProviderId, Session};
+use crate::model::{Config, LiveSession, LiveStatus, ProviderId, ReaderSide, Session};
 use crate::platform::{Platform, ProcInfo};
 use crate::providers::registry;
 use crate::providers::{
@@ -48,13 +50,13 @@ use crate::providers::{
 pub const SHADOW_DIR: &str = "shadow";
 
 /// How often the counts are written at most.
-const WRITE_EVERY: Duration = Duration::from_secs(30);
+pub(crate) const WRITE_EVERY: Duration = Duration::from_secs(30);
 
 /// Sessions whose turns one settled index pass compares at most.
-const PROSE_SAMPLE: usize = 5;
+pub(crate) const PROSE_SAMPLE: usize = 5;
 
 /// The turns compared: as a summary reads them.
-const PROSE_LIMITS: TailLimits = crate::summaries::prompt::TURN_LIMITS;
+pub(crate) const PROSE_LIMITS: TailLimits = crate::summaries::prompt::TURN_LIMITS;
 
 /// What the Rust provider answers for an indexed row's capability calls (`ShadowTee::index`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -91,7 +93,7 @@ pub struct KindCounts {
 }
 
 impl KindCounts {
-    fn add(&mut self, r: &ShadowReport, rows: usize) {
+    pub(crate) fn add(&mut self, r: &ShadowReport, rows: usize) {
         self.settled += 1;
         self.differ += u64::from(!r.clean());
         self.only_rust += r.only_rust as u64;
@@ -127,6 +129,11 @@ pub struct ProseCounts {
 pub struct Counts {
     /// The plugin's permission hash the counts are for.
     pub hash: String,
+    /// The side that was the reader while they were counted (P6 swap, SY-44.7.2): the plugin,
+    /// with the Rust reader as its shadow, or the Rust reader, with the plugin as its shadow.
+    /// Missing in counts from before the swap, when the Rust reader always was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reader: Option<ReaderSide>,
     /// When counting started and last wrote, epoch ms.
     pub since: i64,
     pub updated: i64,
@@ -141,17 +148,24 @@ pub struct Counts {
     pub manifest: Vec<String>,
     /// Plugin calls that failed (a pass not run).
     pub plugin_errors: u64,
+    /// Rust reader calls that failed, while it is the plugin's shadow (a pass not compared).
+    pub rust_errors: u64,
     /// Passes the shadow thread panicked in (a host bug; the plugin's side started over).
     pub panics: u64,
 }
 
 impl Counts {
+    /// The side that was the reader while these were counted.
+    pub fn reader(&self) -> ReaderSide {
+        self.reader.unwrap_or(ReaderSide::Rust)
+    }
+
     /// The counts in `file`, if it holds any.
     pub fn read(file: &Path) -> Option<Counts> {
         serde_json::from_slice(&std::fs::read(file).ok()?).ok()
     }
 
-    fn write(&self, file: &Path) -> std::io::Result<()> {
+    pub(crate) fn write(&self, file: &Path) -> std::io::Result<()> {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -195,10 +209,14 @@ impl Counts {
         };
         let p = &self.prose;
         format!(
-            "{} over {hours:.1} h run since {} (updated {}): index {}; live {}; prose {} checked, {} differ (errors: plugin {}, rust {}); manifest {}; plugin errors {}, panics {}",
+            "{} over {hours:.1} h run since {} (updated {}), {}: index {}; live {}; prose {} checked, {} differ (errors: plugin {}, rust {}); manifest {}; plugin errors {}, rust errors {}, panics {}",
             self.headline(),
             crate::classify::utc_time(self.since),
             crate::classify::utc_time(self.updated),
+            match self.reader() {
+                ReaderSide::Plugin => "the Rust reader shadowing the plugin",
+                ReaderSide::Rust => "the plugin shadowing the Rust reader",
+            },
             kind(&self.index),
             kind(&self.live),
             p.checked,
@@ -211,6 +229,7 @@ impl Counts {
                 format!("differs in {}", self.manifest.join(", "))
             },
             self.plugin_errors,
+            self.rust_errors,
             self.panics
         )
     }
@@ -385,32 +404,66 @@ pub(crate) fn test_tee(entry: Arc<PluginEntry>) -> (ShadowTee, TestTee) {
     (tee, TestTee(shared))
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// The counts to go on from: the file's when they are for this plugin's hash; a file that can't
-/// be read is set aside.
-fn starting_counts(file: &Path, hash: &str) -> Counts {
-    let had = match std::fs::read(file) {
-        Ok(bytes) => match serde_json::from_slice::<Counts>(&bytes) {
-            Ok(c) => Some(c),
-            Err(_) => {
-                let mut aside = file.as_os_str().to_owned();
-                aside.push(".unreadable");
-                let _ = std::fs::rename(file, PathBuf::from(aside));
-                None
-            }
-        },
-        Err(_) => None,
+/// Where the counts of the other arrangement are kept while `file` counts this one (P6 swap):
+/// `<id>.<reader>-reader.json` beside it, for the side that read while they were counted.
+pub fn aside_file(file: &Path, reader: ReaderSide) -> PathBuf {
+    let side = match reader {
+        ReaderSide::Plugin => "plugin",
+        ReaderSide::Rust => "rust",
     };
-    had.filter(|c| c.hash == hash).unwrap_or_else(|| Counts {
-        hash: hash.to_owned(),
-        since: now_ms(),
-        ..Counts::default()
-    })
+    let stem = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    file.with_file_name(format!("{stem}.{side}-reader.json"))
+}
+
+/// The counts to go on from: the file's when they are for this plugin's hash and the same reader.
+/// Counts of the other reader (the swap, or a rollback) are kept aside (`aside_file`), never
+/// dropped, and taken up again when that side reads again with the same plugin; a file that
+/// can't be read is set aside.
+pub(crate) fn starting_counts(file: &Path, hash: &str, reader: ReaderSide) -> Counts {
+    let read = |f: &Path| -> Option<Counts> {
+        match std::fs::read(f) {
+            Ok(bytes) => match serde_json::from_slice::<Counts>(&bytes) {
+                Ok(c) => Some(c),
+                Err(_) => {
+                    let mut aside = f.as_os_str().to_owned();
+                    aside.push(".unreadable");
+                    let _ = std::fs::rename(f, PathBuf::from(aside));
+                    None
+                }
+            },
+            Err(_) => None,
+        }
+    };
+    let mut had = read(file);
+    if let Some(c) = had.as_ref().filter(|c| c.reader() != reader) {
+        // Kept (renamed, so the comparison can't lose them half way); the other side's own
+        // counts, if any, are taken up.
+        if std::fs::rename(file, aside_file(file, c.reader())).is_ok() {
+            let mine = aside_file(file, reader);
+            had = read(&mine).filter(|c| c.reader() == reader);
+            if had.is_some() && std::fs::rename(&mine, file).is_err() {
+                had = None;
+            }
+        } else {
+            had = None;
+        }
+    }
+    had.filter(|c| c.hash == hash && c.reader() == reader)
+        .unwrap_or_else(|| Counts {
+            hash: hash.to_owned(),
+            reader: Some(reader),
+            since: now_ms(),
+            ..Counts::default()
+        })
 }
 
 /// Start shadowing provider `id` with the plugin `host` serves under the same id, counting into
@@ -424,7 +477,7 @@ pub fn start(
 ) -> std::io::Result<ShadowTee> {
     let id = entry.manifest.id;
     let shared = Arc::new(Shared::default());
-    let mut counts = starting_counts(&file, &entry.hash);
+    let mut counts = starting_counts(&file, &entry.hash, ReaderSide::Rust);
     let mut run = Run {
         plugin: provider(&host, Arc::clone(&entry), cfg),
         cfg: cfg.clone(),
@@ -484,7 +537,7 @@ pub fn start(
                     started = Instant::now();
                     counts.updated = now_ms();
                     let _ = counts.write(&file);
-                    counts = starting_counts(&file, &e.hash);
+                    counts = starting_counts(&file, &e.hash, ReaderSide::Rust);
                     run.stale = true;
                     dirty = true;
                 }
@@ -579,13 +632,13 @@ struct Run {
     live_report: Option<(ShadowReport, usize)>,
 }
 
-type LiveRows = Vec<(Session, LiveStatus)>;
+pub(crate) type LiveRows = Vec<(Session, LiveStatus)>;
 
 /// The Rust side's rows and its answers for their calls, as the thread takes them.
 type RustRows = (Vec<Session>, BTreeMap<String, RustCalls>);
 
 /// A resume command as a value to compare (`null`: none).
-fn resume_json(r: Option<&ResumeCmd>) -> serde_json::Value {
+pub(crate) fn resume_json(r: Option<&ResumeCmd>) -> serde_json::Value {
     match r {
         None => serde_json::Value::Null,
         Some(r) => serde_json::json!({ "argv": r.argv, "cwd": r.cwd }),
@@ -650,12 +703,12 @@ pub fn manifest_differences(m: &super::manifest::PluginManifest) -> Vec<String> 
         .collect()
 }
 
-fn quiet(d: &IndexDelta) -> bool {
+pub(crate) fn quiet(d: &IndexDelta) -> bool {
     !d.full && d.sessions.is_empty() && d.removed.is_empty()
 }
 
 /// Live rows sorted by id, `status_since` left out.
-fn normalized(rows: Vec<LiveSession>) -> LiveRows {
+pub(crate) fn normalized(rows: Vec<LiveSession>) -> LiveRows {
     let mut out: LiveRows = rows
         .into_iter()
         .map(|l| {
@@ -672,7 +725,7 @@ fn normalized(rows: Vec<LiveSession>) -> LiveRows {
     out
 }
 
-fn live_report(r: &LiveRows, p: &LiveRows) -> ShadowReport {
+pub(crate) fn live_report(r: &LiveRows, p: &LiveRows) -> ShadowReport {
     let sessions =
         |rows: &LiveRows| -> Vec<Session> { rows.iter().map(|(s, _)| s.clone()).collect() };
     let mut report = compare(&sessions(r), &sessions(p));
@@ -965,6 +1018,53 @@ mod tests {
             rust = Agy::new(&cfg);
         }
         host.shutdown();
+    }
+
+    /// The swap (and a rollback) keeps the other arrangement's counts aside, never drops them,
+    /// and takes them up again when that side reads again with the same plugin.
+    #[test]
+    fn counts_of_the_other_reader_are_kept_aside() {
+        let t = Tmp::new("counts-aside");
+        let file = counts_file(t.path(), crate::providers::agy::ID);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // Counts from before the swap: no `reader` key.
+        let before =
+            r#"{"hash": "h", "since": 1, "run_ms": 5, "index": {"passes": 9, "settled": 7}}"#;
+        std::fs::write(&file, before).unwrap();
+        let old = Counts::read(&file).unwrap();
+        assert_eq!(old.reader(), ReaderSide::Rust);
+        let swapped = starting_counts(&file, "h", ReaderSide::Plugin);
+        assert_eq!(
+            (swapped.index.passes, swapped.reader),
+            (0, Some(ReaderSide::Plugin))
+        );
+        let aside = aside_file(&file, ReaderSide::Rust);
+        assert!(
+            aside.ends_with("agy.rust-reader.json"),
+            "{}",
+            aside.display()
+        );
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), before);
+        assert!(!file.exists(), "nothing written until the thread writes");
+        // The new counts written, then the rollback: they go aside and the old ones come back.
+        let mut now = swapped;
+        now.index.passes = 3;
+        now.write(&file).unwrap();
+        let back = starting_counts(&file, "h", ReaderSide::Rust);
+        assert_eq!((back.index.passes, back.run_ms), (9, 5));
+        assert!(!aside.exists());
+        assert_eq!(
+            Counts::read(&aside_file(&file, ReaderSide::Plugin))
+                .unwrap()
+                .index
+                .passes,
+            3
+        );
+        // Same reader, same hash: the file's counts go on.
+        assert_eq!(
+            starting_counts(&file, "h", ReaderSide::Rust).index.passes,
+            9
+        );
     }
 
     #[test]

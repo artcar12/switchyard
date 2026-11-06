@@ -346,27 +346,35 @@ pub fn build(id: ProviderId, cfg: &Config) -> Box<dyn SessionProvider> {
     }
 }
 
+/// Every turn of session `id` from plugin `plugin`'s `prose`, on the serve context: a shadow's
+/// comparison, kept off the contexts whose answers it compares.
+pub(crate) fn shadow_prose(
+    host: &Arc<Host>,
+    plugin: ProviderId,
+    id: &str,
+) -> Result<Vec<ProseEntry>, ProviderError> {
+    let v = host
+        .call_shared(
+            plugin.as_str(),
+            Ctx::Serve,
+            "prose",
+            json!({"id": id}),
+            PROSE_DEADLINE,
+        )
+        .map_err(|e| ProviderError::Format(format!("plugin {plugin}: {e}")))?;
+    if v["entries"].is_null() {
+        return Err(ProviderError::Format(format!(
+            "plugin {plugin}: it has no prose"
+        )));
+    }
+    Ok(prose_entries(&v))
+}
+
 impl PluginProvider {
     /// Every turn of session `id` from the plugin's `prose`, on the serve context: the shadow's
     /// comparison (`shadow_run`), kept off the contexts whose answers it compares.
     pub(crate) fn prose_for_shadow(&self, id: &str) -> Result<Vec<ProseEntry>, ProviderError> {
-        let v = self
-            .host
-            .call_shared(
-                self.id.as_str(),
-                Ctx::Serve,
-                "prose",
-                json!({"id": id}),
-                PROSE_DEADLINE,
-            )
-            .map_err(|e| ProviderError::Format(format!("plugin {}: {e}", self.id)))?;
-        if v["entries"].is_null() {
-            return Err(ProviderError::Format(format!(
-                "plugin {}: it has no prose",
-                self.id
-            )));
-        }
-        Ok(prose_entries(&v))
+        shadow_prose(&self.host, self.id, id)
     }
 
     pub fn new(id: ProviderId, host: Arc<Host>, entry: Arc<PluginEntry>, cfg: &Config) -> Self {
@@ -563,6 +571,10 @@ impl PluginProvider {
 impl SessionProvider for PluginProvider {
     fn provider(&self) -> ProviderId {
         self.id
+    }
+
+    fn reads_through_plugin(&self) -> bool {
+        true
     }
 
     fn live(
@@ -1074,6 +1086,9 @@ struct Missing(ProviderId);
 impl SessionProvider for Missing {
     fn provider(&self) -> ProviderId {
         self.0
+    }
+    fn reads_through_plugin(&self) -> bool {
+        true
     }
     fn live(
         &mut self,

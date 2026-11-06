@@ -11,7 +11,12 @@
 //! engine's provider in place of its Rust reader, with no shadow and no comparison. `--only <id>`
 //! (SY-44.5) picks the plugin: with `--shadow`, the one shadow to run (default: every one); with
 //! `--plugin-alone`, the ones to run alone, comma separated (default: agy; SY-44.12 runs
-//! `claude_code,agy,opencode`). Nothing is printed but counts: the test
+//! `claude_code,agy,opencode`). `--paired` (SY-44.7.2) is the app since the P6 swap: each
+//! first-party plugin reads its agent with its Rust reader beside it as the shadow
+//! (`plugins::paired`, `plugins::shadow_pair`); `--only` picks the agents read that way, the rest
+//! read by their Rust readers. The other modes put every first-party agent back on its Rust reader
+//! (`reader: "rust"`), so they measure what they did before the swap. Nothing is printed but
+//! counts: the test
 //! plugin reads a synthetic data dir, and the real agent data stays inside the engine and the
 //! plugins.
 
@@ -21,15 +26,17 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::json;
 use switchyard_core::engine::{Engine, Row, WATCH_FILE, WatchStatus};
-use switchyard_core::model::{CONFIG_FILE, Config, Paths, ProviderId, app_data_dir, read_config};
+use switchyard_core::model::{
+    CONFIG_FILE, Config, Paths, ProviderId, ReaderSide, app_data_dir, read_config,
+};
 use switchyard_core::platform::native;
 use switchyard_core::plugins::host::{Host, INIT_DEADLINE, Runtime};
 use switchyard_core::plugins::manifest::PluginManifest;
 use switchyard_core::plugins::provider::PluginProvider;
 use switchyard_core::plugins::testkit::{Tmp, test_plugin};
 use switchyard_core::plugins::trust::{self, PluginDirs};
-use switchyard_core::plugins::{active, shadow_run};
-use switchyard_core::providers::SessionProvider;
+use switchyard_core::plugins::{active, shadow_pair, shadow_run};
+use switchyard_core::providers::{FIRST_PARTY, SessionProvider, registry};
 use switchyard_core::store::PluginApproval;
 
 const ID: ProviderId = ProviderId::from_static("sy_test");
@@ -44,11 +51,12 @@ fn copy_dir(from: &Path, to: &Path) {
 fn main() {
     let shadow = std::env::args().any(|a| a == "--shadow");
     let alone = std::env::args().any(|a| a == "--plugin-alone");
+    let paired = std::env::args().any(|a| a == "--paired");
     // Every reader indexed every 2 s, as before SY-44.11 (index on change off).
     let no_watch = std::env::args().any(|a| a == "--no-watch");
     assert!(
-        !(shadow && alone),
-        "--shadow and --plugin-alone measure different things"
+        [shadow, alone, paired].iter().filter(|m| **m).count() <= 1,
+        "--shadow, --plugin-alone and --paired measure different things"
     );
     let only: Option<String> = {
         let args: Vec<String> = std::env::args().collect();
@@ -56,10 +64,22 @@ fn main() {
             .position(|a| a == "--only")
             .map(|i| args.get(i + 1).expect("--only takes a plugin id").clone())
     };
-    let plugin = !shadow && !alone && !std::env::args().any(|a| a == "--no-plugin");
+    let plugin = !shadow && !alone && !paired && !std::env::args().any(|a| a == "--no-plugin");
     let paths = Paths::from_env().expect("no HOME");
     let file = app_data_dir(&paths).join(CONFIG_FILE);
     let mut cfg: Config = read_config(&file, &paths).unwrap_or_else(|_| Config::defaults(&paths));
+    for id in FIRST_PARTY {
+        let picked = only
+            .as_deref()
+            .is_none_or(|o| o.split(',').any(|o| o == id.as_str()));
+        let p = cfg.plugin_mut(id);
+        p.reader = Some(if paired && picked {
+            ReaderSide::Plugin
+        } else {
+            ReaderSide::Rust
+        });
+        p.shadow = None;
+    }
     let tmp = Tmp::new("idle");
     if plugin {
         // A few synthetic sessions and one live row, so each index and live call has work.
@@ -113,7 +133,7 @@ fn main() {
         let entries: Vec<_> = a
             .installed
             .iter()
-            .filter(|i| i.shadow() && only.is_none_or(|o| i.id == o))
+            .filter(|i| i.beside_rust() && only.is_none_or(|o| i.id == o))
             .map(|i| a.host.entry(&i.id).expect("not registered"))
             .collect();
         assert!(
@@ -139,6 +159,21 @@ fn main() {
             providers.push(Box::new(p));
         }
         Engine::replacing_all(&cfg, native(), providers)
+    } else if paired {
+        // Loaded as the app loads them: the picked agents' plugins read (the registry's readers),
+        // and each gets the reversed shadow's comparing thread, its counts in a scratch file.
+        let (a, _) = first_party(None);
+        for i in a.installed.iter().filter(|i| i.reader()) {
+            let entry = a.host.entry(&i.id).expect("not registered");
+            let id = entry.manifest.id;
+            assert!(registry::plugin_reads(id), "{id}: the plugin can't run");
+            let file = shadow_run::counts_file(tmp.path(), id);
+            shadow_pair::attach(
+                shadow_pair::start(Arc::clone(&a.host), entry, file).expect("no shadow thread"),
+            );
+            eprintln!("paired: {}", id.as_str());
+        }
+        Engine::new(&cfg, native())
     } else {
         Engine::new(&cfg, native())
     };

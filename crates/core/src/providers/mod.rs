@@ -301,6 +301,13 @@ pub type LiveSince = HashMap<String, (LiveStatus, Option<String>, i64)>;
 pub trait SessionProvider: Send {
     fn provider(&self) -> ProviderId;
 
+    /// Whether its rows come from a plugin (a plugin provider, or a first-party agent its plugin
+    /// reads, P6): the rollback's shadow (`plugins::shadow_run`), which compares a Rust reader's
+    /// rows, isn't handed them.
+    fn reads_through_plugin(&self) -> bool {
+        false
+    }
+
     /// The `status_since` state of its live reads (`LiveSince`), handed to a provider built to
     /// replace this one (a config change, `adopt_live_since`), so a rebuild doesn't make every
     /// live session's status look new. Empty for a provider that keeps none (the default).

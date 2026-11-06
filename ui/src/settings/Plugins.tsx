@@ -8,7 +8,7 @@ import { SectionHead } from './parts';
 
 export const STATE_LABELS: Record<PluginState, string> = {
   ready: 'On', needs_approval: 'Needs approval', changed: 'Changed since approved', disabled: 'Off in the config',
-  shadow: 'Shadow',
+  shadow: 'Shadow', reader: 'Reader',
   conflict: 'Conflict', invalid: 'Invalid', incompatible: 'Incompatible',
 };
 
@@ -19,14 +19,24 @@ export function actions(p: PluginInfo): { approve: boolean; revoke: boolean } {
   return { approve: (p.state === 'needs_approval' || p.state === 'changed') && !!p.hash, revoke: p.approved };
 }
 
-/** What a first-party plugin serves in place of the Rust provider beside it, when its
- * `capabilities_from_plugin` switch is on (SY-44.7.1); `null` when the Rust provider serves. */
-export function servesLine(p: PluginInfo): string | null {
-  if (!p.serves.length) return null;
-  return `Serves ${p.serves.join(', ')} in place of the built-in provider (capabilities_from_plugin is on). The rows stay the built-in provider's, and it answers when a call fails.`;
+/** Which side reads a first-party plugin's agent (P6 swap, SY-44.7.2): the plugin, with the
+ * built-in Rust reader beside it as its shadow, or under the rollback the other way round;
+ * `null` for any other plugin or state. */
+export function roleLine(p: PluginInfo): string | null {
+  if (!p.first_party) return null;
+  if (p.state === 'reader') return `Reads this agent's sessions: its rows are shown and stored. The built-in Rust reader runs beside it as its shadow; plugins.${p.id}.reader: "rust" in config.json puts the Rust reader back.`;
+  if (p.state === 'shadow') return `The built-in Rust reader reads this agent (plugins.${p.id}.reader is "rust"); this plugin runs beside it as its shadow, never shown.`;
+  return null;
 }
 
-const pillClass = (s: PluginState) => (s === 'ready' ? 'idle' : s === 'needs_approval' || s === 'changed' ? 'waiting' : s === 'disabled' || s === 'shadow' ? 'unknown' : 'error');
+/** What a first-party plugin serves in place of the Rust reader beside it, when its
+ * `capabilities_from_plugin` switch is on (SY-44.7.1); `null` when the Rust reader serves. */
+export function servesLine(p: PluginInfo): string | null {
+  if (!p.serves.length) return null;
+  return `Serves ${p.serves.join(', ')} in place of the built-in Rust reader (capabilities_from_plugin), which answers when a call fails.`;
+}
+
+const pillClass = (s: PluginState) => (s === 'ready' || s === 'reader' ? 'idle' : s === 'needs_approval' || s === 'changed' ? 'waiting' : s === 'disabled' || s === 'shadow' ? 'unknown' : 'error');
 
 export function Plugins() {
   const ver = useStore(dataVersion);
@@ -74,6 +84,7 @@ export function Plugins() {
                     {p.restarts > 0 && <span class="faint xsmall">restarted {p.restarts}×</span>}
                   </div>
                   {p.message && <span class="muted xsmall">{p.message}</span>}
+                  {roleLine(p) && <span class="muted xsmall">{roleLine(p)}</span>}
                   {servesLine(p) && <span class="muted xsmall">{servesLine(p)}</span>}
                   {!p.first_party && p.grants.length > 0 && (
                     <div class="xsmall">

@@ -49,7 +49,7 @@ fn load(cfg: &Config, h: &Arc<PluginHost>) {
         third_party: None,
     };
     let a = active::load(cfg, &[], dirs, Arc::clone(h));
-    assert!(a.installed.iter().any(|i| i.id == "agy" && i.shadow()));
+    assert!(a.installed.iter().any(|i| i.id == "agy" && i.beside_rust()));
 }
 
 /// An agy row whose own (Rust) resume command is marked, so the tests tell the two apart.

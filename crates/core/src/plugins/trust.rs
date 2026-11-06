@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::manifest::{MANIFEST_FILE, PROTOCOL, PluginManifest};
-use crate::model::{Config, ProviderId};
+use crate::model::{Config, ProviderId, ReaderSide};
 use crate::store::PluginApproval;
 
 /// Where plugins are looked for.
@@ -55,9 +55,15 @@ pub enum State {
     Changed,
     /// Turned off in the config.
     Disabled,
-    /// First-party, for an agent a Rust provider serves: runs beside it as a shadow, its rows
-    /// compared and never shown or stored (plugin design §14 P3).
+    /// First-party, under the rollback (`plugins.<id>.reader: "rust"`): the Rust reader serves
+    /// its agent and the plugin runs beside it as a shadow, its rows compared and never shown or
+    /// stored (plugin design §14 P3 to P5).
     Shadow,
+    /// First-party, its agent's reader (P6 swap, SY-44.7.2): its rows are served and written to
+    /// the store, with the Rust reader beside it as its shadow (unless `shadow: false`).
+    /// Registered with the host, never with the registry: the agent keeps its compiled-in
+    /// manifest.
+    Reader,
     /// Its id is taken (a first-party id, or another third-party folder's).
     Conflict(String),
     /// Its manifest or folder can't be used.
@@ -89,6 +95,37 @@ impl Installed {
     pub fn shadow(&self) -> bool {
         self.state == State::Shadow
     }
+
+    /// Loads into the host as its agent's reader (never into the registry).
+    pub fn reader(&self) -> bool {
+        self.state == State::Reader
+    }
+
+    /// A first-party plugin that runs beside the Rust reader, as its shadow or as the reader.
+    pub fn beside_rust(&self) -> bool {
+        self.shadow() || self.reader()
+    }
+}
+
+/// Whether the config puts the Rust reader back as first-party agent `id`'s reader (the
+/// rollback, `plugins.<id>.reader: "rust"`).
+pub fn rust_reads(cfg: &Config, id: ProviderId) -> bool {
+    cfg.plugin(id).and_then(|p| p.reader) == Some(ReaderSide::Rust)
+}
+
+/// The side reading first-party agent `id` by the config.
+pub fn reader_side(cfg: &Config, id: ProviderId) -> ReaderSide {
+    if rust_reads(cfg, id) {
+        ReaderSide::Rust
+    } else {
+        ReaderSide::Plugin
+    }
+}
+
+/// Whether the config keeps first-party agent `id`'s shadow, whichever side it is
+/// (`plugins.<id>.shadow`, on unless false).
+pub fn shadow_on(cfg: &Config, id: ProviderId) -> bool {
+    cfg.plugin(id).and_then(|p| p.shadow) != Some(false)
 }
 
 /// The most files and bytes a plugin folder may hold (beyond them it can't be hashed, so it
@@ -333,11 +370,17 @@ pub fn resolve(
             && crate::providers::FIRST_PARTY
                 .iter()
                 .any(|p| p.as_str() == f.id);
-        if off || (first_party && pc.and_then(|p| p.shadow) == Some(false)) {
-            // `shadow: false` stops the plugin only; the Rust provider reads `enabled`.
+        let rollback = pc.and_then(|p| p.reader) == Some(ReaderSide::Rust);
+        let shadow_off = pc.and_then(|p| p.shadow) == Some(false);
+        if off || (first_party && rollback && shadow_off) {
+            // Under the rollback `shadow: false` stops the plugin only; the Rust provider reads
+            // `enabled`.
             f.state = State::Disabled;
-        } else if first_party {
+        } else if first_party && rollback {
             f.state = State::Shadow;
+        } else if first_party {
+            // The plugin reads; `shadow: false` leaves out the Rust reader beside it.
+            f.state = State::Reader;
         }
     }
     found
@@ -499,7 +542,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_first_party_plugin_for_a_rust_served_agent_is_a_shadow() {
+    fn a_first_party_plugin_reads_its_agent_unless_the_config_rolls_back() {
         let t = Tmp::new("shadow");
         let first = t.0.join("first");
         write_plugin(&first.join("agy"), "agy", serde_json::json!({}));
@@ -508,35 +551,47 @@ pub(crate) mod tests {
             first_party: Some(first),
             third_party: None,
         };
+        let agy = crate::providers::agy::ID;
+        let mine = ProviderId::new("mine").unwrap();
+        // No `reader` key (any config from before P6): the plugin reads.
         let got = states(&resolve(discover(&dirs), &[], &config()));
         assert_eq!(
             got,
             [
-                ("agy/agy".into(), State::Shadow),
+                ("agy/agy".into(), State::Reader),
                 ("mine/mine".into(), State::Ready)
             ]
         );
         let mut cfg = config();
-        cfg.plugin_mut(crate::providers::agy::ID).enabled = Some(false);
+        cfg.plugin_mut(agy).reader = Some(ReaderSide::Plugin);
+        assert_eq!(resolve(discover(&dirs), &[], &cfg)[0].state, State::Reader);
+        cfg.plugin_mut(agy).enabled = Some(false);
         assert_eq!(
             resolve(discover(&dirs), &[], &cfg)[0].state,
             State::Disabled
         );
-        // `shadow: false` stops the shadow and leaves the Rust provider on.
+        // `shadow: false` while the plugin reads leaves out the Rust reader beside it, not the
+        // plugin.
         let mut cfg = config();
-        cfg.plugin_mut(crate::providers::agy::ID).shadow = Some(false);
-        cfg.plugin_mut(ProviderId::new("mine").unwrap()).shadow = Some(false);
+        cfg.plugin_mut(agy).shadow = Some(false);
+        assert_eq!(resolve(discover(&dirs), &[], &cfg)[0].state, State::Reader);
+        // The rollback: the Rust reader reads, the plugin shadows it, and `shadow: false` stops
+        // the plugin and leaves the Rust provider on.
+        let mut cfg = config();
+        cfg.plugin_mut(agy).reader = Some(ReaderSide::Rust);
+        assert_eq!(resolve(discover(&dirs), &[], &cfg)[0].state, State::Shadow);
+        assert!(rust_reads(&cfg, agy) && reader_side(&cfg, agy) == ReaderSide::Rust);
+        cfg.plugin_mut(agy).shadow = Some(false);
+        cfg.plugin_mut(mine).shadow = Some(false);
+        cfg.plugin_mut(mine).reader = Some(ReaderSide::Rust);
         let got = states(&resolve(discover(&dirs), &[], &cfg));
         assert_eq!(got[0], ("agy/agy".into(), State::Disabled));
         assert_eq!(
             got[1],
             ("mine/mine".into(), State::Ready),
-            "only first-party shadows"
+            "`reader` and `shadow` are for first-party agents only"
         );
-        assert!(crate::providers::registry::enabled(
-            &cfg,
-            crate::providers::agy::ID
-        ));
+        assert!(crate::providers::registry::enabled(&cfg, agy));
     }
 
     #[test]

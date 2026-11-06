@@ -42,8 +42,9 @@ use switchyard_core::engine::{ConfigStatus, Engine, Flips, Reindex, SharedClasse
 use switchyard_core::model::{CONFIG_FILE, Config, ConfigWatch, Paths, config_migrate};
 use switchyard_core::platform::native;
 use switchyard_core::plugins::host::Runtime as PluginRuntime;
-use switchyard_core::plugins::{active, shadow_run};
+use switchyard_core::plugins::{active, shadow_pair, shadow_run, trust};
 use switchyard_core::providers::panic_message;
+use switchyard_core::providers::registry;
 use switchyard_core::store::Store;
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -283,28 +284,64 @@ fn load_plugins<R: Runtime>(app: &AppHandle<R>, config: &Config) {
     }
 }
 
-/// Start a continuous shadow (`plugins::shadow_run`) for each first-party plugin in shadow state,
-/// before the engine's first scan; none without Deno, where a plugin couldn't run and every pass
-/// would count as a failure.
+/// Start a continuous shadow for each first-party agent, before the engine's first scan: while
+/// its plugin reads it (the default since P6), the Rust reader beside the plugin is compared with
+/// it (`plugins::shadow_pair`, fed by the engine's paired slot); under the rollback
+/// (`plugins.<id>.reader: "rust"`) the plugin shadows the Rust reader (`plugins::shadow_run`).
+/// None without Deno, where a plugin couldn't run and every pass would count as a failure. The
+/// arrangement in effect at the start is the one compared: a later change of reader is served at
+/// once and compared from the next start.
 fn attach_shadow<R: Runtime>(app: &AppHandle<R>, engine: &mut Engine, config: &Config) {
     let (Some(a), Ok(dir)) = (active::get(), app.path().app_data_dir()) else {
         return;
     };
-    let shadows: Vec<_> = a.installed.iter().filter(|i| i.shadow()).collect();
-    if shadows.is_empty() {
+    let first_party: Vec<_> = a.installed.iter().filter(|i| i.beside_rust()).collect();
+    if first_party.is_empty() {
         return;
     }
     if PluginRuntime::find_deno().is_none() {
-        for i in shadows {
-            log!("[plugins] {}: no deno found, so no shadow", i.id);
+        for i in first_party {
+            log!(
+                "[plugins] {}: no deno found, so the Rust reader reads and no shadow runs",
+                i.id
+            );
         }
         return;
     }
-    for i in shadows {
+    for i in first_party {
         let Some(entry) = a.host.entry(&i.id) else {
             continue;
         };
-        let file = shadow_run::counts_file(&dir, entry.manifest.id);
+        let id = entry.manifest.id;
+        let file = shadow_run::counts_file(&dir, id);
+        if i.reader() {
+            if !trust::shadow_on(config, id) {
+                log!(
+                    "[plugins] {}: the plugin reads; no Rust shadow (shadow: false)",
+                    i.id
+                );
+                continue;
+            }
+            if !registry::plugin_reads(id) {
+                log!(
+                    "[plugins] {}: the plugin can't run, so the Rust reader reads",
+                    i.id
+                );
+                continue;
+            }
+            match shadow_pair::start(Arc::clone(&a.host), entry, file.clone()) {
+                Ok(tee) => {
+                    log!(
+                        "[plugins] {}: the plugin reads; Rust reader shadow running, counts in {}",
+                        i.id,
+                        file.display()
+                    );
+                    shadow_pair::attach(tee);
+                }
+                Err(e) => log!("[plugins] {}: no shadow thread: {e}", i.id),
+            }
+            continue;
+        }
         match shadow_run::start(
             Arc::clone(&a.host),
             entry,
@@ -314,7 +351,7 @@ fn attach_shadow<R: Runtime>(app: &AppHandle<R>, engine: &mut Engine, config: &C
         ) {
             Ok(tee) => {
                 log!(
-                    "[plugins] {}: shadow running, counts in {}",
+                    "[plugins] {}: the Rust reader reads (reader: rust); plugin shadow running, counts in {}",
                     i.id,
                     file.display()
                 );

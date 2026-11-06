@@ -5,7 +5,7 @@ import { render } from 'preact';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { PluginInfo } from '../api';
 import { dataVersion } from '../state';
-import { actions, Plugins, servesLine } from './Plugins';
+import { actions, Plugins, roleLine, servesLine } from './Plugins';
 
 const root = document.createElement('div');
 document.body.appendChild(root);
@@ -31,10 +31,19 @@ describe('the Plugins tab', () => {
     expect(actions(info({ state: 'ready', first_party: true, approved: true }))).toEqual({ approve: false, revoke: false });
   });
 
-  it('says what a first-party plugin serves in place of its Rust provider, only when it does', () => {
-    expect(servesLine(info({ first_party: true, state: 'shadow' }))).toBeNull();
-    expect(servesLine(info({ first_party: true, state: 'shadow', serves: ['prose', 'resume'] })))
-      .toBe("Serves prose, resume in place of the built-in provider (capabilities_from_plugin is on). The rows stay the built-in provider's, and it answers when a call fails.");
+  it('says what a first-party plugin serves in place of its Rust reader, only when it does', () => {
+    expect(servesLine(info({ first_party: true, state: 'reader' }))).toBeNull();
+    expect(servesLine(info({ first_party: true, state: 'reader', serves: ['prose', 'resume'] })))
+      .toBe('Serves prose, resume in place of the built-in Rust reader (capabilities_from_plugin), which answers when a call fails.');
+  });
+
+  it('says which side reads a first-party agent', () => {
+    expect(roleLine(info({ id: 'agy', first_party: true, state: 'reader' })))
+      .toBe('Reads this agent\'s sessions: its rows are shown and stored. The built-in Rust reader runs beside it as its shadow; plugins.agy.reader: "rust" in config.json puts the Rust reader back.');
+    expect(roleLine(info({ id: 'agy', first_party: true, state: 'shadow' })))
+      .toBe('The built-in Rust reader reads this agent (plugins.agy.reader is "rust"); this plugin runs beside it as its shadow, never shown.');
+    expect(roleLine(info({ first_party: true, state: 'disabled' }))).toBeNull();
+    expect(roleLine(info({ state: 'ready' }))).toBeNull();
   });
 
   it('lists each plugin with its state and grants, and approve and revoke change them', async () => {
