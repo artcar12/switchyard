@@ -15,9 +15,9 @@
 //!   manifest's `native_open` schemes.
 //!
 //! The calls go to the plugin's own `serve` context (as does the shadow's prose sample), so a slow
-//! one never unloads the `main` and `index` contexts the shadow compares. The rows, archive and
-//! the instance and account tags stay the Rust provider's until the Claude
-//! plugin can serve them (SY-44.7.1 after SY-44.6). The switch is host-owned: it rebuilds nothing
+//! one never unloads the `main` and `index` contexts the shadow compares. Archive and the instance
+//! and account tags are served too where the plugin declares them (`serves`); the rows are the
+//! plugin's while it reads its agent (`plugins::paired`, SY-44.7.2). The switch is host-owned: it rebuilds nothing
 //! and is read per call. The Rust provider stays the fallback: with the switch off, the plugin not
 //! loaded or blocked, or a call failing (logged, without session text), the answer is the Rust
 //! provider's (while the plugin reads, the Rust reader beside it in the paired slot). A plugin that answers "none" (no

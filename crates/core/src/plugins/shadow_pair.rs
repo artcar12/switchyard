@@ -98,6 +98,16 @@ impl PairTee {
         self.id
     }
 
+    /// A new slot hands over from here (a slot built again while this tee stays attached): the
+    /// rows held so far are the old slot's, so nothing settles until each side's next full delta
+    /// (a new slot's first) starts its rows again.
+    pub fn restart(&self) {
+        self.shared.put(|p| {
+            p.primed = (false, false);
+            p.index_changed = true;
+        });
+    }
+
     /// One index pass of the slot: the Rust reader's delta with its answers for resume and
     /// prose, and the plugin's with its resume commands. A side that failed starts its rows
     /// again at its next full delta, and the pass isn't settled.
