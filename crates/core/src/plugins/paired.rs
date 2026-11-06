@@ -284,6 +284,16 @@ impl SessionProvider for Paired {
         self.plugin.adopt_live_since(since);
     }
 
+    fn plugin_read(&self) -> bool {
+        self.serving.plugin_read
+    }
+
+    /// A rebuilt slot whose engine rows are the plugin's keeps them through a failing plugin
+    /// (as any reader's are kept) rather than falling back to the Rust reader's (`pick`).
+    fn adopt_plugin_read(&mut self, read: bool) {
+        self.serving.plugin_read |= read;
+    }
+
     fn live(
         &mut self,
         platform: &dyn Platform,
@@ -426,24 +436,21 @@ impl SessionProvider for Paired {
                 .rust_ids
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
-            match rust {
-                Ok(d) => {
-                    if d.full && self.rust_scan == Scan::Live {
-                        // A reader's first pass says it's full, but a live one reads only the
-                        // live sessions: the next pass is full, and makes the ids whole.
-                        self.rust_full_due = true;
-                    } else if d.full {
-                        *ids = Some(BTreeSet::new());
-                    }
-                    // Before the first full pass every row is kept (`None`).
-                    if let Some(ids) = ids.as_mut() {
-                        for r in &d.removed {
-                            ids.remove(r);
-                        }
-                        ids.extend(d.sessions.iter().map(|s| s.id.clone()));
-                    }
+            if let Ok(d) = rust {
+                if d.full && self.rust_scan == Scan::Live {
+                    // A reader's first pass says it's full, but a live one reads only the live
+                    // sessions: the next pass is full, and makes the ids whole.
+                    self.rust_full_due = true;
+                } else if d.full {
+                    *ids = Some(BTreeSet::new());
                 }
-                Err(_) => {}
+                // Before the first full pass every row is kept (`None`).
+                if let Some(ids) = ids.as_mut() {
+                    for r in &d.removed {
+                        ids.remove(r);
+                    }
+                    ids.extend(d.sessions.iter().map(|s| s.id.clone()));
+                }
             }
         }
         if let Some(t) = self.tee() {
@@ -950,13 +957,15 @@ mod tests {
             hash: entry.hash.clone(),
             settings: entry.settings.clone(),
         });
-        let failing = PluginProvider::new(
-            entry.manifest.id,
-            Arc::clone(&none),
-            none.entry("agy").unwrap(),
-            &c.cfg,
-        );
-        let mut slot = Paired::new(failing, Box::new(Agy::new(&c.cfg)));
+        let failing = || {
+            PluginProvider::new(
+                entry.manifest.id,
+                Arc::clone(&none),
+                none.entry("agy").unwrap(),
+                &c.cfg,
+            )
+        };
+        let mut slot = Paired::new(failing(), Box::new(Agy::new(&c.cfg)));
         // Index and live rows are the Rust reader's, and the plugin's failure stays the slot's
         // fault.
         assert_eq!(slot.index(Scan::Full).unwrap().sessions.len(), 1);
@@ -971,6 +980,14 @@ mod tests {
             fault.contains("index: ") && fault.contains("live: "),
             "{fault}"
         );
+        assert!(!slot.plugin_read());
+        // A slot rebuilt over the plugin's rows keeps them through a failing plugin, as any
+        // reader's are kept: no Rust rows replace them.
+        let mut rebuilt = Paired::new(failing(), Box::new(Agy::new(&c.cfg)));
+        rebuilt.adopt_plugin_read(true);
+        assert!(rebuilt.index(Scan::Full).is_err());
+        assert!(rebuilt.live(&*c.fixture, &c.procs).is_err());
+        assert_eq!(rebuilt.covered_fault(), None);
     }
 
     #[test]

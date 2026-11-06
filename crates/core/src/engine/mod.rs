@@ -1564,8 +1564,10 @@ impl Engine {
             };
             let slot = &mut self.slots[i];
             let since = guarded(|| Ok(slot.provider.live_since())).unwrap_or_default();
+            let read = guarded(|| Ok(slot.provider.plugin_read())).unwrap_or_default();
             let _ = guarded(|| {
                 provider.adopt_live_since(since);
+                provider.adopt_plugin_read(read);
                 Ok(())
             });
             slot.provider = provider;

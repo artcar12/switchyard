@@ -318,6 +318,16 @@ pub trait SessionProvider: Send {
     /// Take over the `live_since` of the provider this one replaces, before its first live read.
     fn adopt_live_since(&mut self, _since: LiveSince) {}
 
+    /// Whether the rows the engine holds from this provider are a plugin's (a paired slot whose
+    /// plugin has read): handed to the provider that replaces it (`adopt_plugin_read`). False
+    /// by default.
+    fn plugin_read(&self) -> bool {
+        false
+    }
+
+    /// Take over `plugin_read` from the provider this one replaces, before its first read.
+    fn adopt_plugin_read(&mut self, _read: bool) {}
+
     /// Sessions with a running process, with live status. Called every `LIVE_POLL`.
     ///
     /// `platform` answers per-pid questions now (`is_alive`, `start_time`, `open_files`), as
