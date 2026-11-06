@@ -173,8 +173,15 @@ pub fn doctor(cfg: &Config, data: &Path, out: &mut impl Write) -> io::Result<()>
             d.display()
         )?;
     }
+    // Which agents the app's plugins read, as the app last recorded it; else this shell's guess.
+    let app = active::app_readers(data);
     let deno = Runtime::find_deno().is_some();
     for i in &all {
+        let reads = i.reader()
+            && match &app {
+                Some(list) => list.contains(&i.id),
+                None => deno,
+            };
         writeln!(out, "plugin {}: {}", i.id, state_text(&i.state))?;
         let id = ProviderId::new(&i.id);
         if i.state == State::Disabled
@@ -190,22 +197,15 @@ pub fn doctor(cfg: &Config, data: &Path, out: &mut impl Write) -> io::Result<()>
                 out,
                 "plugin {}: {}",
                 i.id,
-                reader_line(deno, trust::shadow_on(cfg, id))
+                reader_line(reads, trust::shadow_on(cfg, id), app.is_some())
             )?;
         }
         if let Some(line) = i.manifest.as_ref().and_then(|m| {
-            switchyard_core::plugins::serve::doctor_line(
-                cfg,
-                m,
-                i.beside_rust(),
-                i.reader() && deno,
-            )
+            switchyard_core::plugins::serve::doctor_line(cfg, m, i.beside_rust(), reads)
         }) {
             writeln!(out, "plugin {}: {line}", i.id)?;
         }
-        let Some(id) =
-            id.filter(|&id| i.shadow() || (i.reader() && deno && trust::shadow_on(cfg, id)))
-        else {
+        let Some(id) = id.filter(|&id| i.shadow() || (reads && trust::shadow_on(cfg, id))) else {
             continue;
         };
         // The side the app compares now: the Rust reader shadowing the plugin while the plugin
@@ -282,17 +282,28 @@ fn legacy_line(cfg: &Config, id: ProviderId) -> Option<&'static str> {
     )
 }
 
-fn reader_line(deno: bool, shadow: bool) -> &'static str {
-    match (deno, shadow) {
-        (false, _) => "no deno found, so the app's Rust reader reads instead and no shadow runs",
-        (true, true) => {
+fn reader_line(reads: bool, shadow: bool, from_app: bool) -> String {
+    let line = match (reads, shadow, from_app) {
+        (false, _, true) => {
+            "the app's Rust reader reads: the plugin can't run there (no deno found, or the \
+             plugin blocked), so no shadow runs"
+        }
+        (false, _, false) => {
+            "no deno found, so the app's Rust reader reads instead and no shadow runs"
+        }
+        (true, true, _) => {
             "the plugin reads; the built-in Rust reader runs beside it as its shadow (the \
              rollback: plugins.<id>.reader: \"rust\")"
         }
-        (true, false) => {
+        (true, false, _) => {
             "the plugin reads, with no Rust reader beside it (shadow: false), so nothing to fall \
              back to (the rollback: plugins.<id>.reader: \"rust\")"
         }
+    };
+    if reads && !from_app {
+        format!("{line} (going by this shell's deno: the app hasn't recorded what it reads)")
+    } else {
+        line.to_owned()
     }
 }
 
@@ -610,7 +621,9 @@ mod reader_tests {
         assert!(legacy_line(&cfg, agy).unwrap().contains("from before P6"));
         cfg.plugin_mut(agy).reader = Some(switchyard_core::model::ReaderSide::Rust);
         assert_eq!(legacy_line(&cfg, agy), None, "a rollback says so already");
-        assert!(reader_line(true, true).contains("its shadow"));
-        assert!(reader_line(false, true).contains("no deno"));
+        assert!(reader_line(true, true, true).contains("its shadow"));
+        assert!(reader_line(true, true, false).contains("going by this shell's deno"));
+        assert!(reader_line(false, true, false).contains("no deno"));
+        assert!(reader_line(false, true, true).contains("can't run there"));
     }
 }

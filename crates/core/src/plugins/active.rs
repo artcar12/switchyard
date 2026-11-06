@@ -209,6 +209,13 @@ pub fn load(
         }
     }
     registry::set_plugins(list);
+    if let Some(data) = dirs
+        .third_party
+        .as_deref()
+        .and_then(std::path::Path::parent)
+    {
+        write_readers(data, &readers);
+    }
     registry::set_readers(readers);
     let active = Arc::new(Active {
         host,
@@ -217,6 +224,43 @@ pub fn load(
     });
     *ACTIVE.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&active));
     active
+}
+
+/// The file in the app's data dir naming the first-party agents its plugins read as of its last
+/// plugin load (SY-44.7.2), so `switchyard doctor` reports what the app does rather than guess
+/// from its own shell (which may find Deno where the app doesn't, or the other way round, and
+/// can't see a plugin the app blocked).
+pub const READERS_FILE: &str = "plugin-readers.json";
+
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+struct ReadersFile {
+    readers: Vec<String>,
+}
+
+fn write_readers(data: &std::path::Path, readers: &[(ProviderId, String)]) {
+    let now = ReadersFile {
+        readers: readers
+            .iter()
+            .map(|(id, _)| id.as_str().to_owned())
+            .collect(),
+    };
+    let file = data.join(READERS_FILE);
+    if app_readers(data).as_ref() == Some(&now.readers) {
+        return;
+    }
+    let tmp = data.join(format!("{READERS_FILE}.tmp"));
+    if let Ok(text) = serde_json::to_vec(&now) {
+        let _ = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &file));
+    }
+}
+
+/// The first-party agents the app's plugins read as of its last plugin load (`READERS_FILE`);
+/// `None` when the app hasn't written it (not run since P6, or another data dir).
+pub fn app_readers(data: &std::path::Path) -> Option<Vec<String>> {
+    let text = std::fs::read(data.join(READERS_FILE)).ok()?;
+    serde_json::from_slice::<ReadersFile>(&text)
+        .ok()
+        .map(|f| f.readers)
 }
 
 /// What approving a plugin grants it, one line each, for the approval screen and
@@ -300,4 +344,20 @@ pub fn grants(
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod readers_tests {
+    use super::*;
+
+    #[test]
+    fn the_app_s_readers_are_written_for_doctor() {
+        let t = super::super::testkit::Tmp::new("readers-file");
+        assert_eq!(app_readers(t.path()), None);
+        let agy = crate::providers::agy::ID;
+        write_readers(t.path(), &[(agy, "hash".into())]);
+        assert_eq!(app_readers(t.path()), Some(vec!["agy".to_owned()]));
+        write_readers(t.path(), &[]);
+        assert_eq!(app_readers(t.path()), Some(Vec::new()));
+    }
 }
