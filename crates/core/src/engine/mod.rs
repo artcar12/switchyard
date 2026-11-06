@@ -1989,6 +1989,7 @@ impl Engine {
                 self.slots[i].backoff = None;
                 self.clear((self.slots[i].name, "index"));
                 self.index_faults(i);
+                self.covered_fault(i);
                 let changed = self.merge_index(i, d);
                 self.slots[i].read_full |= scan != Scan::Live;
                 changed
@@ -2011,6 +2012,18 @@ impl Engine {
                 let text = format!("skipped until changed: {}", faults.join("; "));
                 self.fail_text(key, text, false, true);
             }
+            Err(e) => self.fail(key, &e, true),
+        }
+    }
+
+    /// Report the failure a provider covers for with another reader's rows (`covered_fault`),
+    /// logged when it changes.
+    fn covered_fault(&mut self, i: usize) {
+        let provider = &self.slots[i].provider;
+        let key = (self.slots[i].name, "plugin");
+        match guarded(|| Ok(provider.covered_fault())) {
+            Ok(None) => self.clear(key),
+            Ok(Some(text)) => self.fail_text(key, text, false, true),
             Err(e) => self.fail(key, &e, true),
         }
     }
@@ -2159,6 +2172,7 @@ impl Engine {
                     }
                     slot.live_ok = Some(now);
                     self.clear(key);
+                    self.covered_fault(i);
                     for l in &mut rows {
                         l.session.machine.clone_from(&self.machine);
                         registry::finish(&mut l.session);

@@ -154,6 +154,10 @@ pub struct Paired {
     /// (the engine sees the plugin's pass succeed, so it asks for no full scan) and the shadow
     /// settles again.
     rust_full_due: bool,
+    /// The plugin's errors while the Rust reader's rows stand in for its own (`pick`), by call:
+    /// the slot's fault though the call succeeded (`covered_fault`).
+    index_fault: Option<String>,
+    live_fault: Option<String>,
 }
 
 /// A `Paired` index job's result: the plugin's, and the Rust reader's or its panic.
@@ -188,6 +192,8 @@ impl Paired {
             fresh: true,
             plugin_full_due: false,
             rust_full_due: false,
+            index_fault: None,
+            live_fault: None,
         }
     }
 
@@ -305,8 +311,16 @@ impl SessionProvider for Paired {
         }
         // As for the index (`pick`): until the plugin has read once, a failing plugin leaves
         // the Rust reader's live rows served.
+        // The plugin's error stays the slot's fault (`covered_fault`) while they stand in.
+        self.live_fault = None;
         match rows {
-            Err(e) if !self.serving.plugin_read => theirs.map_err(|_| e),
+            Err(e) if !self.serving.plugin_read => match theirs {
+                Ok(t) => {
+                    self.live_fault = Some(e.to_string());
+                    Ok(t)
+                }
+                Err(_) => Err(e),
+            },
             rows => rows,
         }
     }
@@ -470,28 +484,46 @@ impl SessionProvider for Paired {
                 let resume = d.sessions.iter().map(|s| pp.resume_cmd(s)).collect();
                 (d, resume)
             });
-            let Some(rust_now) = &rust else {
+            if let Some(rust_now) = &rust {
+                let rust_side = rust_now.as_ref().ok().map(|d| {
+                    let calls = d
+                        .sessions
+                        .iter()
+                        .map(|s| RustCalls {
+                            resume: caught(|| rp.resume_cmd(s)).ok().flatten(),
+                            prose: caught(|| rp.prose_source(s)).ok().flatten(),
+                        })
+                        .collect();
+                    (d, calls)
+                });
+                t.index(rust_side, plugin_side);
+            } else {
                 t.index_pending(plugin_side);
-                return pick(&mut self.serving, plugin, rust);
-            };
-            let rust_side = rust_now.as_ref().ok().map(|d| {
-                let calls = d
-                    .sessions
-                    .iter()
-                    .map(|s| RustCalls {
-                        resume: caught(|| rp.resume_cmd(s)).ok().flatten(),
-                        prose: caught(|| rp.prose_source(s)).ok().flatten(),
-                    })
-                    .collect();
-                (d, calls)
-            });
-            t.index(rust_side, plugin_side);
+            }
         }
-        pick(&mut self.serving, plugin, rust)
+        let plugin_error = plugin.as_ref().err().map(ToString::to_string);
+        let out = pick(&mut self.serving, plugin, rust);
+        // The plugin's error stays the slot's fault (`covered_fault`) while the Rust rows stand in.
+        self.index_fault = plugin_error.filter(|_| out.is_ok());
+        out
     }
 
     fn index_faults(&self) -> Vec<String> {
         self.plugin.index_faults()
+    }
+
+    fn covered_fault(&self) -> Option<String> {
+        let calls = [("index", &self.index_fault), ("live", &self.live_fault)];
+        let failed: Vec<String> = calls
+            .iter()
+            .filter_map(|(call, e)| e.as_ref().map(|e| format!("{call}: {e}")))
+            .collect();
+        (!failed.is_empty()).then(|| {
+            format!(
+                "the plugin failed, so the built-in Rust reader's rows are served until it reads: {}",
+                failed.join("; ")
+            )
+        })
     }
 
     /// The Rust reader's, else (it has none) the plugin's: a capability (see the module docs).
@@ -691,6 +723,7 @@ mod tests {
             assert_eq!((d.full, d.removed.len()), (own.full, own.removed.len()));
             tee.wait_taken();
             let rows = slot.live(&*c.fixture, &c.procs).unwrap();
+            assert_eq!(slot.covered_fault(), None);
             assert_eq!(rows.len(), 1);
             tee.wait_taken();
         }
@@ -895,9 +928,20 @@ mod tests {
             &c.cfg,
         );
         let mut slot = Paired::new(failing, Box::new(Agy::new(&c.cfg)));
-        // Index and live rows are the Rust reader's.
+        // Index and live rows are the Rust reader's, and the plugin's failure stays the slot's
+        // fault.
         assert_eq!(slot.index(Scan::Full).unwrap().sessions.len(), 1);
+        let fault = slot.covered_fault().expect("the plugin's index failure");
+        assert!(
+            fault.contains("index: ") && !fault.contains("live: "),
+            "{fault}"
+        );
         assert_eq!(slot.live(&*c.fixture, &c.procs).unwrap().len(), 1);
+        let fault = slot.covered_fault().expect("the plugin's failures");
+        assert!(
+            fault.contains("index: ") && fault.contains("live: "),
+            "{fault}"
+        );
     }
 
     #[test]

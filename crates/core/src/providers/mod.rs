@@ -376,6 +376,12 @@ pub trait SessionProvider: Send {
         Vec::new()
     }
 
+    /// A failure the provider covers for by serving another reader's rows (a paired slot whose
+    /// plugin hasn't read yet): the slot's fault, though its calls succeed. None by default.
+    fn covered_fault(&self) -> Option<String> {
+        None
+    }
+
     /// The text of a session's turns. Empty when the id is unknown.
     fn prose(&self, id: &str) -> Result<Vec<ProseEntry>, ProviderError>;
 
