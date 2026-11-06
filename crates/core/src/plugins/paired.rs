@@ -97,6 +97,10 @@ pub struct Paired {
     tee: Option<Arc<PairTee>>,
     /// The Rust reader's ids, for `rust_has`.
     rust_ids: RustIds,
+    /// The Rust reader's last pass failed: its next one is full, so its rows are whole again
+    /// (the engine sees the plugin's pass succeed, so it asks for no full scan) and the shadow
+    /// settles again.
+    rust_full_due: bool,
 }
 
 /// A `Paired` index job's result: the plugin's, and the Rust reader's or its panic.
@@ -114,6 +118,7 @@ impl Paired {
             rust,
             tee: None,
             rust_ids,
+            rust_full_due: false,
         }
     }
 
@@ -219,7 +224,13 @@ impl SessionProvider for Paired {
 
     fn index_job(&mut self, scan: Scan) -> IndexJob {
         let plugin = self.plugin.index_job(scan);
-        let rust = self.rust.index_job(scan);
+        let rust = self
+            .rust
+            .index_job(if std::mem::take(&mut self.rust_full_due) {
+                Scan::Full
+            } else {
+                scan
+            });
         Box::new(move || {
             let (plugin, rust) = std::thread::scope(|s| {
                 let theirs = std::thread::Builder::new()
@@ -253,6 +264,7 @@ impl SessionProvider for Paired {
             Err(p) => Err(ProviderError::Panicked(p)),
         };
         // A failed Rust pass keeps the ids it had (as the engine keeps a failed reader's rows).
+        self.rust_full_due |= rust.is_err();
         if let Ok(d) = &rust {
             let mut ids = self
                 .rust_ids
@@ -358,8 +370,9 @@ mod tests {
     use crate::providers::agy::Agy;
     use crate::providers::{IndexDelta, ProseEntry};
 
-    /// A Rust side that panics on every read.
-    struct Boom;
+    /// A Rust side that panics on every read, keeping the scans it was asked for.
+    #[derive(Default)]
+    struct Boom(Arc<std::sync::Mutex<Vec<Scan>>>);
 
     impl SessionProvider for Boom {
         fn provider(&self) -> ProviderId {
@@ -372,7 +385,8 @@ mod tests {
         ) -> Result<Vec<LiveSession>, ProviderError> {
             panic!("boom");
         }
-        fn index_job(&mut self, _: Scan) -> IndexJob {
+        fn index_job(&mut self, scan: Scan) -> IndexJob {
+            self.0.lock().unwrap().push(scan);
             Box::new(|| panic!("boom"))
         }
         fn apply_index(&mut self, _: IndexResult) -> Result<IndexDelta, ProviderError> {
@@ -518,15 +532,21 @@ mod tests {
         let c = case("paired-boom");
         let entry = c.host.entry("agy").unwrap();
         let tee = Arc::new(shadow_pair::start(Arc::clone(&c.host), entry, c.file.clone()).unwrap());
-        let mut slot = Paired::with_tee(plugin(&c), Box::new(Boom), Arc::clone(&tee));
+        let boom = Boom::default();
+        let scans = Arc::clone(&boom.0);
+        let mut slot = Paired::with_tee(plugin(&c), Box::new(boom), Arc::clone(&tee));
         assert_eq!(slot.index(Scan::Full).unwrap().sessions.len(), 1);
         tee.wait_taken();
+        // A failed Rust pass makes its next one full, whatever the engine asks for.
+        assert!(slot.index(Scan::Changed).is_ok());
+        tee.wait_taken();
+        assert_eq!(*scans.lock().unwrap(), [Scan::Full, Scan::Full]);
         assert_eq!(slot.live(&*c.fixture, &c.procs).unwrap().len(), 1);
         tee.wait_taken();
         drop(slot);
         drop(tee);
-        let got = counts(&c.file, |c| c.rust_errors >= 2);
-        assert_eq!(got.rust_errors, 2, "{got:?}");
+        let got = counts(&c.file, |c| c.rust_errors >= 3);
+        assert_eq!(got.rust_errors, 3, "{got:?}");
         assert_eq!((got.plugin_errors, got.index.settled), (0, 0), "{got:?}");
         c.host.shutdown();
     }

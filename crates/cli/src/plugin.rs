@@ -177,6 +177,12 @@ pub fn doctor(cfg: &Config, data: &Path, out: &mut impl Write) -> io::Result<()>
     for i in &all {
         writeln!(out, "plugin {}: {}", i.id, state_text(&i.state))?;
         let id = ProviderId::new(&i.id);
+        if i.state == State::Disabled
+            && i.origin == trust::Origin::FirstParty
+            && let Some(line) = id.and_then(|id| legacy_line(cfg, id))
+        {
+            writeln!(out, "plugin {}: {line}", i.id)?;
+        }
         if i.reader()
             && let Some(id) = id
         {
@@ -266,6 +272,16 @@ pub fn doctor(cfg: &Config, data: &Path, out: &mut impl Write) -> io::Result<()>
 
 /// `doctor`'s line for a first-party plugin that reads its agent: which side reads in the app and
 /// which shadows (`deno`: the app can run plugins; `shadow`: `plugins.<id>.shadow` isn't false).
+/// What doctor says of a first-party plugin turned off by a `shadow: false` from before P6 (no
+/// `reader` key): the Rust reader still reads its agent, and how to have the plugin read.
+fn legacy_line(cfg: &Config, id: ProviderId) -> Option<&'static str> {
+    let p = cfg.plugin(id)?;
+    (p.enabled != Some(false) && p.reader.is_none() && p.shadow == Some(false)).then_some(
+        "the built-in Rust reader reads: shadow: false is from before P6 and keeps the plugin \
+         off; remove it to have the plugin read with the Rust reader as its shadow",
+    )
+}
+
 fn reader_line(deno: bool, shadow: bool) -> &'static str {
     match (deno, shadow) {
         (false, _) => "no deno found, so the app's Rust reader reads instead and no shadow runs",
@@ -574,4 +590,27 @@ fn run_shadow(
         )?;
     }
     Ok(u8::from(!report.clean()))
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::*;
+
+    #[test]
+    fn a_shadow_false_from_before_p6_is_named_in_doctor() {
+        let agy = switchyard_core::providers::agy::ID;
+        let mut cfg = Config::defaults(&Paths {
+            home: PathBuf::from("/nonexistent"),
+            claude_config_dir: None,
+            xdg_config_home: None,
+            xdg_data_home: None,
+        });
+        assert_eq!(legacy_line(&cfg, agy), None);
+        cfg.plugin_mut(agy).shadow = Some(false);
+        assert!(legacy_line(&cfg, agy).unwrap().contains("from before P6"));
+        cfg.plugin_mut(agy).reader = Some(switchyard_core::model::ReaderSide::Rust);
+        assert_eq!(legacy_line(&cfg, agy), None, "a rollback says so already");
+        assert!(reader_line(true, true).contains("its shadow"));
+        assert!(reader_line(false, true).contains("no deno"));
+    }
 }
