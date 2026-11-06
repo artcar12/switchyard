@@ -89,11 +89,7 @@ fn main() {
                 approved_at: 0,
             },
         )];
-        let host = Host::new(
-            Runtime::find(tmp.path().join("rt")),
-            Arc::new(native()),
-            Arc::new(|_: &str| {}),
-        );
+        let host = Host::new(runtime(&tmp), Arc::new(native()), Arc::new(|_: &str| {}));
         let dirs = PluginDirs {
             first_party: None,
             third_party: Some(tmp.path().join("config/plugins")),
@@ -106,11 +102,7 @@ fn main() {
     // The first-party plugins as the app loads them: each in shadow state, registered with the
     // host only (`--only` keeps one).
     let first_party = |only: Option<&str>| {
-        let host = Host::new(
-            Runtime::find(tmp.path().join("rt")),
-            Arc::new(native()),
-            Arc::new(|_: &str| {}),
-        );
+        let host = Host::new(runtime(&tmp), Arc::new(native()), Arc::new(|_: &str| {}));
         let dirs = PluginDirs {
             first_party: Some(test_plugin("../first-party")),
             third_party: None,
@@ -194,4 +186,13 @@ fn main() {
             eprintln!("readers: {}", line.join(", "));
         }
     });
+}
+
+/// The plugin runtime, or stop: without Deno the host never starts, and every plugin case would
+/// measure the engine alone and look cheap (a 2026-11-06 run did exactly that).
+fn runtime(tmp: &Tmp) -> Result<Runtime, String> {
+    match Runtime::find(tmp.path().join("rt")) {
+        Ok(rt) => Ok(rt),
+        Err(e) => panic!("plugin runtime: {e}"),
+    }
 }

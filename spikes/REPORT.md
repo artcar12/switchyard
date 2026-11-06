@@ -829,3 +829,53 @@ The plugin costs 1.05 to 1.43 points over the Rust reader, about half on the eng
 ### What it means
 
 Against 3% of one core, agy as a plugin measures 3.41 to 3.77%. It doesn't fit, and the reason is the baseline: the engine with no plugin at all is already at 2.3 to 2.8% on this machine's data, mostly the Claude reader's 2 s index and 500 ms live read. That leaves 0.2 to 0.7 points for every plugin, and agy alone needs 1.1 to 1.4. P4 and P5 move the opencode and Claude readers into Deno too, so P6 can't fit 3% at today's cadence with any plugin cost cut short of a design change: index on a change notification instead of every 2 s (P0 measured a third off Deno), a slower live read, or a higher budget. That's Arthur's call before P4 (SY-12). The fix above stands either way, since P4 and P5 stat through the same service.
+
+## Night run: SY-44.11, P4, P5 idle CPU and Claude index speed (measured 2026-11-06, Mac, agent shell)
+
+Same Intel Mac, Jamf running as always, the installed Switchyard app running (not measured), nothing building. Load average 2.2 to 3.5 during the runs (context only). Code: main at 8d6f30e, release builds, `scripts/measure-plugin-idle.py`, 3 rounds, 15 s settle, 60 s window, per-process CPU. Deno 2.9.8 from `scripts/fetch-deno.sh`, passed as `SWITCHYARD_DENO`.
+
+A first attempt the same night didn't count: main's tree had no `target/deno`, so the host never started, every plugin case measured the engine alone, and nothing said so (Deno 0.00%, RSS 0). `plugin_idle` now stops with an error when it finds no runtime.
+
+### SY-44.11: index on change, before (2c0b5df) and after (AC #5)
+
+Four cases at the same time each round (`--plugin-alone --against`):
+
+| Case | Round 1 | Round 2 | Round 3 |
+|---|---|---|---|
+| no plugin, before | 2.04% | 2.04% | 2.02% |
+| no plugin, after | 0.65% | 0.61% | 0.66% |
+| agy alone, before (engine / Deno / total) | 2.44 / 0.35 / 2.79% | 2.41 / 0.38 / 2.79% | 2.44 / 0.35 / 2.79% |
+| agy alone, after | 0.75 / 0.18 / 0.93% | 0.73 / 0.20 / 0.93% | 0.73 / 0.20 / 0.93% |
+
+Index on change takes the engine alone from about 2.0% to 0.6%, and agy as the only agy reader from 2.8% to 0.9%. Engine RSS with no plugin falls from about 120 to 85 MB.
+
+### P4: opencode (SY-44.5 AC #2)
+
+| Case | Round 1 | Round 2 | Round 3 | no plugin, same rounds |
+|---|---|---|---|---|
+| opencode shadow (engine / Deno / total) | 0.80 / 0.22 / 1.02% | 0.80 / 0.22 / 1.01% | 0.75 / 0.23 / 0.98% | 0.67 to 0.68% |
+| opencode alone | 0.73 / 0.17 / 0.90% | 0.73 / 0.18 / 0.91% | 0.70 / 0.17 / 0.87% | 0.63 to 0.73% |
+
+opencode as a plugin costs about 0.2 points over the engine alone, shadow or alone. Deno RSS about 72 to 81 MB.
+
+### P5: Claude (SY-44.6 AC #3)
+
+| Case | Round 1 | Round 2 | Round 3 | no plugin, same rounds |
+|---|---|---|---|---|
+| claude_code shadow (engine / Deno / total) | 4.73 / 9.06 / 13.78% | 4.79 / 9.34 / 14.13% | 4.61 / 8.62 / 13.23% | 0.63 to 0.68% |
+| claude_code alone | 4.01 / 8.88 / 12.89% | 4.19 / 9.52 / 13.72% | 4.01 / 9.12 / 13.13% | 0.65 to 0.77% |
+| all three shadows | 5.21 / 11.98 / 17.18% | 5.21 / 11.15 / 16.36% | 5.29 / 11.17 / 16.46% | 0.68 to 0.72% |
+
+The Claude plugin alone costs about 12.5 points over the engine alone, against a 3% budget for everything: 9% in Deno and 3.4% more in the engine. RSS is the other problem: Deno 650 to 720 MB, the engine 370 to 400 MB alone (85 MB without it). agy and opencode together add about 0.5 point, so the Claude plugin is the whole gap. Where it goes isn't measured yet (SY-44.12).
+
+### Claude index speed (SY-44.6 AC #3)
+
+- `claude_index_speed` (Rust, synthetic): 392 MB in 400 transcripts, best of 5 full indexes 0.90 s (436 MB/s).
+- One full snapshot of this machine's data, `switchyard --once --json`, 3 runs each after a warm-up, same output bytes both ways:
+
+| Reader | real | user | sys |
+|---|---|---|---|
+| Rust | 7.74 to 7.86 s | 6.81 to 6.88 s | 0.87 to 0.92 s |
+| TS plugin (`--plugin-reader`) | 20.16 to 20.43 s | 17.11 to 17.35 s | 5.64 to 5.75 s |
+
+The plugin's full index is 2.6 times the Rust reader's, with 6 times the system time (host calls and reads through the framing).

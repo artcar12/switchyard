@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-11-06 01:12'
+updated_date: '2026-11-06 06:39'
 labels: []
 dependencies: []
 priority: low
@@ -197,4 +197,6 @@ Then tell the agent: soak ok, or the doctor line. That checks SY-44.5 AC #4.
 SY-44.6 claude_code shadow soak (ACs #4 and #5 of SY-44.6), Mac, 7 days. It runs together with the agy and opencode soaks: the app runs one shadow per first-party plugin. Setup: build Switchyard.app from main after the SY-44.6 merge, with scripts/fetch-deno.sh run in that checkout first. Start it; the app log should have a '[plugins] claude_code: shadow' line.
 After 7 days run: switchyard doctor, and read the line 'plugin claude_code shadow:'. Good means: it starts with 'clean'; index and live both say 0 differ; index 'most rows' is at least 200, with desktop and CLI sessions both in use during the week; the run time is near 168 h; plugin errors and panics are 0 or close to it. If it says DIFFERS, paste the line (counts and field names only).
 Then tell the agent: soak ok, or the doctor line. That checks SY-44.6 ACs #4 and #5.
+
+2026-11-06 night run, for Arthur: the Claude plugin is far over budget (13% of a core alone, Deno 650-720 MB RSS; agy and opencode about 0.2 point each; index on change brought the engine alone from 2.0% to 0.6%). SY-44.12 is the fix and P6 now waits on it. Soak cost: an app built from main runs all three shadows, measured 16.4-17.2% of a core and about 1.2 GB RSS, for the whole 7-day Claude soak. Either accept that for the soak, run only the agy and opencode soaks now (3 days, about 0.5 point together) and the Claude soak after SY-44.12, or wait.
 <!-- SECTION:NOTES:END -->
