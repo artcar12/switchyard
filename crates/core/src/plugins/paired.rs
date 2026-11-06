@@ -141,6 +141,9 @@ pub struct Paired {
     /// A Rust index pass that was late: applied at the first pass after it ends; and since when.
     late: Option<Receiver<Result<IndexResult, String>>>,
     late_since: Option<std::time::Instant>,
+    /// The scan the last Rust job started with: a `Scan::Live` pass the reader calls full (a
+    /// first pass) reads only the live sessions, so it doesn't make the Rust ids whole.
+    rust_scan: Scan,
     /// Failed Rust passes in a row.
     rust_failures: u32,
     /// Which side's rows the slot serves (`pick`).
@@ -187,6 +190,7 @@ impl Paired {
             rust_ids,
             late: None,
             late_since: None,
+            rust_scan: Scan::Full,
             rust_failures: 0,
             serving: Serving::default(),
             fresh: true,
@@ -357,12 +361,12 @@ impl SessionProvider for Paired {
             });
         // A late Rust pass not applied yet holds the Rust reader's scan state: none starts.
         let rust = self.late.is_none().then(|| {
-            self.rust
-                .index_job(if std::mem::take(&mut self.rust_full_due) {
-                    Scan::Full
-                } else {
-                    scan
-                })
+            self.rust_scan = if std::mem::take(&mut self.rust_full_due) {
+                Scan::Full
+            } else {
+                scan
+            };
+            self.rust.index_job(self.rust_scan)
         });
         Box::new(move || {
             let theirs = rust.map(|job| {
@@ -458,7 +462,7 @@ impl SessionProvider for Paired {
                 .unwrap_or_else(PoisonError::into_inner);
             match rust {
                 Ok(d) => {
-                    if d.full {
+                    if d.full && self.rust_scan != Scan::Live {
                         *ids = Some(BTreeSet::new());
                     }
                     // Before the first full pass every row is kept (`None`).
@@ -871,6 +875,56 @@ mod tests {
         drop(tee);
         let got = counts(&c.file, |c| c.rust_errors >= 1);
         assert_eq!((got.rust_errors, got.plugin_errors), (1, 0), "{got:?}");
+        c.host.shutdown();
+    }
+
+    /// A Rust side whose every pass says it's full and finds nothing.
+    struct Empty;
+
+    impl SessionProvider for Empty {
+        fn provider(&self) -> ProviderId {
+            crate::providers::agy::ID
+        }
+        fn live(
+            &mut self,
+            _: &dyn Platform,
+            _: &[ProcInfo],
+        ) -> Result<Vec<LiveSession>, ProviderError> {
+            Ok(Vec::new())
+        }
+        fn index_job(&mut self, _: Scan) -> IndexJob {
+            Box::new(|| Box::new(()) as IndexResult)
+        }
+        fn apply_index(&mut self, _: IndexResult) -> Result<IndexDelta, ProviderError> {
+            Ok(IndexDelta {
+                full: true,
+                sessions: Vec::new(),
+                removed: Vec::new(),
+            })
+        }
+        fn prose(&self, _: &str) -> Result<Vec<ProseEntry>, ProviderError> {
+            Ok(Vec::new())
+        }
+        fn owner(&self, _: &Session, _: &[ProcInfo]) -> Option<Owner> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_live_scan_is_not_the_rust_reader_s_first_full_pass() {
+        if deno().is_none() {
+            return;
+        }
+        let c = case("paired-live-first");
+        let mut slot = Paired::new(plugin(&c), Box::new(Empty));
+        // The engine's first pass is a live one: a reader's first pass says it's full, but a
+        // live one reads only the live sessions, so every row is still kept.
+        assert!(slot.index(Scan::Live).is_ok());
+        assert!(rust_has(crate::providers::agy::ID, "not-a-session"));
+        // A changed pass that's full is whole.
+        assert!(slot.index(Scan::Changed).is_ok());
+        assert!(!rust_has(crate::providers::agy::ID, "not-a-session"));
+        drop(slot);
         c.host.shutdown();
     }
 
