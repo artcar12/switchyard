@@ -141,8 +141,10 @@ pub fn registry_manifest(m: &PluginManifest) -> Manifest {
 /// Find, resolve and register the plugins: those that may load go to `host` and the registry,
 /// first-party ones (shadows and readers) to `host` only, the rest leave both. The first-party
 /// agents whose plugin reads them go to the registry's readers (`registry::set_readers`) while
-/// the host can run them (Deno found, the plugin not marked incompatible or refused), so a plugin
-/// that can't run leaves its agent to the Rust reader until it can.
+/// the host can run them (Deno found, the plugin not marked incompatible), so a plugin that can't
+/// run leaves its agent to the Rust reader until it can. A refusal doesn't: it stands only
+/// `REFUSED_FOR` and is checked again at the plugin's next call, which a Rust reader would never
+/// make; the paired slot keeps the agent's rows meanwhile (`paired::pick`).
 pub fn load(
     cfg: &Config,
     approvals: &[(String, PluginApproval)],
@@ -170,7 +172,7 @@ pub fn load(
                 .unwrap_or_default(),
         });
         shadows.push(m.id.as_str().to_owned());
-        if i.reader() && host.runtime().is_ok() && host.blocked(m.id.as_str()).is_none() {
+        if i.reader() && host.runtime().is_ok() && !host.incompatible(m.id.as_str()) {
             readers.push((m.id, hash.clone()));
         }
     }

@@ -363,25 +363,30 @@ impl SessionProvider for Paired {
             } else {
                 scan
             };
-            self.rust.index_job(self.rust_scan)
+            let rust = &mut self.rust;
+            let scan = self.rust_scan;
+            // A panic building the job is a failed Rust pass, not the slot's: the plugin reads on.
+            caught(|| rust.index_job(scan)).map_err(|p| panic_text(&*p))
         });
         Box::new(move || {
             let theirs = rust.map(|job| {
+                let job = job?;
                 let (tx, rx) = mpsc::channel();
                 let spawned = std::thread::Builder::new()
                     .name("switchyard-index-rust-shadow".into())
                     .spawn(move || {
                         let _ = tx.send(caught(job).map_err(|p| panic_text(&*p)));
                     });
-                (spawned, rx)
+                Ok((spawned, rx))
             });
             let plugin = plugin();
             let rust = match theirs {
                 None => RustPass::Waiting,
-                Some((Err(e), _)) => {
+                Some(Err(p)) => RustPass::Done(Err(p)),
+                Some(Ok((Err(e), _))) => {
                     RustPass::Done(Err(format!("no thread for the Rust reader's index: {e}")))
                 }
-                Some((Ok(_), rx)) => match rx.recv_timeout(RUST_GRACE) {
+                Some(Ok((Ok(_), rx))) => match rx.recv_timeout(RUST_GRACE) {
                     Ok(r) => RustPass::Done(r),
                     Err(RecvTimeoutError::Timeout) => RustPass::Late(rx),
                     Err(RecvTimeoutError::Disconnected) => {
@@ -400,9 +405,17 @@ impl SessionProvider for Paired {
         let r = result
             .downcast::<PairResult>()
             .map_err(|_| ProviderError::Format("index result from another provider".into()))?;
-        let plugin = self.plugin.apply_index(r.plugin);
+        // A panic applying the plugin's pass still applies the Rust reader's (its scan state is
+        // in it).
+        let PairResult {
+            plugin: mine_result,
+            rust: rust_pass,
+        } = *r;
+        let mine = &mut self.plugin;
+        let plugin = caught(|| mine.apply_index(mine_result))
+            .unwrap_or_else(|p| Err(ProviderError::Panicked(panic_text(&*p))));
         // The Rust pass to apply now, if one ended: this job's, or a late one's.
-        let ended = match r.rust {
+        let ended = match rust_pass {
             RustPass::Done(x) => Some(x),
             RustPass::Late(rx) => {
                 self.late = Some(rx);

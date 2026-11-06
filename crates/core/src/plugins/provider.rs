@@ -577,6 +577,11 @@ impl SessionProvider for PluginProvider {
         true
     }
 
+    /// The engine's rows of this agent are this plugin's once it has indexed any.
+    fn plugin_read(&self) -> bool {
+        !self.rows.is_empty()
+    }
+
     fn live(
         &mut self,
         platform: &dyn Platform,
