@@ -21,6 +21,7 @@ use switchyard_core::plugins::testkit::{Tmp, deno, host, plugins_dir, stage_case
 use switchyard_core::plugins::trust::{PluginDirs, State};
 use switchyard_core::plugins::{active, paired, serve, shadow_pair};
 use switchyard_core::providers::{agy, claude_code, opencode, registry};
+use switchyard_core::store::{SearchSync, Store};
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
@@ -244,5 +245,65 @@ fn the_rollback_setting_puts_the_rust_reader_back() {
         agy_rows(&engine) == 1
     });
     assert!(back_on, "the plugin didn't read again");
+    h.shutdown();
+}
+
+/// AC #5: the swap erases no row. A session the Rust reader finds and the plugin doesn't keeps
+/// its search row while the plugin reads (the Rust reader beside it still finds it); a row
+/// neither side finds goes, as before P6.
+#[test]
+fn a_session_only_the_rust_shadow_finds_keeps_its_search_row() {
+    let _one = serial();
+    if deno().is_none() {
+        return;
+    }
+    let tmp = Tmp::new("reader-keeps");
+    // The other way round from `config`: the Rust reader reads the fixture, the plugin an empty
+    // folder.
+    let mut cfg = config(&tmp);
+    let empty = cfg.agy_dir.clone();
+    cfg.agy_dir = tmp.path().join("case/data");
+    cfg.plugin_mut(agy::ID)
+        .settings
+        .insert("data_dir".into(), json!(empty.display().to_string()));
+    let (h, _) = host(tmp.path());
+    let store = Store::open_in_memory().unwrap();
+    let full: std::collections::BTreeSet<_> = [agy::ID].into();
+    let mut sync = SearchSync::default();
+    // Before the swap (the rollback is the same arrangement): the Rust reader's row is indexed.
+    let back = rollback(&cfg);
+    assert_eq!(load(&back, &h), State::Shadow);
+    let mut engine = Engine::new(&back, NoProcs);
+    assert_eq!(indexed(&mut engine), [SESSION]);
+    let r = store
+        .sync_search(&engine.snapshot().sessions, &full, &mut sync)
+        .unwrap();
+    assert_eq!(r.added, 1, "{r:?}");
+    drop(engine);
+    // The plugin reads and finds nothing; its full pass leaves the row, as the Rust reader beside
+    // it still finds the session.
+    assert_eq!(load(&cfg, &h), State::Reader);
+    let mut engine = Engine::new(&cfg, NoProcs);
+    for _ in 0..3 {
+        engine.index_now(Instant::now()).unwrap();
+    }
+    assert!(
+        engine
+            .snapshot()
+            .sessions
+            .iter()
+            .all(|r| r.session.provider != agy::ID),
+        "the plugin reads an empty folder"
+    );
+    assert!(paired::rust_has(agy::ID, SESSION));
+    let r = store
+        .sync_search(&engine.snapshot().sessions, &full, &mut sync)
+        .unwrap();
+    assert_eq!(r.removed, 0, "{r:?}");
+    // With no Rust reader finding it either (the paired slot gone), the row goes.
+    drop(engine);
+    assert!(!paired::rust_has(agy::ID, SESSION));
+    let r = store.sync_search(&[], &full, &mut sync).unwrap();
+    assert_eq!(r.removed, 1, "{r:?}");
     h.shutdown();
 }

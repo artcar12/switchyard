@@ -16,10 +16,11 @@
 //! `reader: "plugin"` and `shadow: false` the plugin reads alone, with nothing to fall back to. Otherwise (the rollback, no Deno, a blocked plugin) the
 //! Rust reader reads, as before P6.
 
+use std::collections::{BTreeSet, HashMap};
 #[cfg(test)]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock, Weak};
 
 use super::provider::PluginProvider;
 use super::shadow_pair::{self, PairTee};
@@ -33,6 +34,40 @@ use crate::providers::{
     IndexJob, IndexResult, LiveSince, Owner, ProseEntry, ProseSource, ProviderError, ResumeCmd,
     Scan, SessionProvider,
 };
+
+/// The ids each paired slot's Rust reader holds (its last applied index), by agent: what the
+/// search index keeps while the plugin reads (`rust_has`). Weak, so a slot built again (a rollback,
+/// a config change) or dropped stops keeping anything.
+type RustIds = Arc<RwLock<BTreeSet<String>>>;
+type Published = HashMap<ProviderId, Weak<RwLock<BTreeSet<String>>>>;
+static RUST_IDS: RwLock<Option<Published>> = RwLock::new(None);
+
+/// Whether the Rust reader beside agent `provider`'s plugin holds session `id` (AC #5 of
+/// SY-44.7.2): the search index doesn't drop a row the plugin doesn't find while the Rust shadow
+/// still does, so the swap erases nothing; `doctor` counts such rows as `only rust`. False when
+/// no paired slot reads `provider` (the reader's rows are then the whole truth, as before P6).
+pub fn rust_has(provider: ProviderId, id: &str) -> bool {
+    let ids = RUST_IDS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .and_then(|m| m.get(&provider))
+        .and_then(Weak::upgrade);
+    ids.is_some_and(|s| {
+        s.read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(id)
+    })
+}
+
+/// Make `ids` the set `rust_has` reads for `provider`.
+fn publish(provider: ProviderId, ids: &RustIds) {
+    RUST_IDS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(HashMap::new)
+        .insert(provider, Arc::downgrade(ids));
+}
 
 /// Whether the plugin reads agent `m` under `cfg` (see the module docs).
 pub fn plugin_reads(m: &Manifest, cfg: &Config) -> bool {
@@ -60,6 +95,8 @@ pub struct Paired {
     rust: Box<dyn SessionProvider>,
     /// The tee to hand both sides to; `None`: the one attached for the agent, if any.
     tee: Option<Arc<PairTee>>,
+    /// The Rust reader's ids, for `rust_has`.
+    rust_ids: RustIds,
 }
 
 /// A `Paired` index job's result: the plugin's, and the Rust reader's or its panic.
@@ -70,10 +107,13 @@ struct PairResult {
 
 impl Paired {
     pub fn new(plugin: PluginProvider, rust: Box<dyn SessionProvider>) -> Paired {
+        let rust_ids = RustIds::default();
+        publish(plugin.provider(), &rust_ids);
         Paired {
             plugin,
             rust,
             tee: None,
+            rust_ids,
         }
     }
 
@@ -85,9 +125,8 @@ impl Paired {
         tee: Arc<PairTee>,
     ) -> Paired {
         Paired {
-            plugin,
-            rust,
             tee: Some(tee),
+            ..Paired::new(plugin, rust)
         }
     }
 
@@ -213,6 +252,20 @@ impl SessionProvider for Paired {
             }
             Err(p) => Err(ProviderError::Panicked(p)),
         };
+        // A failed Rust pass keeps the ids it had (as the engine keeps a failed reader's rows).
+        if let Ok(d) = &rust {
+            let mut ids = self
+                .rust_ids
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            if d.full {
+                ids.clear();
+            }
+            for r in &d.removed {
+                ids.remove(r);
+            }
+            ids.extend(d.sessions.iter().map(|s| s.id.clone()));
+        }
         if let Some(t) = self.tee() {
             let (rp, pp) = (&self.rust, &self.plugin);
             let rust_side = rust.as_ref().ok().map(|d| {

@@ -282,7 +282,9 @@ impl Store {
                 continue;
             }
             by_id.retain(|id, k| {
-                let seen = k.pass == pass;
+                // A row the reading plugin doesn't find but the Rust reader beside it still does
+                // stays (P6 swap, SY-44.7.2): only rows neither side finds go.
+                let seen = k.pass == pass || crate::plugins::paired::rust_has(*provider, id);
                 if !seen {
                     report.removed += 1;
                     writes.push(Write::Delete(*provider, id.clone()));
