@@ -327,17 +327,16 @@ pub fn resolve(
                 Some(_) => {}
             }
         }
-        let off = ProviderId::new(&f.id)
-            .and_then(|id| cfg.plugin(id))
-            .and_then(|p| p.enabled)
-            == Some(false);
-        if off {
-            f.state = State::Disabled;
-        } else if f.origin == Origin::FirstParty
+        let pc = ProviderId::new(&f.id).and_then(|id| cfg.plugin(id));
+        let off = pc.and_then(|p| p.enabled) == Some(false);
+        let first_party = f.origin == Origin::FirstParty
             && crate::providers::FIRST_PARTY
                 .iter()
-                .any(|p| p.as_str() == f.id)
-        {
+                .any(|p| p.as_str() == f.id);
+        if off || (first_party && pc.and_then(|p| p.shadow) == Some(false)) {
+            // `shadow: false` stops the plugin only; the Rust provider reads `enabled`.
+            f.state = State::Disabled;
+        } else if first_party {
             f.state = State::Shadow;
         }
     }
@@ -523,6 +522,21 @@ pub(crate) mod tests {
             resolve(discover(&dirs), &[], &cfg)[0].state,
             State::Disabled
         );
+        // `shadow: false` stops the shadow and leaves the Rust provider on.
+        let mut cfg = config();
+        cfg.plugin_mut(crate::providers::agy::ID).shadow = Some(false);
+        cfg.plugin_mut(ProviderId::new("mine").unwrap()).shadow = Some(false);
+        let got = states(&resolve(discover(&dirs), &[], &cfg));
+        assert_eq!(got[0], ("agy/agy".into(), State::Disabled));
+        assert_eq!(
+            got[1],
+            ("mine/mine".into(), State::Ready),
+            "only first-party shadows"
+        );
+        assert!(crate::providers::registry::enabled(
+            &cfg,
+            crate::providers::agy::ID
+        ));
     }
 
     #[test]

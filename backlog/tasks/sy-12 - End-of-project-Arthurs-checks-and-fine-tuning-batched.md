@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-11-06 06:39'
+updated_date: '2026-11-06 13:07'
 labels: []
 dependencies: []
 priority: low
@@ -199,4 +199,8 @@ After 7 days run: switchyard doctor, and read the line 'plugin claude_code shado
 Then tell the agent: soak ok, or the doctor line. That checks SY-44.6 ACs #4 and #5.
 
 2026-11-06 night run, for Arthur: the Claude plugin is far over budget (13% of a core alone, Deno 650-720 MB RSS; agy and opencode about 0.2 point each; index on change brought the engine alone from 2.0% to 0.6%). SY-44.12 is the fix and P6 now waits on it. Soak cost: an app built from main runs all three shadows, measured 16.4-17.2% of a core and about 1.2 GB RSS, for the whole 7-day Claude soak. Either accept that for the soak, run only the agy and opencode soaks now (3 days, about 0.5 point together) and the Claude soak after SY-44.12, or wait.
+
+2026-11-06, soak choice answered (Arthur): Claude soak after SY-44.12. To run the agy and opencode soaks now: build Switchyard.app from main (scripts/fetch-deno.sh first), and before starting it add to config.json: "plugins": {"claude_code": {"shadow": false}} (merge into an existing plugins entry). Claude itself keeps working; only its plugin shadow is off. Then follow the SY-44.4 and SY-44.5 soak steps above. The app log should show agy and opencode shadow lines and no claude_code one. When SY-44.12 lands, remove that setting and start the 7-day Claude soak (SY-44.6 steps above).
+
+Correction to the line above: the config is ~/Library/Application Support/com.artcar12.switchyard/config.json, and the installed build's config is still in the pre-P1 shape (no plugins key), so start the new build once to migrate it, quit, then add claude_code shadow false under plugins and start it again. Or ask the agent to add the setting after that first start.
 <!-- SECTION:NOTES:END -->

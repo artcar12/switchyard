@@ -172,6 +172,11 @@ pub struct PluginConfig {
     /// rebuilds nothing, and is read per call (`plugins::serve`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capabilities_from_plugin: Option<bool>,
+    /// A first-party plugin's shadow beside its Rust provider (plugin design §14, P3 to P5): off
+    /// when false, so a soak can leave out a shadow that costs too much (the Claude one, until
+    /// SY-44.12). Only the plugin is affected: the Rust provider serves as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<bool>,
 }
 
 /// A tag the user can put on sessions and projects.
