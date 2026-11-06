@@ -9,6 +9,16 @@ use crate::plugins::testkit::{Tmp, control, deno, entry, host};
 
 const LONG: Duration = Duration::from_secs(60);
 
+/// The plugin folders `deno info` ran for, in this test process (`Host::imports_checked`).
+pub(super) static INFO_RUNS: std::sync::Mutex<Vec<std::path::PathBuf>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Tests that need a check run again for an unchanged folder copy the plugin to a folder of their
+/// own: a pass is kept for the whole test process.
+fn info_runs(dir: &std::path::Path) -> usize {
+    super::lock(&INFO_RUNS).iter().filter(|d| *d == dir).count()
+}
+
 fn titles(v: &Value, key: &str) -> Vec<(String, String)> {
     v[key]
         .as_array()
@@ -526,17 +536,60 @@ fn an_import_of_a_device_is_refused_without_reading_it() {
     e.hash = crate::plugins::trust::permission_hash(&e.dir, &e.manifest).unwrap();
     let (h, _) = host(data.path());
     h.register(e);
-    let t = std::time::Instant::now();
     let err = h
         .call("sy_escape", Ctx::Main, "live", json!({}), LONG)
         .unwrap_err();
     // Refused because the import resolves nowhere, not because `deno info` ran out of time
-    // reading the device.
+    // reading the device (that refusal says it took over its deadline). How long it took isn't
+    // checked: import checks take turns, so it includes the wait for the other tests' checks.
     assert!(
         matches!(&err, CallError::Refused(m) if !m.contains("took over")),
         "{err:?}"
     );
-    assert!(t.elapsed() < Duration::from_secs(18), "{:?}", t.elapsed());
+    h.shutdown();
+}
+
+/// A passing import check is run once per process for a folder as hashed: another context and
+/// another host load without running `deno info` again; a changed folder is checked again.
+#[test]
+fn an_import_check_that_passed_isnt_run_again_for_the_same_folder() {
+    if deno().is_none() {
+        return;
+    }
+    let data = Tmp::new("infoonce");
+    let dir = data.path().join("plugin");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["switchyard-plugin.json", "plugin.ts"] {
+        std::fs::copy(
+            crate::plugins::testkit::test_plugin("sy_test").join(f),
+            dir.join(f),
+        )
+        .unwrap();
+    }
+    let dir = std::fs::canonicalize(&dir).unwrap();
+    let entry_for = || {
+        let mut e = entry("sy_test", data.path());
+        e.dir = dir.clone();
+        e.hash = crate::plugins::trust::permission_hash(&e.dir, &e.manifest).unwrap();
+        e
+    };
+    let (h, _) = host(data.path());
+    h.register(entry_for());
+    for ctx in Ctx::ALL {
+        h.call("sy_test", ctx, "live", json!({}), LONG).unwrap();
+    }
+    h.shutdown();
+    let (h, _) = host(data.path());
+    h.register(entry_for());
+    h.call("sy_test", Ctx::Main, "live", json!({}), LONG)
+        .unwrap();
+    assert_eq!(info_runs(&dir), 1);
+    let code = std::fs::read_to_string(dir.join("plugin.ts")).unwrap();
+    std::fs::write(dir.join("plugin.ts"), format!("{code}\n// changed\n")).unwrap();
+    h.register(entry_for());
+    h.call("sy_test", Ctx::Main, "live", json!({}), LONG)
+        .unwrap();
+    assert_eq!(info_runs(&dir), 2);
     h.shutdown();
 }
 

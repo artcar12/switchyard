@@ -453,8 +453,6 @@ struct Health {
     backoff: Option<(Instant, Duration)>,
     last_error: String,
     incompatible: Option<String>,
-    /// The hash the import check passed for.
-    imports_ok: Option<String>,
     refused: Option<(String, String)>,
     /// When a refusal is checked again: a folder caught mid-write, or a `deno info` that failed
     /// once, mustn't keep a plugin off until the app restarts.
@@ -1031,6 +1029,61 @@ impl Host {
         ));
     }
 
+    /// `check_imports`, run once per process for each passing (runtime, folder, permission hash):
+    /// the folder was just checked against that hash, so its modules are the ones that passed.
+    /// Every `deno info` is an exec of the whole Deno binary, and on a Mac whose endpoint
+    /// security scans each exec they queue machine-wide (about 1.3 s each for Deno's 99 MB,
+    /// measured for SY-44.7.1): one per context and per host pushed a busy machine's checks past
+    /// `INFO_DEADLINE`. Checks run one at a time, so the wait for a turn isn't spent inside a
+    /// check's deadline and a context that waited finds the result its sibling just recorded. A
+    /// refusal is shared the same way for `REFUSED_FOR`, so a plugin's contexts don't each run
+    /// a check bound to fail, then checked again. A pass is kept only if the folder still has
+    /// the hash after the check: one changed while `deno info` read it isn't trusted. The SDK
+    /// under `rt.dir` is the app's own and isn't checked again in a process.
+    fn imports_checked(&self, rt: &Runtime, entry: &PluginEntry) -> Result<(), String> {
+        type Key = (PathBuf, PathBuf, PathBuf, String);
+        static PASSED: Mutex<Vec<Key>> = Mutex::new(Vec::new());
+        static REFUSED: Mutex<Vec<(Key, Instant, String)>> = Mutex::new(Vec::new());
+        static CHECKING: Mutex<()> = Mutex::new(());
+        let key = (
+            rt.deno.clone(),
+            rt.dir.clone(),
+            entry.dir.clone(),
+            entry.hash.clone(),
+        );
+        let known = || -> Option<Result<(), String>> {
+            if lock(&PASSED).contains(&key) {
+                return Some(Ok(()));
+            }
+            let mut refused = lock(&REFUSED);
+            refused.retain(|(_, until, _)| *until > Instant::now());
+            refused
+                .iter()
+                .find(|(k, _, _)| *k == key)
+                .map(|(_, _, m)| Err(m.clone()))
+        };
+        if let Some(r) = known() {
+            return r;
+        }
+        let _turn = lock(&CHECKING);
+        if let Some(r) = known() {
+            return r;
+        }
+        #[cfg(test)]
+        lock(&tests::INFO_RUNS).push(entry.dir.clone());
+        let r = self.check_imports(rt, entry).and_then(|()| {
+            match super::trust::permission_hash(&entry.dir, &entry.manifest) {
+                Ok(h) if h == entry.hash => Ok(()),
+                _ => Err("its folder changed while its imports were checked".to_owned()),
+            }
+        });
+        match &r {
+            Ok(()) => lock(&PASSED).push(key),
+            Err(m) => lock(&REFUSED).push((key, Instant::now() + REFUSED_FOR, m.clone())),
+        }
+        r
+    }
+
     /// Check that the plugin's module graph stays inside its folder and the SDK (design §10):
     /// Deno's own `deno info` lists every module the entry loads.
     fn check_imports(&self, rt: &Runtime, entry: &PluginEntry) -> Result<(), String> {
@@ -1196,23 +1249,13 @@ impl Host {
                 return Err(CallError::Refused(m));
             }
         }
-        let checked = lock(&self.health)
-            .get(&(plugin.to_owned(), ctx))
-            .and_then(|h| h.imports_ok.clone())
-            == Some(entry.hash.clone());
-        if !checked {
-            if let Err(m) = self.check_imports(rt, &entry) {
-                lock(&self.health)
-                    .entry((plugin.to_owned(), ctx))
-                    .or_default()
-                    .refuse(&entry.hash, &m);
-                self.say(&format!("plugin {plugin}: refused: {m}"));
-                return Err(CallError::Refused(m));
-            }
-            let mut all = lock(&self.health);
-            let h = all.entry((plugin.to_owned(), ctx)).or_default();
-            h.imports_ok = Some(entry.hash.clone());
-            h.refused = None;
+        if let Err(m) = self.imports_checked(rt, &entry) {
+            lock(&self.health)
+                .entry((plugin.to_owned(), ctx))
+                .or_default()
+                .refuse(&entry.hash, &m);
+            self.say(&format!("plugin {plugin}: refused: {m}"));
+            return Err(CallError::Refused(m));
         }
         let url = file_url(&entry.dir.join(&entry.manifest.entry));
         let load = self.send(

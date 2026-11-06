@@ -17,13 +17,32 @@ use crate::providers::{Scan, SessionProvider};
 
 const LIMITS: TailLimits = crate::summaries::prompt::TURN_LIMITS;
 
-/// The plugin `name` served from `host`, its config, over a case staged by `stage_it`.
+/// These tests run one at a time, each case on the one host: on a busy machine the Deno
+/// processes they would start beside the conformance tests' push `deno info` past its deadline.
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A plugin host for a test's cases, its runtime cached under `cache`.
+fn new_host(cache: &Path) -> Arc<Host> {
+    Host::new(
+        Runtime::find(cache.join("rt")),
+        Arc::new(Fixture::default()) as Arc<dyn crate::platform::Platform>,
+        Arc::new(|_: &str| {}),
+    )
+}
+
+/// The plugin `name` served from `host` (registered again with this case's settings), its
+/// config, over a case staged by `stage_it`.
 fn rig(
+    host: &Arc<Host>,
     cache: &Path,
     name: &str,
     case: &str,
     stage_it: impl FnOnce(&PluginManifest, &Path),
-) -> (Arc<Host>, Served, Config, PathBuf) {
+) -> (Served, Config, PathBuf) {
     let dir = std::fs::canonicalize(plugins_dir().join("first-party").join(name)).unwrap();
     let m = PluginManifest::read(&dir, true).unwrap();
     let hash = crate::plugins::trust::permission_hash(&dir, &m).unwrap();
@@ -46,11 +65,8 @@ fn rig(
     // A program path the user set is used by both sides.
     cfg.provider_paths
         .insert(m.id, PathBuf::from(format!("/opt/bin/{name}")));
-    let host = Host::new(
-        Runtime::find(cache.join("rt")),
-        Arc::new(Fixture::default()) as Arc<dyn crate::platform::Platform>,
-        Arc::new(|_: &str| {}),
-    );
+    // A fresh Worker for each case, whatever its settings.
+    host.unregister(name);
     host.register(PluginEntry {
         manifest: m,
         dir,
@@ -61,8 +77,8 @@ fn rig(
     host.load_for(name, Ctx::Serve, Duration::from_secs(120))
         .unwrap();
     let entry = host.entry(name).unwrap();
-    let served = Served::new(Arc::clone(&host), entry).unwrap();
-    (host, served, cfg, staged)
+    let served = Served::new(Arc::clone(host), entry).unwrap();
+    (served, cfg, staged)
 }
 
 /// Every session `rust` indexes: the plugin's resume and turns are the Rust provider's.
@@ -109,21 +125,23 @@ fn the_agy_plugin_answers_what_the_rust_provider_does() {
     if deno().is_none() {
         return;
     }
+    let _one = serial();
     let cache = Tmp::new("serve-agy");
+    let host = new_host(cache.path());
     let fixtures = plugins_dir().join("test/fixtures/agy");
     let mut seen = 0;
     for (case, _) in cases(&fixtures).unwrap() {
         if case == "argv" {
             continue;
         }
-        let (host, served, cfg, _) = rig(cache.path(), "agy", &case, |_, staged| {
+        let (served, cfg, _) = rig(&host, cache.path(), "agy", &case, |_, staged| {
             stage(&fixtures.join(&case), staged, staged).unwrap();
         });
         same_manifest(&served);
         let mut rust = crate::providers::agy::Agy::new(&cfg);
         seen += same_answers(&case, &mut rust, &served, &cfg);
-        host.shutdown();
     }
+    host.shutdown();
     assert!(seen >= 5, "{seen}");
 }
 
@@ -132,19 +150,21 @@ fn the_opencode_plugin_answers_what_the_rust_provider_does() {
     if deno().is_none() {
         return;
     }
+    let _one = serial();
     let cache = Tmp::new("serve-opencode");
+    let host = new_host(cache.path());
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode");
     let mut seen = 0;
     for (case, pair) in cases(&fixtures).unwrap() {
         assert_eq!(pair, CaseKind::Pair, "{case}");
-        let (host, served, cfg, _) = rig(cache.path(), "opencode", &case, |m, staged| {
+        let (served, cfg, _) = rig(&host, cache.path(), "opencode", &case, |m, staged| {
             stage_pair(m, &fixtures, &case, staged).unwrap();
         });
         same_manifest(&served);
         let mut rust = crate::providers::opencode::Opencode::new(&cfg);
         seen += same_answers(&case, &mut rust, &served, &cfg);
-        host.shutdown();
     }
+    host.shutdown();
     assert!(seen >= 5, "{seen}");
 }
 
@@ -156,7 +176,9 @@ fn no_resume_from_the_plugin_is_an_answer() {
     }
     let cache = Tmp::new("serve-none");
     let fixtures = plugins_dir().join("test/fixtures/agy");
-    let (host, served, cfg, _) = rig(cache.path(), "agy", "idle-final", |_, staged| {
+    let _one = serial();
+    let host = new_host(cache.path());
+    let (served, cfg, _) = rig(&host, cache.path(), "agy", "idle-final", |_, staged| {
         stage(&fixtures.join("idle-final"), staged, staged).unwrap();
     });
     let mut s = crate::model::tests::sample_session();
