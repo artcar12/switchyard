@@ -297,6 +297,8 @@ pub struct PluginProvider {
     /// `FAULTS_MAX`.
     faults: Vec<String>,
     live_faults: Vec<String>,
+    /// An index pass has been applied: the engine's rows of this agent are the plugin's.
+    read: bool,
     /// How long `live` waits for its context to load (on a thread of its own) before it
     /// reports "still loading": the engine's live tick never waits out a slow load.
     pub load_wait: Duration,
@@ -407,6 +409,7 @@ impl PluginProvider {
             live_ids: Vec::new(),
             faults: Vec::new(),
             live_faults: Vec::new(),
+            read: false,
             load_wait: LIVE_DEADLINE,
             changed: None,
             clock: None,
@@ -577,9 +580,10 @@ impl SessionProvider for PluginProvider {
         true
     }
 
-    /// The engine's rows of this agent are this plugin's once it has indexed any.
+    /// The engine's rows of this agent are this plugin's once it has applied a pass (none
+    /// found included).
     fn plugin_read(&self) -> bool {
-        !self.rows.is_empty()
+        self.read
     }
 
     fn live(
@@ -785,6 +789,7 @@ impl SessionProvider for PluginProvider {
             }
         };
         let full = v["full"].as_bool().unwrap_or(false) || out.state.first;
+        self.read = true;
         self.faults = v["faults"]
             .as_array()
             .into_iter()

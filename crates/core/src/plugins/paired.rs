@@ -349,13 +349,13 @@ impl SessionProvider for Paired {
     }
 
     fn index_job(&mut self, scan: Scan) -> IndexJob {
-        let plugin = self
-            .plugin
-            .index_job(if std::mem::take(&mut self.plugin_full_due) {
-                Scan::Full
-            } else {
-                scan
-            });
+        // The flag is cleared only once the job is made: a panic making it keeps the next full.
+        let plugin = self.plugin.index_job(if self.plugin_full_due {
+            Scan::Full
+        } else {
+            scan
+        });
+        self.plugin_full_due = false;
         // A late Rust pass not applied yet holds the Rust reader's scan state: none starts.
         let rust = self.late.is_none().then(|| {
             self.rust_scan = if std::mem::take(&mut self.rust_full_due) {
@@ -493,6 +493,18 @@ impl SessionProvider for Paired {
             }
         }
         let plugin_error = plugin.as_ref().err().map(ToString::to_string);
+        // A live Rust pass that says it's full (a reader's first) holds only the live sessions:
+        // never served as the agent's whole index.
+        let rust = if self.rust_scan == Scan::Live {
+            rust.map(|r| {
+                r.map(|mut d| {
+                    d.full = false;
+                    d
+                })
+            })
+        } else {
+            rust
+        };
         let out = pick(&mut self.serving, plugin, rust);
         // The plugin's error stays the slot's fault (`covered_fault`) while the Rust rows stand in.
         self.index_fault = plugin_error.filter(|_| out.is_ok());
@@ -1001,6 +1013,12 @@ mod tests {
         assert!(rebuilt.index(Scan::Full).is_err());
         assert!(rebuilt.live(&*c.fixture, &c.procs).is_err());
         assert_eq!(rebuilt.covered_fault(), None);
+        // The engine's first pass is live: the Rust reader's, though it says it's full, holds
+        // only the live sessions and isn't served as the whole index; its next pass is full and
+        // is.
+        let mut primed = Paired::new(failing(), Box::new(Agy::new(&c.cfg)));
+        assert!(primed.index(Scan::Live).is_err());
+        assert_eq!(primed.index(Scan::Changed).unwrap().sessions.len(), 1);
     }
 
     #[test]
