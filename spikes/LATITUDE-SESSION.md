@@ -15,7 +15,7 @@ You are a Claude session on Arthur's Latitude (Ubuntu 24.04, GNOME 46, Wayland),
 
 ## CURRENT STEP: 5, provider plugins on Linux (SY-44.9)
 
-Switchyard now reads every agent through TypeScript plugins (agy, opencode, Claude Code) running in a bundled Deno, beside the Rust readers they will replace. The Mac has passed all of this. This step checks the same on Linux, before the Rust readers are deleted. This machine has never built or run the Switchyard app. It uses Arthur's personal Claude account. Background: `docs/plugin-design.md`, spec §12 entries from 2026-11-02 on, and `spikes/REPORT.md` sections "Night run" and "SY-44.12".
+Handover, 2026-11-07: this step was first written on 2026-11-03; it was updated after the P6 swap (SY-44.7.2) merged to main at bc88d87. Since then the TypeScript plugins (agy, opencode, Claude Code), running in a bundled Deno, are the readers: their rows are served and written to the store. The Rust readers run beside them as a shadow for one release, counting differences only, and are deleted later (SY-44.7). If a plugin can't run (no Deno, or it fails before its first read), the Rust reader reads instead. The Mac has passed all of this (CI green on macOS and ubuntu). This step checks the same on real Linux, before the Rust readers are deleted. This machine has never built or run the Switchyard app. It uses Arthur's personal Claude account. Background: `docs/plugin-design.md`, spec §12 entries from 2026-11-02 on, and `spikes/REPORT.md` sections "Night run" and "SY-44.12".
 
 It replaces the old step 4 below, which tested a throwaway spike against a 2% budget. The real plugins and a 3% budget have superseded it: don't run step 4.
 
@@ -54,6 +54,7 @@ E. **Idle CPU (the 3% budget, engine plus Deno, per process).**
    - Run `uptime`, then `python3 -I scripts/measure-plugin-idle.py --plugin-alone --only claude_code,agy,opencode --together --settle 70 --rounds 3`, then `uptime` again. It takes about 8 minutes, so run it in the background and wait for it.
    - Then run `python3 -I scripts/measure-plugin-idle.py --shadow --settle 70 --rounds 3`.
    - Copy both tables verbatim, along with the `uptime` lines. A plugin case showing Deno at 0.00% means Deno didn't start; that run doesn't count, so say so.
+   - The first run is the shipped shape minus the Rust shadow, which costs engine CPU only; the second runs both readers for every agent, which is close to what the app now does. Both count.
 
 F. **Full index time.**
    - Run `target/release/switchyard --once --json > /dev/null` once to warm up.
@@ -62,7 +63,8 @@ F. **Full index time.**
 G. **Live, in the app (AC #2, live). This needs Arthur for about an hour of normal Claude use.**
    - Build the app: `npm ci && npm run tauri build -- --debug` from the repo root (Node 24). If it fails on a missing system package, record the error and ask Arthur before installing anything.
    - Start it from a shell that has SWITCHYARD_DENO set: `target/debug/switchyard-app`.
-   - Check the app log has a shadow line for each agent with data (`[plugins] <id>: shadow running`).
+   - Check the app log has, for each agent with data, `[plugins] <id>: the plugin reads; Rust reader shadow running`. Record verbatim any `[plugins]` line that says instead that the Rust reader reads, the plugin can't run, or there's no shadow thread, privacy-reduced.
+   - Also run `target/release/switchyard doctor` once early: each provider's `plugin <id>:` line should say `reader: its rows are served and written to the store`.
    - Arthur uses Claude as usual for at least an hour.
    - Then run `target/release/switchyard doctor` and record its `plugin <id> shadow:` lines verbatim. These are counts only.
    - Ask Arthur whether the app's tiles looked right and whether anything was missing. Record his answer verbatim.
