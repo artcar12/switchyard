@@ -72,6 +72,10 @@ pub fn counts_file(data_dir: &Path, id: ProviderId) -> PathBuf {
         .join(format!("{}.json", id.as_str()))
 }
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 /// One kind of pass's counts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -90,6 +94,14 @@ pub struct KindCounts {
     pub fields: BTreeMap<String, u64>,
     /// The most rows the Rust side had in a settled pass.
     pub most_rows: u64,
+    /// Live only: ticks that left sessions out because the two sides' index rows of them
+    /// weren't the same (each side lays its live rows over its own index, SY-44.9).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub out_of_step: u64,
+    /// Per field, the first differing values seen (`shadow::SAMPLES` at most, each once),
+    /// reduced to their shape (`shadow::reduced`): which way the field differs.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub samples: BTreeMap<String, Vec<super::shadow::Sample>>,
 }
 
 impl KindCounts {
@@ -101,6 +113,14 @@ impl KindCounts {
         self.duplicates += r.duplicates as u64;
         for (k, n) in &r.fields {
             *self.fields.entry(k.clone()).or_default() += *n as u64;
+        }
+        for (k, new) in &r.samples {
+            let kept = self.samples.entry(k.clone()).or_default();
+            for x in new {
+                if kept.len() < super::shadow::SAMPLES && !kept.contains(x) {
+                    kept.push(x.clone());
+                }
+            }
         }
         self.most_rows = self.most_rows.max(rows as u64);
     }
@@ -205,7 +225,11 @@ impl Counts {
                     format!("; fields: {}", fields.join(", "))
                 },
                 k.most_rows
-            )
+            ) + &if k.out_of_step > 0 {
+                format!(", {} ticks left sessions out of step", k.out_of_step)
+            } else {
+                String::new()
+            }
         };
         let p = &self.prose;
         format!(
@@ -735,11 +759,27 @@ pub(crate) fn live_report(r: &LiveRows, p: &LiveRows) -> ShadowReport {
         |rows: &LiveRows| -> Vec<Session> { rows.iter().map(|(s, _)| s.clone()).collect() };
     let mut report = compare(&sessions(r), &sessions(p));
     let status: BTreeMap<&str, LiveStatus> = p.iter().map(|(s, st)| (s.id.as_str(), *st)).collect();
-    let off = r
+    let off: Vec<(LiveStatus, LiveStatus)> = r
         .iter()
-        .filter(|(s, st)| status.get(s.id.as_str()).is_some_and(|p| p != st))
-        .count();
-    if off > 0 {
+        .filter_map(|(s, st)| {
+            let p = status.get(s.id.as_str())?;
+            (p != st).then_some((*st, *p))
+        })
+        .collect();
+    let off_n = off.len();
+    if off_n > 0 {
+        let as_json = |st: LiveStatus| serde_json::to_value(st).unwrap_or_default();
+        report.samples.insert(
+            "status".into(),
+            off.into_iter()
+                .take(super::shadow::SAMPLES)
+                .map(|(r, p)| super::shadow::Sample {
+                    rust: as_json(r),
+                    plugin: as_json(p),
+                })
+                .collect(),
+        );
+        let off = off_n;
         report.fields.insert("status".into(), off);
         // A row that differs only in its status counts as differing too.
         report.differ = report.differ.max(off);
@@ -817,7 +857,7 @@ impl Run {
                 &self.rust_index,
                 &p,
                 |s| Some(("resume", resume_json(calls.get(&s.id)?.resume.as_ref()))),
-                |s| Some(("resume", resume_json(plugin.resume_cmd(s).as_ref()))),
+                |s| Some(("resume", resume_json(plugin.index_resume_cmd(s).as_ref()))),
             );
             self.index_report = Some((report, self.rust_index.len()));
         }

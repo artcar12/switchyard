@@ -9,14 +9,14 @@
 //! A tee is found by agent (`tee`), so a slot built again (a config change) keeps feeding the
 //! same counts. The thread ends when its tee is replaced (`attach`) or dropped, writing the counts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use super::host::{Host, PluginEntry};
 use super::provider::shadow_prose;
-use super::shadow::{ShadowReport, compare_with};
+use super::shadow::{ShadowReport, compare, compare_with};
 use super::shadow_run::{
     Counts, LiveRows, PROSE_LIMITS, PROSE_SAMPLE, RustCalls, WRITE_EVERY, live_report,
     manifest_differences, normalized, now_ms, quiet, resume_json, starting_counts,
@@ -38,12 +38,17 @@ struct Pending {
     /// Index passes since the thread last took them, and whether any changed a row or failed.
     index_results: u64,
     index_changed: bool,
-    /// The newest live tick not taken: (Rust rows, plugin rows).
-    live: Option<(Vec<LiveSession>, Vec<LiveSession>)>,
+    /// The newest live tick not taken: (Rust rows, plugin rows, `index_gen` when it was read).
+    live: Option<LiveTick>,
+    /// Index passes handed over so far (and restarts): a live tick read over the index rows of
+    /// the generation it carries.
+    index_gen: u64,
     /// Failed calls since taken: (plugin, Rust).
     errors: (u64, u64),
     gone: bool,
 }
+
+type LiveTick = (Vec<LiveSession>, Vec<LiveSession>, u64);
 
 #[derive(Default)]
 struct Shared {
@@ -105,6 +110,7 @@ impl PairTee {
         self.shared.put(|p| {
             p.primed = (false, false);
             p.index_changed = true;
+            p.index_gen += 1;
         });
     }
 
@@ -124,6 +130,7 @@ impl PairTee {
             }
             p.index_changed = true;
             p.index_results += 1;
+            p.index_gen += 1;
         });
     }
 
@@ -157,6 +164,7 @@ impl PairTee {
                 }
             }
             p.index_results += 1;
+            p.index_gen += 1;
         });
     }
 
@@ -166,7 +174,7 @@ impl PairTee {
         let plugin = plugin.to_vec();
         let rust = rust.map(<[LiveSession]>::to_vec);
         self.shared.put(|p| match rust {
-            Some(r) => p.live = Some((r, plugin)),
+            Some(r) => p.live = Some((r, plugin, p.index_gen)),
             None => {
                 p.live = None;
                 p.errors.1 += 1;
@@ -252,6 +260,7 @@ pub fn start(host: Arc<Host>, entry: Arc<PluginEntry>, file: PathBuf) -> std::io
         index_report: None,
         last_live: None,
         live_report: None,
+        in_step: None,
     };
     let mut counts = starting_counts(&file, &entry.hash, ReaderSide::Plugin);
     std::thread::Builder::new()
@@ -286,7 +295,10 @@ pub fn start(host: Arc<Host>, entry: Arc<PluginEntry>, file: PathBuf) -> std::io
                         });
                         (p.primed, rows)
                     });
-                    (index, p.live.take(), std::mem::take(&mut p.errors), p.gone)
+                    // A live tick read over older index rows than the ones taken here isn't
+                    // compared against them.
+                    let live = p.live.take().map(|(r, pl, g)| (r, pl, g == p.index_gen));
+                    (index, live, std::mem::take(&mut p.errors), p.gone)
                 };
                 counts.plugin_errors += errors.0;
                 counts.rust_errors += errors.1;
@@ -312,8 +324,8 @@ pub fn start(host: Arc<Host>, entry: Arc<PluginEntry>, file: PathBuf) -> std::io
                     if let Some((primed, rows)) = index {
                         run.index(primed, rows, &mut counts);
                     }
-                    if let Some((rust, plugin)) = live {
-                        run.live(rust, plugin, &mut counts);
+                    if let Some((rust, plugin, current)) = live {
+                        run.live(rust, plugin, current, &mut counts);
                     }
                 });
                 if pass.is_err() {
@@ -364,6 +376,9 @@ struct Run {
     index_report: Option<(ShadowReport, usize)>,
     last_live: Option<(LiveRows, LiveRows)>,
     live_report: Option<(ShadowReport, usize)>,
+    /// For the live ids it names, those whose index rows differ between the sides
+    /// (`out_of_step`); dropped when the index rows change.
+    in_step: Option<(Vec<String>, BTreeSet<String>)>,
 }
 
 impl Run {
@@ -380,6 +395,7 @@ impl Run {
             let ids = &self.rust_calls;
             self.prose_seen.retain(|id, _| ids.contains_key(id));
             self.index_report = None;
+            self.in_step = None;
         }
         if changed || primed != (true, true) {
             self.index_report = None;
@@ -456,16 +472,66 @@ impl Run {
         }
     }
 
-    /// One live tick, compared when both indexes are whole and neither side's rows changed
-    /// since the last tick.
-    fn live(&mut self, rust: Vec<LiveSession>, plugin: Vec<LiveSession>, counts: &mut Counts) {
+    /// Of sessions `ids`, those whose index rows (the rows each side's live rows are laid over)
+    /// aren't the same on both sides, or are on one side only. Resume answers aren't rows, so
+    /// not compared.
+    fn out_of_step(&mut self, ids: Vec<String>) -> BTreeSet<String> {
+        if let Some((seen, off)) = &self.in_step
+            && *seen == ids
+        {
+            return off.clone();
+        }
+        let rust: BTreeMap<&str, &Session> = self.rust.iter().map(|s| (s.id.as_str(), s)).collect();
+        let off: BTreeSet<String> = ids
+            .iter()
+            .filter(|id| match (rust.get(id.as_str()), self.plugin.get(*id)) {
+                (None, None) => false,
+                (Some(r), Some(p)) => {
+                    !compare(std::slice::from_ref(*r), std::slice::from_ref(p)).clean()
+                }
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        self.in_step = Some((ids, off.clone()));
+        off
+    }
+
+    /// One live tick, compared when both indexes are whole, it was read over the index rows
+    /// held here (`current`), and neither side's rows changed since the last tick. Each side
+    /// lays its live rows over its own index, so while one side's index pass is late, or a pass
+    /// read a transcript a moment before the other, a session's live rows differ by when each
+    /// index read, not by how (SY-44.9): a session whose index rows aren't the same on both
+    /// sides (`out_of_step`) is left out of the tick, and the tick counted as `out_of_step`.
+    /// The index rows themselves are compared on settled index passes.
+    fn live(
+        &mut self,
+        rust: Vec<LiveSession>,
+        plugin: Vec<LiveSession>,
+        current: bool,
+        counts: &mut Counts,
+    ) {
         counts.live.passes += 1;
-        if self.primed != (true, true) {
+        let ids: BTreeSet<String> = rust
+            .iter()
+            .chain(&plugin)
+            .map(|l| l.session.id.clone())
+            .collect();
+        if self.primed != (true, true) || !current {
             self.last_live = None;
             self.live_report = None;
             return;
         }
-        let now = (normalized(rust), normalized(plugin));
+        let off = self.out_of_step(ids.into_iter().collect());
+        if !off.is_empty() {
+            counts.live.out_of_step += 1;
+        }
+        let keep = |rows: Vec<LiveSession>| -> Vec<LiveSession> {
+            rows.into_iter()
+                .filter(|l| !off.contains(&l.session.id))
+                .collect()
+        };
+        let now = (normalized(keep(rust)), normalized(keep(plugin)));
         if self.last_live.as_ref() != Some(&now) {
             self.last_live = Some(now);
             self.live_report = None;

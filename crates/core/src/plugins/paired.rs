@@ -493,7 +493,7 @@ impl SessionProvider for Paired {
             }
             let (rp, pp) = (&self.rust, &self.plugin);
             let plugin_side = plugin.as_ref().ok().map(|d| {
-                let resume = d.sessions.iter().map(|s| pp.resume_cmd(s)).collect();
+                let resume = d.sessions.iter().map(|s| pp.index_resume_cmd(s)).collect();
                 (d, resume)
             });
             if let Some(rust_now) = &rust {
@@ -612,7 +612,7 @@ mod tests {
     use crate::plugins::host::{Host, PluginEntry};
     use crate::plugins::manifest::PluginManifest;
     use crate::plugins::shadow_run::{Counts, counts_file};
-    use crate::plugins::testkit::{Tmp, deno, plugins_dir};
+    use crate::plugins::testkit::{Tmp, control, deno, plugins_dir};
     use crate::providers::agy::Agy;
     use crate::providers::{IndexDelta, ProseEntry};
 
@@ -1074,5 +1074,238 @@ mod tests {
         );
         assert_eq!(under(None, Some(&roots)), None);
         assert_eq!(under(Some(&changed), None), Some(changed.clone()));
+    }
+
+    /// The Rust side for `sy_test`: another provider of the same plugin reading the same files,
+    /// with a stateless resume as the Rust readers' (`kind` and the row alone), whose index jobs
+    /// wait while the test holds `gate` (a late Rust pass).
+    struct Mirror {
+        inner: PluginProvider,
+        gate: Arc<std::sync::Mutex<Option<mpsc::Receiver<()>>>>,
+    }
+
+    impl SessionProvider for Mirror {
+        fn provider(&self) -> ProviderId {
+            self.inner.provider()
+        }
+        fn live(
+            &mut self,
+            platform: &dyn Platform,
+            procs: &[ProcInfo],
+        ) -> Result<Vec<LiveSession>, ProviderError> {
+            self.inner.live(platform, procs)
+        }
+        fn index_job(&mut self, scan: Scan) -> IndexJob {
+            let gate = self.gate.lock().unwrap().take();
+            let job = self.inner.index_job(scan);
+            Box::new(move || {
+                if let Some(g) = gate {
+                    let _ = g.recv();
+                }
+                job()
+            })
+        }
+        fn apply_index(&mut self, r: IndexResult) -> Result<IndexDelta, ProviderError> {
+            self.inner.apply_index(r)
+        }
+        fn prose(&self, _: &str) -> Result<Vec<ProseEntry>, ProviderError> {
+            Ok(Vec::new())
+        }
+        fn owner(&self, _: &Session, _: &[ProcInfo]) -> Option<Owner> {
+            None
+        }
+        fn resume_cmd(&self, s: &Session) -> Option<ResumeCmd> {
+            (s.kind == crate::model::SessionKind::Cli).then_some(())?;
+            crate::providers::resume_in_cwd(
+                s,
+                vec!["sy-test-agent".into(), "--resume".into(), s.id.clone()],
+            )
+        }
+    }
+
+    struct SyCase {
+        data: Tmp,
+        host: Arc<Host>,
+        tee: Arc<PairTee>,
+        file: PathBuf,
+        gate: Arc<std::sync::Mutex<Option<mpsc::Receiver<()>>>>,
+        slot: Paired,
+    }
+
+    /// `sy_test` paired with its `Mirror`, over session `a` (a CLI session) and no live rows.
+    fn sy_case(tag: &str) -> SyCase {
+        let data = Tmp::new(tag);
+        data.write(
+            "sessions/a.json",
+            &serde_json::json!({"id": "a", "kind": "cli", "cwd": "/work/a", "title": "one"})
+                .to_string(),
+        );
+        data.write("live.json", "[]");
+        let (host, _) = crate::plugins::testkit::host(data.path());
+        let mut cfg = Config::defaults(&Paths {
+            home: "/home/u".into(),
+            claude_config_dir: None,
+            xdg_config_home: None,
+            xdg_data_home: None,
+        });
+        cfg.projects_root = data.path().join("projects");
+        let e = crate::plugins::testkit::entry("sy_test", data.path());
+        let id = e.manifest.id;
+        cfg.plugin_mut(id).settings = e.settings.clone();
+        host.register(e);
+        let provider = || {
+            let mut p =
+                PluginProvider::new(id, Arc::clone(&host), host.entry("sy_test").unwrap(), &cfg);
+            p.load_wait = crate::plugins::host::INIT_DEADLINE * 2;
+            p
+        };
+        let file = counts_file(&data.path().join("counts"), id);
+        let entry = host.entry("sy_test").unwrap();
+        let tee = Arc::new(shadow_pair::start(Arc::clone(&host), entry, file.clone()).unwrap());
+        let gate = Arc::new(std::sync::Mutex::new(None));
+        let mirror = Mirror {
+            inner: provider(),
+            gate: Arc::clone(&gate),
+        };
+        let slot = Paired::with_tee(provider(), Box::new(mirror), Arc::clone(&tee));
+        SyCase {
+            data,
+            host,
+            tee,
+            file,
+            gate,
+            slot,
+        }
+    }
+
+    impl SyCase {
+        /// An index pass of the slot, `only` the rows the plugin reports (`None`: a full pass).
+        fn index(&mut self, only: Option<&[&str]>) {
+            match only {
+                Some(ids) => control(self.data.path(), serde_json::json!({ "only": ids })),
+                None => control(self.data.path(), serde_json::json!({})),
+            }
+            let scan = if only.is_some() {
+                Scan::Changed
+            } else {
+                Scan::Full
+            };
+            self.slot.index(scan).unwrap();
+            self.tee.wait_taken();
+        }
+
+        fn live(&mut self) {
+            self.slot.live(&crate::platform::native(), &[]).unwrap();
+            self.tee.wait_taken();
+        }
+
+        /// The counts once the tee is gone.
+        fn finish(self) -> Counts {
+            let SyCase {
+                data,
+                host,
+                tee,
+                file,
+                slot,
+                ..
+            } = self;
+            drop(slot);
+            drop(tee);
+            let got = counts(&file, |c| c.updated > 0);
+            host.shutdown();
+            drop(data);
+            got
+        }
+    }
+
+    /// SY-44.9: the Claude shadow found `resume` differing on settled index passes. A row
+    /// indexed as a CLI session and then as a desktop one (its record appeared) kept the CLI
+    /// resume on the plugin's side, as did a desktop row a CLI process once ran; the Rust
+    /// reader's resume is the row's alone. Both sides now answer for the row as indexed.
+    #[test]
+    fn the_shadow_compares_the_resume_of_each_side_s_row_as_indexed() {
+        if deno().is_none() {
+            return;
+        }
+        let mut c = sy_case("paired-resume");
+        c.index(None);
+        c.index(Some(&[]));
+        // The row becomes a desktop one.
+        c.data.write(
+            "sessions/a.json",
+            r#"{"id": "a", "kind": "code", "cwd": "/work/a", "title": "one"}"#,
+        );
+        c.index(Some(&["a"]));
+        c.index(Some(&[]));
+        // A CLI process on it, then the row again (it grew).
+        c.data.write(
+            "live.json",
+            r#"[{"id": "a", "status": "busy", "overlay": false, "kind": "cli"}]"#,
+        );
+        c.live();
+        c.index(Some(&["a"]));
+        c.index(Some(&[]));
+        let got = c.finish();
+        assert_eq!(got.index.passes, 6, "{got:?}");
+        assert_eq!(got.index.settled, 3, "{got:?}");
+        assert!(got.index.clean(), "{got:?}");
+    }
+
+    /// SY-44.9: each side lays its live rows over its own index, so while the Rust reader's
+    /// pass is late its live rows are an older index's. A session whose index rows differ is
+    /// left out of the tick (it differs by when each side's index read), the others are still
+    /// compared; once both indexes hold the same rows, it is compared again.
+    #[test]
+    fn live_rows_over_indexes_read_at_different_times_are_not_compared() {
+        if deno().is_none() {
+            return;
+        }
+        let mut c = sy_case("paired-live-skew");
+        c.data.write(
+            "sessions/b.json",
+            r#"{"id": "b", "kind": "cli", "cwd": "/work/b", "title": "b"}"#,
+        );
+        c.data.write(
+            "live.json",
+            r#"[{"id": "a", "status": "busy"}, {"id": "b", "status": "idle"}]"#,
+        );
+        c.index(None);
+        c.index(Some(&[]));
+        // Two equal ticks over the same index rows: compared.
+        c.live();
+        c.live();
+        // The row changes; the Rust pass that reads it is late.
+        c.data.write(
+            "sessions/a.json",
+            r#"{"id": "a", "kind": "cli", "cwd": "/work/a", "title": "two"}"#,
+        );
+        let (open, gate) = mpsc::channel();
+        *c.gate.lock().unwrap() = Some(gate);
+        c.index(Some(&["a"]));
+        assert!(c.slot.late.is_some());
+        // The plugin's live row of `a` has the new title, the Rust reader's the old: `a` is left
+        // out, `b` is still compared.
+        c.live();
+        c.live();
+        c.live();
+        open.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while c.slot.late.is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            c.index(Some(&[]));
+        }
+        assert!(c.slot.late.is_none());
+        c.index(Some(&[]));
+        c.live();
+        c.live();
+        let got = c.finish();
+        assert_eq!(got.live.passes, 7, "{got:?}");
+        // One of the first two ticks, two of the three with `a` left out (the first has fewer
+        // rows than the tick before), one of the last two.
+        assert_eq!(got.live.settled, 4, "{got:?}");
+        assert_eq!(got.live.out_of_step, 3, "{got:?}");
+        assert_eq!(got.live.most_rows, 2, "{got:?}");
+        assert!(got.live.clean(), "{got:?}");
+        assert_eq!((got.plugin_errors, got.rust_errors), (0, 0), "{got:?}");
     }
 }

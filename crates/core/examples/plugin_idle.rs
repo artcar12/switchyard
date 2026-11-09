@@ -168,10 +168,10 @@ fn main() {
             let id = entry.manifest.id;
             assert!(registry::plugin_reads(id), "{id}: the plugin can't run");
             let file = shadow_run::counts_file(tmp.path(), id);
+            eprintln!("paired: {} (counts in {})", id.as_str(), file.display());
             shadow_pair::attach(
                 shadow_pair::start(Arc::clone(&a.host), entry, file).expect("no shadow thread"),
             );
-            eprintln!("paired: {}", id.as_str());
         }
         Engine::new(&cfg, native())
     } else {

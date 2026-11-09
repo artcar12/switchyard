@@ -108,6 +108,58 @@ fn index_rows_get_the_hosts_defaults_project_class_and_resume() {
     h.shutdown();
 }
 
+/// SY-44.9: a row's resume arguments are the ones the plugin gave with the row now indexed, and a
+/// live session's only while it is live. A Claude row first indexed as a CLI session, then as a
+/// desktop one once its record appears, no longer resumes; nor does a desktop row a CLI process
+/// once ran, after that process ends.
+#[test]
+fn a_row_resumes_only_as_its_current_row_or_live_session_says() {
+    if deno().is_none() {
+        return;
+    }
+    let data = Tmp::new("prov-resume");
+    let row = |kind: &str| json!({"id": "a", "kind": kind, "cwd": "/work/a"}).to_string();
+    data.write("sessions/a.json", &row("cli"));
+    let mut cfg = config(&data.path().join("projects"));
+    let (mut p, h) = provider(&data, &mut cfg);
+    let a = p.index(Scan::Full).unwrap().sessions.remove(0);
+    assert_eq!(
+        p.resume_cmd(&a).unwrap().argv,
+        ["sy-test-agent", "--resume", "a"]
+    );
+    assert_eq!(p.index_resume_cmd(&a), p.resume_cmd(&a));
+
+    // The row again, now a desktop one, in an incremental pass: no resume.
+    data.write("sessions/a.json", &row("code"));
+    control(data.path(), json!({"only": ["a"]}));
+    let d = p.index(Scan::Changed).unwrap();
+    assert!(!d.full);
+    let a = d.sessions.into_iter().next().unwrap();
+    assert_eq!(a.kind, crate::model::SessionKind::Code);
+    assert_eq!(p.resume_cmd(&a), None, "the CLI row's resume outlived it");
+    assert_eq!(p.index_resume_cmd(&a), None);
+
+    // A CLI process on it: the live session resumes while it's live; the indexed row doesn't.
+    data.write(
+        "live.json",
+        r#"[{"id": "a", "status": "busy", "overlay": false, "kind": "cli"}]"#,
+    );
+    let live = p.live(&crate::platform::native(), &[]).unwrap();
+    assert_eq!(
+        p.resume_cmd(&live[0].session).unwrap().argv,
+        ["sy-test-agent", "--resume", "a"]
+    );
+    assert_eq!(p.index_resume_cmd(&a), None);
+    // A quiet pass doesn't change that; the process ending does.
+    control(data.path(), json!({"only": []}));
+    p.index(Scan::Changed).unwrap();
+    assert!(p.resume_cmd(&live[0].session).is_some());
+    data.write("live.json", "[]");
+    assert!(p.live(&crate::platform::native(), &[]).unwrap().is_empty());
+    assert_eq!(p.resume_cmd(&a), None, "a live resume outlived the process");
+    h.shutdown();
+}
+
 #[test]
 fn overlay_true_lays_live_over_the_row_and_false_replaces_it() {
     if deno().is_none() {

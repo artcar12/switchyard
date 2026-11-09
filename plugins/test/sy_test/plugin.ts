@@ -1,7 +1,7 @@
 // A configurable test plugin: `<data_dir>/control.json` says what each call does (README.md).
 import { definePlugin, host, type LiveRow, type Row } from "switchyard:sdk";
 
-type Control = { mode?: string; delay_ms?: number; outside?: string };
+type Control = { mode?: string; delay_ms?: number; outside?: string; only?: string[] };
 
 async function dataDir(): Promise<string> {
   const s = await host.settings();
@@ -92,8 +92,13 @@ export default definePlugin({
   async index(_scan, cursor) {
     const c = await control();
     await act(c);
-    const upserts = c.mode === "probes" ? await probes(c) : await readRows();
-    return { full: true, upserts, cursor: (Number(cursor ?? 0) || 0) + 1 };
+    const rows = c.mode === "probes" ? await probes(c) : await readRows();
+    const next = (Number(cursor ?? 0) || 0) + 1;
+    // `only`: an incremental pass with just these rows (none: a pass that found no change).
+    if (c.only) {
+      return { full: false, upserts: rows.filter((r) => c.only!.includes(r.id)), cursor: next };
+    }
+    return { full: true, upserts: rows, cursor: next };
   },
   async live(procs) {
     const c = await control();
@@ -112,7 +117,9 @@ export default definePlugin({
     const t = await host.jsonlTail(`${await dataDir()}/prose/${id}.jsonl`);
     return new TextDecoder().decode(t.bytes).split("\n").filter(Boolean).map((l) => JSON.parse(l));
   },
+  // A desktop (`code`) row has none, as Claude's.
   resume(session) {
+    if (session.kind === "code") return null;
     return { args: ["--resume", session.id] };
   },
   // Each asked owner value's `data_dir`, with this Worker's call count as its pid: a test sees

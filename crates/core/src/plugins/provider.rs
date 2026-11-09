@@ -285,10 +285,13 @@ pub struct PluginProvider {
     /// `Config::summary_dir`, as given and resolved: rows and processes there are summary runs.
     summary_roots: Vec<PathBuf>,
     cursor: Option<Value>,
-    /// The indexed rows, by id.
+    /// The indexed rows, by id, each with the resume arguments the plugin gave it.
     rows: HashMap<String, PluginRow>,
-    /// Resume arguments of the rows last seen (index and live), by id.
-    resume: HashMap<String, (Vec<String>, Option<String>)>,
+    /// Resume arguments of the last live call's sessions, by id: a live session's own, over its
+    /// indexed row's while it is live. Replaced at each live call, so they never outlive the
+    /// session's process or stand in for an indexed row that has none (SY-44.9: a Claude row
+    /// indexed as CLI, then as a desktop session once its record appears, kept a CLI resume).
+    live_resume: HashMap<String, (Vec<String>, Option<String>)>,
     /// Live sessions that replaced their indexed row (`overlay: false`).
     replaced: BTreeSet<String>,
     live_ids: Vec<String>,
@@ -404,7 +407,7 @@ impl PluginProvider {
             cfg: cfg.clone(),
             cursor: None,
             rows: HashMap::new(),
-            resume: HashMap::new(),
+            live_resume: HashMap::new(),
             replaced: BTreeSet::new(),
             live_ids: Vec::new(),
             faults: Vec::new(),
@@ -571,6 +574,31 @@ impl PluginProvider {
     }
 }
 
+impl PluginProvider {
+    /// The resume command of indexed row `s` alone, as the plugin gave it with the row: what the
+    /// shadow compares with the Rust reader's `resume_cmd` of its own indexed row, so a live
+    /// session's arguments (`resume_cmd` prefers them) never stand in for its row's.
+    pub fn index_resume_cmd(&self, s: &Session) -> Option<ResumeCmd> {
+        self.resume_with(s, self.rows.get(&s.id)?.resume.as_ref())
+    }
+
+    fn resume_with(
+        &self,
+        s: &Session,
+        args: Option<&(Vec<String>, Option<String>)>,
+    ) -> Option<ResumeCmd> {
+        let program = self.program.clone()?;
+        let (args, cwd) = args?;
+        let mut argv = vec![program];
+        argv.extend(args.iter().cloned());
+        let mut at = s.clone();
+        if let Some(c) = cwd {
+            at.cwd = Some(c.clone());
+        }
+        crate::providers::resume_in_cwd(&at, argv)
+    }
+}
+
 impl SessionProvider for PluginProvider {
     fn provider(&self) -> ProviderId {
         self.id
@@ -591,6 +619,8 @@ impl SessionProvider for PluginProvider {
         platform: &dyn Platform,
         procs: &[ProcInfo],
     ) -> Result<Vec<LiveSession>, ProviderError> {
+        // A failed call leaves no live session's resume standing in for its row's.
+        self.live_resume.clear();
         self.host
             .load_for(self.id.as_str(), Ctx::Main, self.load_wait)
             .map_err(|e| ProviderError::Format(format!("plugin {}: {e}", self.id)))?;
@@ -623,6 +653,7 @@ impl SessionProvider for PluginProvider {
         let mut out = Vec::new();
         let mut replaced = BTreeSet::new();
         let mut owners = HashMap::new();
+        let mut live_resume = HashMap::new();
         let rows = v["sessions"].as_array().cloned().unwrap_or_default();
         for r in rows.iter().take(ROWS_MAX) {
             // A bad row is a fault and skipped; the rest still count.
@@ -678,14 +709,14 @@ impl SessionProvider for PluginProvider {
             for (k, v) in row.fields {
                 fields.insert(k, v);
             }
-            if let Some(r) = row.resume {
-                self.resume.insert(id.clone(), r);
-            }
             match self.session(&id, &fields, raw) {
                 Ok(session) if self.summary_run(&session) => {}
                 Ok(session) => {
                     if let Some(o) = owner {
                         owners.insert(id.clone(), o);
+                    }
+                    if let Some(r) = row.resume {
+                        live_resume.insert(id.clone(), r);
                     }
                     out.push(LiveSession { session, status });
                 }
@@ -693,6 +724,7 @@ impl SessionProvider for PluginProvider {
             }
         }
         self.live_owners = owners;
+        self.live_resume = live_resume;
         self.replaced = replaced;
         self.live_ids = out.iter().map(|l| l.session.id.clone()).collect();
         Ok(out)
@@ -812,11 +844,9 @@ impl SessionProvider for PluginProvider {
         };
         if full {
             self.rows.clear();
-            self.resume.clear();
         }
         for id in &removed {
             self.rows.remove(id);
-            self.resume.remove(id);
         }
         let mut sessions = Vec::new();
         for (id, mut row) in rows {
@@ -827,7 +857,6 @@ impl SessionProvider for PluginProvider {
                     if self.rows.remove(&id).is_some() && !full {
                         removed.push(id.clone());
                     }
-                    self.resume.remove(&id);
                     continue;
                 }
                 Ok(s) => sessions.push(s),
@@ -836,9 +865,7 @@ impl SessionProvider for PluginProvider {
                     continue;
                 }
             }
-            if let Some(r) = &row.resume {
-                self.resume.insert(id.clone(), r.clone());
-            }
+            // The row's resume arguments come with it, so a row now without any has none.
             self.rows.insert(id, row);
         }
         self.cursor = Some(v.get("cursor").cloned().unwrap_or(Value::Null));
@@ -964,16 +991,13 @@ impl SessionProvider for PluginProvider {
             .collect()
     }
 
+    /// The live session's resume arguments while it is live, else its indexed row's.
     fn resume_cmd(&self, s: &Session) -> Option<ResumeCmd> {
-        let program = self.program.clone()?;
-        let (args, cwd) = self.resume.get(&s.id)?;
-        let mut argv = vec![program];
-        argv.extend(args.iter().cloned());
-        let mut at = s.clone();
-        if let Some(c) = cwd {
-            at.cwd = Some(c.clone());
-        }
-        crate::providers::resume_in_cwd(&at, argv)
+        let args = self
+            .live_resume
+            .get(&s.id)
+            .or_else(|| self.rows.get(&s.id)?.resume.as_ref());
+        self.resume_with(s, args)
     }
 
     fn live_keeps_record(&self, live: &Session) -> bool {

@@ -5,7 +5,8 @@ writes under their `data_dir` setting.
   call does: `ok` (rows from `<data_dir>/sessions/*.json`, live rows from `<data_dir>/live.json`,
   prose from `<data_dir>/prose/<id>.jsonl`), `error` (throws), `crash` (kills its Worker),
   `hang` (spins), `probes` (tries what a plugin must not be able to do and reports each result as
-  a row). Its `owner` answers each owner value's `data_dir` with the Worker's count of `owner`
+  a row). `"only": [ids]` makes `index` an incremental pass with just those rows (`[]`: one that
+  found no change). Its `resume` gives none for a `code` row, as Claude's. Its `owner` answers each owner value's `data_dir` with the Worker's count of `owner`
   calls as the pid.
 - `sy_escape`: imports a file from outside its folder; the host refuses to load it.
 - `sy_future`: speaks protocol 2; the host marks it incompatible.
