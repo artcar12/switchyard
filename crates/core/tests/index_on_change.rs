@@ -5,7 +5,7 @@
 //! whole test takes about 12 s). Nothing
 //! here reads or writes the real `~/.claude` or desktop data dirs.
 
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "linux"))]
 
 use std::fs;
 use std::path::{Path, PathBuf};

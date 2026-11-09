@@ -37,7 +37,8 @@
 //!
 //! The manifest is read strictly: unknown fields are an error here, and ignored in the app.
 //! A fixtures dir may also hold Claude reader cases (`crates/core/tests/fixtures/claude`): each
-//! `X.json` with a `rule` is one (`super::claude_cases`).
+//! `X.json` with a `rule` is one (`super::claude_cases`). Given the Claude folder itself, the
+//! runner takes the cases in its `reader/` and `divergences/` subfolders (named `reader/X`).
 //!
 //! Fixtures are synthetic, so differences are reported with their values.
 
@@ -550,7 +551,25 @@ pub(crate) enum CaseKind {
 }
 
 /// The cases under `fixtures`, by name.
+///
+/// The Claude oracle folder (`tests/fixtures/claude`) holds its cases in `reader/` and
+/// `divergences/`: a dir with no case of its own and those subfolders gives their cases, named
+/// `reader/<case>` and `divergences/<case>`.
 pub(crate) fn cases(fixtures: &Path) -> Result<Vec<(String, CaseKind)>, String> {
+    let mut out = cases_in(fixtures, "")?;
+    if out.is_empty() {
+        for sub in ["reader", "divergences"] {
+            if fixtures.join(sub).is_dir() {
+                out.extend(cases_in(&fixtures.join(sub), &format!("{sub}/"))?);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The cases directly in `fixtures`, their names starting with `prefix`.
+fn cases_in(fixtures: &Path, prefix: &str) -> Result<Vec<(String, CaseKind)>, String> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(fixtures)
         .map_err(|e| format!("{}: {e}", fixtures.display()))?
@@ -559,18 +578,17 @@ pub(crate) fn cases(fixtures: &Path) -> Result<Vec<(String, CaseKind)>, String> 
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
         if p.join("expected.json").is_file() {
-            out.push((name, CaseKind::Folder));
+            out.push((format!("{prefix}{name}"), CaseKind::Folder));
         } else if let Some(stem) = name.strip_suffix(".expected.json")
             && fixtures.join(format!("{stem}.sql")).is_file()
         {
-            out.push((stem.to_owned(), CaseKind::Pair));
+            out.push((format!("{prefix}{stem}"), CaseKind::Pair));
         } else if let Some(stem) = name.strip_suffix(".json")
             && super::claude_cases::is_case(&p)
         {
-            out.push((stem.to_owned(), CaseKind::Claude));
+            out.push((format!("{prefix}{stem}"), CaseKind::Claude));
         }
     }
-    out.sort();
     Ok(out)
 }
 
@@ -621,6 +639,19 @@ pub fn run(dir: &Path, fixtures: &Path, cache: PathBuf) -> Result<Vec<CaseReport
 mod tests {
     use super::*;
     use crate::plugins::testkit::{Tmp, deno, plugins_dir, test_plugin};
+
+    #[test]
+    fn the_claude_folder_gives_its_reader_and_divergence_cases() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude");
+        let names: Vec<String> = cases(&root).unwrap().into_iter().map(|c| c.0).collect();
+        assert!(names.iter().any(|n| n.starts_with("reader/")));
+        assert!(names.iter().any(|n| n.starts_with("divergences/")));
+        assert!(
+            names
+                .iter()
+                .all(|n| !n.starts_with("sessions/") && !n.starts_with("schema/"))
+        );
+    }
 
     #[test]
     fn the_fixture_passes_and_a_case_built_to_differ_reports_each_difference() {

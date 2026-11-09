@@ -16,13 +16,14 @@ alone, comma separated (default: agy; SY-44.12: `claude_code,agy,opencode`).
         [--settle 15] [--window 60] [--bin <plugin_idle>] [--against <earlier plugin_idle>]
 
 CPU% = change in user+sys time over the window / wall time x 100 (100% = one core), per process
-(`ps`), so machine load barely moves it. RSS is one sample at the window's end. Prints figures
+(`ps` on macOS, `/proc/<pid>/stat` ticks on Linux, where ps TIME is whole seconds), so machine load barely moves it. RSS is one sample at the window's end. Prints figures
 only: the engine reads this machine's agent data, which never leaves it.
 """
 import argparse
 import os
 import signal
 import subprocess
+import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -39,13 +40,26 @@ def cputime(t):
     return secs + (int(days) * 86400 if days else 0)
 
 
+def proc_cputime(pid):
+    # Linux: utime + stime from /proc/<pid>/stat, in clock ticks (ps TIME is whole seconds there).
+    with open(f"/proc/{pid}/stat") as f:
+        rest = f.read().rpartition(")")[2].split()  # after the comm field; rest[0] is the state
+    return (int(rest[11]) + int(rest[12])) / os.sysconf("SC_CLK_TCK")
+
+
 def table():
     out = subprocess.run(["ps", "-axo", "pid=,ppid=,time=,rss=,comm="], capture_output=True, text=True).stdout
     rows = {}
     for line in out.splitlines():
         f = line.split(None, 4)
         if len(f) == 5:
-            rows[int(f[0])] = (int(f[1]), cputime(f[2]), int(f[3]), os.path.basename(f[4]))
+            pid, cpu = int(f[0]), cputime(f[2])
+            if sys.platform.startswith("linux"):
+                try:
+                    cpu = proc_cputime(pid)
+                except (OSError, ValueError, IndexError):
+                    continue  # exited since ps ran
+            rows[pid] = (int(f[1]), cpu, int(f[3]), os.path.basename(f[4]))
     return rows
 
 
