@@ -1,11 +1,11 @@
 ---
 id: SY-46
 title: Adopt the unified workflow
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-16 23:37'
-updated_date: '2026-11-17 01:17'
+updated_date: '2026-11-17 01:43'
 labels: []
 dependencies: []
 ordinal: 85000
@@ -22,7 +22,7 @@ Bring this repo onto the unified workflow (claude-skills: skills/working-standar
 - [x] #1 CLAUDE.md, AGENTS.md, .gitignore and backlog config match the template
 - [x] #2 Any spec or plan is Backlog doc-1 and the file is gone; ADRs are decisions; no handoff file
 - [x] #3 No load-bearing project rules left in Claude memory on the Mac (the Latitude session migrates its own memory, per the brief)
-- [ ] #4 Gate green, merged and pushed
+- [x] #4 Gate green, merged and pushed
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -49,3 +49,9 @@ Bring this repo onto the unified workflow (claude-skills: skills/working-standar
 - Gate on c536e15 (only one spike comment differs from main's code): UI build/tests, fmt, clippy, build, deno check passed; full cargo test failed twice at load average 30 to 40 with different plugin-call timeouts each time (2, then 6 tests; each passes alone), then passed all 19 suites with --test-threads=4. Bindings check clean.
 - Reviews: four fresh-context rounds; round 4 found only low-severity wording, fixed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Switchyard is on the unified workflow. Spec and provider plugins design are Backlog doc-1 and doc-2 (decision-1: §12 stays the dated log, each new decision's why is a backlog decision); the files are gone and every path reference points at the docs. The Latitude handoff file is gone; its step is SY-44.9's plan, with run 1's unmerged results and open items in the notes. CLAUDE.md holds project rules only, including the rules that lived in Mac Claude memory (now deleted); AGENTS.md is a pointer; Backlog remote operations and active-branch checks are on. Verified: gate green (cargo test at --test-threads=4 under heavy machine load), four fresh-context review rounds, merged at 41d5f71, CI run 43994450367 green on macOS and Ubuntu.
+<!-- SECTION:FINAL_SUMMARY:END -->
