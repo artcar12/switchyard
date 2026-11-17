@@ -38,9 +38,9 @@ Switchyard: one desktop app (Tauri 2, Rust core, TypeScript UI, TypeScript provi
 - Spikes: `spikes/<id>/`, results in `spikes/REPORT.md`.
 - The Latitude (other machine) gets its instructions in the ticket (plan or notes), pushed to `main`, never as chat paste-ins: Arthur tells its session "git pull, do SY-n". It hands results back on a `latitude-*` branch for the Mac session to review and merge.
 - Each worktree builds in its own `./target`. Never share `CARGO_TARGET_DIR` between worktrees: cargo can treat another worktree's build as fresh, so tests and ts-rs exports run that worktree's code. Re-run the gate on main's own target after a merge.
-- CPU benchmarks: dev sessions don't measure. Leave idle-CPU ACs unchecked with the exact command and cases in the ticket notes, for a night run. Measure Switchyard's own processes (app plus Deno host) over 60 s with the panel hidden; the work Mac always runs Jamf and managed agents, so record load only as context and never gate on it.
+- CPU benchmarks: dev sessions don't measure. Leave idle-CPU ACs unchecked with the exact command and cases in the ticket notes, and collect the deferred measurements into one night run. Measure Switchyard's own processes (app plus Deno host) over 60 s with the panel hidden; the work Mac always runs Jamf and managed agents, so record load only as context and never gate on it. Arthur offers a VM if a fully isolated benchmark is ever really needed.
 
-Gate (all must pass before a merge; CI runs the same on macOS self-hosted and Ubuntu 24.04; Node 24, per `engines`):
+Gate (all must pass before a merge; Node 24, per `engines`). CI runs it on the self-hosted Mac and on Ubuntu 24.04, but the Ubuntu job skips the Deno steps and doesn't require Deno, so a green Ubuntu run doesn't prove the plugin tests pass on Linux:
 
 ```bash
 (cd ui && npm ci && npm run build && npm test)

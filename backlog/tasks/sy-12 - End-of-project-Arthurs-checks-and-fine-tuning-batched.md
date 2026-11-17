@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-11-17 00:41'
+updated_date: '2026-11-17 01:05'
 labels: []
 dependencies: []
 priority: low
@@ -221,4 +221,6 @@ SY-44.7.2 (P6 swap), Arthur checks once it is on main and the app is rebuilt:
 - Night run: cargo run -p switchyard-core --example plugin_idle -- --paired, to price the plugin plus Rust shadow pair (not measured yet).
 
 SY-44.7.2: if config.json still has plugins.<id>.shadow: false from before P6 (no reader key), the Rust reader keeps reading that agent and doctor says so; remove the key to have the plugin read with the Rust shadow.
+
+2026-11-16 (SY-46): the 'Mac, quiet rerun' items above are superseded by the CLAUDE.md CPU benchmark rule (Arthur, 2026-11-02): the Mac is never quiet, so benchmarks measure Switchyard's own processes and never gate on load. Deferred measurements go into one night run.
 <!-- SECTION:NOTES:END -->
