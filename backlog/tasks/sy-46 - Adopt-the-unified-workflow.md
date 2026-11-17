@@ -1,9 +1,11 @@
 ---
 id: SY-46
 title: Adopt the unified workflow
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-16 23:37'
+updated_date: '2026-11-17 00:29'
 labels: []
 dependencies: []
 ordinal: 85000
@@ -22,3 +24,15 @@ Bring this repo onto the unified workflow (claude-skills: skills/working-standar
 - [ ] #3 No load-bearing project rules left in Claude memory on either machine
 - [ ] #4 Gate green, merged and pushed
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Backlog config: remote_operations and check_active_branches on.
+2. Spec docs/switchyard-spec.md -> Backlog doc-1 with §5 and §12 inside; §12 change log stays a dated section of doc-1 (new decisions from now: backlog decision plus doc-1 update). docs/plugin-design.md -> doc-2. release-notes.md stays (product doc). Delete both source files.
+3. Every reference to the two files (CLAUDE.md, README, tickets refs/descriptions/notes, spikes, code comment) points to doc-1 / doc-2.
+4. spikes/LATITUDE-SESSION.md is a handoff file: its open step 5 moves into SY-44.9 (plan), file deleted. spikes/latitude-notes.md and REPORT.md stay as spike output.
+5. CLAUDE.md: Backlog block, working-standard block, project rules only (gate, spikes, SY-12 running list, rules moved from Mac Claude memory). AGENTS.md pointer. .gitignore lines already present.
+6. Mac memory: load-bearing rules into CLAUDE.md, stale ones dropped, files deleted.
+7. Gate, fresh-context review, merge to main, push, CI.
+<!-- SECTION:PLAN:END -->

@@ -1,4 +1,4 @@
-// A stand-in reader doing today's idle work per call (docs/plugin-design.md §5, SY-44.1):
+// A stand-in reader doing today's idle work per call (plugin design, Backlog doc-2, §5; SY-44.1):
 // `live` every 500 ms, `index` (changed files only) every 2 s. Nothing here is the real reader;
 // it only costs what the real one would cost when nothing changes.
 //

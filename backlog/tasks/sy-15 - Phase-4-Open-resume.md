@@ -5,12 +5,12 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-08 07:52'
-updated_date: '2026-10-08 14:15'
+updated_date: '2026-11-17 00:42'
 labels:
   - phase-4
 dependencies: []
 references:
-  - docs/switchyard-spec.md
+  - doc-1
   - spikes/REPORT.md
 priority: high
 ordinal: 30000

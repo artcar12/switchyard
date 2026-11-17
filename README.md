@@ -2,7 +2,7 @@
 
 One desktop app (Tauri 2, Rust core, Preact UI) that shows every coding-agent session on the machine it runs on: a glanceable panel and a dashboard. macOS and Linux, built from source.
 
-Spec: [docs/switchyard-spec.md](docs/switchyard-spec.md). Work is tracked with Backlog.md (`backlog task list --plain`). Phase 1 (bootstrap: workspace, app shell, UI, CI) is in progress.
+Spec: Backlog doc-1 (`backlog doc view doc-1`). Work is tracked with Backlog.md (`backlog task list --plain`). Phase 1 (bootstrap: workspace, app shell, UI, CI) is in progress.
 
 ## Source tags on the panel
 

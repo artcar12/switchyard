@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-08 03:41'
-updated_date: '2026-10-08 07:51'
+updated_date: '2026-11-17 00:44'
 labels:
   - phase-3
   - panel
@@ -14,7 +14,7 @@ dependencies:
   - SY-8
 references:
   - spikes/REPORT.md
-  - docs/switchyard-spec.md
+  - doc-1
 priority: medium
 ordinal: 9000
 ---
