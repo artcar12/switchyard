@@ -5,13 +5,13 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-08 06:33'
-updated_date: '2026-10-08 07:51'
+updated_date: '2026-11-17 00:41'
 labels:
   - phase-3
   - panel
 dependencies: []
 references:
-  - docs/switchyard-spec.md
+  - doc-1
 priority: high
 ordinal: 23000
 ---

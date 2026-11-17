@@ -4,12 +4,12 @@ title: 'Phase 1: bootstrap (workspace, app shell, UI, transport seam, CI)'
 status: Done
 assignee: []
 created_date: '2026-10-08 03:44'
-updated_date: '2026-10-08 14:08'
+updated_date: '2026-11-17 00:41'
 labels:
   - phase-1
 dependencies: []
 references:
-  - docs/switchyard-spec.md
+  - doc-1
 priority: high
 ordinal: 11000
 ---

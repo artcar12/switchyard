@@ -1,6 +1,13 @@
+---
+id: doc-2
+title: Provider plugins design
+type: specification
+created_date: '2026-11-17 00:32'
+updated_date: '2026-11-17 00:32'
+---
 # Switchyard provider plugins: design (PROPOSAL)
 
-Status: **proposal** (2026-10-26), being built in phases under SY-44: P0 (runtime spike), P1 (the registry in Rust) and P2 (the plugin host, SY-44.3, 2026-11-02) are done; spec §12 logs what each decided. No real agent is a plugin yet. The spec's §2 and §3 stay as they are until this is approved; spec §12 records the decisions that shaped it. Reviews of the first draft of the plan: `.agent-runs/REVIEW-plugin-design-*.md` (local only).
+Backlog doc-2 (imported from `docs/plugin-design.md` on 2026-11-16, SY-46; "spec" below means doc-1). Status: **proposal** (2026-10-26), being built in phases under SY-44: P0 (runtime spike), P1 (the registry in Rust) and P2 (the plugin host, SY-44.3, 2026-11-02) are done; spec §12 logs what each decided. No real agent is a plugin yet. The spec's §2 and §3 stay as they are until this is approved; spec §12 records the decisions that shaped it. Reviews of the first draft of the plan: `.agent-runs/REVIEW-plugin-design-*.md` (local only).
 
 ## 1. Why
 

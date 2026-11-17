@@ -1,6 +1,6 @@
 # Phase 0 report: spikes and research
 
-Spec: `docs/switchyard-spec.md` §5–§6. Tickets SY-1..SY-7. Spike code under `spikes/<id>/` is throwaway. Every item had at least one fresh-context review; S1 and S2 (load-bearing) had two independent reviews each, R1 two rounds. Findings were verified before fixing.
+Spec: Backlog doc-1 (then `docs/switchyard-spec.md`) §5–§6. Tickets SY-1..SY-7. Spike code under `spikes/<id>/` is throwaway. Every item had at least one fresh-context review; S1 and S2 (load-bearing) had two independent reviews each, R1 two rounds. Findings were verified before fixing.
 
 Machine for the Mac items: Intel Mac (i9-9980HK, x86_64), macOS 26.7.1, Rust 1.98 (Homebrew), Node 24.15. Date: 2026-10-07.
 
@@ -657,7 +657,7 @@ Findings:
 
 ## P0: plugin runtime (SY-44.1; measured 2026-10-30, Mac, agent shell)
 
-Design: `docs/plugin-design.md` §5 and §14. Code: `spikes/p0-runtime/`. Deno 2.9.8 (official release via `fetch-deno.sh`, sha256 `4b2f5edd…eb2c` for x86_64-apple-darwin), V8 15.0.245.2, TypeScript 6.0.3. Same Intel Mac as phase 0 (i9-9980HK, 8 cores, 16 threads). The machine was busy with other work throughout (load average 4.4 to 10.3 in the measured windows), so every CPU figure is under load; a quiet rerun and the Linux run are in SY-12. A fresh-context review of the first pass found that its plugins read files directly, which the design forbids, and that its live-tick figures were timer drift; everything below is from the corrected second pass.
+Design: Backlog doc-2 (then `docs/plugin-design.md`) §5 and §14. Code: `spikes/p0-runtime/`. Deno 2.9.8 (official release via `fetch-deno.sh`, sha256 `4b2f5edd…eb2c` for x86_64-apple-darwin), V8 15.0.245.2, TypeScript 6.0.3. Same Intel Mac as phase 0 (i9-9980HK, 8 cores, 16 threads). The machine was busy with other work throughout (load average 4.4 to 10.3 in the measured windows), so every CPU figure is under load; a quiet rerun and the Linux run are in SY-12. A fresh-context review of the first pass found that its plugins read files directly, which the design forbids, and that its live-tick figures were timer drift; everything below is from the corrected second pass.
 
 ### Method
 
@@ -702,7 +702,7 @@ The 500 ms tick never fired more than 14 ms off its interval in any run (measure
 - **Budget**: missed on this busy machine in same-window terms, unknown on a quiet one; the Rust host's cost only P2 can measure; the shadow phases can't meet it.
 - **Decided (Arthur, 2026-10-30)**: shape B; the 2% budget is judged on the quiet reruns, P2 only if B fits, shadow phases exempt (spec §12).
 - **Mac only for now (Arthur, 2026-10-30)**: the Linux run moved to SY-44.9, deferred.
-- **Pending**: the Linux run (Latitude, step 4 of `spikes/LATITUDE-SESSION.md`) and a quiet-Mac rerun (SY-12). AC #3 (a shape logged in spec §12) and #6 (Linux) stay open.
+- **Pending**: the Linux run (Latitude, step 4 of `spikes/LATITUDE-SESSION.md`, now superseded by step 5 in SY-44.9) and a quiet-Mac rerun (SY-12). AC #3 (a shape logged in spec §12) and #6 (Linux) stay open.
 
 ### Mac rerun, 2026-11-02 (meant to be quiet; it wasn't)
 

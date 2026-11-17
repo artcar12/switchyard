@@ -4,7 +4,7 @@ title: 'End of project: Arthur''s checks and fine tuning (batched)'
 status: To Do
 assignee: []
 created_date: '2026-10-08 04:15'
-updated_date: '2026-11-06 19:46'
+updated_date: '2026-11-17 01:05'
 labels: []
 dependencies: []
 priority: low
@@ -138,7 +138,7 @@ SY-42 held sessions (Mac, Switchyard.app built from main 7710951 or later; insta
 Record per step: ok / what is wrong.
 
 SY-44.1 P0 plugin runtime (2026-10-30):
-- Latitude: deferred to SY-44.9 (Arthur, 2026-10-30, Mac only for now); its step in spikes/LATITUDE-SESSION.md is on hold.
+- Latitude: deferred to SY-44.9 (Arthur, 2026-10-30, Mac only for now); its step (now the SY-44.9 plan) is on hold.
 - Mac, quiet rerun: with the machine idle (no builds or agents working, load < 2), run spikes/p0-runtime/run-all.sh > ~/p0-quiet.jsonl, then send the parent that file and the output of uptime. The agent's run was under load 4-13, and the app process alone measured over 2% then.
 
 SY-43 linked sessions, open and archive (Mac, Claude desktop 4.4212.0 or note yours; Switchyard.app built from main at or after the SY-43 commit). Setup: in the Claude app, have a session P start a side session C (it shows nested under P in Claude's sidebar). Both have tiles in the panel.
@@ -221,4 +221,6 @@ SY-44.7.2 (P6 swap), Arthur checks once it is on main and the app is rebuilt:
 - Night run: cargo run -p switchyard-core --example plugin_idle -- --paired, to price the plugin plus Rust shadow pair (not measured yet).
 
 SY-44.7.2: if config.json still has plugins.<id>.shadow: false from before P6 (no reader key), the Rust reader keeps reading that agent and doctor says so; remove the key to have the plugin read with the Rust shadow.
+
+2026-11-16 (SY-46): the 'Mac, quiet rerun' items above are superseded by the CLAUDE.md CPU benchmark rule (Arthur, 2026-11-02): the Mac is never quiet, so benchmarks measure Switchyard's own processes and never gate on load. Deferred measurements go into one night run.
 <!-- SECTION:NOTES:END -->

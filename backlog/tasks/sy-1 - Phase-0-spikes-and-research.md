@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-10-07 18:58'
-updated_date: '2026-10-08 16:20'
+updated_date: '2026-11-17 00:41'
 labels:
   - phase-0
 dependencies:
@@ -22,7 +22,7 @@ ordinal: 1000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Umbrella for the six phase-0 items (S1–S3 spikes, R1–R3 research) from docs/switchyard-spec.md §5–§6. All code is throwaway under spikes/; nothing is kept by default. Each item writes its measurements and findings to a section of spikes/REPORT.md. Phase 0 is done when Arthur has read the report and approved whatever plan changes it implies (a dated entry in spec §12). S1 is load-bearing and runs first: if the Mac overlay fails, the panel plan changes before anything else is worth building.
+Umbrella for the six phase-0 items (S1–S3 spikes, R1–R3 research) from doc-1 §5–§6. All code is throwaway under spikes/; nothing is kept by default. Each item writes its measurements and findings to a section of spikes/REPORT.md. Phase 0 is done when Arthur has read the report and approved whatever plan changes it implies (a dated entry in spec §12). S1 is load-bearing and runs first: if the Mac overlay fails, the panel plan changes before anything else is worth building.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

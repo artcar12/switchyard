@@ -26,7 +26,7 @@ name: CI
 #   runs both legs with macOS on GitHub's arm64 macos-latest, at macOS minute rates and without a
 #   Rust cache (main's is the Mac's x86_64 one). It runs alongside a push or PR run; it doesn't
 #   replace that run's queued self-hosted job.
-# Changes that touch only docs, backlog, spikes, README.md, CLAUDE.md or LICENSE don't start CI.
+# Changes that touch only docs, backlog, spikes, README.md, CLAUDE.md, AGENTS.md or LICENSE don't start CI.
 
 on:
   push:
@@ -37,6 +37,7 @@ on:
       - "spikes/**"
       - README.md
       - CLAUDE.md
+      - AGENTS.md
       - LICENSE
   pull_request:
     branches: [main]
@@ -46,6 +47,7 @@ on:
       - "spikes/**"
       - README.md
       - CLAUDE.md
+      - AGENTS.md
       - LICENSE
   workflow_dispatch:
     inputs:
