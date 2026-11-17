@@ -49,7 +49,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --workspace --locked
 scripts/fetch-deno.sh && scripts/deno-check.sh
 SWITCHYARD_REQUIRE_DENO=1 cargo test --workspace --locked
-cargo test -p switchyard-core --locked export_bindings && git status --porcelain -- ui/src/types/generated   # must print nothing
+cargo test -p switchyard-core --locked export_bindings && test -z "$(git status --porcelain -- ui/src/types/generated)"   # fails on uncommitted generated types: commit them
 ```
 
 CI also builds the claude-open sidecar (`scripts/build-claude-open.sh`, macOS) and the release bundle (`npm ci && npm run tauri build`); run those too when a change touches `app/`, `scripts/` or bundling.
